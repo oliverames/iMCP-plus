@@ -1,3 +1,13 @@
+## 2026-12-12 - Terminal: longest time limit is a setting, and runs can go to the background (#71)
+
+**What changed**: a Terminal tool's time limit was capped at 600 seconds by a constant. The cap is now "Longest time limit" in Terminal's settings (10 minutes to 8 hours, 1 hour by default); `terminal_add_tool`'s `timeout_seconds` and each tool's "Stop after" go up to it, and a tool saved with a longer limit is held to it. iMCP Helper keeps a run under 24 hours whatever it is sent. Every Terminal tool takes `run_in_background`, which asks for approval as usual, answers at once with a `job_id`, and keeps the run going; the new read tool `terminal_job` returns its state and, at the end, its output or error. Runs are kept in memory, the last 20.
+
+**Verified**: the Terminal and tool-shape tests pass (55).
+
+**Not verified**: nothing is installed. The connector's own per-call limit has not been measured; a 20-song Music call that ran about five minutes had already been given up on by the client.
+
+---
+
 ## 2026-12-12 - Music: library tools, folders, exact versions, and the GTA radio rebuild
 
 **What changed**: catalog songs go into a playlist through the Apple Music API's playlist endpoint by exact catalog ID, so a playlist add never adds a song to the library (the old route added every song to the library first, and matched by title, so live and compilation copies already in the library won). iTunesLibrary gives each track's exact catalog ID, date added, explicit flag, playlist-only state and playlist memberships, and lists playlists inside folders. New tools: `music_library_tracks`, `music_library_add`, `music_library_remove` (dry run, date selection, `onlyInPlaylists`, `expectedCount`, confirm), `music_folders_list`, `music_folder_create`, `music_playlist_move`, `music_playlist_update`, `music_playlist_reorder`, `music_playlist_replace_track`, `music_playlist_remove_duplicates`, `music_playlist_delete` (confirm). Every write returns per-item results and `trackCount`.

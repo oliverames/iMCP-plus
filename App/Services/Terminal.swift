@@ -333,7 +333,7 @@ final class TerminalService: Service {
             guard let command = try? TerminalCommand(definition.command) else { return nil }
             return tool(for: definition, command: command)
         }
-        return [discoverTool, addTool] + saved
+        return [discoverTool, addTool, jobTool] + saved
     }
 
     // MARK: - Finding and adding tools
@@ -357,6 +357,33 @@ final class TerminalService: Service {
         }
     }
 
+    /// Reads a run that a Terminal tool started with `run_in_background`.
+    private var jobTool: Tool {
+        Tool(
+            name: "terminal_job",
+            description:
+                "Reads a run that a Terminal tool started with \(TerminalJobs.argument): running, or finished with its output or error. A run's output comes only when it ends. Runs are forgotten when iMCP+ restarts, and only the last \(TerminalJobs.limit) are kept.",
+            inputSchema: .object(
+                properties: [
+                    "job_id": .string(description: "The job_id the tool answered with.")
+                ],
+                required: ["job_id"],
+                additionalProperties: false
+            ),
+            annotations: .init(title: "Read Terminal Run", readOnlyHint: true, openWorldHint: false)
+        ) { values in
+            guard let id = try TerminalAddRequest.text("job_id", in: values) else {
+                throw TerminalError("job_id is missing.")
+            }
+            guard let job = await TerminalJobs.shared.job(id) else {
+                throw TerminalError(
+                    "No run has the ID \(id). Runs are forgotten when iMCP+ restarts; check what the command left before running it again."
+                )
+            }
+            return job.value()
+        }
+    }
+
     private var addTool: Tool {
         Tool(
             name: "terminal_add_tool",
@@ -376,7 +403,8 @@ final class TerminalService: Service {
                     ),
                     "working_folder": .string(description: "A full path, or one starting with ~/."),
                     "timeout_seconds": .integer(
-                        description: "How long a run may take, from 1 to 600. The default is 60.",
+                        description:
+                            "How long a run may take, from 1 to \(TerminalLimits.timeouts.upperBound), the longest that Terminal's settings allow. The default is \(TerminalLimits.defaultTimeout).",
                         minimum: TerminalLimits.timeouts.lowerBound,
                         maximum: TerminalLimits.timeouts.upperBound
                     ),
@@ -479,7 +507,7 @@ final class TerminalService: Service {
         if !definition.workingDirectory.isEmpty {
             details.append(.init(label: "Folder", value: definition.workingDirectory, isIdentifier: true))
         }
-        details.append(.init(label: "Time limit", value: "\(definition.timeoutSeconds) seconds"))
+        details.append(.init(label: "Time limit", value: Self.timeLimit(definition.timeoutSeconds)))
         return OutboundConfirmationRequest(
             action: "Add Terminal Tool",
             clientName: clientName,
@@ -499,7 +527,17 @@ final class TerminalService: Service {
     /// A tool that takes any arguments can run anything, so it never counts as a tool that only reads,
     /// and isn't offered while "Allow tools that make changes" is off.
     private func tool(for definition: TerminalToolDefinition, command: TerminalCommand) -> Tool {
-        let schema = command.inputSchema(descriptions: definition.parameterDescriptions)
+        var schema = command.inputSchema(descriptions: definition.parameterDescriptions)
+        let runsInBackground = !command.parameters.contains { $0.name == TerminalJobs.argument }
+        if runsInBackground, var object = schema.objectValue, var properties = object["properties"]?.objectValue {
+            properties[TerminalJobs.argument] = [
+                "type": "boolean",
+                "description":
+                    "Answer at once with a job_id and keep the command running, for a run that may take more than a minute or two. Read the result with terminal_job.",
+            ]
+            object["properties"] = .object(properties)
+            schema = .object(object)
+        }
         let readOnly = definition.isEffectivelyReadOnly(command)
         let forms = definition.allReadOnlyCommands(for: command)
         var description = definition.summary.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -519,6 +557,10 @@ final class TerminalService: Service {
                     + forms.map { TerminalCatalogEntry.usage(of: $0) }.joined(separator: "; ") + "."
             }
             description += " Any other arguments need \(approval)."
+        }
+        if runsInBackground {
+            description +=
+                " It is stopped after \(Self.timeLimit(min(definition.timeoutSeconds, TerminalLimits.maximumTimeout(defaults: store.defaults)))). A client usually gives up on a call long before that, so set \(TerminalJobs.argument) for a long run."
         }
         return Tool(
             name: definition.toolName,
@@ -550,6 +592,12 @@ final class TerminalService: Service {
         values: [String: Value],
         readOnly: Bool
     ) async throws -> Value {
+        var values = values
+        var inBackground = false
+        if !command.parameters.contains(where: { $0.name == TerminalJobs.argument }) {
+            inBackground = try TerminalAddRequest.flag(TerminalJobs.argument, in: values) ?? false
+            values[TerminalJobs.argument] = nil
+        }
         let arguments = try command.arguments(for: values, home: home)
         let folder = definition.workingDirectory
         let workingDirectory = folder == "~" || folder.hasPrefix("~/") ? home + folder.dropFirst() : folder
@@ -577,7 +625,8 @@ final class TerminalService: Service {
             program: try await resolve(definition.programPath.isEmpty ? command.program : definition.programPath),
             arguments: arguments,
             workingDirectory: workingDirectory,
-            timeoutSeconds: definition.timeoutSeconds,
+            // A tool saved with a longer limit than the setting now allows is held to the setting.
+            timeoutSeconds: min(definition.timeoutSeconds, TerminalLimits.maximumTimeout(defaults: store.defaults)),
             inheritsPermissions: definition.inheritsPermissions
         )
         if request.workingDirectory?.isEmpty == true { request.workingDirectory = nil }
@@ -586,6 +635,30 @@ final class TerminalService: Service {
         }
 
         let send = { [transport, request] in try await transport(request) }
+        if inBackground {
+            let (toolName, limit) = (definition.toolName, request.timeoutSeconds)
+            let start: @Sendable () async -> String = {
+                await TerminalJobs.shared.start(tool: toolName, timeoutSeconds: limit) {
+                    let response = try await send()
+                    if let message = response.error { throw TerminalError(message) }
+                    guard let result = response.result else { throw TerminalError("iMCP+ Helper returned no result.") }
+                    return try Self.value(from: result, timeoutSeconds: limit)
+                }
+            }
+            // The approval comes first, as for any run; only the waiting moves to the background.
+            let id =
+                reads
+                ? await start()
+                : try await confirmer.approve(
+                    Self.confirmation(for: definition, request: request, clientName: ToolCallContext.clientName),
+                    then: start
+                )
+            return [
+                "job_id": .string(id),
+                "status": "running",
+                "note": "The command is running. Call terminal_job with this job_id for its result.",
+            ]
+        }
         let response: TerminalResponse
         if reads {
             response = try await send()
@@ -759,11 +832,16 @@ final class TerminalService: Service {
 
     // MARK: - Results
 
+    /// A time limit in words, such as "10 minutes".
+    static func timeLimit(_ seconds: Int) -> String {
+        Duration.seconds(seconds).formatted(.units(allowed: [.hours, .minutes, .seconds], width: .wide))
+    }
+
     static func value(from result: TerminalResult, timeoutSeconds: Int) throws -> Value {
         if result.timedOut || result.exitCode != 0 {
             var message =
                 result.timedOut
-                ? "The command ran longer than \(timeoutSeconds) seconds and was stopped. A change may have completed."
+                ? "The command ran longer than \(timeLimit(timeoutSeconds)) and was stopped. A change may have completed."
                 : "The command ended with exit status \(result.exitCode)."
             if !result.errorOutput.isEmpty { message += "\n\nStandard error:\n\(result.errorOutput)" }
             if !result.output.isEmpty { message += "\n\nOutput:\n\(result.output)" }
@@ -775,6 +853,69 @@ final class TerminalService: Service {
         if result.truncated { value["truncated"] = true }
         return .object(value)
     }
+}
+
+/// The runs that Terminal tools started in the background, for this run of the app.
+actor TerminalJobs {
+    static let shared = TerminalJobs()
+    /// The argument every Terminal tool takes to start a run in the background.
+    static let argument = "run_in_background"
+    static let limit = 20
+
+    struct Job: Sendable {
+        let id: String
+        let tool: String
+        let timeoutSeconds: Int
+        let startedAt: Date
+        var finishedAt: Date?
+        var result: Value?
+        var error: String?
+
+        func value(now: Date = Date()) -> Value {
+            var object: [String: Value] = [
+                "job_id": .string(id),
+                "tool": .string(tool),
+                "status": .string(finishedAt == nil ? "running" : error == nil ? "finished" : "failed"),
+                "secondsElapsed": .int(Int((finishedAt ?? now).timeIntervalSince(startedAt).rounded())),
+                "timeoutSeconds": .int(timeoutSeconds),
+            ]
+            if let fields = result?.objectValue { object.merge(fields) { current, _ in current } }
+            if let error { object["error"] = .string(error) }
+            return .object(object)
+        }
+    }
+
+    private var jobs: [String: Job] = [:]
+    private var order: [String] = []
+
+    /// Starts `run` and answers with the ID its result is kept under.
+    func start(tool: String, timeoutSeconds: Int, run: @escaping @Sendable () async throws -> Value) -> String {
+        let id = String(UUID().uuidString.prefix(8)).lowercased()
+        jobs[id] = Job(id: id, tool: tool, timeoutSeconds: timeoutSeconds, startedAt: Date())
+        order.append(id)
+        // A run that is still going is never dropped: only finished ones make room.
+        while order.count > Self.limit, let old = order.first(where: { jobs[$0]?.finishedAt != nil }) {
+            jobs[old] = nil
+            order.removeAll { $0 == old }
+        }
+        Task.detached {
+            do {
+                let value = try await run()
+                await self.finish(id, result: value, error: nil)
+            } catch {
+                await self.finish(id, result: nil, error: error.localizedDescription)
+            }
+        }
+        return id
+    }
+
+    private func finish(_ id: String, result: Value?, error: String?) {
+        jobs[id]?.finishedAt = Date()
+        jobs[id]?.result = result
+        jobs[id]?.error = error
+    }
+
+    func job(_ id: String) -> Job? { jobs[id.lowercased()] }
 }
 
 /// What a client asked `terminal_add_tool` for, checked for type and completeness.
