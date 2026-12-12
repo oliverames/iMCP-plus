@@ -1,0 +1,300 @@
+import Foundation
+import MCP
+import MusicKit
+import iTunesLibrary
+
+// Reading the Music library through the iTunesLibrary framework, and the Apple Music API calls
+// that put catalog songs in a playlist or the library.
+//
+// Music's scripting interface has no catalog ID, explicit flag, or songs that are only in playlists.
+// iTunesLibrary has all three, and lists the playlists in folders that scripting leaves out.
+// Playlist and library membership are independent: a catalog song goes into a playlist through the
+// API's playlist endpoint, which never adds it to the library, and only `music_library_add` adds to the library.
+
+/// One read of the Music library.
+struct MusicLibrarySnapshot: Sendable {
+    struct Track: Sendable, Equatable {
+        let id: String
+        let name: String
+        let artist: String
+        let album: String
+        let genre: String
+        let dateAdded: Date?
+        /// The Apple Music catalog (store) ID, when the track has one.
+        let catalogID: String?
+        /// `explicit`, `clean`, or nil.
+        let contentRating: String?
+        /// False for a song that is only in playlists.
+        let inLibrary: Bool
+        let duration: Double?
+    }
+
+    struct Playlist: Sendable, Equatable {
+        let id: String
+        let name: String
+        /// `user`, `smart`, `folder`, or `system`.
+        let kind: String
+        let parentID: String?
+        /// Track IDs in playlist order. A folder's are empty.
+        let trackIDs: [String]
+        let dateAdded: Date?
+        let globalID: String?
+    }
+
+    let tracks: [String: Track]
+    let playlists: [Playlist]
+
+    func playlist(_ id: String) -> Playlist? { playlists.first { $0.id == id } }
+
+    /// The user and smart playlists that hold each track.
+    var memberships: [String: [Playlist]] {
+        var result: [String: [Playlist]] = [:]
+        for playlist in playlists where playlist.kind == "user" || playlist.kind == "smart" {
+            for id in Set(playlist.trackIDs) { result[id, default: []].append(playlist) }
+        }
+        return result
+    }
+
+    /// The tracks with a catalog ID, by that ID.
+    var tracksByCatalogID: [String: [Track]] {
+        var result: [String: [Track]] = [:]
+        for track in tracks.values {
+            if let catalogID = track.catalogID { result[catalogID, default: []].append(track) }
+        }
+        return result
+    }
+
+    /// Whether a library track has exactly this catalog ID.
+    func isInLibrary(catalogID: String) -> Bool {
+        tracks.values.contains { $0.catalogID == catalogID && $0.inLibrary }
+    }
+}
+
+enum MusicLibraryIndex {
+    static func hex(_ number: NSNumber) -> String { String(format: "%016llX", number.uint64Value) }
+
+    /// The value of a property that iTunesLibrary has but doesn't document, or nil where this macOS lacks it.
+    private static func value(_ object: NSObject, _ key: String) -> Any? {
+        object.responds(to: NSSelectorFromString(key)) ? object.value(forKey: key) : nil
+    }
+
+    /// Reads the whole library. It takes about a second for ten thousand tracks.
+    static func load() throws -> MusicLibrarySnapshot {
+        let library: ITLibrary
+        do {
+            library = try ITLibrary(apiVersion: "1.1", options: .lazyLoadData)
+        } catch {
+            throw MusicPlaylistWriteError.scriptFailed(
+                "iMCP+ can't read the Music library (\(error.localizedDescription)). Allow iMCP+ in System Settings > Privacy & Security > Media & Apple Music."
+            )
+        }
+        var tracks: [String: MusicLibrarySnapshot.Track] = [:]
+        for item in library.allMediaItems {
+            let id = hex(item.persistentID)
+            let storeID = (value(item, "storeItemID") as? NSNumber)?.int64Value ?? 0
+            let adamID = (value(item, "subscriptionAdamID") as? NSNumber)?.int64Value ?? 0
+            let catalogID = storeID > 0 ? String(storeID) : adamID > 0 ? String(adamID) : nil
+            let rating: String? =
+                switch item.lyricsContentRating {
+                case .explicit: "explicit"
+                case .clean: "clean"
+                default: nil
+                }
+            tracks[id] = .init(
+                id: id,
+                name: item.title,
+                artist: item.artist?.name ?? "",
+                album: item.album.title ?? "",
+                genre: item.genre,
+                dateAdded: item.addedDate,
+                catalogID: catalogID,
+                contentRating: rating,
+                inLibrary: (value(item, "isPlaylistOnly") as? Bool) != true,
+                duration: item.totalTime > 0 ? Double(item.totalTime) / 1000 : nil
+            )
+        }
+        let playlists = library.allPlaylists.map { playlist in
+            let kind: String
+            if playlist.kind == .folder {
+                kind = "folder"
+            } else if playlist.isPrimary || playlist.distinguishedKind != .kindNone {
+                kind = "system"
+            } else if playlist.kind == .smart || playlist.kind == .genius || playlist.kind == .geniusMix {
+                kind = "smart"
+            } else {
+                kind = "user"
+            }
+            return MusicLibrarySnapshot.Playlist(
+                id: hex(playlist.persistentID),
+                name: playlist.name,
+                kind: kind,
+                parentID: playlist.parentID.map(hex),
+                trackIDs: kind == "folder" ? [] : playlist.items.map { hex($0.persistentID) },
+                dateAdded: value(playlist, "addedDate") as? Date,
+                globalID: value(playlist, "globalID") as? String
+            )
+        }
+        return .init(tracks: tracks, playlists: playlists)
+    }
+
+    /// Reads the library off the calling task's thread.
+    static func read() async throws -> MusicLibrarySnapshot {
+        try await Task.detached(priority: .userInitiated) { try load() }.value
+    }
+}
+
+/// The Apple Music API calls on the user's cloud library.
+enum MusicCloudLibrary {
+    /// Library playlist IDs (`p.…`) by persistent ID, for this run of the app.
+    actor IDs {
+        static let shared = IDs()
+        private var ids: [String: String] = [:]
+        func id(for persistentID: String) -> String? { ids[persistentID] }
+        func set(_ id: String, for persistentID: String) { ids[persistentID] = id }
+    }
+
+    struct CloudPlaylist: Equatable {
+        let id: String
+        let name: String
+        let dateAdded: Date?
+        let canEdit: Bool
+        let globalID: String?
+    }
+
+    /// Picks the cloud playlist that is the local playlist: by its global ID, then by a name that only one
+    /// has, then by the closest date added within ten minutes.
+    static func match(_ playlist: MusicLibrarySnapshot.Playlist, in candidates: [CloudPlaylist]) -> CloudPlaylist? {
+        if let globalID = playlist.globalID, let found = candidates.first(where: { $0.globalID == globalID }) {
+            return found
+        }
+        let named = candidates.filter { $0.name == playlist.name }
+        if named.count == 1 { return named[0] }
+        guard let added = playlist.dateAdded else { return nil }
+        return
+            named
+            .compactMap { candidate in
+                candidate.dateAdded.map { (candidate, abs($0.timeIntervalSince(added))) }
+            }
+            .filter { $0.1 < 600 }
+            .min { $0.1 < $1.1 }?.0
+    }
+
+    static func parsePlaylists(_ data: Data) -> (playlists: [CloudPlaylist], next: String?) {
+        guard let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return ([], nil) }
+        let formatter = ISO8601DateFormatter()
+        let playlists = (object["data"] as? [[String: Any]] ?? []).compactMap { item -> CloudPlaylist? in
+            guard let id = item["id"] as? String else { return nil }
+            let attributes = item["attributes"] as? [String: Any] ?? [:]
+            let playParams = attributes["playParams"] as? [String: Any] ?? [:]
+            return CloudPlaylist(
+                id: id,
+                name: attributes["name"] as? String ?? "",
+                dateAdded: (attributes["dateAdded"] as? String).flatMap { formatter.date(from: $0) },
+                canEdit: attributes["canEdit"] as? Bool ?? false,
+                globalID: playParams["globalId"] as? String
+            )
+        }
+        return (playlists, object["next"] as? String)
+    }
+
+    private static func request(_ path: String, method: String = "GET", body: Data? = nil) async throws -> Data {
+        guard let url = URL(string: "https://api.music.apple.com" + path) else {
+            throw MusicPlaylistWriteError.scriptFailed("bad Apple Music request")
+        }
+        var request = URLRequest(url: url)
+        request.httpMethod = method
+        if let body {
+            request.httpBody = body
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        }
+        return try await MusicDataRequest(urlRequest: request).response().data
+    }
+
+    static func allPlaylists() async throws -> [CloudPlaylist] {
+        var result: [CloudPlaylist] = []
+        var path: String? = "/v1/me/library/playlists?limit=100"
+        while let next = path {
+            let page = parsePlaylists(try await request(next))
+            result += page.playlists
+            path = page.next
+        }
+        return result
+    }
+
+    /// The cloud ID of a library playlist. A playlist made a moment ago reaches Apple Music after some
+    /// seconds, so this keeps looking for up to `wait`.
+    static func playlistID(for playlist: MusicLibrarySnapshot.Playlist, wait: Duration = .seconds(45)) async throws
+        -> String
+    {
+        if let id = await IDs.shared.id(for: playlist.id) { return id }
+        let deadline = ContinuousClock.now + wait
+        while true {
+            if let found = match(playlist, in: try await allPlaylists()) {
+                guard found.canEdit else {
+                    throw MusicPlaylistWriteError.notEditable(
+                        "Apple Music doesn't let that playlist be changed. Only playlists that you made can take catalog songs."
+                    )
+                }
+                await IDs.shared.set(found.id, for: playlist.id)
+                return found.id
+            }
+            guard ContinuousClock.now < deadline else {
+                throw MusicPlaylistWriteError.scriptFailed(
+                    "Apple Music doesn't list the playlist \"\(playlist.name)\" yet, so catalog songs can't be added to it. Check that Sync Library is on, then try again in a minute."
+                )
+            }
+            try await Task.sleep(for: .seconds(3))
+        }
+    }
+
+    /// Appends catalog songs to a library playlist, in order. It doesn't add them to the library.
+    static func appendToPlaylist(_ catalogIDs: [String], cloudPlaylistID: String) async throws {
+        for start in stride(from: 0, to: catalogIDs.count, by: 25) {
+            let chunk = catalogIDs[start ..< min(start + 25, catalogIDs.count)]
+            let body = try JSONSerialization.data(withJSONObject: [
+                "data": chunk.map { ["id": $0, "type": "songs"] }
+            ])
+            _ = try await request(
+                "/v1/me/library/playlists/\(cloudPlaylistID)/tracks",
+                method: "POST",
+                body: body
+            )
+        }
+    }
+
+    /// Adds catalog songs to the library, a few requests at once. Returns the failures by catalog ID.
+    static func addToLibrary(_ catalogIDs: [String]) async -> [String: String] {
+        await withTaskGroup(of: ([String], String?).self) { group in
+            for start in stride(from: 0, to: catalogIDs.count, by: 25) {
+                let chunk = Array(catalogIDs[start ..< min(start + 25, catalogIDs.count)])
+                group.addTask {
+                    do {
+                        _ = try await request("/v1/me/library?ids[songs]=\(chunk.joined(separator: ","))", method: "POST")
+                        return (chunk, nil)
+                    } catch {
+                        return (chunk, error.localizedDescription)
+                    }
+                }
+            }
+            var failures: [String: String] = [:]
+            for await (chunk, failure) in group {
+                if let failure { for id in chunk { failures[id] = failure } }
+            }
+            return failures
+        }
+    }
+
+    /// The catalog's title, artist and album for each song ID that exists.
+    static func catalogSongs(_ ids: [String]) async throws -> [String: MusicKit.Song] {
+        var catalog: [String: MusicKit.Song] = [:]
+        for start in stride(from: 0, to: ids.count, by: 100) {
+            let chunk = ids[start ..< min(start + 100, ids.count)]
+            let request = MusicCatalogResourceRequest<MusicKit.Song>(
+                matching: \.id,
+                memberOf: chunk.map { MusicItemID($0) }
+            )
+            for song in try await request.response().items { catalog[song.id.rawValue] = song }
+        }
+        return catalog
+    }
+}
