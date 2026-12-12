@@ -457,6 +457,29 @@ extension MusicService {
         }
 
         Tool(
+            name: "music_playlist_delete",
+            description:
+                "Delete a playlist, or an empty folder. Requires confirm: true. Songs in the library stay there; a song that was only in this playlist is gone from Music, and the result lists those under tracksGoneFromMusic. Smart playlists, folders with playlists in them, and playlists that Music manages can't be deleted. \(writesNote)",
+            inputSchema: .object(
+                properties: [
+                    "id": .string(description: "The playlist's or empty folder's ID"),
+                    "confirm": .boolean(description: "Must be true"),
+                ],
+                required: ["id", "confirm"],
+                additionalProperties: false
+            ),
+            annotations: .init(
+                title: "Delete Playlist",
+                readOnlyHint: false,
+                destructiveHint: true,
+                openWorldHint: false
+            )
+        ) { arguments in
+            try MusicPlaylistWrites.requireConfirmation(arguments["confirm"], action: "delete the playlist")
+            return try await self.deletePlaylist(try Self.playlistID(from: arguments["id"]))
+        }
+
+        Tool(
             name: "music_library_add",
             description:
                 "Add Apple Music catalog songs to the user's library, by exact catalog ID, without putting them in any playlist. Songs already in the library are reported as alreadyInLibrary. Up to \(MusicCatalogAdd.inlineLimit) songs are handled before the call answers; more (up to \(MusicPlaylistWrites.maximumTracks)) or background: true starts a job, and a call with only jobID reads its status. Each song's result has its status (added, alreadyInLibrary, pending or failed) and trackID. \(writesNote)",
@@ -1346,6 +1369,39 @@ extension MusicService {
         }
         _ = try await runPlaylistScript(MusicPlaylistScripts.deletePlaylist(playlistID: playlist.id))
         return newID
+    }
+
+    func deletePlaylist(_ id: String) async throws -> Value {
+        let snapshot = try await MusicLibraryIndex.read()
+        guard let playlist = snapshot.playlist(id) else { throw MusicPlaylistWriteError.noSuchPlaylist(id) }
+        if playlist.kind == "folder", snapshot.playlists.contains(where: { $0.parentID == id }) {
+            throw MusicPlaylistWriteError.notEditable(
+                "That folder has playlists in it. Move or delete them first, then delete the folder."
+            )
+        }
+        if playlist.kind == "smart" || playlist.kind == "system" {
+            throw MusicPlaylistWriteError.notEditable("Only your own playlists and folders can be deleted.")
+        }
+        let memberships = snapshot.memberships
+        let gone = Array(Set(playlist.trackIDs)).filter { trackID in
+            snapshot.tracks[trackID]?.inLibrary == false
+                && (memberships[trackID] ?? []).allSatisfy { $0.id == id }
+        }
+        let name = try await runPlaylistScript(MusicPlaylistScripts.deletePlaylist(playlistID: id)).stringValue
+        return [
+            "id": .string(id), "name": .string(name ?? playlist.name), "deleted": true,
+            "trackCountBefore": .int(playlist.trackIDs.count), "trackCount": 0,
+            "tracksGoneFromMusic": .array(
+                gone.map { trackID in
+                    let track = snapshot.tracks[trackID]
+                    return [
+                        "trackID": .string(trackID), "name": .string(track?.name ?? ""),
+                        "artist": .string(track?.artist ?? ""),
+                        "catalogID": track?.catalogID.map(Value.string) ?? .null,
+                    ] as Value
+                }
+            ),
+        ] as Value
     }
 }
 

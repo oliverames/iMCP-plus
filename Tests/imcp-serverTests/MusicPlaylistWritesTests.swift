@@ -114,7 +114,9 @@ final class MusicPlaylistWritesTests: XCTestCase {
 
         let tools = MusicService.shared.tools
         for (name, arguments) in [
-            ("music_library_remove", ["trackIDs": Value.array(["0123456789ABCDEF"])]),
+            ("music_playlist_delete", ["id": Value.string("0123456789ABCDEF")]),
+            ("music_playlist_delete", ["id": .string("0123456789ABCDEF"), "confirm": false]),
+            ("music_library_remove", ["trackIDs": .array(["0123456789ABCDEF"])]),
             ("music_library_remove", ["trackIDs": .array(["0123456789ABCDEF"]), "confirm": "true"]),
         ] {
             do {
