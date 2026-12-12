@@ -283,6 +283,45 @@ final class MusicPlaylistWritesTests: XCTestCase {
         )
     }
 
+    /// A removal by date takes only songs some playlist holds unless asked otherwise, and the dry run and the
+    /// removal choose the same songs.
+    func testLibraryRemovalSelection() throws {
+        func track(_ id: String, day: Double, inLibrary: Bool = true) -> MusicLibrarySnapshot.Track {
+            .init(
+                id: id, name: id, artist: "", album: "", genre: "", dateAdded: Date(timeIntervalSince1970: day * 86400),
+                catalogID: nil, contentRating: nil, inLibrary: inLibrary, duration: nil
+            )
+        }
+        let tracks = ["A": track("A", day: 10), "B": track("B", day: 11), "C": track("C", day: 12), "D": track("D", day: 12, inLibrary: false)]
+        let snapshot = MusicLibrarySnapshot(
+            tracks: tracks,
+            playlists: [
+                .init(id: "P", name: "Station", kind: "user", parentID: nil, trackIDs: ["B", "D"], dateAdded: nil, globalID: nil),
+                .init(id: "S", name: "All Music", kind: "smart", parentID: nil, trackIDs: ["A", "C"], dateAdded: nil, globalID: nil),
+            ]
+        )
+        let since = Date(timeIntervalSince1970: 10.5 * 86400)
+        let byDate = MusicLibraryRemoval.plan(
+            try .init(trackIDs: nil, addedAfter: since, addedBefore: nil, onlyInPlaylists: nil),
+            in: snapshot
+        )
+        XCTAssertEqual(byDate.remove.map(\.id), ["B"])
+        // C is only in a smart playlist, so it counts as the user's own add and stays.
+        XCTAssertEqual(byDate.keptOnNoPlaylist.map(\.id), ["C"])
+        let everything = MusicLibraryRemoval.plan(
+            try .init(trackIDs: nil, addedAfter: since, addedBefore: nil, onlyInPlaylists: false),
+            in: snapshot
+        )
+        XCTAssertEqual(everything.remove.map(\.id), ["C", "B"])
+        let byID = MusicLibraryRemoval.plan(
+            try .init(trackIDs: ["A", "D", "Z"], addedAfter: nil, addedBefore: nil, onlyInPlaylists: nil),
+            in: snapshot
+        )
+        XCTAssertEqual(byID.remove.map(\.id), ["A"])
+        XCTAssertEqual(byID.notInLibrary, ["D", "Z"])
+        XCTAssertThrowsError(try MusicLibraryRemoval.Selection(trackIDs: nil, addedAfter: nil, addedBefore: nil, onlyInPlaylists: nil))
+    }
+
     func testCloudPlaylistsAreMatchedByGlobalIDThenNameThenDate() {
         let json = """
             {"data":[{"id":"p.1","attributes":{"name":"Mix","canEdit":true,"dateAdded":"2026-12-01T10:00:00Z","playParams":{"globalId":"pl.u-x"}}},

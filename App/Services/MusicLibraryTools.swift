@@ -512,7 +512,7 @@ extension MusicService {
         Tool(
             name: "music_library_remove",
             description:
-                "Remove songs from the user's library by track ID, from music_library_tracks. Requires confirm: true. Removing a song from the library leaves it in its playlists; the result reports, for each song, every playlist it was in and whether it is still there, with each playlist's trackCount. \(writesNote)",
+                "Remove songs from the user's library, by trackIDs from music_library_tracks or by the date they were added (addedAfter, addedBefore). Removing a song from the library leaves it in its playlists. Run it first with dryRun: true, which changes nothing and lists what would go, how many are in playlists the user filled, and the songs on no playlist (often the user's own adds, kept when onlyInPlaylists is on). Show the user that count, then apply with confirm: true and expectedCount set to the dry run's count; the call refuses if the selection no longer matches. onlyInPlaylists (on by default when selecting by date) keeps every song that isn't in one of the user's playlists. The result reports, for each song, every playlist it was in and whether it is still there, with each playlist's trackCount. \(writesNote)",
             inputSchema: .object(
                 properties: [
                     "trackIDs": .array(
@@ -521,9 +521,19 @@ extension MusicService {
                         minItems: 1,
                         maxItems: MusicPlaylistWrites.maximumTracks
                     ),
-                    "confirm": .boolean(description: "Must be true"),
+                    "addedAfter": .string(description: "Select songs added at or after this time, ISO 8601"),
+                    "addedBefore": .string(description: "Select songs added before this time, ISO 8601"),
+                    "onlyInPlaylists": .boolean(
+                        description:
+                            "Remove only songs that are in at least one playlist the user filled. On by default when selecting by date"
+                    ),
+                    "dryRun": .boolean(description: "List what would be removed and change nothing", default: false),
+                    "expectedCount": .integer(
+                        description: "The number of songs the dry run listed; the removal refuses if it differs",
+                        minimum: 0
+                    ),
+                    "confirm": .boolean(description: "Must be true to remove anything"),
                 ],
-                required: ["trackIDs", "confirm"],
                 additionalProperties: false
             ),
             annotations: .init(
@@ -533,9 +543,7 @@ extension MusicService {
                 openWorldHint: false
             )
         ) { arguments in
-            try MusicPlaylistWrites.requireConfirmation(arguments["confirm"], action: "remove songs from the library")
-            let ids = try MusicPlaylistWrites.validatedTrackIDs(from: arguments["trackIDs"])
-            return try await self.removeFromLibrary(ids)
+            try await self.removeFromLibrary(arguments)
         }
     }
 }
@@ -719,6 +727,86 @@ extension MusicService {
         }
     }
 
+    func removeFromLibrary(_ arguments: [String: Value]) async throws -> Value {
+        func date(_ key: String) throws -> Date? {
+            guard let raw = arguments[key]?.stringValue, !raw.isEmpty else { return nil }
+            guard let parsed = ISO8601DateFormatter.parsedLenientISO8601Date(fromISO8601String: raw) else {
+                throw MusicPlaylistWriteError.invalid("\(key) must be an ISO 8601 date or time")
+            }
+            return parsed.date
+        }
+        let isDryRun = arguments["dryRun"]?.boolValue == true
+        if !isDryRun {
+            try MusicPlaylistWrites.requireConfirmation(arguments["confirm"], action: "remove songs from the library")
+        }
+        var ids: [String]?
+        if let value = arguments["trackIDs"], !value.isNull {
+            ids = try MusicPlaylistWrites.validatedTrackIDs(from: value)
+        }
+        let selection = try MusicLibraryRemoval.Selection(
+            trackIDs: ids,
+            addedAfter: date("addedAfter"),
+            addedBefore: date("addedBefore"),
+            onlyInPlaylists: arguments["onlyInPlaylists"]?.boolValue
+        )
+        let snapshot = try await MusicLibraryIndex.read()
+        let plan = MusicLibraryRemoval.plan(selection, in: snapshot)
+        let memberships = snapshot.memberships
+        func entry(_ track: MusicLibrarySnapshot.Track) -> Value {
+            [
+                "id": .string(track.id), "name": .string(track.name), "artist": .string(track.artist),
+                "album": .string(track.album), "dateAdded": iso(track.dateAdded),
+                "catalogID": track.catalogID.map(Value.string) ?? .null,
+                "playlists": .array((memberships[track.id] ?? []).map { .string($0.name) }),
+            ]
+        }
+        if isDryRun {
+            ToolCallContext.viewData?.set(AppWidget.hideCardKey, .bool(true))
+            return [
+                "dryRun": true,
+                "count": .int(plan.remove.count),
+                "inPlaylists": .int(plan.remove.filter { memberships[$0.id] != nil }.count),
+                "onNoPlaylist": .int(plan.remove.filter { memberships[$0.id] == nil }.count),
+                "keptOnNoPlaylist": .array(plan.keptOnNoPlaylist.map(entry)),
+                "notInLibrary": .array(plan.notInLibrary.map(Value.string)),
+                "libraryTrackCount": .int(snapshot.tracks.values.filter(\.inLibrary).count),
+                "tracks": .array(plan.remove.prefix(1000).map(entry)),
+                "note": .string(
+                    "Nothing was changed. To remove these, call again with the same selection, confirm: true and expectedCount: \(plan.remove.count)."
+                ),
+            ] as Value
+        }
+        if let expected = arguments["expectedCount"].flatMap(Self.exactInt), expected != plan.remove.count {
+            throw MusicPlaylistWriteError.invalid(
+                "the selection now has \(plan.remove.count) songs, not the \(expected) expected; run the dry run again and check it"
+            )
+        }
+        guard !plan.remove.isEmpty else {
+            return ["removed": 0, "results": [], "libraryTrackCount": .int(snapshot.tracks.values.filter(\.inLibrary).count)] as Value
+        }
+        var results: [Value] = []
+        var last: Value = .null
+        let removeIDs = plan.remove.map(\.id)
+        for start in stride(from: 0, to: removeIDs.count, by: MusicPlaylistWrites.maximumTracks) {
+            last = try await removeFromLibrary(
+                Array(removeIDs[start ..< min(start + MusicPlaylistWrites.maximumTracks, removeIDs.count)])
+            )
+            results += last.objectValue?["results"]?.arrayValue ?? []
+        }
+        let lost = results.flatMap { result in
+            (result.objectValue?["playlists"]?.arrayValue ?? []).filter {
+                $0.objectValue?["stillInPlaylist"] == false
+            }
+        }
+        return [
+            "removed": .int(results.filter { $0.objectValue?["status"] == "removed" }.count),
+            "playlistEntriesLost": .int(lost.count),
+            "keptOnNoPlaylist": .int(plan.keptOnNoPlaylist.count),
+            "libraryTrackCount": last.objectValue?["libraryTrackCount"] ?? .null,
+            "results": .array(results),
+        ] as Value
+    }
+
     func removeFromLibrary(_ ids: [String]) async throws -> Value {
         let before = try await MusicLibraryIndex.read()
         let memberships = before.memberships
@@ -848,9 +936,9 @@ extension MusicService {
                 throw MusicPlaylistWriteError.noSuchPlaylist(playlistID)
             }
             let before = playlist.trackIDs
-            for index in progress.songs.indices where progress.songs[index].error == nil {
-                progress.songs[index].inLibraryBefore = snapshot.isInLibrary(catalogID: progress.songs[index].catalogID)
-            }
+            // Whether each track Music links a song to was in the library before the add, so a song that
+            // joins an existing library copy isn't reported as a library change.
+            let libraryBefore = snapshot.tracks.mapValues(\.inLibrary)
             let cloudID = try await MusicCloudLibrary.playlistID(for: playlist)
             progress.timing["lookupSeconds"] = mark.seconds
 
@@ -876,6 +964,7 @@ extension MusicService {
                 )
                 for index in progress.songs.indices {
                     if let trackID = progress.songs[index].trackID {
+                        progress.songs[index].inLibraryBefore = libraryBefore[trackID] ?? false
                         progress.songs[index].inLibrary = snapshot.tracks[trackID]?.inLibrary
                     }
                 }
