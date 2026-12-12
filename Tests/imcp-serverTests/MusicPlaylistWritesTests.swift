@@ -104,8 +104,7 @@ final class MusicPlaylistWritesTests: XCTestCase {
     /// run without confirm: true before anything reaches Music.
     func testDeletesHaveTheirOwnHandlersAndNeedConfirmation() async {
         let source = MusicPlaylistScripts.source
-        // deleteplaylist, and movetotop once the top-level copy holds every track.
-        XCTAssertEqual(source.components(separatedBy: "delete thePlaylist").count - 1, 2)
+        XCTAssertEqual(source.components(separatedBy: "delete thePlaylist").count - 1, 1)
         XCTAssertEqual(source.components(separatedBy: "of library playlist 1 whose persistent ID").count - 1, 2)
         let deletesLibrary = source.components(separatedBy: "on removefromlibrary")[1]
             .components(separatedBy: "end removefromlibrary")[0]
@@ -221,24 +220,55 @@ final class MusicPlaylistWritesTests: XCTestCase {
     }
 
     func testOrdersBecomePositions() throws {
-        XCTAssertEqual(try MusicPlaylistOrder.positions(current: ["A", "B", "A", "C"], wanted: ["C", "A", "B", "A"]), [4, 1, 2, 3])
+        XCTAssertEqual(
+            try MusicPlaylistOrder.positions(current: ["A", "B", "A", "C"], wanted: ["C", "A", "B", "A"]),
+            [4, 1, 2, 3]
+        )
         XCTAssertThrowsError(try MusicPlaylistOrder.positions(current: ["A", "B"], wanted: ["A", "A"]))
         XCTAssertThrowsError(try MusicPlaylistOrder.positions(current: ["A", "B"], wanted: ["A"]))
 
         func track(_ id: String, _ name: String, catalog: String?, days: Double) -> MusicLibrarySnapshot.Track {
             .init(
-                id: id, name: name, artist: "", album: "", genre: "", dateAdded: Date(timeIntervalSince1970: days * 86400),
-                catalogID: catalog, contentRating: nil, inLibrary: true, duration: nil
+                id: id,
+                name: name,
+                artist: "",
+                album: "",
+                genre: "",
+                dateAdded: Date(timeIntervalSince1970: days * 86400),
+                catalogID: catalog,
+                contentRating: nil,
+                inLibrary: true,
+                duration: nil
             )
         }
         let tracks = [
             "A": track("A", "beta", catalog: "1", days: 3), "B": track("B", "Alpha", catalog: "2", days: 1),
             "C": track("C", "gamma", catalog: "1", days: 2),
         ]
-        XCTAssertEqual(MusicPlaylistOrder.sorted(current: ["A", "B", "C"], by: .name, descending: false, tracks: tracks), [2, 1, 3])
-        XCTAssertEqual(MusicPlaylistOrder.sorted(current: ["A", "B", "C"], by: .dateAdded, descending: true, tracks: tracks), [1, 3, 2])
-        XCTAssertEqual(MusicPlaylistOrder.duplicatePositions(current: ["A", "B", "A", "C"], sameCatalogSong: false, tracks: tracks), [3])
-        XCTAssertEqual(MusicPlaylistOrder.duplicatePositions(current: ["A", "B", "A", "C"], sameCatalogSong: true, tracks: tracks), [3, 4])
+        XCTAssertEqual(
+            MusicPlaylistOrder.sorted(current: ["A", "B", "C"], by: .name, descending: false, tracks: tracks),
+            [2, 1, 3]
+        )
+        XCTAssertEqual(
+            MusicPlaylistOrder.sorted(current: ["A", "B", "C"], by: .dateAdded, descending: true, tracks: tracks),
+            [1, 3, 2]
+        )
+        XCTAssertEqual(
+            MusicPlaylistOrder.duplicatePositions(
+                current: ["A", "B", "A", "C"],
+                sameCatalogSong: false,
+                tracks: tracks
+            ),
+            [3]
+        )
+        XCTAssertEqual(
+            MusicPlaylistOrder.duplicatePositions(
+                current: ["A", "B", "A", "C"],
+                sameCatalogSong: true,
+                tracks: tracks
+            ),
+            [3, 4]
+        )
     }
 
     func testRebuildAndDeleteCallsCarryPositions() {
@@ -264,13 +294,21 @@ final class MusicPlaylistWritesTests: XCTestCase {
         XCTAssertEqual(page.next, "/v1/me/library/playlists?offset=100")
         func local(_ name: String, global: String? = nil, added: String? = nil) -> MusicLibrarySnapshot.Playlist {
             .init(
-                id: "X", name: name, kind: "user", parentID: nil, trackIDs: [],
-                dateAdded: added.flatMap { ISO8601DateFormatter().date(from: $0) }, globalID: global
+                id: "X",
+                name: name,
+                kind: "user",
+                parentID: nil,
+                trackIDs: [],
+                dateAdded: added.flatMap { ISO8601DateFormatter().date(from: $0) },
+                globalID: global
             )
         }
         XCTAssertEqual(MusicCloudLibrary.match(local("Other", global: "pl.u-x"), in: page.playlists)?.id, "p.1")
         XCTAssertEqual(MusicCloudLibrary.match(local("Solo"), in: page.playlists)?.id, "p.3")
-        XCTAssertEqual(MusicCloudLibrary.match(local("Mix", added: "2026-12-12T10:01:00Z"), in: page.playlists)?.id, "p.2")
+        XCTAssertEqual(
+            MusicCloudLibrary.match(local("Mix", added: "2026-12-12T10:01:00Z"), in: page.playlists)?.id,
+            "p.2"
+        )
         XCTAssertNil(MusicCloudLibrary.match(local("Mix"), in: page.playlists))
         XCTAssertNil(MusicCloudLibrary.match(local("Mix", added: "2026-06-01T00:00:00Z"), in: page.playlists))
     }

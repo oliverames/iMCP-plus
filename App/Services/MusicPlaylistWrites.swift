@@ -19,6 +19,8 @@ enum MusicPlaylistWriteError: LocalizedError, CustomStringConvertible, Equatable
     case notEditable(String)
     case automationDenied
     case scriptFailed(String)
+    /// A failure whose text is already complete.
+    case failed(String)
 
     var description: String { localizedDescription }
 
@@ -35,6 +37,8 @@ enum MusicPlaylistWriteError: LocalizedError, CustomStringConvertible, Equatable
                 "Not authorized to send Apple events to Music. Enable iMCP+ in System Settings > Privacy & Security > Automation."
         case .scriptFailed(let message):
             return "Music could not complete the request: \(message)"
+        case .failed(let message):
+            return message
         }
     }
 }
@@ -363,6 +367,7 @@ enum MusicPlaylistScripts {
 
         on rebuild(playlistID, fromPosition, positions)
             -- Replaces the tracks from fromPosition to the end with copies of the tracks at positions, in order.
+            -- A position left out is dropped, as a replaced track is.
             tell application id "com.apple.Music"
                 with timeout of 900 seconds
                     set thePlaylist to my findplaylist(playlistID)
@@ -370,7 +375,7 @@ enum MusicPlaylistScripts {
                     set countBefore to count of tracks of thePlaylist
                     set firstPosition to fromPosition as integer
                     set replacedCount to countBefore - firstPosition + 1
-                    if firstPosition < 1 or (count of positions) is not replacedCount then error "The positions don't match the playlist." number \(MusicPlaylistWrites.notEditableNumber)
+                    if firstPosition < 1 or replacedCount < 1 or (count of positions) > replacedCount then error "The positions don't match the playlist." number \(MusicPlaylistWrites.notEditableNumber)
                     repeat with onePosition in positions
                         set p to (contents of onePosition) as integer
                         if p < firstPosition or p > countBefore then error "A position is outside the playlist." number \(MusicPlaylistWrites.notEditableNumber)
@@ -380,7 +385,7 @@ enum MusicPlaylistScripts {
                         duplicate track ((contents of onePosition) as integer) of thePlaylist to thePlaylist
                     end repeat
                     set countCopied to count of tracks of thePlaylist
-                    if countCopied is not (countBefore + replacedCount) then
+                    if countCopied is not (countBefore + (count of positions)) then
                         repeat (countCopied - countBefore) times
                             delete track (countBefore + 1) of thePlaylist
                         end repeat
@@ -434,30 +439,6 @@ enum MusicPlaylistScripts {
                 return {(persistent ID of thePlaylist) as text, (name of thePlaylist) as text, (persistent ID of parent of thePlaylist) as text}
             end tell
         end moveintofolder
-
-        on movetotop(playlistID)
-            -- Music won't move a playlist out of a folder, so the playlist is copied to the top level
-            -- and the original removed once the copy holds every track.
-            tell application id "com.apple.Music"
-                set thePlaylist to my findplaylist(playlistID)
-                if (special kind of thePlaylist) is folder then
-                    error "Music can't move a folder out of a folder." number \(MusicPlaylistWrites.notEditableNumber)
-                end if
-                if (class of thePlaylist) is not user playlist or (special kind of thePlaylist) is not none then
-                    error "Only your own playlists can be moved." number \(MusicPlaylistWrites.notEditableNumber)
-                end if
-                set countBefore to count of tracks of thePlaylist
-                set theDescription to (description of thePlaylist) as text
-                set theCopy to duplicate thePlaylist to source 1
-                if (count of tracks of theCopy) is not countBefore then
-                    delete theCopy
-                    error "Music didn't copy every track, so the playlist was left in its folder." number \(MusicPlaylistWrites.notEditableNumber)
-                end if
-                if theDescription is not "" then set description of theCopy to theDescription
-                delete thePlaylist
-                return {(persistent ID of theCopy) as text, (name of theCopy) as text, count of tracks of theCopy}
-            end tell
-        end movetotop
 
         on deleteplaylist(playlistID)
             tell application id "com.apple.Music"
@@ -539,10 +520,6 @@ enum MusicPlaylistScripts {
 
     static func moveIntoFolder(playlistID: String, folderID: String) -> NSAppleScript.Subroutine {
         .init("moveintofolder", [.string(playlistID), .string(folderID)])
-    }
-
-    static func moveToTop(playlistID: String) -> NSAppleScript.Subroutine {
-        .init("movetotop", [.string(playlistID)])
     }
 
     static func deletePlaylist(playlistID: String) -> NSAppleScript.Subroutine {

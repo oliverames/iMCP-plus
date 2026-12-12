@@ -46,10 +46,11 @@ struct MusicLibrarySnapshot: Sendable {
 
     func playlist(_ id: String) -> Playlist? { playlists.first { $0.id == id } }
 
-    /// The user and smart playlists that hold each track.
+    /// The playlists the user filled that hold each track. Smart playlists are left out: they follow
+    /// the library by their rules, and lag behind a change.
     var memberships: [String: [Playlist]] {
         var result: [String: [Playlist]] = [:]
-        for playlist in playlists where playlist.kind == "user" || playlist.kind == "smart" {
+        for playlist in playlists where playlist.kind == "user" {
             for id in Set(playlist.trackIDs) { result[id, default: []].append(playlist) }
         }
         return result
@@ -210,15 +211,44 @@ enum MusicCloudLibrary {
         return try await MusicDataRequest(urlRequest: request).response().data
     }
 
+    /// Every library playlist, the ones inside folders too: the playlists endpoint lists only the top level,
+    /// so each folder's children are read as well.
     static func allPlaylists() async throws -> [CloudPlaylist] {
         var result: [CloudPlaylist] = []
-        var path: String? = "/v1/me/library/playlists?limit=100"
-        while let next = path {
-            let page = parsePlaylists(try await request(next))
-            result += page.playlists
-            path = page.next
+        var seen = Set<String>()
+        func readPages(from start: String) async throws -> [String] {
+            var folders: [String] = []
+            var path: String? = start
+            while let next = path {
+                let data = try await request(next)
+                let page = parsePlaylists(data)
+                for playlist in page.playlists where playlist.id.hasPrefix("p.") && seen.insert(playlist.id).inserted {
+                    result.append(playlist)
+                }
+                folders += folderIDs(data)
+                path = page.next
+            }
+            return folders
+        }
+        _ = try await readPages(from: "/v1/me/library/playlists?limit=100")
+        var pending =
+            (try? await readPages(from: "/v1/me/library/playlist-folders/p.playlistsroot/children?limit=100"))
+            ?? []
+        var visited = Set<String>()
+        while let folder = pending.popLast() {
+            guard visited.insert(folder).inserted else { continue }
+            pending +=
+                (try? await readPages(from: "/v1/me/library/playlist-folders/\(folder)/children?limit=100")) ?? []
         }
         return result
+    }
+
+    /// The IDs of the folders in a page of library resources.
+    static func folderIDs(_ data: Data) -> [String] {
+        guard let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return [] }
+        return (object["data"] as? [[String: Any]] ?? []).compactMap { item in
+            (item["type"] as? String) == "library-playlist-folders" ? item["id"] as? String : nil
+        }
     }
 
     /// The cloud ID of a library playlist. A playlist made a moment ago reaches Apple Music after some
@@ -229,7 +259,8 @@ enum MusicCloudLibrary {
         if let id = await IDs.shared.id(for: playlist.id) { return id }
         let deadline = ContinuousClock.now + wait
         while true {
-            if let found = match(playlist, in: try await allPlaylists()) {
+            let candidates = try await allPlaylists()
+            if let found = match(playlist, in: candidates) {
                 guard found.canEdit else {
                     throw MusicPlaylistWriteError.notEditable(
                         "Apple Music doesn't let that playlist be changed. Only playlists that you made can take catalog songs."
@@ -239,12 +270,31 @@ enum MusicCloudLibrary {
                 return found.id
             }
             guard ContinuousClock.now < deadline else {
-                throw MusicPlaylistWriteError.scriptFailed(
-                    "Apple Music doesn't list the playlist \"\(playlist.name)\" yet, so catalog songs can't be added to it. Check that Sync Library is on, then try again in a minute."
+                let named = candidates.filter { $0.name == playlist.name }
+                throw MusicPlaylistWriteError.failed(
+                    "Apple Music doesn't list the playlist \"\(playlist.name)\" yet, so catalog songs can't be added to it. Check that Sync Library is on, then try again in a minute. (Apple Music lists \(candidates.count) playlists; \(named.count) with this name\(named.isEmpty ? "" : ": " + named.map { "\($0.id) added \($0.dateAdded.map { "\($0)" } ?? "?")" }.joined(separator: ", ")); local date added \(playlist.dateAdded.map { "\($0)" } ?? "?"), global ID \(playlist.globalID ?? "none").)"
                 )
             }
             try await Task.sleep(for: .seconds(3))
         }
+    }
+
+    /// Creates an empty playlist in the cloud library and returns its cloud ID. Music shows it some seconds later.
+    static func createPlaylist(name: String, description: String) async throws -> String {
+        var attributes: [String: Any] = ["name": name]
+        if !description.isEmpty { attributes["description"] = description }
+        let body = try JSONSerialization.data(withJSONObject: ["attributes": attributes])
+        let data = try await request("/v1/me/library/playlists", method: "POST", body: body)
+        guard let id = parsePlaylists(data).playlists.first?.id else {
+            throw MusicPlaylistWriteError.failed("Apple Music didn't return the new playlist's ID.")
+        }
+        return id
+    }
+
+    /// Whether Apple Music lists the playlist now, without waiting.
+    static func isInCloud(_ playlist: MusicLibrarySnapshot.Playlist) async -> Bool {
+        if await IDs.shared.id(for: playlist.id) != nil { return true }
+        return (try? await playlistID(for: playlist, wait: .zero)) != nil
     }
 
     /// Appends catalog songs to a library playlist, in order. It doesn't add them to the library.
@@ -269,7 +319,10 @@ enum MusicCloudLibrary {
                 let chunk = Array(catalogIDs[start ..< min(start + 25, catalogIDs.count)])
                 group.addTask {
                     do {
-                        _ = try await request("/v1/me/library?ids[songs]=\(chunk.joined(separator: ","))", method: "POST")
+                        _ = try await request(
+                            "/v1/me/library?ids[songs]=\(chunk.joined(separator: ","))",
+                            method: "POST"
+                        )
                         return (chunk, nil)
                     } catch {
                         return (chunk, error.localizedDescription)

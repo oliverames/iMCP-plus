@@ -46,8 +46,10 @@ extension MusicService {
             let snapshot = try await MusicLibraryIndex.read()
             let shown = snapshot.playlists.filter { $0.kind != "system" }
             func entry(_ playlist: MusicLibrarySnapshot.Playlist) -> Value {
-                ["id": .string(playlist.id), "name": .string(playlist.name), "kind": .string(playlist.kind),
-                 "trackCount": .int(playlist.trackIDs.count)]
+                [
+                    "id": .string(playlist.id), "name": .string(playlist.name), "kind": .string(playlist.kind),
+                    "trackCount": .int(playlist.trackIDs.count),
+                ]
             }
             func folder(_ playlist: MusicLibrarySnapshot.Playlist) -> Value {
                 let children = shown.filter { $0.parentID == playlist.id }
@@ -108,7 +110,7 @@ extension MusicService {
         Tool(
             name: "music_library_tracks",
             description:
-                "List the songs in the user's Music library, newest first, with filters. Each track has its ID, name, artist, album, genre, dateAdded (ISO 8601), exact Apple Music catalogID, contentRating (explicit or clean; absent when neither), explicit (true or false), inLibrary, and playlists: the user and smart playlists it is in. Songs that are only in playlists are left out unless includePlaylistOnly is true. Text filters match any part, ignoring case.",
+                "List the songs in the user's Music library, newest first, with filters. Each track has its ID, name, artist, album, genre, dateAdded (ISO 8601), exact Apple Music catalogID, contentRating (explicit or clean; absent when neither), explicit (true or false), inLibrary, and playlists: the playlists the user filled that it is in (smart playlists are left out). Songs that are only in playlists are left out unless includePlaylistOnly is true. Text filters match any part, ignoring case.",
             inputSchema: .object(
                 properties: [
                     "addedAfter": .string(description: "Only songs added at or after this time, ISO 8601"),
@@ -144,7 +146,7 @@ extension MusicService {
         Tool(
             name: "music_playlist_create",
             description:
-                "Create an empty playlist in the user's Music library, at the top level or in a folder, with an optional description. Music allows several playlists with the same name, so check music_playlists_list first to avoid a second one. \(writesNote)",
+                "Create an empty playlist in the user's Music library, at the top level or in a folder, with an optional description. It is made through Apple Music, so it is in the cloud library at once and can take catalog songs and be reordered right away. Music allows several playlists with the same name, so check music_playlists_list first to avoid a second one. \(writesNote)",
             inputSchema: .object(
                 properties: [
                     "name": .string(
@@ -169,17 +171,11 @@ extension MusicService {
             }
             let description = try arguments["description"]?.stringValue.map(MusicPlaylistWrites.validatedDescription)
             let folderID = try Self.optionalID(arguments["folderID"], name: "folderID")
-            let result = try await self.runPlaylistScript(
-                MusicPlaylistScripts.createPlaylist(
-                    name: try MusicPlaylistWrites.validatedName(name),
-                    description: description ?? "",
-                    folderID: folderID ?? ""
-                )
+            return try await self.createPlaylist(
+                name: try MusicPlaylistWrites.validatedName(name),
+                description: description,
+                folderID: folderID
             )
-            var object = try MusicPlaylistResults.created(from: result).objectValue ?? [:]
-            if let description { object["description"] = .string(description) }
-            if let folderID { object["parentID"] = .string(folderID) }
-            return Value.object(object)
         }
 
         Tool(
@@ -271,7 +267,9 @@ extension MusicService {
                         minItems: 1,
                         maxItems: 100
                     ),
-                    "folderID": .string(description: "The folder to move them into; omit or leave empty for the top level"),
+                    "folderID": .string(
+                        description: "The folder to move them into; omit or leave empty for the top level"
+                    ),
                 ],
                 required: ["ids"],
                 additionalProperties: false
@@ -384,7 +382,9 @@ extension MusicService {
                     "id": .string(description: "The playlist's ID"),
                     "trackID": .string(description: "The track to replace, from music_playlist_tracks"),
                     "position": .integer(description: "The 1-based position of the track to replace", minimum: 1),
-                    "catalogID": .string(description: "The catalog song to put in its place, from music_catalog_search"),
+                    "catalogID": .string(
+                        description: "The catalog song to put in its place, from music_catalog_search"
+                    ),
                     "newTrackID": .string(description: "A track Music has to put in its place"),
                 ],
                 required: ["id"],
@@ -554,7 +554,9 @@ extension MusicService {
 
     /// A playlist's track IDs in order, as Music's scripting numbers positions.
     func playlistOrder(_ id: String) async throws -> (name: String, ids: [String]) {
-        try MusicPlaylistResults.trackIDs(from: try await runPlaylistScript(MusicPlaylistScripts.trackIDs(playlistID: id)))
+        try MusicPlaylistResults.trackIDs(
+            from: try await runPlaylistScript(MusicPlaylistScripts.trackIDs(playlistID: id))
+        )
     }
 
     /// The status of a job, when the call asks only for that.
@@ -592,18 +594,20 @@ extension MusicService {
         let catalogIDs = Set(try MusicPlaylistWrites.validatedCatalogIDs(from: arguments["catalogIDs"]))
         let explicit = arguments["explicit"]?.boolValue
         let includePlaylistOnly = arguments["includePlaylistOnly"]?.boolValue ?? false
-        let limit = try arguments["limit"].map { value -> Int in
-            guard let limit = Self.exactInt(from: value), (1 ... maximumLibraryLimit).contains(limit) else {
-                throw MusicPlaylistWriteError.invalid("limit must be an integer from 1 to \(maximumLibraryLimit)")
-            }
-            return limit
-        } ?? defaultLibraryLimit
-        let offset = try arguments["offset"].map { value -> Int in
-            guard let offset = Self.exactInt(from: value), offset >= 0 else {
-                throw MusicPlaylistWriteError.invalid("offset must be a non-negative integer")
-            }
-            return offset
-        } ?? 0
+        let limit =
+            try arguments["limit"].map { value -> Int in
+                guard let limit = Self.exactInt(from: value), (1 ... maximumLibraryLimit).contains(limit) else {
+                    throw MusicPlaylistWriteError.invalid("limit must be an integer from 1 to \(maximumLibraryLimit)")
+                }
+                return limit
+            } ?? defaultLibraryLimit
+        let offset =
+            try arguments["offset"].map { value -> Int in
+                guard let offset = Self.exactInt(from: value), offset >= 0 else {
+                    throw MusicPlaylistWriteError.invalid("offset must be a non-negative integer")
+                }
+                return offset
+            } ?? 0
 
         let snapshot = try await MusicLibraryIndex.read()
         let memberships = snapshot.memberships
@@ -664,7 +668,7 @@ extension MusicService {
         }
         await runLibraryAdd(job: job.id, wait: MusicCatalogAdd.inlineWait)
         guard let finished = await MusicCatalogAdd.Jobs.shared.job(job.id) else { return job.value() }
-        if let failure = finished.failure { throw MusicPlaylistWriteError.scriptFailed(failure) }
+        if let failure = finished.failure { throw MusicPlaylistWriteError.failed(failure) }
         var object = finished.value().objectValue ?? [:]
         object["catalog"] = .array(finished.songs.map { $0.value(finished: true) })
         object["jobID"] = nil
@@ -818,7 +822,7 @@ extension MusicService {
         await runPlaylistAdd(job: job.id, wait: MusicCatalogAdd.inlineWait)
         guard let finished = await MusicCatalogAdd.Jobs.shared.job(job.id), var object = changed.objectValue
         else { return changed }
-        if let failure = finished.failure { throw MusicPlaylistWriteError.scriptFailed(failure) }
+        if let failure = finished.failure { throw MusicPlaylistWriteError.failed(failure) }
         let addedHere = finished.songs.filter(\.addedToPlaylist).compactMap(\.trackID)
         object["added"] = .array((changed.objectValue?["added"]?.arrayValue ?? []) + addedHere.map(Value.string))
         if let count = finished.trackCount {
@@ -942,6 +946,64 @@ extension MusicService {
         }
     }
 
+    // MARK: Creating
+
+    func createPlaylist(name: String, description: String?, folderID: String?) async throws -> Value {
+        var object: [String: Value] = ["name": .string(name), "trackCount": 0]
+        if let description { object["description"] = .string(description) }
+        let before = Set(try await MusicLibraryIndex.read().playlists.map(\.id))
+        var cloudID: String?
+        do {
+            try await authorizeCatalogAccess()
+            cloudID = try await MusicCloudLibrary.createPlaylist(name: name, description: description ?? "")
+        } catch {
+            object["note"] = .string(
+                "Apple Music couldn't make the playlist (\(error.localizedDescription)), so Music made it locally. Catalog songs and reordering need it in the cloud library, which can take several minutes."
+            )
+        }
+        var id: String?
+        if let cloudID {
+            let deadline = ContinuousClock.now + .seconds(90)
+            while id == nil, ContinuousClock.now < deadline {
+                try await Task.sleep(for: .seconds(2))
+                id = try await MusicLibraryIndex.read().playlists.first {
+                    !before.contains($0.id) && $0.kind == "user" && $0.name == name
+                }?.id
+            }
+            guard let id else {
+                throw MusicPlaylistWriteError.failed(
+                    "Apple Music made the playlist \"\(name)\" (cloud ID \(cloudID)), but Music hasn't shown it yet. Look for it with music_playlists_list in a minute rather than creating it again."
+                )
+            }
+            await MusicCloudLibrary.IDs.shared.set(cloudID, for: id)
+            object["cloudID"] = .string(cloudID)
+        } else {
+            let result = try await runPlaylistScript(
+                MusicPlaylistScripts.createPlaylist(name: name, description: description ?? "")
+            )
+            id = result.atIndex(1)?.stringValue
+        }
+        guard let id else { throw MusicPlaylistWriteError.scriptFailed("Music returned an unexpected answer") }
+        object["id"] = .string(id)
+        if let folderID {
+            _ = try await runPlaylistScript(MusicPlaylistScripts.moveIntoFolder(playlistID: id, folderID: folderID))
+            object["parentID"] = .string(folderID)
+        }
+        return .object(object)
+    }
+
+    /// Music resets a playlist that the cloud library doesn't have yet, undoing an order rebuilt in it.
+    private func requireInCloud(_ id: String) async throws {
+        guard let playlist = try await MusicLibraryIndex.read().playlist(id) else {
+            throw MusicPlaylistWriteError.noSuchPlaylist(id)
+        }
+        guard await MusicCloudLibrary.isInCloud(playlist) else {
+            throw MusicPlaylistWriteError.failed(
+                "\"\(playlist.name)\" isn't in the cloud library yet, and Music would undo a reorder there when it syncs. Try again in a few minutes; playlists made with music_playlist_create are in the cloud at once."
+            )
+        }
+    }
+
     // MARK: Order
 
     /// Puts the playlist in the order of `positions`, a permutation of 1...count, copying back only the
@@ -962,6 +1024,7 @@ extension MusicService {
 
     func reorderPlaylist(_ arguments: [String: Value]) async throws -> Value {
         let id = try Self.playlistID(from: arguments["id"])
+        try await requireInCloud(id)
         let current = try await playlistOrder(id)
         let positions: [Int]
         if let wanted = arguments["trackIDs"], !wanted.isNull {
@@ -994,13 +1057,15 @@ extension MusicService {
             "tracksCopied": .int(result.moved), "orderConfirmed": .bool(after.ids == expected),
         ]
         if after.ids != expected {
-            object["note"] = "Music's order doesn't match the one asked for yet. Read the playlist again in a few seconds."
+            object["note"] =
+                "Music's order doesn't match the one asked for yet. Read the playlist again in a few seconds."
         }
         return .object(object)
     }
 
     func removeDuplicates(_ arguments: [String: Value]) async throws -> Value {
         let id = try Self.playlistID(from: arguments["id"])
+        try await requireInCloud(id)
         let current = try await playlistOrder(id)
         let snapshot = try await MusicLibraryIndex.read()
         let positions = MusicPlaylistOrder.duplicatePositions(
@@ -1052,10 +1117,13 @@ extension MusicService {
             return position
         }
 
+        try await requireInCloud(id)
         let current = try await playlistOrder(id)
         if let oldID {
             let found = current.ids.indices.filter { current.ids[$0] == oldID }.map { $0 + 1 }
-            guard !found.isEmpty else { throw MusicPlaylistWriteError.invalid("trackID \(oldID) isn't in the playlist") }
+            guard !found.isEmpty else {
+                throw MusicPlaylistWriteError.invalid("trackID \(oldID) isn't in the playlist")
+            }
             if let given = position {
                 guard found.contains(given) else {
                     throw MusicPlaylistWriteError.invalid("trackID \(oldID) isn't at position \(given)")
@@ -1151,14 +1219,17 @@ extension MusicService {
             } else {
                 do {
                     if let folderID {
-                        _ = try await runPlaylistScript(MusicPlaylistScripts.moveIntoFolder(playlistID: id, folderID: folderID))
+                        _ = try await runPlaylistScript(
+                            MusicPlaylistScripts.moveIntoFolder(playlistID: id, folderID: folderID)
+                        )
                         object["status"] = "moved"
                     } else {
-                        let answer = try await runPlaylistScript(MusicPlaylistScripts.moveToTop(playlistID: id))
+                        let newID = try await moveToTop(playlist)
                         object["status"] = "moved"
                         object["previousID"] = .string(id)
-                        object["id"] = .string(answer.atIndex(1)?.stringValue ?? "")
-                        object["note"] = "Music made a top-level copy with a new ID and deleted the original."
+                        object["id"] = .string(newID)
+                        object["note"] =
+                            "Music can't take a playlist out of a folder, so a top-level copy with the same tracks, name and description replaced it. It has a new ID."
                     }
                     object["parentID"] = folderID.map(Value.string) ?? .null
                 } catch {
@@ -1170,6 +1241,45 @@ extension MusicService {
             results.append(.object(object))
         }
         return ["folderID": folderID.map(Value.string) ?? .null, "results": .array(results)] as Value
+    }
+
+    /// Replaces a playlist in a folder with a top-level copy: a new playlist made in the cloud, filled from
+    /// the original track by track (which keeps songs that are only in playlists), then the original deleted.
+    private func moveToTop(_ playlist: MusicLibrarySnapshot.Playlist) async throws -> String {
+        guard playlist.kind == "user" else {
+            throw MusicPlaylistWriteError.notEditable("Only your own playlists can be taken out of a folder.")
+        }
+        let details = try await runPlaylistScript(
+            MusicPlaylistScripts.update(playlistID: playlist.id, name: "", description: nil)
+        )
+        let description = details.atIndex(2)?.stringValue ?? ""
+        let order = try await playlistOrder(playlist.id)
+        let created = try await createPlaylist(
+            name: playlist.name,
+            description: description.isEmpty ? nil : description,
+            folderID: nil
+        )
+        guard let newID = created.objectValue?["id"]?.stringValue else {
+            throw MusicPlaylistWriteError.failed("Music didn't return the new playlist's ID.")
+        }
+        if !order.ids.isEmpty {
+            _ = try await runPlaylistScript(
+                MusicPlaylistScripts.addTracks(
+                    playlistID: newID,
+                    trackIDs: order.ids,
+                    sourceIDs: order.ids.map { _ in playlist.id }
+                )
+            )
+        }
+        let copied = try await playlistOrder(newID)
+        guard copied.ids == order.ids else {
+            _ = try? await runPlaylistScript(MusicPlaylistScripts.deletePlaylist(playlistID: newID))
+            throw MusicPlaylistWriteError.failed(
+                "Music copied \(copied.ids.count) of \(order.ids.count) tracks, so the copy was deleted and the playlist was left in its folder."
+            )
+        }
+        _ = try await runPlaylistScript(MusicPlaylistScripts.deletePlaylist(playlistID: playlist.id))
+        return newID
     }
 
     func deletePlaylist(_ id: String) async throws -> Value {
