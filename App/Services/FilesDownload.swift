@@ -140,6 +140,17 @@ enum FilesDownload {
         provider: any FilesRootProviding,
         wait: Duration = inlineWait
     ) async throws -> Value {
+        // A bad path or a file that may not be replaced is refused now, before a job starts.
+        try await provider.withAsyncAccess { access in
+            let file = try access.resolve(arguments.path)
+            guard !file.isRoot, let name = file.canonicalComponents.last else {
+                throw FilesError.notAFile(file.displayPath)
+            }
+            let parent = try FilesDirectory.openParent(of: file)
+            if let existing = try parent.status(of: name, displayPath: file.displayPath) {
+                try checkReplaceable(existing, overwrite: arguments.overwrite, displayPath: file.displayPath)
+            }
+        }
         let (job, isNew) = await Jobs.shared.start(path: arguments.path)
         if isNew {
             Task.detached(priority: .userInitiated) {
