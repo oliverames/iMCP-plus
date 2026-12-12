@@ -21,18 +21,17 @@ final class MusicPlaylistWritesTests: XCTestCase {
 
     // MARK: - The setting
 
-    func testEveryPlaylistWriteToolIsAWriteAndThereIsNoDeleteTool() {
+    func testEveryPlaylistWriteToolIsAWrite() {
         let tools = MusicService.shared.tools
         let names = Set(tools.map(\.name))
         XCTAssertTrue(MusicPlaylistWrites.toolNames.isSubset(of: names))
-        XCTAssertTrue(MusicPlaylistWrites.toolNames.isSubset(of: MusicService.shared.writeToolNames))
-        XCTAssertFalse(names.contains { $0.contains("delete") })
+        XCTAssertEqual(MusicPlaylistWrites.toolNames, MusicService.shared.writeToolNames.subtracting(["music_control"]))
         // Playlist writes follow the Music service's normal write switch.
         defaults.set(false, forKey: ServiceWrites.settingKey(forService: MusicService.shared.serviceID))
         let listed = Set(MusicService.shared.listedTools(defaults: defaults).map(\.name))
         XCTAssertTrue(listed.isDisjoint(with: MusicPlaylistWrites.toolNames))
         // The read tools stay available whatever the settings say.
-        for name in ["music_playlists_list", "music_playlist_tracks"] {
+        for name in ["music_playlists_list", "music_playlist_tracks", "music_folders_list", "music_library_tracks"] {
             XCTAssertEqual(tools.first { $0.name == name }?.isWrite, false, name)
         }
     }
@@ -85,7 +84,7 @@ final class MusicPlaylistWritesTests: XCTestCase {
     func testCallerTextReachesTheScriptOnlyAsAnArgument() throws {
         let hostile = "x\" & (do shell script \"id\") & \"\n\\"
         let call = MusicPlaylistScripts.createPlaylist(name: hostile)
-        XCTAssertEqual(call.parameters, [.string(hostile)])
+        XCTAssertEqual(call.parameters, [.string(hostile), .string(""), .string("")])
         XCTAssertFalse(MusicPlaylistScripts.source.contains("do shell script"))
 
         let event = call.event()
@@ -95,20 +94,38 @@ final class MusicPlaylistWritesTests: XCTestCase {
         let ids = ["0123456789ABCDEF", "FEDCBA9876543210"]
         let add = MusicPlaylistScripts.addTracks(playlistID: "AAAAAAAAAAAAAAAA", trackIDs: ids)
         XCTAssertEqual(add.name, "addtracks")
-        XCTAssertEqual(add.parameters, [.string("AAAAAAAAAAAAAAAA"), .strings(ids)])
+        XCTAssertEqual(add.parameters, [.string("AAAAAAAAAAAAAAAA"), .strings(ids), .strings(["", ""])])
         let list = try XCTUnwrap(add.event().paramDescriptor(forKeyword: AEKeyword(keyDirectObject))?.atIndex(2))
         XCTAssertEqual(list.numberOfItems, 2)
         XCTAssertEqual(list.atIndex(2)?.stringValue, "FEDCBA9876543210")
     }
 
-    func testTheScriptNeverDeletesAPlaylistOrATrackFromTheLibrary() {
+    /// Deleting a playlist and removing from the library each have one handler, and their tools refuse to
+    /// run without confirm: true before anything reaches Music.
+    func testDeletesHaveTheirOwnHandlersAndNeedConfirmation() async {
         let source = MusicPlaylistScripts.source
-        // The only delete is of tracks of the playlist that was checked, never of a playlist or the library.
-        let deletes = source.split(separator: "\n").filter { $0.contains("delete") }
-        XCTAssertEqual(deletes.count, 1)
-        XCTAssertTrue(deletes[0].contains("every track of thePlaylist whose persistent ID"), "\(deletes[0])")
-        // Both editing handlers check that the playlist is a plain user playlist first.
-        XCTAssertEqual(source.components(separatedBy: "my requireplain(thePlaylist)").count - 1, 2)
+        XCTAssertEqual(source.components(separatedBy: "delete thePlaylist").count - 1, 1)
+        XCTAssertEqual(source.components(separatedBy: "of library playlist 1 whose persistent ID").count - 1, 2)
+        let deletesLibrary = source.components(separatedBy: "on removefromlibrary")[1]
+            .components(separatedBy: "end removefromlibrary")[0]
+        XCTAssertTrue(deletesLibrary.contains("delete (item 1 of matchingTracks)"))
+        // Only removefromlibrary deletes a track found in the library playlist.
+        XCTAssertEqual(source.components(separatedBy: "delete (item 1 of matchingTracks)").count - 1, 1)
+
+        let tools = MusicService.shared.tools
+        for (name, arguments) in [
+            ("music_playlist_delete", ["id": Value.string("0123456789ABCDEF")]),
+            ("music_playlist_delete", ["id": .string("0123456789ABCDEF"), "confirm": false]),
+            ("music_library_remove", ["trackIDs": .array(["0123456789ABCDEF"])]),
+            ("music_library_remove", ["trackIDs": .array(["0123456789ABCDEF"]), "confirm": "true"]),
+        ] {
+            do {
+                _ = try await tools.first { $0.name == name }!.callAsFunction(arguments)
+                XCTFail("\(name) ran without confirm: true")
+            } catch {
+                XCTAssertTrue("\(error)".contains("confirm"), "\(error)")
+            }
+        }
     }
 
     func testTheScriptCompilesWhereMusicIsInstalled() throws {
@@ -138,7 +155,7 @@ final class MusicPlaylistWritesTests: XCTestCase {
             try MusicPlaylistResults.changed(from: answer, playlistID: "AAAAAAAAAAAAAAAA", changedKey: "added"),
             [
                 "id": "AAAAAAAAAAAAAAAA", "name": "Road trip", "trackCountBefore": 3, "trackCountAfter": 4,
-                "added": ["0123456789ABCDEF"], "notFound": ["FEDCBA9876543210"],
+                "trackCount": 4, "added": ["0123456789ABCDEF"], "notFound": ["FEDCBA9876543210"],
             ]
         )
         XCTAssertThrowsError(try MusicPlaylistResults.changed(from: list([]), playlistID: "A", changedKey: "added"))
@@ -179,45 +196,160 @@ final class MusicPlaylistWritesTests: XCTestCase {
         XCTAssertThrowsError(try MusicPlaylistWrites.validatedAddition(trackIDs: [.string(track)], catalogIDs: many))
     }
 
-    func testTheFindHandlerTakesTheSongsAsArguments() {
-        let songs = [
-            MusicCatalogAdd.Song(catalogID: "1", title: "A \" quote", artistName: "B", albumTitle: "C"),
-            MusicCatalogAdd.Song(catalogID: "2", title: "D", artistName: "E", albumTitle: ""),
-        ]
-        let call = MusicPlaylistScripts.findTracks(songs)
-        XCTAssertEqual(call.name, "findtracks")
-        XCTAssertEqual(call.parameters, [.strings(["A \" quote", "D"]), .strings(["B", "E"]), .strings(["C", ""])])
-        XCTAssertTrue(MusicPlaylistScripts.source.contains("on findtracks(trackNames, trackArtists, trackAlbums)"))
+    /// New playlist entries go to the songs sent by exact catalog ID; one that Music shows under another ID
+    /// is matched by order only at the end.
+    func testNewEntriesAreMatchedByExactCatalogID() {
+        XCTAssertEqual(MusicCatalogAdd.newEntries(before: ["A", "B"], after: ["A", "B", "C", "D"]), ["C", "D"])
+        XCTAssertEqual(MusicCatalogAdd.newEntries(before: ["A", "B"], after: ["B", "C", "A"]), ["C"])
+        let catalogIDs = ["C": "300", "D": "999", "E": "100"]
+        var songs = ["100", "200", "300"].map { MusicCatalogAdd.Song(catalogID: $0) }
+        // A live version in the playlist with the same title doesn't count: only catalog 100 is song 1.
+        MusicCatalogAdd.assign(&songs, entries: ["C", "D", "E"], catalogID: { catalogIDs[$0] }, final: false)
+        XCTAssertEqual(songs.map(\.trackID), ["E", nil, "C"])
+        XCTAssertTrue(songs[1].isAwaited)
+        MusicCatalogAdd.assign(&songs, entries: ["C", "D", "E"], catalogID: { catalogIDs[$0] }, final: true)
+        XCTAssertEqual(songs[1].trackID, "D")
+        XCTAssertEqual(songs[1].shownCatalogID, "999")
+
+        var changed = MusicCatalogAdd.Song(catalogID: "1", trackID: "T", inLibraryBefore: false, inLibrary: true)
+        changed.addedToPlaylist = true
+        XCTAssertEqual(changed.value(finished: true).objectValue?["libraryChanged"], true)
+        let kept = MusicCatalogAdd.Song(catalogID: "1", trackID: "T", inLibraryBefore: false, inLibrary: false)
+        XCTAssertNil(kept.value(finished: true).objectValue?["libraryChanged"])
+        XCTAssertEqual(kept.value(finished: true).objectValue?["status"], "added")
     }
 
-    /// Songs go into the playlist in the order asked for: a song Music hasn't shown yet holds back the
-    /// ones after it until it appears, or until nothing more is coming.
-    func testCatalogSongsReachThePlaylistInOrder() {
-        func song(_ id: String, track: String? = nil, error: String? = nil, added: Bool = false)
-            -> MusicCatalogAdd.Song
-        {
-            MusicCatalogAdd.Song(catalogID: id, trackID: track, addedToPlaylist: added, error: error)
+    func testOrdersBecomePositions() throws {
+        XCTAssertEqual(
+            try MusicPlaylistOrder.positions(current: ["A", "B", "A", "C"], wanted: ["C", "A", "B", "A"]),
+            [4, 1, 2, 3]
+        )
+        XCTAssertThrowsError(try MusicPlaylistOrder.positions(current: ["A", "B"], wanted: ["A", "A"]))
+        XCTAssertThrowsError(try MusicPlaylistOrder.positions(current: ["A", "B"], wanted: ["A"]))
+
+        func track(_ id: String, _ name: String, catalog: String?, days: Double) -> MusicLibrarySnapshot.Track {
+            .init(
+                id: id,
+                name: name,
+                artist: "",
+                album: "",
+                genre: "",
+                dateAdded: Date(timeIntervalSince1970: days * 86400),
+                catalogID: catalog,
+                contentRating: nil,
+                inLibrary: true,
+                duration: nil
+            )
         }
-        var songs = [song("1", track: "T1"), song("2", error: "gone"), song("3"), song("4", track: "T4")]
-        var run = MusicCatalogAdd.nextRun(of: songs, from: 0, final: false)
-        XCTAssertEqual(run.trackIDs, ["T1"])
-        XCTAssertEqual(run.next, 2)
+        let tracks = [
+            "A": track("A", "beta", catalog: "1", days: 3), "B": track("B", "Alpha", catalog: "2", days: 1),
+            "C": track("C", "gamma", catalog: "1", days: 2),
+        ]
+        XCTAssertEqual(
+            MusicPlaylistOrder.sorted(current: ["A", "B", "C"], by: .name, descending: false, tracks: tracks),
+            [2, 1, 3]
+        )
+        XCTAssertEqual(
+            MusicPlaylistOrder.sorted(current: ["A", "B", "C"], by: .dateAdded, descending: true, tracks: tracks),
+            [1, 3, 2]
+        )
+        XCTAssertEqual(
+            MusicPlaylistOrder.duplicatePositions(
+                current: ["A", "B", "A", "C"],
+                sameCatalogSong: false,
+                tracks: tracks
+            ),
+            [3]
+        )
+        XCTAssertEqual(
+            MusicPlaylistOrder.duplicatePositions(
+                current: ["A", "B", "A", "C"],
+                sameCatalogSong: true,
+                tracks: tracks
+            ),
+            [3, 4]
+        )
+    }
 
-        // Nothing more until song 3 shows up.
-        run = MusicCatalogAdd.nextRun(of: songs, from: 2, final: false)
-        XCTAssertEqual(run.trackIDs, [])
-        XCTAssertEqual(run.next, 2)
-        songs[2].trackID = "T3"
-        run = MusicCatalogAdd.nextRun(of: songs, from: 2, final: false)
-        XCTAssertEqual(run.trackIDs, ["T3", "T4"])
-        XCTAssertEqual(run.next, 4)
+    func testRebuildAndDeleteCallsCarryPositions() {
+        XCTAssertEqual(
+            MusicPlaylistScripts.rebuild(playlistID: "A", fromPosition: 2, positions: [5, 3, 4]).parameters,
+            [.string("A"), .string("2"), .strings(["5", "3", "4"])]
+        )
+        // Highest first, so each delete leaves the rest where they were.
+        XCTAssertEqual(
+            MusicPlaylistScripts.deletePositions(playlistID: "A", positions: [2, 9, 4]).parameters,
+            [.string("A"), .strings(["9", "4", "2"])]
+        )
+    }
 
-        // At the end, a song that never showed up is passed over and stays pending.
-        let late = [song("1"), song("2", track: "T2")]
-        run = MusicCatalogAdd.nextRun(of: late, from: 0, final: true)
-        XCTAssertEqual(run.trackIDs, ["T2"])
-        XCTAssertEqual(late[0].value(finished: true).objectValue?["pending"], true)
-        XCTAssertNil(late[1].value(finished: true).objectValue?["pending"])
+    /// A removal by date takes only songs some playlist holds unless asked otherwise, and the dry run and the
+    /// removal choose the same songs.
+    func testLibraryRemovalSelection() throws {
+        func track(_ id: String, day: Double, inLibrary: Bool = true) -> MusicLibrarySnapshot.Track {
+            .init(
+                id: id, name: id, artist: "", album: "", genre: "", dateAdded: Date(timeIntervalSince1970: day * 86400),
+                catalogID: nil, contentRating: nil, inLibrary: inLibrary, duration: nil
+            )
+        }
+        let tracks = ["A": track("A", day: 10), "B": track("B", day: 11), "C": track("C", day: 12), "D": track("D", day: 12, inLibrary: false)]
+        let snapshot = MusicLibrarySnapshot(
+            tracks: tracks,
+            playlists: [
+                .init(id: "P", name: "Station", kind: "user", parentID: nil, trackIDs: ["B", "D"], dateAdded: nil, globalID: nil),
+                .init(id: "S", name: "All Music", kind: "smart", parentID: nil, trackIDs: ["A", "C"], dateAdded: nil, globalID: nil),
+            ]
+        )
+        let since = Date(timeIntervalSince1970: 10.5 * 86400)
+        let byDate = MusicLibraryRemoval.plan(
+            try .init(trackIDs: nil, addedAfter: since, addedBefore: nil, onlyInPlaylists: nil),
+            in: snapshot
+        )
+        XCTAssertEqual(byDate.remove.map(\.id), ["B"])
+        // C is only in a smart playlist, so it counts as the user's own add and stays.
+        XCTAssertEqual(byDate.keptOnNoPlaylist.map(\.id), ["C"])
+        let everything = MusicLibraryRemoval.plan(
+            try .init(trackIDs: nil, addedAfter: since, addedBefore: nil, onlyInPlaylists: false),
+            in: snapshot
+        )
+        XCTAssertEqual(everything.remove.map(\.id), ["C", "B"])
+        let byID = MusicLibraryRemoval.plan(
+            try .init(trackIDs: ["A", "D", "Z"], addedAfter: nil, addedBefore: nil, onlyInPlaylists: nil),
+            in: snapshot
+        )
+        XCTAssertEqual(byID.remove.map(\.id), ["A"])
+        XCTAssertEqual(byID.notInLibrary, ["D", "Z"])
+        XCTAssertThrowsError(try MusicLibraryRemoval.Selection(trackIDs: nil, addedAfter: nil, addedBefore: nil, onlyInPlaylists: nil))
+    }
+
+    func testCloudPlaylistsAreMatchedByGlobalIDThenNameThenDate() {
+        let json = """
+            {"data":[{"id":"p.1","attributes":{"name":"Mix","canEdit":true,"dateAdded":"2026-12-01T10:00:00Z","playParams":{"globalId":"pl.u-x"}}},
+            {"id":"p.2","attributes":{"name":"Mix","canEdit":true,"dateAdded":"2026-12-12T10:00:00Z"}},
+            {"id":"p.3","attributes":{"name":"Solo","canEdit":false}}],"next":"/v1/me/library/playlists?offset=100"}
+            """
+        let page = MusicCloudLibrary.parsePlaylists(Data(json.utf8))
+        XCTAssertEqual(page.playlists.map(\.id), ["p.1", "p.2", "p.3"])
+        XCTAssertEqual(page.next, "/v1/me/library/playlists?offset=100")
+        func local(_ name: String, global: String? = nil, added: String? = nil) -> MusicLibrarySnapshot.Playlist {
+            .init(
+                id: "X",
+                name: name,
+                kind: "user",
+                parentID: nil,
+                trackIDs: [],
+                dateAdded: added.flatMap { ISO8601DateFormatter().date(from: $0) },
+                globalID: global
+            )
+        }
+        XCTAssertEqual(MusicCloudLibrary.match(local("Other", global: "pl.u-x"), in: page.playlists)?.id, "p.1")
+        XCTAssertEqual(MusicCloudLibrary.match(local("Solo"), in: page.playlists)?.id, "p.3")
+        XCTAssertEqual(
+            MusicCloudLibrary.match(local("Mix", added: "2026-12-12T10:01:00Z"), in: page.playlists)?.id,
+            "p.2"
+        )
+        XCTAssertNil(MusicCloudLibrary.match(local("Mix"), in: page.playlists))
+        XCTAssertNil(MusicCloudLibrary.match(local("Mix", added: "2026-06-01T00:00:00Z"), in: page.playlists))
     }
 
     func testAJobReportsItsCountsAndOnlyTheSongsStillOutstanding() async throws {

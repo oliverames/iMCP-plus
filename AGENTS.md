@@ -117,9 +117,13 @@ The fork carries work that is not going upstream:
   declined the edit layer and is building a TopoText edit engine instead.
 - **Safari**: `Safari`, `SafariBookmarksFile`, `SafariLibrary`, `SafariScripting`,
   `SafariTabs`. Mattt has his own Safari service in progress.
-- **Music playlist writes**: `MusicPlaylistWrites`. Mattt gave another
+- **Music playlist writes**: `MusicPlaylistWrites`, `MusicLibrary` and `MusicLibraryTools`. Mattt gave another
   contributor the first shot at the write side. The tools follow the Music
   service's "Allow tools that make changes" switch, with no setting of their own.
+  Playlist and library membership stay independent: catalog songs reach a playlist through the Apple Music
+  API's playlist endpoint by exact catalog ID, never through the library. Music resets a playlist the cloud
+  library doesn't have yet, so playlists are created through the API and order changes refuse one the cloud
+  doesn't list. Playlist artwork has no scripting or API route (#75).
 - **Connectivity**: Cloudflare Tunnel (`CloudflareTunnel`,
   `CloudflareTokenCheck`), Tailscale Funnel (`FunnelAccess`, with the
   `oliverames/libtailscale` pin), OAuth 2.1 (`OAuthAuthority`, `OAuthEndpoints`,
