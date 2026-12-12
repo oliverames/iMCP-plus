@@ -135,10 +135,8 @@ struct TerminalRunner: Sendable {
         var isDirectory: ObjCBool = false
         guard FileManager.default.fileExists(atPath: directory, isDirectory: &isDirectory), isDirectory.boolValue
         else { throw TerminalError("The folder \(directory) doesn't exist.") }
-        let seconds = min(
-            max(request.timeoutSeconds, TerminalLimits.timeouts.lowerBound),
-            TerminalLimits.timeouts.upperBound
-        )
+        // The app holds a run to the limit set in Terminal's settings; the helper only keeps it finite.
+        let seconds = min(max(request.timeoutSeconds, 1), TerminalLimits.hardMaximumTimeout)
         let child = try Self.spawn(
             path,
             arguments: request.arguments,

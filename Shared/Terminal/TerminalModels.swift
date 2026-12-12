@@ -63,7 +63,22 @@ struct TerminalResult: Codable, Equatable, Sendable {
 
 enum TerminalLimits {
     static let defaultTimeout = 60
-    static let timeouts = 1 ... 600
+    /// The longest a run may take whatever the setting says, which is what iMCP Helper enforces.
+    static let hardMaximumTimeout = 86_400
+    /// The longest time limit a tool may have until the person picks another in Terminal's settings.
+    static let defaultMaximumTimeout = 3_600
+    static let maximumTimeoutKey = "terminalMaximumTimeoutSeconds"
+    /// What Terminal's settings offer for the longest time limit.
+    static let maximumTimeoutChoices = [600, 1_800, 3_600, 7_200, 14_400, 28_800]
+
+    /// The longest time limit a tool may have, from Terminal's settings.
+    static func maximumTimeout(defaults: UserDefaults = .standard) -> Int {
+        let chosen = defaults.integer(forKey: maximumTimeoutKey)
+        return chosen > 0 ? min(max(chosen, 60), hardMaximumTimeout) : defaultMaximumTimeout
+    }
+
+    /// The time limits a tool may have.
+    static var timeouts: ClosedRange<Int> { 1 ... maximumTimeout() }
     /// The most standard output that goes back to a client, in bytes.
     static let output = 100_000
     /// The most standard error that goes back to a client, in bytes.

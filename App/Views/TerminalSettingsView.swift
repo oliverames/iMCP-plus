@@ -14,6 +14,7 @@ struct TerminalToolsSection: View {
     private let isHelperBundled = HomeService.shared.state() != .notBundled
 
     @AppStorage private var areWritesEnabled: Bool
+    @AppStorage(TerminalLimits.maximumTimeoutKey) private var maximumTimeout = TerminalLimits.defaultMaximumTimeout
     @State private var definitions: [TerminalToolDefinition] = []
     @State private var edited: TerminalToolDefinition?
     @State private var found: [TerminalSuggestion] = []
@@ -68,6 +69,10 @@ struct TerminalToolsSection: View {
             // Tell clients to list the tools again.
             serverController.toolListChanged()
         }
+        .onChange(of: maximumTimeout) {
+            // The tools say their limits, so clients list them again.
+            serverController.toolListChanged()
+        }
         .sheet(item: $edited) { definition in
             TerminalToolEditor(
                 original: definition,
@@ -96,6 +101,14 @@ struct TerminalToolsSection: View {
                         .foregroundStyle(.red)
                         .lineLimit(2)
                 }
+            }
+            Picker(selection: $maximumTimeout) {
+                ForEach(Set(TerminalLimits.maximumTimeoutChoices + [maximumTimeout]).sorted(), id: \.self) { seconds in
+                    Text(TerminalService.timeLimit(seconds)).tag(seconds)
+                }
+            } label: {
+                Text("Longest time limit")
+                Text("The most a tool's \"Stop after\" can be. A longer run is stopped.")
             }
         } header: {
             HStack {
@@ -408,7 +421,7 @@ struct TerminalToolEditor: View {
                         }
                         Picker("Stop after", selection: $draft.timeoutSeconds) {
                             ForEach(timeoutChoices, id: \.self) { seconds in
-                                Text(Duration.seconds(seconds).formatted(.units(allowed: [.minutes, .seconds])))
+                                Text(TerminalService.timeLimit(seconds))
                                     .tag(seconds)
                             }
                         }
@@ -454,7 +467,11 @@ struct TerminalToolEditor: View {
 
     /// The common limits, and the tool's own if it differs.
     private var timeoutChoices: [Int] {
-        Set([10, 30, 60, 120, 300, 600, original.timeoutSeconds]).sorted()
+        let longest = TerminalLimits.maximumTimeout()
+        return Set(
+            [10, 30, 60, 120, 300, 600, 1_800, 3_600, 7_200, 14_400, 28_800].filter { $0 <= longest }
+                + [longest, original.timeoutSeconds]
+        ).sorted()
     }
 
     private func chooseFolder() {

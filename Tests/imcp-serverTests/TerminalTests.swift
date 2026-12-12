@@ -287,11 +287,14 @@ final class TerminalServiceTests: XCTestCase {
 
     func testWriteToolsNeedAllowWrites() throws {
         let (service, _, _, defaults) = try makeService([reader, writer])
-        XCTAssertEqual(service.listedTools(defaults: defaults).map(\.name), ["terminal_discover", "terminal_read"])
+        XCTAssertEqual(
+            service.listedTools(defaults: defaults).map(\.name),
+            ["terminal_discover", "terminal_job", "terminal_read"]
+        )
         ServiceWrites.setEnabled(true, serviceID: service.serviceID, defaults: defaults)
         XCTAssertEqual(
             service.listedTools(defaults: defaults).map(\.name),
-            ["terminal_discover", "terminal_add_tool", "terminal_read", "terminal_write"]
+            ["terminal_discover", "terminal_add_tool", "terminal_job", "terminal_read", "terminal_write"]
         )
         XCTAssertEqual(service.writeToolNames, ["terminal_add_tool", "terminal_write"])
     }
@@ -322,6 +325,56 @@ final class TerminalServiceTests: XCTestCase {
         XCTAssertEqual(run?.arguments, ["x"])
         XCTAssertEqual(run?.workingDirectory, "/Users/someone/work")
         XCTAssertEqual(run?.inheritsPermissions, false)
+    }
+
+    /// A background run is approved like any other, answers with a job at once, and keeps its result
+    /// for terminal_job.
+    func testABackgroundRunIsApprovedFirstAndReadLater() async throws {
+        let (service, helper, confirmer, defaults) = try makeService([writer])
+        ServiceWrites.setEnabled(true, serviceID: service.serviceID, defaults: defaults)
+        let tool = try XCTUnwrap(service.tools.first { $0.name == "terminal_write" })
+        do {
+            _ = try await tool.callAsFunction(["file": "x", "run_in_background": true])
+            XCTFail("A declined run must fail.")
+        } catch is OutboundConfirmationError {}
+        let declined = await helper.runs
+        XCTAssertTrue(declined.isEmpty)
+
+        confirmer.answer = .approved
+        let started = try await tool.callAsFunction(["file": "x", "run_in_background": true])
+        XCTAssertEqual(started.objectValue?["status"], "running")
+        let id = try XCTUnwrap(started.objectValue?["job_id"]?.stringValue)
+        let reader = try XCTUnwrap(service.tools.first { $0.name == "terminal_job" })
+        XCTAssertFalse(reader.isWrite)
+        var job: [String: Value] = [:]
+        for _ in 0 ..< 200 {
+            let read = try await reader.callAsFunction(["job_id": .string(id)])
+            job = try XCTUnwrap(read.objectValue)
+            if job["status"] != "running" { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertEqual(job["status"], "finished")
+        XCTAssertEqual(job["output"], "done")
+        // The argument is iMCP+'s own and never reaches the program.
+        let run = await helper.runs.first
+        XCTAssertEqual(run?.arguments, ["x"])
+    }
+
+    /// The longest time limit is a setting, and a tool saved with a longer one is held to it.
+    func testTheLongestTimeLimitIsASettingThatHoldsSavedTools() async throws {
+        var long = writer
+        long.timeoutSeconds = 3_600
+        let (service, helper, confirmer, defaults) = try makeService([long])
+        XCTAssertEqual(TerminalLimits.maximumTimeout(defaults: defaults), 3_600)
+        ServiceWrites.setEnabled(true, serviceID: service.serviceID, defaults: defaults)
+        confirmer.answer = .approved
+        let tool = try XCTUnwrap(service.tools.first { $0.name == "terminal_write" })
+        _ = try await tool.callAsFunction(["file": "x"])
+        defaults.set(600, forKey: TerminalLimits.maximumTimeoutKey)
+        XCTAssertEqual(TerminalLimits.maximumTimeout(defaults: defaults), 600)
+        _ = try await tool.callAsFunction(["file": "x"])
+        let limits = await helper.runs.map(\.timeoutSeconds)
+        XCTAssertEqual(limits, [3_600, 600])
     }
 
     func testTheSavedPathIsTheOneThatRuns() async throws {
@@ -429,7 +482,7 @@ final class TerminalServiceTests: XCTestCase {
         copy.name = "Bad Name"
         XCTAssertThrowsError(try service.store.save(copy))
         service.store.remove(reader.id)
-        XCTAssertEqual(service.tools.map(\.name), ["terminal_discover", "terminal_add_tool"])
+        XCTAssertEqual(service.tools.map(\.name), ["terminal_discover", "terminal_add_tool", "terminal_job"])
     }
 
     func testOnlyTheCatalogsCurrentCommandsAreReadOnly() throws {
@@ -1070,7 +1123,9 @@ final class TerminalDiscoverToolTests: XCTestCase {
         XCTAssertThrowsError(try TerminalAddRequest(["catalog_name": "a", "program": "ls"]))
         XCTAssertThrowsError(try TerminalAddRequest(["catalog_name": 3]))
         XCTAssertThrowsError(try TerminalAddRequest(["catalog_name": "a", "timeout_seconds": 0]))
-        XCTAssertThrowsError(try TerminalAddRequest(["catalog_name": "a", "timeout_seconds": 601]))
+        // The longest limit is Terminal's setting, an hour until the person picks another.
+        XCTAssertEqual(try TerminalAddRequest(["catalog_name": "a", "timeout_seconds": 3600]).timeoutSeconds, 3600)
+        XCTAssertThrowsError(try TerminalAddRequest(["catalog_name": "a", "timeout_seconds": 3601]))
         XCTAssertThrowsError(try TerminalAddRequest(["catalog_name": "a", "timeout_seconds": "30"]))
     }
 

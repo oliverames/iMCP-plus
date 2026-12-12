@@ -825,7 +825,7 @@ final class ListedToolsShapeTests: XCTestCase {
         "safari_reading_list", "safari_reading_list_add", "safari_tabs_list", "scenes_create",
         "scenes_execute", "scenes_list", "scenes_remove", "scenes_update", "services_rename",
         "shortcuts_create", "shortcuts_folders", "shortcuts_list", "shortcuts_run",
-        "shortcuts_view", "terminal_add_tool", "terminal_discover", "timers_create",
+        "shortcuts_view", "terminal_add_tool", "terminal_discover", "terminal_job", "timers_create",
         "workouts_fetch", "zones_create", "zones_list", "zones_remove", "zones_update",
     ]
 
@@ -872,7 +872,7 @@ final class ListedToolsShapeTests: XCTestCase {
         "reminders_upcoming", "reminders_urgent", "rooms_list", "safari_bookmark_folders",
         "safari_bookmarks_search", "safari_cloud_tabs", "safari_history_search",
         "safari_reading_list", "safari_tabs_list", "scenes_list", "shortcuts_folders",
-        "shortcuts_list", "shortcuts_view", "terminal_discover", "workouts_fetch", "zones_list",
+        "shortcuts_list", "shortcuts_view", "terminal_discover", "terminal_job", "workouts_fetch", "zones_list",
     ]
 
     func testLocalClientWithWritesOn() async throws {
