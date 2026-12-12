@@ -1736,7 +1736,7 @@ enum FilesOperations {
         }
     }
 
-    private static func changeResult(
+    static func changeResult(
         _ file: FilesAccess.Resolved,
         in parent: FilesDirectory,
         extra: [String: Value]

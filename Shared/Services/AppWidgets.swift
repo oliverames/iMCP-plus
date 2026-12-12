@@ -185,6 +185,7 @@ enum AppWidget: String, CaseIterable, Sendable {
         case "shortcuts_run": return "done:Shortcut Ran"
         case "files_write": return "done:File Saved"
         case "files_append": return "done:Added to File"
+        case "files_download": return "done:File Downloaded"
         case "files_move": return "done:Moved"
         case "files_copy": return "done:Copied"
         case "files_mkdir": return "done:Folder Created"

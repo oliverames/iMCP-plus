@@ -1289,6 +1289,17 @@ is refused and not written through.
   To write a big file in pieces, write the first piece and append the rest
   with `expectedSize` set to the file's size before the piece.
   A piece that was already added is refused, so a retry can't write it twice.
+- `files_download` downloads an https URL into a shared folder, up to 1 GB,
+  without the bytes passing through the client.
+  It streams to a hidden `.part` file next to the destination,
+  hashing as it goes, and moves it into place only when it matches
+  `expectedSHA256` and `expectedSize`, if given; a mismatch is discarded.
+  Redirects to anything but https are refused.
+  A download that stops keeps what arrived, and the next call with the same url and path
+  resumes it with a Range request.
+  A call waits up to 20 seconds; a longer download answers with a `jobID`
+  that a later call reports on. An existing file is replaced only with `overwrite`,
+  and goes to the Trash like `files_write`'s.
 - `files_mkdir` creates a folder, and the folders above it.
 - `files_move` moves or renames a file or folder
   between shared folders, and never replaces one that is there.
