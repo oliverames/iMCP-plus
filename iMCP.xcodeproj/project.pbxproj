@@ -153,9 +153,12 @@
 		B13600000000000000000041 /* ../../Shared/Services/OutboundConfirmation.swift in Sources */ = {isa = PBXBuildFile; fileRef = B13600000000000000000040 /* ../../Shared/Services/OutboundConfirmation.swift */; };
 		B13600000000000000000051 /* ../../App/Views/OutboundConfirmationView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B13600000000000000000050 /* ../../App/Views/OutboundConfirmationView.swift */; };
 		B13700000000000000000020 /* FilesTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B13700000000000000000010 /* FilesTests.swift */; };
+		B13700000000000000000028 /* FilesDownloadTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B13700000000000000000018 /* FilesDownloadTests.swift */; };
 		B13700000000000000000021 /* ../../App/Services/FilesAccess.swift in Sources */ = {isa = PBXBuildFile; fileRef = B13700000000000000000011 /* ../../App/Services/FilesAccess.swift */; };
 		B13700000000000000000022 /* ../../App/Services/FilesOperations.swift in Sources */ = {isa = PBXBuildFile; fileRef = B13700000000000000000012 /* ../../App/Services/FilesOperations.swift */; };
 		B13700000000000000000023 /* ../../App/Services/FilesTools.swift in Sources */ = {isa = PBXBuildFile; fileRef = B13700000000000000000013 /* ../../App/Services/FilesTools.swift */; };
+		B13700000000000000000026 /* ../../App/Services/FilesDownloadCore.swift in Sources */ = {isa = PBXBuildFile; fileRef = B13700000000000000000016 /* ../../App/Services/FilesDownloadCore.swift */; };
+		B13700000000000000000027 /* ../../App/Services/FilesDownload.swift in Sources */ = {isa = PBXBuildFile; fileRef = B13700000000000000000017 /* ../../App/Services/FilesDownload.swift */; };
 		B13700000000000000000024 /* ../../App/Services/FilesRootStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = B13700000000000000000014 /* ../../App/Services/FilesRootStore.swift */; };
 		B13700000000000000000025 /* ../../App/Services/Files.swift in Sources */ = {isa = PBXBuildFile; fileRef = B13700000000000000000015 /* ../../App/Services/Files.swift */; };
 		B13700000000000000000031 /* ClaudeDesktopSettingsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B13700000000000000000030 /* ClaudeDesktopSettingsTests.swift */; };
@@ -501,9 +504,12 @@
 		B13600000000000000000040 /* ../../Shared/Services/OutboundConfirmation.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../Shared/Services/OutboundConfirmation.swift; sourceTree = "<group>"; };
 		B13600000000000000000050 /* ../../App/Views/OutboundConfirmationView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../App/Views/OutboundConfirmationView.swift; sourceTree = "<group>"; };
 		B13700000000000000000010 /* FilesTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FilesTests.swift; sourceTree = "<group>"; };
+		B13700000000000000000018 /* FilesDownloadTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FilesDownloadTests.swift; sourceTree = "<group>"; };
 		B13700000000000000000011 /* ../../App/Services/FilesAccess.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../App/Services/FilesAccess.swift; sourceTree = "<group>"; };
 		B13700000000000000000012 /* ../../App/Services/FilesOperations.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../App/Services/FilesOperations.swift; sourceTree = "<group>"; };
 		B13700000000000000000013 /* ../../App/Services/FilesTools.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../App/Services/FilesTools.swift; sourceTree = "<group>"; };
+		B13700000000000000000016 /* ../../App/Services/FilesDownloadCore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../App/Services/FilesDownloadCore.swift; sourceTree = "<group>"; };
+		B13700000000000000000017 /* ../../App/Services/FilesDownload.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../App/Services/FilesDownload.swift; sourceTree = "<group>"; };
 		B13700000000000000000014 /* ../../App/Services/FilesRootStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../App/Services/FilesRootStore.swift; sourceTree = "<group>"; };
 		B13700000000000000000015 /* ../../App/Services/Files.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../App/Services/Files.swift; sourceTree = "<group>"; };
 		B13700000000000000000030 /* ClaudeDesktopSettingsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ClaudeDesktopSettingsTests.swift; sourceTree = "<group>"; };
@@ -1035,11 +1041,14 @@
 				F5C100000000000000000050 /* ../../Shared/Shortcuts/ShortcutSigningModels.swift */,
 				B13300000000000000000010 /* MusicTests.swift */,
 				B13700000000000000000010 /* FilesTests.swift */,
+				B13700000000000000000018 /* FilesDownloadTests.swift */,
 				B13700000000000000000015 /* ../../App/Services/Files.swift */,
 				B13700000000000000000014 /* ../../App/Services/FilesRootStore.swift */,
 				B13700000000000000000011 /* ../../App/Services/FilesAccess.swift */,
 				B13700000000000000000012 /* ../../App/Services/FilesOperations.swift */,
 				B13700000000000000000013 /* ../../App/Services/FilesTools.swift */,
+				B13700000000000000000016 /* ../../App/Services/FilesDownloadCore.swift */,
+				B13700000000000000000017 /* ../../App/Services/FilesDownload.swift */,
 				B13300000000000000000011 /* ../../App/Services/Music.swift */,
 				9E0700000000000000000010 /* PhotosTests.swift */,
 				9E0700000000000000000011 /* ../../App/Services/Photos.swift */,
@@ -1723,11 +1732,14 @@
 				F5C100000000000000000051 /* ../../Shared/Shortcuts/ShortcutSigningModels.swift in Sources */,
 				B13300000000000000000020 /* MusicTests.swift in Sources */,
 				B13700000000000000000020 /* FilesTests.swift in Sources */,
+				B13700000000000000000028 /* FilesDownloadTests.swift in Sources */,
 				B13700000000000000000025 /* ../../App/Services/Files.swift in Sources */,
 				B13700000000000000000024 /* ../../App/Services/FilesRootStore.swift in Sources */,
 				B13700000000000000000021 /* ../../App/Services/FilesAccess.swift in Sources */,
 				B13700000000000000000022 /* ../../App/Services/FilesOperations.swift in Sources */,
 				B13700000000000000000023 /* ../../App/Services/FilesTools.swift in Sources */,
+				B13700000000000000000026 /* ../../App/Services/FilesDownloadCore.swift in Sources */,
+				B13700000000000000000027 /* ../../App/Services/FilesDownload.swift in Sources */,
 				B13300000000000000000021 /* ../../App/Services/Music.swift in Sources */,
 				9E0700000000000000000020 /* PhotosTests.swift in Sources */,
 				9E0700000000000000000021 /* ../../App/Services/Photos.swift in Sources */,

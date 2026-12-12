@@ -301,10 +301,22 @@ final class FilesRootStore: FilesRootProviding, @unchecked Sendable {
     }
 
     func withAccess<T>(_ body: (FilesAccess) throws -> T) throws -> T {
+        let (access, open) = openAll()
+        defer { for url in open { url.stopAccessingSecurityScopedResource() } }
+        return try body(access)
+    }
+
+    /// The folders stay open until the work ends, however long it takes: a download writes for minutes.
+    func withAsyncAccess<T>(_ body: (FilesAccess) async throws -> T) async throws -> T {
+        let (access, open) = openAll()
+        defer { for url in open { url.stopAccessingSecurityScopedResource() } }
+        return try await body(access)
+    }
+
+    /// Opens every folder that resolves. Each URL returned must be closed with `stopAccessingSecurityScopedResource`.
+    private func openAll() -> (FilesAccess, [URL]) {
         var open: [URL] = []
         var roots: [FilesRoot] = []
-        defer { for url in open { url.stopAccessingSecurityScopedResource() } }
-
         for (grant, url) in resolveAll() {
             guard let url, url.startAccessingSecurityScopedResource() else { continue }
             open.append(url)
@@ -313,6 +325,6 @@ final class FilesRootStore: FilesRootProviding, @unchecked Sendable {
             guard !FilesAccess.isInsidePhotosLibrary(canonical) else { continue }
             roots.append(FilesRoot(name: grant.name, url: canonical))
         }
-        return try body(FilesAccess(roots: roots))
+        return (FilesAccess(roots: roots), open)
     }
 }

@@ -22,6 +22,16 @@ protocol FilesRootProviding: Sendable {
     func statuses() -> [FilesRootStatus]
     /// Runs `body` while the folders are open for access, and closes them afterwards.
     func withAccess<T>(_ body: (FilesAccess) throws -> T) throws -> T
+    /// Keeps the folders open for access while asynchronous work runs, such as a download.
+    func withAsyncAccess<T>(_ body: (FilesAccess) async throws -> T) async throws -> T
+}
+
+extension FilesRootProviding {
+    /// For folders that need no opening, such as the fixed folders of tests.
+    func withAsyncAccess<T>(_ body: (FilesAccess) async throws -> T) async throws -> T {
+        let access = try withAccess { $0 }
+        return try await body(access)
+    }
 }
 
 /// The tools that read, search, and change the folders that the person shared.
@@ -31,7 +41,7 @@ protocol FilesRootProviding: Sendable {
 enum FilesTools {
     static let readToolNames: Set<String> = ["files_roots", "files_list", "files_stat", "files_read", "files_search"]
     static let writeToolNames: Set<String> = [
-        "files_write", "files_append", "files_mkdir", "files_move", "files_copy", "files_trash",
+        "files_write", "files_append", "files_download", "files_mkdir", "files_move", "files_copy", "files_trash",
     ]
 
     /// Throws unless `isEnabled`, so that a tool changes nothing while "Allow tools that make changes" is off.
@@ -466,6 +476,60 @@ enum FilesTools {
                         expectedSize: expectedSize
                     )
                 }
+            },
+
+            Tool(
+                name: "files_download",
+                description:
+                    "Download a file from an https URL into a shared folder, up to \(FilesDownloadRules.maximumBytes / 1_073_741_824) GB, without its bytes passing through you. The file streams to a hidden .part file next to the destination and is moved into place only when it is complete and matches expectedSHA256 and expectedSize, if you pass them; a file that doesn't match is discarded. Redirects to anything but https are refused. A download that stops partway keeps what arrived: call again with the same url and path to resume it. The call waits up to \(Int(FilesDownload.inlineWait.components.seconds)) seconds and returns the result: path, size, sha256, seconds, bytesPerSecond and resumedFrom. A longer download (or background: true) answers at once with a jobID; call again with only jobID to see its progress and, once it ends, its result. Jobs are forgotten when iMCP+ restarts, but a .part file stays and the next call resumes it. A file that already exists is replaced only with overwrite true, and goes to the Trash as files_write's replaced files do. Allowed only while \(settingName) is on.",
+                inputSchema: .object(
+                    properties: [
+                        "url": .string(description: "The https URL of the file"),
+                        "path": .string(description: pathDescription),
+                        "expectedSHA256": .string(
+                            description:
+                                "The file's SHA-256 as 64 hex digits. The download is discarded if it doesn't match"
+                        ),
+                        "expectedSize": .integer(
+                            description: "The file's size in bytes. The download is discarded if it doesn't match",
+                            minimum: 0,
+                            maximum: Int(FilesDownloadRules.maximumBytes)
+                        ),
+                        "overwrite": .boolean(
+                            description: "Replace the file if it exists; the old file goes to the Trash",
+                            default: false
+                        ),
+                        "background": .boolean(
+                            description: "Answer at once with a jobID instead of waiting for the download",
+                            default: false
+                        ),
+                        "jobID": .string(
+                            description:
+                                "The jobID of a download to report on. Pass it alone, without url or path"
+                        ),
+                    ],
+                    additionalProperties: false
+                ),
+                annotations: .init(
+                    title: "Download File",
+                    readOnlyHint: false,
+                    destructiveHint: true,
+                    idempotentHint: true,
+                    openWorldHint: true
+                )
+            ) { arguments in
+                if let jobID = try string("jobID", in: arguments), !jobID.isEmpty, arguments["url"] == nil {
+                    // A status read changes nothing, so it draws no card.
+                    ToolCallContext.viewData?.set(AppWidget.hideCardKey, .bool(true))
+                    guard let job = await FilesDownload.Jobs.shared.job(jobID) else {
+                        throw FilesError.invalidArgument(
+                            "No download has the jobID \(jobID). Jobs are forgotten when iMCP+ restarts; call files_download again with the url and path to resume it."
+                        )
+                    }
+                    return job.value()
+                }
+                try requireEnabled(isEnabled(), tool: "files_download")
+                return try await FilesDownload.start(try FilesDownload.parse(arguments), provider: provider)
             },
 
             Tool(
