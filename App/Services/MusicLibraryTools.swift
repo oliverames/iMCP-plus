@@ -782,7 +782,10 @@ extension MusicService {
             )
         }
         guard !plan.remove.isEmpty else {
-            return ["removed": 0, "results": [], "libraryTrackCount": .int(snapshot.tracks.values.filter(\.inLibrary).count)] as Value
+            return [
+                "removed": 0, "results": [],
+                "libraryTrackCount": .int(snapshot.tracks.values.filter(\.inLibrary).count),
+            ] as Value
         }
         var results: [Value] = []
         var last: Value = .null

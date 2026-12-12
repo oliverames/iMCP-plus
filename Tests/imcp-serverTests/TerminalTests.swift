@@ -1176,10 +1176,20 @@ final class TerminalDiscoverToolTests: XCTestCase {
                 _ = try await call(service, "terminal_add_tool", ["catalog_name": .string(name)])
                 XCTFail("A program that has a tool must be refused.")
             } catch let error as TerminalError {
-                XCTAssertEqual(error.message, "terminal_rg already runs /opt/homebrew/bin/rg.")
+                XCTAssertTrue(error.message.hasPrefix("terminal_rg already runs /opt/homebrew/bin/rg."))
             }
         }
         XCTAssertEqual(confirmer.requests.count, asked)
+
+        // With a setting, the same call changes the existing tool, after approval.
+        let id = saved.id
+        let changed = try await call(service, "terminal_add_tool", ["catalog_name": "rg", "timeout_seconds": 600])
+        XCTAssertEqual(changed["changed"]?.stringValue, "terminal_rg")
+        XCTAssertEqual(service.store.definitions.count, 1)
+        XCTAssertEqual(service.store.definitions.first?.id, id)
+        XCTAssertEqual(service.store.definitions.first?.timeoutSeconds, 600)
+        XCTAssertEqual(confirmer.requests.last?.action, "Change Terminal Tool")
+        XCTAssertEqual(changes.value, 2)
     }
 
     func testAddingAProgramFindsItAndRefusesASecondTool() async throws {

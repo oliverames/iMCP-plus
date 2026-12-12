@@ -288,16 +288,43 @@ final class MusicPlaylistWritesTests: XCTestCase {
     func testLibraryRemovalSelection() throws {
         func track(_ id: String, day: Double, inLibrary: Bool = true) -> MusicLibrarySnapshot.Track {
             .init(
-                id: id, name: id, artist: "", album: "", genre: "", dateAdded: Date(timeIntervalSince1970: day * 86400),
-                catalogID: nil, contentRating: nil, inLibrary: inLibrary, duration: nil
+                id: id,
+                name: id,
+                artist: "",
+                album: "",
+                genre: "",
+                dateAdded: Date(timeIntervalSince1970: day * 86400),
+                catalogID: nil,
+                contentRating: nil,
+                inLibrary: inLibrary,
+                duration: nil
             )
         }
-        let tracks = ["A": track("A", day: 10), "B": track("B", day: 11), "C": track("C", day: 12), "D": track("D", day: 12, inLibrary: false)]
+        let tracks = [
+            "A": track("A", day: 10), "B": track("B", day: 11), "C": track("C", day: 12),
+            "D": track("D", day: 12, inLibrary: false),
+        ]
         let snapshot = MusicLibrarySnapshot(
             tracks: tracks,
             playlists: [
-                .init(id: "P", name: "Station", kind: "user", parentID: nil, trackIDs: ["B", "D"], dateAdded: nil, globalID: nil),
-                .init(id: "S", name: "All Music", kind: "smart", parentID: nil, trackIDs: ["A", "C"], dateAdded: nil, globalID: nil),
+                .init(
+                    id: "P",
+                    name: "Station",
+                    kind: "user",
+                    parentID: nil,
+                    trackIDs: ["B", "D"],
+                    dateAdded: nil,
+                    globalID: nil
+                ),
+                .init(
+                    id: "S",
+                    name: "All Music",
+                    kind: "smart",
+                    parentID: nil,
+                    trackIDs: ["A", "C"],
+                    dateAdded: nil,
+                    globalID: nil
+                ),
             ]
         )
         let since = Date(timeIntervalSince1970: 10.5 * 86400)
@@ -319,7 +346,9 @@ final class MusicPlaylistWritesTests: XCTestCase {
         )
         XCTAssertEqual(byID.remove.map(\.id), ["A"])
         XCTAssertEqual(byID.notInLibrary, ["D", "Z"])
-        XCTAssertThrowsError(try MusicLibraryRemoval.Selection(trackIDs: nil, addedAfter: nil, addedBefore: nil, onlyInPlaylists: nil))
+        XCTAssertThrowsError(
+            try MusicLibraryRemoval.Selection(trackIDs: nil, addedAfter: nil, addedBefore: nil, onlyInPlaylists: nil)
+        )
     }
 
     func testCloudPlaylistsAreMatchedByGlobalIDThenNameThenDate() {

@@ -388,7 +388,7 @@ final class TerminalService: Service {
         Tool(
             name: "terminal_add_tool",
             description:
-                "Adds one Terminal tool for a program, which then takes any arguments. Give catalog_name from terminal_discover, or program (a name, such as tokei, or a full path). The user approves it on the Mac. Each program gets one tool, so a program that already has one is refused.",
+                "Adds one Terminal tool for a program, which then takes any arguments. Give catalog_name from terminal_discover, or program (a name, such as tokei, or a full path). The user approves it on the Mac. Each program gets one tool: for a program that already has one, give timeout_seconds, working_folder or use_imcp_permissions to change that tool instead.",
             inputSchema: .object(
                 properties: [
                     "catalog_name": .string(
@@ -460,20 +460,33 @@ final class TerminalService: Service {
             // `TerminalAddRequest` has checked that one of the two is given.
             definition = Self.definition(forProgramAt: try await resolve(request.program ?? ""))
         }
+        var isChange = false
         if let existing = store.definitions.first(where: { $0.programKey == definition.programPath }) {
-            throw TerminalError("\(existing.toolName) already runs \(definition.programPath).")
+            guard request.changesSettings else {
+                throw TerminalError(
+                    "\(existing.toolName) already runs \(definition.programPath). To change it, call again with timeout_seconds, working_folder or use_imcp_permissions."
+                )
+            }
+            definition = existing
+            isChange = true
         }
         if let value = request.inheritsPermissions { definition.inheritsPermissions = value }
         if let value = request.workingDirectory { definition.workingDirectory = value }
         if let value = request.timeoutSeconds { definition.timeoutSeconds = value }
 
         let command = try definition.validate(against: store.definitions)
-        let confirmation = Self.addConfirmation(for: definition, command: command, clientName: clientName)
+        let confirmation = Self.addConfirmation(
+            for: definition,
+            command: command,
+            clientName: clientName,
+            isChange: isChange
+        )
         return try await confirmer.approve(confirmation) {
             try store.save(definition)
             onToolsChanged?()
             return [
-                "added": .string(definition.toolName),
+                isChange ? "changed" : "added": .string(definition.toolName),
+                "timeout_seconds": .int(definition.timeoutSeconds),
                 "program": .string(definition.programPath),
                 "read_only_commands": .array(definition.allReadOnlyCommands(for: command).map { .string($0) }),
             ]
@@ -483,7 +496,8 @@ final class TerminalService: Service {
     static func addConfirmation(
         for definition: TerminalToolDefinition,
         command: TerminalCommand,
-        clientName: String?
+        clientName: String?,
+        isChange: Bool = false
     ) -> OutboundConfirmationRequest {
         let forms = definition.allReadOnlyCommands(for: command)
         var details: [OutboundConfirmationRequest.Detail] = [
@@ -509,7 +523,7 @@ final class TerminalService: Service {
         }
         details.append(.init(label: "Time limit", value: Self.timeLimit(definition.timeoutSeconds)))
         return OutboundConfirmationRequest(
-            action: "Add Terminal Tool",
+            action: isChange ? "Change Terminal Tool" : "Add Terminal Tool",
             clientName: clientName,
             details: details,
             body: definition.summary
@@ -560,7 +574,7 @@ final class TerminalService: Service {
         }
         if runsInBackground {
             description +=
-                " It is stopped after \(Self.timeLimit(min(definition.timeoutSeconds, TerminalLimits.maximumTimeout(defaults: store.defaults)))). A client usually gives up on a call long before that, so set \(TerminalJobs.argument) for a long run."
+                " It is stopped after \(Self.timeLimit(min(definition.timeoutSeconds, TerminalLimits.maximumTimeout(defaults: store.defaults)))). Clients stop waiting sooner (Claude after 180 seconds), so for anything longer set \(TerminalJobs.argument) and read the run with terminal_job."
         }
         return Tool(
             name: definition.toolName,
@@ -925,6 +939,9 @@ struct TerminalAddRequest: Equatable, Sendable {
     var inheritsPermissions: Bool?
     var workingDirectory: String?
     var timeoutSeconds: Int?
+
+    /// Whether the request sets anything that an existing tool could take.
+    var changesSettings: Bool { inheritsPermissions != nil || workingDirectory != nil || timeoutSeconds != nil }
 
     init(_ values: [String: Value]) throws {
         catalogName = try Self.text("catalog_name", in: values)
