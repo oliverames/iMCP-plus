@@ -44,6 +44,26 @@ final class ToolArgumentsTests: XCTestCase {
         XCTAssertEqual(tool.decodingJSONText(in: ["ids": ["a"]])["ids"], ["a"])
     }
 
+    func testTextIsReadAsTheBooleanOrNumberTheSchemaTakes() {
+        let tool = Tool(
+            name: "example",
+            description: "example",
+            inputSchema: .object(
+                properties: ["background": .boolean(), "limit": .integer(), "ratio": .number()],
+                additionalProperties: false
+            ),
+            annotations: .init(readOnlyHint: false)
+        ) { _ in "ok" }
+        let decoded = tool.decodingJSONText(in: ["background": "true", "limit": "20", "ratio": "0.5"])
+        XCTAssertEqual(decoded["background"], true)
+        XCTAssertEqual(decoded["limit"], 20)
+        XCTAssertEqual(decoded["ratio"], 0.5)
+        XCTAssertEqual(tool.decodingJSONText(in: ["background": "FALSE"])["background"], false)
+        let left = tool.decodingJSONText(in: ["background": "yes", "limit": "2.5"])
+        XCTAssertEqual(left["background"], "yes")
+        XCTAssertEqual(left["limit"], "2.5")
+    }
+
     // MARK: - messages_fetch
 
     // MARK: - events_fetch

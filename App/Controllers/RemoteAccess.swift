@@ -1428,6 +1428,7 @@ actor RemoteAccessServer {
         if let sessionID = request.header(HTTPHeaderName.sessionID) {
             // A session belongs to the token that started it.
             guard var session = sessions[sessionID], session.tokenID == caller.id else {
+                log.notice("\(caller.name, privacy: .public) used a session this Mac doesn't have")
                 return .error(statusCode: 404, .invalidRequest("Not Found: Session not found."))
             }
             session.lastActivity = Date()

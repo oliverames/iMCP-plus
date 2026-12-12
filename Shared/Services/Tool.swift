@@ -51,7 +51,7 @@ public struct Tool: Sendable {
 }
 
 extension Tool {
-    /// The arguments with JSON text decoded where the schema takes an array or an object.
+    /// The arguments with text decoded where the schema takes an array, object, boolean or number.
     ///
     /// A client keeps the tool list it fetched, sometimes long after an update. It doesn't know an
     /// argument added since, and sends an array or object for it as JSON text (claude.ai does). Reading
@@ -66,13 +66,35 @@ extension Tool {
         for (name, value) in arguments {
             guard let text = value.stringValue,
                 let type = properties[name]?.objectValue?["type"]?.stringValue,
-                type == "array" || type == "object",
-                let decoded = try? JSONDecoder().decode(Value.self, from: Data(text.utf8)),
-                type == "array" ? decoded.arrayValue != nil : decoded.objectValue != nil
+                let decoded = Self.decoded(text, as: type)
             else { continue }
             arguments[name] = decoded
         }
         return arguments
+    }
+
+    /// `text` read as the schema's `type`, or nil when it isn't one. A client with an old copy of a tool's schema
+    /// sends an argument it doesn't know as text, so `"true"` arrives for a boolean and `"[1]"` for an array.
+    static func decoded(_ text: String, as type: String) -> Value? {
+        switch type {
+        case "array", "object":
+            guard let decoded = try? JSONDecoder().decode(Value.self, from: Data(text.utf8)),
+                type == "array" ? decoded.arrayValue != nil : decoded.objectValue != nil
+            else { return nil }
+            return decoded
+        case "boolean":
+            switch text.trimmingCharacters(in: .whitespaces).lowercased() {
+            case "true": return .bool(true)
+            case "false": return .bool(false)
+            default: return nil
+            }
+        case "integer":
+            return Int(text.trimmingCharacters(in: .whitespaces)).map { .int($0) }
+        case "number":
+            return Double(text.trimmingCharacters(in: .whitespaces)).map { .double($0) }
+        default:
+            return nil
+        }
     }
 
     /// The tool as `tools/list` returns it to clients.
