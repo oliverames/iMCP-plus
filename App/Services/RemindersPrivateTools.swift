@@ -68,6 +68,7 @@ enum RemindersPrivateTools {
                 throw WritesDisabledError(tool: name)
             }
             let result = try await RemindersPrivate.run(tool: name, arguments: plain, defaults: settings.defaults)
+            RemindersService.shared.showListColors()
             return try Value(jsonObject: result)
         }
     }

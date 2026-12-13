@@ -3564,6 +3564,21 @@ final class RemindersService: Service {
                 userInfo: [NSLocalizedDescriptionKey: "Reminders access not authorized"]
             )
         }
+        showListColors()
+    }
+
+    /// Gives the result card each list's color, so reminders look as they do in Reminders.
+    /// Only the view reads it; a list that isn't shared is left out.
+    func showListColors() {
+        guard let viewData = ToolCallContext.viewData,
+            EKEventStore.authorizationStatus(for: .reminder) == .fullAccess
+        else { return }
+        var colors: [String: Value] = [:]
+        for list in eventStore.calendars(for: .reminder)
+        where (try? listSelectionStore.selection.require(list)) != nil {
+            if let hex = Self.hex(of: list) { colors[list.title] = .string(hex) }
+        }
+        viewData.set("calendarColors", .object(colors))
     }
 
     private func fetch(_ predicate: NSPredicate) async throws -> [EKReminder] {
