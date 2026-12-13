@@ -480,6 +480,7 @@ final class RemindersService: Service {
                     userInfo: [NSLocalizedDescriptionKey: "Reminders access not authorized"]
                 )
             }
+            self.showListColors()
 
             try Self.rejectUnknownKeys(arguments, allowed: ["counts"])
             let reminderLists = self.sharedLists()
@@ -1160,6 +1161,7 @@ final class RemindersService: Service {
                     userInfo: [NSLocalizedDescriptionKey: "Reminders access not authorized"]
                 )
             }
+            self.showListColors()
 
             guard case .string(let identifier) = arguments["identifier"] else {
                 throw NSError(
@@ -1208,12 +1210,16 @@ final class RemindersService: Service {
             }
 
             if let replay = try self.reserveJournal(journal) { return replay }
+            let title = reminder.title ?? ""
+            let listName = reminder.calendar?.title ?? ""
             try eventStore.remove(reminder, commit: true)
 
             return self.journaledResult(
                 journal,
                 Value.object([
                     "deleted": .bool(true),
+                    "title": .string(title),
+                    "list": .string(listName),
                     "identifier": .string(identifier),
                 ])
             )
@@ -1262,6 +1268,7 @@ final class RemindersService: Service {
                     userInfo: [NSLocalizedDescriptionKey: "Reminders access not authorized"]
                 )
             }
+            self.showListColors()
 
             guard case .string(let title) = arguments["title"], !title.isEmpty else {
                 throw NSError(
@@ -1376,6 +1383,7 @@ final class RemindersService: Service {
                     userInfo: [NSLocalizedDescriptionKey: "Reminders access not authorized"]
                 )
             }
+            self.showListColors()
 
             try Self.rejectUnknownKeys(arguments, allowed: ["identifier", "name", "title"])
             let list = try self.list(arguments)
@@ -1451,6 +1459,7 @@ final class RemindersService: Service {
                     userInfo: [NSLocalizedDescriptionKey: "Reminders access not authorized"]
                 )
             }
+            self.showListColors()
 
             try Self.rejectUnknownKeys(arguments, allowed: ["identifier", "name"])
             let list = try self.list(arguments)
@@ -1466,10 +1475,14 @@ final class RemindersService: Service {
                 )
             }
 
+            let title = list.title
+            let colorHex = Self.hex(of: list)
             try self.eventStore.removeCalendar(list, commit: true)
 
             return Value.object([
                 "deleted": .bool(true),
+                "title": .string(title),
+                "colorHex": colorHex.map { .string($0) } ?? .null,
                 "identifier": .string(list.calendarIdentifier),
             ])
         }
@@ -3579,7 +3592,9 @@ final class RemindersService: Service {
         var colors: [String: Value] = [:]
         for list in eventStore.calendars(for: .reminder)
         where (try? listSelectionStore.selection.require(list)) != nil {
-            if let hex = Self.hex(of: list) { colors[list.title] = .string(hex) }
+            guard let hex = Self.hex(of: list) else { continue }
+            colors[list.title] = .string(hex)
+            colors[list.calendarIdentifier] = .string(hex)
         }
         viewData.set("calendarColors", .object(colors))
     }

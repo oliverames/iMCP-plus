@@ -526,7 +526,7 @@ NSDictionary *rkActionSubtasks(NSDictionary *args) {
             if ([s isKindOfClass:[NSArray class]]) { for (id x in s) [out addObject:@{ @"id" : rkIdOf(x), @"title" : rkNameOf(x) }]; }
             else [out addObject:@{ @"id" : rkIdOf(s), @"title" : rkNameOf(s) }];
         }
-        return @{ @"parentId" : rkIdOf(parent), @"subtasks" : out };
+        return @{ @"parentId" : rkIdOf(parent), @"listId" : rkListIDOfReminder(parent) ?: [NSNull null], @"subtasks" : out };
     }
     // move
     id child = rkFetchReminder(args[@"id"]);

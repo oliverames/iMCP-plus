@@ -1637,17 +1637,28 @@ body {
   function reminderItems(data) {
     if (Array.isArray(data)) return data.map(asReminder);
     if (!data || typeof data !== "object") return [];
-    for (const key of ["items", "reminders", "results", "subtasks", "itemListElement"]) if (Array.isArray(data[key])) return data[key].map(asReminder);
+    // Rows that don't name their list, such as subtasks, are in the one the result names.
+    const inList = (r) => r && typeof r === "object" && data.listId && !r.list && !r.listName && !r.listId ? { ...r, listId: data.listId } : r;
+    for (const key of ["items", "reminders", "results", "subtasks", "itemListElement", "deleted"]) if (Array.isArray(data[key])) return data[key].map(inList).map(asReminder);
     if (data.reminder && typeof data.reminder === "object") return [asReminder(data.reminder)];
     return typeof data.title === "string" || typeof data.name === "string" ? [asReminder(data)] : [];
   }
-  // A list's color in Reminders, or Reminders' default blue when the card wasn't given it.
-  const listColor = (name) => Object.hasOwn(calendarColors, name) && /^#[0-9a-f]{6}$/i.test(calendarColors[name]) ? calendarColors[name] : "#007aff";
+  // The color of the list a result is about: its own colorHex, or that of the list it names by name or identifier.
+  function listColorOf(o) {
+    if (!o || typeof o !== "object") return null;
+    const hex = (v) => typeof v === "string" && /^#[0-9a-f]{6}$/i.test(v);
+    if (hex(o.colorHex)) return o.colorHex;
+    for (const key of [o.list, o.listName, o.listId, o.listIdentifier, o.object && o.object.name]) {
+      if (typeof key === "string" && Object.hasOwn(calendarColors, key) && hex(calendarColors[key])) return calendarColors[key];
+    }
+    return null;
+  }
   const tinted = (cls, text, color) => { const node = el("span", cls, text); node.style.color = color; return node; };
   function reminderRow(r) {
     const done = r.completed === true;
     const circle = el("div", "rcircle" + (done ? " done" : ""));
-    const tint = listColor(r.list);
+    const tint = listColorOf(r) || "#007aff"; // Reminders' default blue
+    const listName = typeof r.list === "string" ? r.list : r.listName;
     if (done) { circle.append(okIcon()); circle.style.background = circle.style.borderColor = tint; }
     const due = dueText(r.dueDate, r.allDay);
     const bang = r.priority === "high" ? "!!! " : r.priority === "medium" ? "!! " : r.priority === "low" ? "! " : "";
@@ -1657,7 +1668,7 @@ body {
     const meta = [];
     if (due.text) meta.push(el("span", due.overdue && !done ? "missed" : null, due.text));
     if (r.recurrence) meta.push(el("span", null, "↻"));
-    if (r.list) meta.push(tinted(null, str(r.list, 80), tint));
+    if (listName) meta.push(tinted(null, str(listName, 80), tint));
     const metaLine = meta.length ? el("div", "rmeta") : null;
     meta.forEach((m, i) => { if (i) metaLine.append(" · "); metaLine.append(m); });
     return el("div", "rrow lead", circle, el("div", "rmain", title, notes ? el("div", "rnotes", notes) : null, metaLine));
@@ -2346,9 +2357,11 @@ body {
       icon = el("div", "ok " + (succeeded > 0 ? "warn" : "bad"), "!");
       sub = failed + " of " + (failed + succeeded) + " failed";
     } else if (folder) sub = "To " + folder;
+    const tint = failed > 0 ? null : listColorOf(obj);
+    if (tint) icon.style.background = tint;
     card.append(el("div", "ahead", icon, el("div", null, el("div", "atitle", title), sub ? el("div", "asub", oneLine(sub, 200)) : null)));
     if (typeof obj.output === "string" && obj.output.trim()) card.append(el("div", "output", obj.output.replace(/\s+$/, "")));
-    const skip = ["recipient", "success", "ok", "status", "output", "shortcut", "name", "title", "description", "@context", "@type", "actionStatus", "destinationFolder", "failed"];
+    const skip = ["recipient", "success", "ok", "status", "deleted", "output", "shortcut", "name", "title", "description", "@context", "@type", "actionStatus", "destinationFolder", "failed"];
     if (Object.keys(obj).some((k) => !skip.includes(k) && !HIDDEN.test(k))) renderPanel(card, obj, skip.concat(subject ? ["path", "url", "destination"] : []));
     return card;
   }
@@ -2576,7 +2589,9 @@ body {
     const subject = obj.group || obj.section || obj.smartList || obj.template || obj.target || obj.list;
     const sub = subject && typeof subject === "object" ? str(subject.name || subject.title, 160) : str(subject, 160);
     card.className = "card mac auto";
-    card.append(el("div", "ahead", el("div", "ok", same ? "=" : okIcon()), el("div", null, el("div", "atitle", same ? "No Change Needed" : title), sub ? el("div", "asub", sub) : null)));
+    const mark = el("div", "ok", same ? "=" : okIcon()), tint = listColorOf(obj);
+    if (tint) mark.style.background = tint;
+    card.append(el("div", "ahead", mark, el("div", null, el("div", "atitle", same ? "No Change Needed" : title), sub ? el("div", "asub", sub) : null)));
     const skip = ["changed", "verified", "group", "section", "smartList", "template", "target", "list", "mode", "action"];
     if (Object.keys(obj).some((k) => !skip.includes(k) && !HIDDEN.test(k))) renderPanel(card, obj, skip);
     return card;
