@@ -586,6 +586,7 @@ final class RemindersService: Service {
                     userInfo: [NSLocalizedDescriptionKey: "Reminders access not authorized"]
                 )
             }
+            self.showListColors()
 
             // A name that matches only lists that aren't shared is an error.
             var reminderLists = self.sharedLists()
@@ -686,6 +687,7 @@ final class RemindersService: Service {
                     userInfo: [NSLocalizedDescriptionKey: "Reminders access not authorized"]
                 )
             }
+            self.showListColors()
 
             guard case .string(let title) = arguments["title"] else {
                 throw NSError(
@@ -898,6 +900,7 @@ final class RemindersService: Service {
                     userInfo: [NSLocalizedDescriptionKey: "Reminders access not authorized"]
                 )
             }
+            self.showListColors()
 
             guard case .string(let identifier) = arguments["identifier"] else {
                 throw NSError(
