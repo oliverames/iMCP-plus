@@ -1660,15 +1660,30 @@ body {
   }
   function renderReminders(data) {
     const card = el("article", "card mac reminders");
-    // A change to several reminders: how many, and which failed.
+    // A change to several reminders: how many, which ones, and which failed.
     if (data && typeof data === "object" && !Array.isArray(data) && Array.isArray(data.succeeded) && Array.isArray(data.results)) {
       const n = data.succeeded.length, bad = (data.failed || []).length + (data.uncertain || []).length;
       const op = String(data.operation || "");
       const verb = { complete: "Completed", delete: "Deleted", flag: "Flagged", unflag: "Unflagged", restore: "Restored", move: "Moved", update: "Updated" }[op] || humanize(op || "Updated");
-      const title = op === "uncomplete" ? "Marked " + count(n, "reminder", "reminders") + " as not completed" : verb + " " + count(n, "reminder", "reminders");
-      card.append(el("div", "ahead", el("div", "ok", okIcon()),
+      const title = !n && bad ? "No reminders changed"
+        : op === "uncomplete" ? "Marked " + count(n, "reminder", "reminders") + " as not completed" : verb + " " + count(n, "reminder", "reminders");
+      card.append(el("div", "ahead", !bad ? el("div", "ok", okIcon()) : el("div", "ok " + (n ? "warn" : "bad"), "!"),
         el("div", null, el("div", "atitle", title),
           bad ? el("div", "asub missed", count(bad, "reminder", "reminders") + " not changed") : null)));
+      const rows = el("div", "rrows"), nodes = [];
+      // The ones that didn't change come first, so "Show more" never hides them.
+      const ok = (r) => r.status === "succeeded" || r.status === "unchanged";
+      const results = data.results.filter((r) => r && typeof r === "object");
+      for (const r of results.filter((r) => !ok(r)).concat(results.filter(ok))) {
+        const row = reminderRow({ title: r.title || "Unknown reminder", list: r.list, completed: ok(r) && op === "complete" });
+        const why = !ok(r) ? oneLine(r.message, 200) || "Not changed"
+          : r.status === "unchanged" ? (op === "uncomplete" ? "Was not completed" : "Already completed") : "";
+        if (why) row.lastChild.append(el("div", ok(r) ? "rmeta" : "rmeta missed", why));
+        nodes.push(row);
+        rows.append(row);
+      }
+      if (nodes.length) card.append(rows);
+      limitRows(card, nodes, 15);
       return card;
     }
     const items = reminderItems(data).filter((r) => r && typeof r === "object").slice(0, 200);
