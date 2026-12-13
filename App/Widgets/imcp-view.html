@@ -318,25 +318,30 @@ body {
 .mac .art.sm.round { border-radius: 50%; }
 .mac .art.pl { width: 32px; height: 32px; font-size: 15px; }
 .sectionlabel { font-size: 11px; font-weight: 600; color: var(--text2); padding: 10px 16px 4px; }
-/* A change to a playlist, a folder or the library, drawn like Music's playlist header. */
-.mchange { --am: light-dark(#fa233b, #fa2d48); }
+/* A change to a playlist, a folder or the library, drawn like Music's playlist header in Apple Music's
+   2026 identity: monochrome, the white-on-black note tile, a heavy lowercase label, an iridescent edge. */
+.mchange { --am: var(--label); }
 .mchange .mchead { display: flex; gap: 14px; align-items: center; padding: 16px; }
-.mchange .mctile { flex: none; width: 64px; height: 64px; border-radius: 10px; display: flex; align-items: center; justify-content: center;
-  color: #fff; font-size: 30px; background: linear-gradient(160deg, #fb5c74, #fa233b); box-shadow: 0 2px 8px rgba(250,35,59,.28); overflow: hidden; }
-.mchange .mctile svg { width: 30px; height: 30px; }
-.mchange .mctile.folder { background: linear-gradient(160deg, #a2a2a7, #6e6e73); box-shadow: 0 2px 8px rgba(0,0,0,.18); }
-.mchange .mctile.library { background: linear-gradient(160deg, #ff7a8a, #c9184a); }
-.mchange .mctile.gone { filter: grayscale(1); opacity: .55; box-shadow: none; }
+.mchange .mctile { position: relative; flex: none; width: 64px; height: 64px; border-radius: 14px; display: flex; align-items: center; justify-content: center;
+  color: light-dark(#000, #fff); background: light-dark(linear-gradient(160deg, #ffffff, #f2f2f5), linear-gradient(160deg, #262628, #000000));
+  box-shadow: 0 0 0 .5px var(--line), 0 2px 10px light-dark(rgba(0,0,0,.10), rgba(0,0,0,.5)); }
+.mchange .mctile::after { content: ""; position: absolute; inset: 0; border-radius: inherit; padding: 1px; pointer-events: none; opacity: .55;
+  background: conic-gradient(from 210deg, #ff5f6d, #ffc371, #6dd5ed, #7f7fd5, #ff5f6d);
+  -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0); -webkit-mask-composite: xor; mask-composite: exclude; }
+.mchange .mctile svg { width: 32px; height: 32px; }
+.mchange .mctile.folder { color: var(--text2); }
+.mchange .mctile.folder::after, .mchange .mctile.gone::after { display: none; }
+.mchange .mctile.gone { opacity: .45; box-shadow: 0 0 0 .5px var(--line); }
 .mchange .mcinfo { min-width: 0; flex: 1; }
-.mchange .mceyebrow { font-size: 11px; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; color: var(--am); }
+.mchange .mceyebrow { font-size: 13px; font-weight: 800; letter-spacing: -.01em; text-transform: lowercase; color: var(--am); line-height: 1.1; }
 .mchange .mceyebrow.muted { color: var(--text2); }
 .mchange .mcname { font-size: 18px; font-weight: 700; line-height: 1.2; margin-top: 1px; overflow-wrap: anywhere; }
 .mchange .mcstatus { display: flex; align-items: center; gap: 5px; font-size: 12.5px; color: var(--text2); margin-top: 3px; }
 .mchange .mcstatus svg { flex: none; }
 .mchange .mcstatus.mcwarn { color: #ff9500; }
 .mchange .mcstatus.mcbad { color: var(--red); }
-.mchange .mcdelta { flex: none; align-self: flex-start; font-size: 13px; font-weight: 600; padding: 3px 9px; border-radius: 999px;
-  background: color-mix(in srgb, var(--am) 12%, transparent); color: var(--am); font-variant-numeric: tabular-nums; }
+.mchange .mcdelta { flex: none; align-self: flex-start; font-size: 13px; font-weight: 700; padding: 3px 10px; border-radius: 999px;
+  background: var(--label); color: var(--bg); font-variant-numeric: tabular-nums; }
 .mchange .mcdelta.down { background: var(--grouped); color: var(--text2); }
 .mchange .mcdesc { padding: 0 16px 14px; font-size: 13px; line-height: 1.45; color: var(--text2); overflow-wrap: anywhere;
   display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; overflow: hidden; }
@@ -2371,7 +2376,7 @@ body {
   /* ════════ Changes to Music playlists, folders and the library ════════ */
   // The kind is "music:<Title>". The card reads like Music's playlist header: artwork tile, eyebrow,
   // name, what changed, the description, then the songs the change touched.
-  const noteGlyph = () => svg('<svg viewBox="0 0 24 24" fill="#fff" aria-hidden="true"><path d="M19 3.2v11.6a3.2 3.2 0 1 1-1.8-2.9V7.4L9.6 9v7.9a3.2 3.2 0 1 1-1.8-2.9V5.6c0-.6.4-1.1 1-1.2l9-1.9c.6-.1 1.2.3 1.2.9z"/></svg>');
+  const noteGlyph = () => svg('<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M19 3.2v11.6a3.2 3.2 0 1 1-1.8-2.9V7.4L9.6 9v7.9a3.2 3.2 0 1 1-1.8-2.9V5.6c0-.6.4-1.1 1-1.2l9-1.9c.6-.1 1.2.3 1.2.9z"/></svg>');
   function musicRow(song, tag, tagClass) {
     const s = song && typeof song === "object" ? song : {};
     const title = oneLine(s.title || s.name, 160) || "Song";
@@ -2449,7 +2454,7 @@ body {
     const name = oneLine(d.name, 160) || (library ? "Library" : moved ? count(songs.length, "playlist", "playlists") : "Playlist");
     const tile = el("div", "mctile" + (folder || moved ? " folder" : library ? " library" : "") + (deleted ? " gone" : ""));
     tile.append(folder || (moved && !d.name) ? folderIcon() : noteGlyph());
-    if (folder || moved) { const f = tile.querySelector("svg"); if (f) { f.setAttribute("width", "30"); f.setAttribute("height", "26"); f.style.color = "#fff"; } }
+    if (folder || moved) { const f = tile.querySelector("svg"); if (f) { f.setAttribute("width", "30"); f.setAttribute("height", "26"); } }
     const statusLine = el("div", "mcstatus" + (statusClass ? " " + statusClass : ""), statusClass || preview ? null : checkIcon("currentColor"), status);
     card.append(el("div", "mchead", tile,
       el("div", "mcinfo", el("div", "mceyebrow" + (deleted ? " muted" : ""), eyebrow), el("div", "mcname", name), statusLine),
