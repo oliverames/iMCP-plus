@@ -904,11 +904,34 @@ extension MusicService {
                 return memberships[trackID]?.first { $0.kind == "user" }?.id ?? ""
             }
         }
+        let orderBefore = reused.isEmpty ? nil : try? await playlistOrder(id).ids
         // This also refuses a playlist that is missing or can't be changed before any catalog song is sent.
         let result = try await runPlaylistScript(
             MusicPlaylistScripts.addTracks(playlistID: id, trackIDs: trackIDs, sourceIDs: sources)
         )
         var changed = try MusicPlaylistResults.changed(from: result, playlistID: id, changedKey: "added")
+        // Music can't always copy a track that is only in playlists (one in a playlist Music manages, such as
+        // Replay, fails without an error), so a reused track that didn't arrive goes through Apple Music instead.
+        if let orderBefore, let orderAfter = try? await playlistOrder(id).ids {
+            let arrived = MusicCatalogAdd.newEntries(before: orderBefore, after: orderAfter)
+            let missing = MusicCatalogAdd.reusedThatDidNotArrive(
+                reused.compactMap { $0.objectValue?["trackID"]?.stringValue },
+                arrived: arrived
+            )
+            if !missing.isEmpty {
+                if var object = changed.objectValue, let added = object["added"]?.arrayValue {
+                    object["added"] = .array(added.filter { !missing.contains($0.stringValue ?? "") })
+                    changed = .object(object)
+                }
+                for index in reused.indices.reversed() {
+                    guard let trackID = reused[index].objectValue?["trackID"]?.stringValue, missing.contains(trackID),
+                        let catalogID = reused[index].objectValue?["catalogID"]?.stringValue
+                    else { continue }
+                    catalogIDs.insert(catalogID, at: 0)
+                    reused.remove(at: index)
+                }
+            }
+        }
         if !reused.isEmpty, var object = changed.objectValue {
             object["catalog"] = .array(reused)
             changed = .object(object)

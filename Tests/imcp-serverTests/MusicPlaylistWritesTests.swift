@@ -414,6 +414,16 @@ final class MusicPlaylistWritesTests: XCTestCase {
         XCTAssertEqual(found.count, 2)
     }
 
+    func testAReusedTrackThatDidNotArriveIsFound() {
+        // One copy of A arrived, B didn't, and C arrived twice as asked.
+        XCTAssertEqual(
+            MusicCatalogAdd.reusedThatDidNotArrive(["A", "B", "C", "C"], arrived: ["C", "A", "C"]),
+            ["B"]
+        )
+        XCTAssertEqual(MusicCatalogAdd.reusedThatDidNotArrive(["A", "A"], arrived: ["A"]), ["A"])
+        XCTAssertEqual(MusicCatalogAdd.reusedThatDidNotArrive([], arrived: ["A"]), [])
+    }
+
     func testASongStillOnItsWayIsNotSentAgain() {
         var ledger = MusicCatalogAdd.InFlight()
         let start = Date()

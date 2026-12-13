@@ -710,6 +710,17 @@ enum MusicCatalogAdd {
         return found.mapValues(\.id)
     }
 
+    /// The reused track IDs that aren't among the entries the add left in the playlist, each copy counted.
+    static func reusedThatDidNotArrive(_ trackIDs: [String], arrived: [String]) -> Set<String> {
+        var left: [String: Int] = [:]
+        for id in arrived { left[id, default: 0] += 1 }
+        var missing: Set<String> = []
+        for id in trackIDs {
+            if let count = left[id], count > 0 { left[id] = count - 1 } else { missing.insert(id) }
+        }
+        return missing
+    }
+
     /// Catalog songs sent to a playlist that Music hasn't shown yet. Apple Music takes a song at once, but Music
     /// can show it minutes later, so a caller who adds it again on seeing `pending` would end up with two copies.
     struct InFlight: Equatable, Sendable {
