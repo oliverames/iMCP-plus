@@ -10,29 +10,16 @@ on:
 
 permissions:
     contents: read
-    pull-requests: write
 
 jobs:
-    build:
-        name: Build on macOS ${{ matrix.macos }} with Xcode ${{ matrix.xcode }}
-        runs-on: ${{ matrix.runner }}
+    # The app needs Xcode 27.3 (Skills.skillsbundle), which hosted runners don't have,
+    # so builds and tests run on the Mac with the Xcode tools. CI keeps the checks that don't build.
+    checks:
+        name: Release guards and lint
+        runs-on: xcode-27
         env:
-            DEVELOPER_DIR: "/Applications/Xcode_${{ matrix.xcode }}.app/Contents/Developer"
-            # xcodebuild passes TEST_RUNNER_-prefixed variables to the tests without the prefix,
-            # so tests see CI and skip what a runner can't do (signing a shortcut needs an Apple Account).
-            TEST_RUNNER_CI: "true"
-        strategy:
-            fail-fast: false
-            matrix:
-                # TailscaleKit ships only a Swift interface made by Swift 6.4,
-                # so the app needs Xcode 27.1 or later.
-                # Only the xcode-27 image has Xcode 27.1.
-                include:
-                    - macos: "27"
-                      xcode: "27.1"
-                      runner: xcode-27
-        # Runner images without the iOS platform download it before building the iOS app.
-        timeout-minutes: 30
+            DEVELOPER_DIR: "/Applications/Xcode_27.1.app/Contents/Developer"
+        timeout-minutes: 10
         steps:
             - name: Checkout code
               uses: actions/checkout@v6
@@ -43,83 +30,5 @@ jobs:
             - name: Check that release archives leave out the dev bootstrap
               run: /bin/bash Tests/release-bootstrap-guard.sh
 
-            # Key the cache on the exact Xcode build,
-            # so a runner image update can't restore module files
-            # compiled against an older toolchain.
-            - name: Read Xcode build number
-              id: xcode
-              run: echo "build=$(xcodebuild -version | awk '/Build version/ {print $3}')" >> "${GITHUB_OUTPUT}"
-
-            - name: Cache Xcode build artifacts
-              uses: actions/cache@v5
-              with:
-                  path: |
-                      ~/Library/Developer/Xcode/DerivedData
-                      !~/Library/Developer/Xcode/DerivedData/ModuleCache.noindex
-                      ~/Library/Caches/org.swift.swiftpm
-                  # Bump the version when a saved cache is known to be bad.
-                  # v2: Xcode 26.0 and 26.0.1 share build 17A400, so the archives saved
-                  # with the Helper's module cache inside still match the old key.
-                  key: ${{ runner.os }}-xcode-${{ steps.xcode.outputs.build }}-derived-v2-${{ hashFiles('**/Package.resolved') }}
-                  restore-keys: |
-                      ${{ runner.os }}-xcode-${{ steps.xcode.outputs.build }}-derived-v2-
-
             - name: Lint
               run: swift format lint --strict --recursive .
-
-            # The dev bootstrap file is gitignored but the project compiles it,
-            # so CI writes the empty fallback that leaves the bootstrap off.
-            - name: Generate empty bootstrap secrets
-              run: IMCP_SKIP_1PASSWORD=1 Scripts/generate-bootstrap-secrets.sh
-
-            - name: Build
-              run: |
-                  xcodebuild -quiet \
-                      -scheme iMCP \
-                      -configuration Debug \
-                      -destination "platform=macOS" \
-                      CODE_SIGNING_ALLOWED=NO \
-                      CODE_SIGNING_REQUIRED=NO \
-                      HELPER_CODE_SIGNING_ALLOWED=NO \
-                      build
-
-            - name: Test
-              run: |
-                  xcodebuild -quiet \
-                      -scheme imcp-serverTests \
-                      -destination "platform=macOS" \
-                      CODE_SIGNING_ALLOWED=NO \
-                      CODE_SIGNING_REQUIRED=NO \
-                      test
-
-            # Some runner images include Xcode without its iOS platform,
-            # which the iOS app needs even for an unsigned build.
-            - name: Install the iOS platform if it's missing
-              run: |
-                  if xcodebuild -showdestinations -scheme "iMCP iOS" 2>&1 | grep -q "is not installed"; then
-                      xcodebuild -downloadPlatform iOS
-                  fi
-
-            # The iOS app's entitlements need a provisioning profile,
-            # so CI checks that it compiles and packages without signing.
-            - name: Build iMCP iOS
-              run: |
-                  xcodebuild -quiet \
-                      -scheme "iMCP iOS" \
-                      -configuration Debug \
-                      -destination "generic/platform=iOS" \
-                      CODE_SIGNING_ALLOWED=NO \
-                      CODE_SIGNING_REQUIRED=NO \
-                      build
-
-            # The cache action's exclude pattern has not kept the module cache out of
-            # the archive, and runner images with the same Xcode build can differ in
-            # toolchain file timestamps, which makes a restored module cache fatal.
-            # The Helper target keeps a second module cache under
-            # DerivedData/.../HelperDerivedData, so remove every module cache under
-            # DerivedData before the job saves the cache.
-            - name: Drop the module cache before saving
-              if: always()
-              run: |
-                  find ~/Library/Developer/Xcode/DerivedData \
-                      -type d -name "ModuleCache.noindex" -prune -exec rm -rf {} +
