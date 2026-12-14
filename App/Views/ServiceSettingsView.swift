@@ -698,12 +698,16 @@ private struct CalendarSelectionSection: View {
         var empty: String
         var footer: String
         var newToggle: String
+        /// Whether each item has its own write access, as calendars do.
+        var hasWriteAccess = false
 
         static let calendars = Kind(
             header: "Calendars",
             empty: "No calendars",
-            footer: "AI apps can only see and change events in the calendars that you choose.",
-            newToggle: "Show new calendars automatically"
+            footer:
+                "Choose what AI apps can change in each shared calendar. iMCP+ remembers events it creates on this Mac. Recurring events require access to all events.",
+            newToggle: "Show new calendars automatically",
+            hasWriteAccess: true
         )
         static let reminderLists = Kind(
             header: "Reminder Lists",
@@ -762,6 +766,18 @@ private struct CalendarSelectionSection: View {
 
             Section {
                 Toggle(kind.newToggle, isOn: showsNewCalendars)
+                if kind.hasWriteAccess {
+                    Picker(
+                        "Default write access",
+                        selection: Binding(
+                            get: { selection.defaultWriteAccess },
+                            set: {
+                                selection.defaultWriteAccess = $0
+                                store.selection = selection
+                            }
+                        )
+                    ) { accessChoices }
+                }
             }
         }
         .disabled(!isOn)
@@ -773,19 +789,44 @@ private struct CalendarSelectionSection: View {
     }
 
     private func calendarRow(_ calendar: EKCalendar) -> some View {
-        Toggle(isOn: binding(for: calendar)) {
-            HStack(spacing: 6) {
-                // A new calendar can have no color, so `cgColor` can be nil.
-                // The dot's space stays, so that every title lines up.
-                let color: CGColor? = calendar.cgColor
-                Circle()
-                    .fill(color.map { Color(cgColor: $0) } ?? .clear)
-                    .frame(width: 8, height: 8)
-                    .accessibilityHidden(true)
-                Text(calendar.title)
+        HStack {
+            Toggle(isOn: binding(for: calendar)) {
+                HStack(spacing: 6) {
+                    // A new calendar can have no color, so `cgColor` can be nil.
+                    // The dot's space stays, so that every title lines up.
+                    let color: CGColor? = calendar.cgColor
+                    Circle()
+                        .fill(color.map { Color(cgColor: $0) } ?? .clear)
+                        .frame(width: 8, height: 8)
+                        .accessibilityHidden(true)
+                    Text(calendar.title)
+                }
+            }
+            if kind.hasWriteAccess, selection.isSelected(calendar.calendarIdentifier) {
+                Picker(
+                    "Write access for \(calendar.title)",
+                    selection: Binding(
+                        get: { selection.writeAccess[calendar.calendarIdentifier] },
+                        set: {
+                            selection.writeAccess[calendar.calendarIdentifier] = $0
+                            store.selection = selection
+                        }
+                    )
+                ) {
+                    Text("Use Default").tag(nil as CalendarSelection.WriteAccess?)
+                    accessChoices
+                }
+                .labelsHidden()
+                .frame(width: 170)
             }
         }
         .padding(.leading, Self.calendarIndent)
+    }
+
+    @ViewBuilder private var accessChoices: some View {
+        Text("Read Only").tag(CalendarSelection.WriteAccess.readOnly)
+        Text("Created by iMCP+").tag(CalendarSelection.WriteAccess.createdByIMCP)
+        Text("All Events").tag(CalendarSelection.WriteAccess.all)
     }
 
     private func toggleExpanded(_ source: String) {
