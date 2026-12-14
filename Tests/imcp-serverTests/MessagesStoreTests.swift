@@ -841,6 +841,28 @@ final class MessagesStoreTests: XCTestCase {
 }
 
 final class MessagesFileStagingTests: XCTestCase {
+    func testReadServesOnlyFilesInsideTheAttachmentsFolder() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("read-\(UUID().uuidString)")
+        let attachments = root.appendingPathComponent("Attachments", isDirectory: true)
+        try FileManager.default.createDirectory(at: attachments, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let inside = attachments.appendingPathComponent("photo.txt")
+        let outside = root.appendingPathComponent("secret.txt")
+        let link = attachments.appendingPathComponent("link.txt")
+        try Data("photo".utf8).write(to: inside)
+        try Data("secret".utf8).write(to: outside)
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: outside)
+
+        let read = try MessagesFileStaging.read(path: inside.path, maxBytes: 5, in: attachments)
+        XCTAssertEqual(read.content, Data("photo".utf8))
+        let tooLarge = try MessagesFileStaging.read(path: inside.path, maxBytes: 4, in: attachments)
+        XCTAssertNil(tooLarge.content)
+        XCTAssertEqual(tooLarge.size, 5)
+        for path in [outside.path, link.path, attachments.path + "/../secret.txt"] {
+            XCTAssertThrowsError(try MessagesFileStaging.read(path: path, maxBytes: 100, in: attachments), path)
+        }
+    }
+
     private func makeDirectory() -> URL {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         addTeardownBlock { try? FileManager.default.removeItem(at: directory) }

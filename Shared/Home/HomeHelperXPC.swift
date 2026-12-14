@@ -62,6 +62,8 @@ struct StageFileRequest: Codable, Equatable, Sendable {
     enum Operation: String, Codable, Sendable {
         case stage
         case remove
+        /// Reads a file under `~/Library/Messages/Attachments`.
+        case read
     }
 
     var operation: Operation
@@ -69,13 +71,19 @@ struct StageFileRequest: Codable, Equatable, Sendable {
     var name: String?
     /// The file's bytes, for `stage`.
     var content: Data?
-    /// A path that an earlier `stage` returned, for `remove`.
+    /// A path that an earlier `stage` returned, for `remove`, or the attachment's path, for `read`.
     var path: String?
+    /// The largest file `read` returns.
+    var maxBytes: Int?
 }
 
 struct StageFileResponse: Codable, Equatable, Sendable {
-    /// The staged file's path, for `stage`.
+    /// The staged file's path, for `stage`, or the file read, for `read`.
     var path: String?
+    /// The bytes, for `read`. Nil when the file is larger than asked for.
+    var content: Data?
+    /// The file's size, for `read`.
+    var size: Int?
     var error: String?
 }
 
@@ -156,6 +164,25 @@ enum MessagesFileStaging {
         }
     }
 
+    /// Reads a file that resolves to somewhere inside `folder`, and nothing outside it.
+    static func read(path: String, maxBytes: Int, in folder: URL) throws -> StageFileResponse {
+        let root = folder.resolvingSymlinksInPath().path + "/"
+        let url = URL(fileURLWithPath: path).resolvingSymlinksInPath()
+        guard url.path.hasPrefix(root) else { throw StagingError("That path isn't a Messages attachment.") }
+        let handle = try FileHandle(forReadingFrom: url)
+        defer { try? handle.close() }
+        // The open follows whatever the path is by now, so check the file actually opened.
+        var buffer = [CChar](repeating: 0, count: Int(MAXPATHLEN))
+        guard fcntl(handle.fileDescriptor, F_GETPATH, &buffer) == 0,
+            URL(fileURLWithPath: String(cString: buffer)).resolvingSymlinksInPath().path.hasPrefix(root)
+        else { throw StagingError("That path isn't a Messages attachment.") }
+        let size = Int(try handle.seekToEnd())
+        guard size <= maxBytes else { return StageFileResponse(path: url.path, size: size) }
+        try handle.seek(toOffset: 0)
+        let content = try handle.read(upToCount: size) ?? Data()
+        return StageFileResponse(path: url.path, content: content, size: size)
+    }
+
     /// Runs one request against `directory`.
     static func perform(_ request: StageFileRequest, in directory: URL, now: Date = Date()) -> StageFileResponse {
         do {
@@ -169,6 +196,12 @@ enum MessagesFileStaging {
                 guard let path = request.path else { throw StagingError("A remove request needs a path.") }
                 try remove(path: path, in: directory)
                 return StageFileResponse()
+            case .read:
+                guard let path = request.path, let maxBytes = request.maxBytes, maxBytes > 0 else {
+                    throw StagingError("A read request needs a path and a size limit.")
+                }
+                // `directory` is the staging folder inside the Attachments folder.
+                return try read(path: path, maxBytes: maxBytes, in: directory.deletingLastPathComponent())
             }
         } catch {
             return StageFileResponse(error: (error as? StagingError)?.message ?? error.localizedDescription)
@@ -211,7 +244,7 @@ struct HomeXPCStatus: Codable, Equatable, Sendable {
 /// so a build with its own identifiers finds its own helper and not the upstream one.
 enum HomeHelperIdentity {
     /// The version of the XPC interface. The helper reports it in its status.
-    static let protocolVersion = 14
+    static let protocolVersion = 15
     /// The Info.plist key that marks an app as iMCP Helper.
     static let markerKey = "iMCPHelper"
 

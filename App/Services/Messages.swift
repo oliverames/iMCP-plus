@@ -494,22 +494,31 @@ final class MessageService: NSObject, Service, NSOpenSavePanelDelegate {
             guard output == "object" || output == "content" else {
                 throw ArgumentError.invalid("output must be object or content")
             }
-            return try self.readAttachment(
-                id: id,
-                maxBytes: maxBytes,
-                convert: arguments["convert"]?.boolValue ?? true,
-                asContent: output == "content",
-                maxDimension: try {
-                    let value = arguments["maxDimension"]?.intValue ?? ImageDownscale.defaultMaxDimension
-                    guard (64 ... ImageDownscale.maximumMaxDimension).contains(value) else {
-                        throw ArgumentError.invalid(
-                            "maxDimension must be between 64 and \(ImageDownscale.maximumMaxDimension)"
-                        )
-                    }
-                    return value
-                }(),
-                original: arguments["original"]?.boolValue ?? false
-            )
+            let read = { (preread: (data: Data, name: String)?) throws -> Value in
+                try self.readAttachment(
+                    preread: preread,
+                    id: id,
+                    maxBytes: maxBytes,
+                    convert: arguments["convert"]?.boolValue ?? true,
+                    asContent: output == "content",
+                    maxDimension: try {
+                        let value = arguments["maxDimension"]?.intValue ?? ImageDownscale.defaultMaxDimension
+                        guard (64 ... ImageDownscale.maximumMaxDimension).contains(value) else {
+                            throw ArgumentError.invalid(
+                                "maxDimension must be between 64 and \(ImageDownscale.maximumMaxDimension)"
+                            )
+                        }
+                        return value
+                    }(),
+                    original: arguments["original"]?.boolValue ?? false
+                )
+            }
+            do {
+                return try read(nil)
+            } catch let needed as NeedsHelper {
+                // The person hasn't granted the Attachments folder, which a remote caller can't do.
+                return try read(try await Self.helperAttachment(needed, id: id, maxBytes: maxBytes))
+            }
         }
 
     }
@@ -1031,6 +1040,7 @@ final class MessageService: NSObject, Service, NSOpenSavePanelDelegate {
     /// sandbox hides from the Messages folder grant, so the read goes through the Attachments
     /// grant's own scope. Only bytes are returned, never the file's path on this Mac.
     private func readAttachment(
+        preread: (data: Data, name: String)? = nil,
         id: String,
         maxBytes: Int,
         convert: Bool,
@@ -1062,57 +1072,68 @@ final class MessageService: NSObject, Service, NSOpenSavePanelDelegate {
         // following it anywhere readable once the scopes are active.
         let data: Data
         let resolvedName: String
-        (data, resolvedName) = try withAttachmentsGrantScope {
-            let url = URL(fileURLWithPath: path).resolvingSymlinksInPath()
-            guard url.path.hasPrefix(messagesDirectoryPath + "/") else {
-                throw AttachmentError.outsideMessagesFolder(id)
-            }
-            guard FileManager.default.isReadableFile(atPath: url.path) else {
-                throw AttachmentError.fileMissing(id)
-            }
-            // A file whose size cannot be read is not readable either; reporting it
-            // as zero bytes would slip past the limit instead of failing honestly.
-            guard
-                let attributes = try? FileManager.default.attributesOfItem(atPath: url.path),
-                let size = attributes[.size] as? Int
-            else {
-                throw AttachmentError.fileMissing(id)
-            }
-            guard size <= maxBytes else { throw AttachmentError.tooLarge(id, size, maxBytes) }
-            let handle = try FileHandle(forReadingFrom: url)
-            defer { try? handle.close() }
-            // The checks above name a path,
-            // and the open follows whatever that path is by now:
-            // a link swapped in after them would lead out of the Messages folder.
-            // Check the file that was actually opened.
-            guard let openedPath = Self.openedPath(of: handle) else {
-                throw AttachmentError.fileMissing(id)
-            }
-            guard openedPath.hasPrefix(messagesDirectoryPath + "/") else {
-                throw AttachmentError.outsideMessagesFolder(id)
-            }
-            // Read to EOF or one byte past the limit: read(upToCount:) can
-            // return short before EOF, so serving a single chunk could
-            // silently truncate, and stopping at the limit alone would let
-            // a file that grew past it during the read pass as complete.
-            var data = Data()
-            while data.count <= maxBytes {
-                guard let chunk = try handle.read(upToCount: maxBytes + 1 - data.count) else {
-                    break
+        let readThroughGrant = { () throws -> (Data, String) in
+            try self.withAttachmentsGrantScope {
+                let url = URL(fileURLWithPath: path).resolvingSymlinksInPath()
+                guard url.path.hasPrefix(messagesDirectoryPath + "/") else {
+                    throw AttachmentError.outsideMessagesFolder(id)
                 }
-                if chunk.isEmpty { break }
-                data.append(chunk)
+                guard FileManager.default.isReadableFile(atPath: url.path) else {
+                    throw AttachmentError.fileMissing(id)
+                }
+                // A file whose size cannot be read is not readable either; reporting it
+                // as zero bytes would slip past the limit instead of failing honestly.
+                guard
+                    let attributes = try? FileManager.default.attributesOfItem(atPath: url.path),
+                    let size = attributes[.size] as? Int
+                else {
+                    throw AttachmentError.fileMissing(id)
+                }
+                guard size <= maxBytes else { throw AttachmentError.tooLarge(id, size, maxBytes) }
+                let handle = try FileHandle(forReadingFrom: url)
+                defer { try? handle.close() }
+                // The checks above name a path,
+                // and the open follows whatever that path is by now:
+                // a link swapped in after them would lead out of the Messages folder.
+                // Check the file that was actually opened.
+                guard let openedPath = Self.openedPath(of: handle) else {
+                    throw AttachmentError.fileMissing(id)
+                }
+                guard openedPath.hasPrefix(messagesDirectoryPath + "/") else {
+                    throw AttachmentError.outsideMessagesFolder(id)
+                }
+                // Read to EOF or one byte past the limit: read(upToCount:) can
+                // return short before EOF, so serving a single chunk could
+                // silently truncate, and stopping at the limit alone would let
+                // a file that grew past it during the read pass as complete.
+                var data = Data()
+                while data.count <= maxBytes {
+                    guard let chunk = try handle.read(upToCount: maxBytes + 1 - data.count) else {
+                        break
+                    }
+                    if chunk.isEmpty { break }
+                    data.append(chunk)
+                }
+                guard data.count <= maxBytes else {
+                    // The file grew past the limit mid-read; the pre-read size
+                    // is stale and data.count is capped at the limit, so report
+                    // the size as of now for a number the caller can act on.
+                    let grownSize =
+                        (try? FileManager.default.attributesOfItem(atPath: url.path))?[.size] as? Int
+                        ?? data.count
+                    throw AttachmentError.tooLarge(id, grownSize, maxBytes)
+                }
+                return (data, url.lastPathComponent)
             }
-            guard data.count <= maxBytes else {
-                // The file grew past the limit mid-read; the pre-read size
-                // is stale and data.count is capped at the limit, so report
-                // the size as of now for a number the caller can act on.
-                let grownSize =
-                    (try? FileManager.default.attributesOfItem(atPath: url.path))?[.size] as? Int
-                    ?? data.count
-                throw AttachmentError.tooLarge(id, grownSize, maxBytes)
+        }
+        if let preread {
+            (data, resolvedName) = preread
+        } else {
+            do {
+                (data, resolvedName) = try readThroughGrant()
+            } catch let error as AttachmentError where error.isAboutTheGrant {
+                throw NeedsHelper(path: path, grantError: error)
             }
-            return (data, url.lastPathComponent)
         }
         var content = data
         var name = found.name ?? resolvedName
@@ -1266,6 +1287,27 @@ final class MessageService: NSObject, Service, NSOpenSavePanelDelegate {
         return try operation()
     }
 
+    /// The Attachments folder isn't granted, so iMCP Helper has to read the file.
+    private struct NeedsHelper: Error {
+        let path: String
+        let grantError: any Error
+    }
+
+    private static func helperAttachment(
+        _ needed: NeedsHelper,
+        id: String,
+        maxBytes: Int
+    ) async throws -> (data: Data, name: String) {
+        let response = try? await HomeService.shared.stageFile(
+            StageFileRequest(operation: .read, path: needed.path, maxBytes: maxBytes)
+        )
+        // Without the helper, the grant is still the way in, so say that.
+        guard let response else { throw needed.grantError }
+        if let size = response.size, size > maxBytes { throw AttachmentError.tooLarge(id, size, maxBytes) }
+        guard let content = response.content, let path = response.path else { throw needed.grantError }
+        return (content, (path as NSString).lastPathComponent)
+    }
+
     private enum AttachmentError: LocalizedError {
         case missingID
         case notFound(String)
@@ -1278,6 +1320,13 @@ final class MessageService: NSObject, Service, NSOpenSavePanelDelegate {
         case grantMissing
         case grantScopeFailed
         case wrongFolderSelected
+
+        var isAboutTheGrant: Bool {
+            switch self {
+            case .grantMissing, .grantScopeFailed: return true
+            default: return false
+            }
+        }
 
         var errorDescription: String? {
             switch self {
