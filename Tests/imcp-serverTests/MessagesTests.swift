@@ -191,6 +191,12 @@ final class MessagesTests: XCTestCase {
         XCTAssertTrue(script.compileAndReturnError(&errorInfo), String(describing: errorInfo))
     }
 
+    func testNotedContactScriptCompiles() throws {
+        let script = try XCTUnwrap(NSAppleScript(source: NotedContactSave.scriptSource))
+        var errorInfo: NSDictionary?
+        XCTAssertTrue(script.compileAndReturnError(&errorInfo), String(describing: errorInfo))
+    }
+
     // MARK: - Confirmation
 
     private func identity(_ request: SendRequest, service: String = "SMS") -> MessageService.SendIdentity {

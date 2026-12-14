@@ -360,7 +360,7 @@ final class ContactsService: Service {
 
             // Serialize the fetch, edit, and save together
             // so later updates use the latest contact.
-            return try await self.runContactStore {
+            let (card, noted) = try await self.runContactStore { () -> (ContactCard?, NotedContactSave.Request?) in
                 // Preserve the stored identity and leave unfetched fields untouched.
                 let request = CNContactFetchRequest(keysToFetch: contactKeys)
                 request.predicate = CNContact.predicateForContacts(withIdentifiers: [identifier])
@@ -392,10 +392,15 @@ final class ContactsService: Service {
                 do {
                     try self.contactStore.execute(saveRequest)
                 } catch let error as NSError where NotedContactSave.isNeeded(for: error) {
-                    try NotedContactSave.save(updatedContact, fields: Set(arguments.keys))
+                    return (
+                        ContactCard(updatedContact),
+                        NotedContactSave.Request(updatedContact, fields: Set(arguments.keys))
+                    )
                 }
-                return ContactCard(updatedContact)
+                return (ContactCard(updatedContact), nil)
             }
+            if let noted { try await NotedContactSave.save(noted) }
+            return card
         }
 
         Tool(
