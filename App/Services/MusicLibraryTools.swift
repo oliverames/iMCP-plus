@@ -1099,7 +1099,9 @@ extension MusicService {
         let started = ContinuousClock.now
         var failure: String?
         do {
-            try await work(progress)
+            // Music only brings changes down from iCloud while it's open, so it stays open, hidden if iMCP+
+            // opened it, until the job ends. Otherwise it quits after a script's grace period and songs never arrive.
+            try await AppLauncher.shared.withApp(Self.bundleID) { try await work(progress) }
         } catch {
             failure = error.localizedDescription
         }
@@ -1131,12 +1133,17 @@ extension MusicService {
         }
         var id: String?
         if let cloudID {
-            let deadline = ContinuousClock.now + .seconds(90)
-            while id == nil, ContinuousClock.now < deadline {
-                try await Task.sleep(for: .seconds(2))
-                id = try await MusicLibraryIndex.read().playlists.first {
-                    !before.contains($0.id) && $0.kind == "user" && $0.name == name
-                }?.id
+            // Music only brings the new playlist down from iCloud while it's open.
+            id = try await AppLauncher.shared.withApp(Self.bundleID) {
+                var found: String?
+                let deadline = ContinuousClock.now + .seconds(90)
+                while found == nil, ContinuousClock.now < deadline {
+                    try await Task.sleep(for: .seconds(2))
+                    found = try await MusicLibraryIndex.read().playlists.first {
+                        !before.contains($0.id) && $0.kind == "user" && $0.name == name
+                    }?.id
+                }
+                return found
             }
             guard let id else {
                 throw MusicPlaylistWriteError.failed(
