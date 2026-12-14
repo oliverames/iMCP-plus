@@ -267,7 +267,9 @@ actor RemoteAccessServer {
 
     static let defaultPort: UInt16 = 4627
     static let maximumConnections = 32
-    static let maximumSessions = 16
+    /// How many remote sessions are kept. An AI app such as claude.ai starts a new one every few
+    /// minutes and rarely ends the old one, so a low limit drops sessions that are still in use.
+    static let maximumSessions = 128
     /// How long a session with no requests and no open streams lasts.
     static let sessionIdleTimeout: TimeInterval = 60 * 60
     /// How often iMCP reads the node's status while the node is on the tailnet.
