@@ -99,6 +99,7 @@ struct GeneralSettingsView: View {
     @AppStorage(ConnectionNotificationMode.defaultsKey)
     private var notificationModeRaw = ConnectionNotificationMode.default.rawValue
     @AppStorage(Unattended.defaultsKey) private var approveAutomatically = false
+    @AppStorage(AppWidget.onlyWhenActionNeededKey) private var cardsOnlyWhenActionNeeded = false
     @State private var mutedApps = MutedConnectionApps.load()
     var isMenuBarExtraInserted: Bool
     var updater: SPUUpdater?
@@ -171,6 +172,19 @@ struct GeneralSettingsView: View {
                 }
             } header: {
                 Text("Approvals")
+            }
+
+            Section {
+                Toggle(isOn: $cardsOnlyWhenActionNeeded) {
+                    RowLabel(
+                        title: "Cards only when I need to act",
+                        subtitle: "Hide result cards unless a change failed"
+                    ) {
+                        SettingsIcon(symbol: "rectangle.on.rectangle.slash.fill", color: .indigo)
+                    }
+                }
+            } header: {
+                Text("Result Cards")
             }
 
             Section {

@@ -914,3 +914,14 @@ final class ListedToolsShapeTests: XCTestCase {
         XCTAssertEqual(AppWidget.view.toolMeta(kind: "note"), AppWidget.view.toolMeta(kind: "note"))
     }
 }
+
+final class CardActionTests: XCTestCase {
+    func testOnlyAFailedOrPartlyFailedChangeNeedsAction() {
+        XCTAssertFalse(AppWidget.needsAction(["actionStatus": "CompletedActionStatus", "failed": []]))
+        XCTAssertFalse(AppWidget.needsAction(["failed": 0, "results": [["status": "ok"]]]))
+        XCTAssertTrue(AppWidget.needsAction(["actionStatus": "FailedActionStatus"]))
+        XCTAssertTrue(AppWidget.needsAction(["failed": ["a.txt"]]))
+        XCTAssertTrue(AppWidget.needsAction(["failed": 2]))
+        XCTAssertTrue(AppWidget.needsAction(["items": [["status": "ok"], ["status": "failed"]]]))
+    }
+}

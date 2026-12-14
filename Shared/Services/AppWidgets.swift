@@ -304,6 +304,23 @@ enum AppWidget: String, CaseIterable, Sendable {
     /// A view-data flag a tool sets when this call gets no card, though the tool's others may.
     static let hideCardKey = "hideCard"
 
+    /// The person's choice to see a card only when a change left something for them to do.
+    static let onlyWhenActionNeededKey = "cardsOnlyWhenActionNeeded"
+
+    /// Whether a change left something for the person to do: all or part of it failed.
+    static func needsAction(_ result: Value) -> Bool {
+        guard let object = result.objectValue else { return false }
+        if object["actionStatus"]?.stringValue == "FailedActionStatus" { return true }
+        if ["failed", "partial"].contains(object["status"]?.stringValue ?? "") { return true }
+        if let failed = object["failed"] {
+            if let list = failed.arrayValue { return !list.isEmpty }
+            return failed.intValue.map { $0 > 0 } ?? (failed.stringValue != nil)
+        }
+        return ["items", "results"].contains { key in
+            object[key]?.arrayValue?.contains { $0.objectValue?["status"]?.stringValue == "failed" } == true
+        }
+    }
+
     /// The `_meta` keys that point a client at the widget.
     private static let widgetKeys: Set<String> = ["ui", "ui/resourceUri", "openai/outputTemplate"]
 

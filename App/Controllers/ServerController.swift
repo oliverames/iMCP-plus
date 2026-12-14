@@ -2842,7 +2842,13 @@ actor ServerNetworkManager {
                             return CallTool.Result(
                                 content: [.text(text: text, annotations: nil, _meta: nil)],
                                 isError: false,
-                                _meta: AppWidget.resultMeta(for: tool, viewData: viewData.data, changed: changed)
+                                _meta: AppWidget.resultMeta(
+                                    for: tool,
+                                    viewData: viewData.data,
+                                    changed: changed
+                                        && (!UserDefaults.standard.bool(forKey: AppWidget.onlyWhenActionNeededKey)
+                                            || AppWidget.needsAction(value))
+                                )
                             )
                         }
                     } catch {
