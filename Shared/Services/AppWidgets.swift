@@ -190,6 +190,7 @@ enum AppWidget: String, CaseIterable, Sendable {
         case "files_copy": return "done:Copied"
         case "files_mkdir": return "done:Folder Created"
         case "files_trash": return "done:Moved to Trash"
+        case "files_set_tags": return "done:Tags Updated"
         case "voice_memo_rename": return "done:Recording Renamed"
         case "voice_memo_transcript_fetch", "voicemail_transcript_fetch", "notes_stored_transcript",
             "notes_transcribe_audio":
