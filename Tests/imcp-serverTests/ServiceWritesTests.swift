@@ -738,7 +738,6 @@ final class ListedToolsShapeTests: XCTestCase {
     /// control a device, or start a sync. Everything else that changes something gets a card.
     private static let routineChanges: Set<String> = [
         "accessories_identify", "characteristics_write", "scenes_execute", "mail_compose", "mail_messages_open",
-        "messages_mark_read",
         "music_control", "notes_show", "notes_show_account", "notes_show_attachment", "notes_show_folder",
         "notes_sync_nudge", "notes_sync_push", "safari_cloud_tabs_open", "safari_open_url",
     ]
@@ -781,7 +780,7 @@ final class ListedToolsShapeTests: XCTestCase {
         "mail_status", "mail_store_stats", "mail_summaries", "mail_template_delete",
         "mail_template_save", "mail_templates_list", "mail_thread", "mail_vips_list",
         "messages_attachment_read", "messages_attachments", "messages_chats", "messages_export",
-        "messages_fetch", "messages_mark_read", "messages_send", "messages_send_attachment", "messages_tapback_types",
+        "messages_fetch", "messages_send", "messages_send_attachment", "messages_tapback_types",
         "mobile_status", "music_catalog_search", "music_control", "music_folder_create",
         "music_folders_list", "music_library_add", "music_library_remove", "music_library_tracks",
         "music_now_playing", "music_playlist_add_tracks", "music_playlist_create", "music_playlist_delete",

@@ -527,7 +527,6 @@ final class MessageService: NSObject, Service, NSOpenSavePanelDelegate {
                 Give exactly one destination: recipient (phone number or email) with an optional service, \
                 or chatId (a conversation @id from messages_chats or messages_fetch, including a group chat) without service. \
                 Unless the user has turned on Approve automatically, they must confirm the recipient, service, and full text in iMCP. \
-                To mark a conversation read after replying, call messages_mark_read with its chatId. \
                 Canceling or leaving the confirmation unanswered for \(Int(OutboundConfirmation.timeout.components.seconds)) seconds sends nothing. \
                 The message goes to the conversation, not to a thread. \
                 iMCP can't send a tapback, a threaded reply, an edit, or an unsend: \
@@ -678,8 +677,6 @@ final class MessageService: NSObject, Service, NSOpenSavePanelDelegate {
             Self.addConversationName(of: request.destinationRequest, chat: approvedChat, to: &result)
             return result
         }
-
-        markReadTool
     }
 
     /// Names the conversation a message went to, so a result never shows its bare id:

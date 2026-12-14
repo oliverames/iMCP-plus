@@ -8,5 +8,4 @@ description: Read and send iMessage and SMS from the Messages app on the Mac. Us
 - List conversations with Run Tool `messages_chats`; read with `messages_fetch` by chatId.
 - To text a person in the Mac's Contacts, use Message Contact. For a phone number or email address the user gives, use Send iMCP+ Message. Both confirm with the user before sending.
 - Send a file with Run Tool `messages_send_attachment` (name and base64).
-- After replying, mark the conversation read with Run Tool `messages_mark_read` (chatId).
 - Never send without the user's explicit request. Success means Messages accepted the message, not that it was delivered.

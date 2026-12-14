@@ -998,30 +998,6 @@ final class MessagesStore {
         var isGroup: Bool { MessagesDecoding.isGroup(style: style, participantCount: participants.count) }
     }
 
-    /// The unread incoming messages of one conversation: how many, and the newest one's guid.
-    func unread(inChat guid: String) throws -> (count: Int, newestID: String?) {
-        guard try !chatRows(guids: [guid]).isEmpty else {
-            throw MessageService.SendError.unknownChat(guid)
-        }
-        let plain = try plainMessageCondition(alias: "m")
-        var count = 0
-        var newestID: String?
-        try query(
-            """
-            SELECT m.guid FROM message m
-            JOIN chat_message_join cmj ON cmj.message_id = m.ROWID
-            JOIN chat c ON c.ROWID = cmj.chat_id
-            WHERE c.guid = ? AND m.is_read = 0 AND m.is_from_me = 0 AND \(plain)
-            ORDER BY m.date DESC
-            """,
-            [.text(guid)]
-        ) { row in
-            count += 1
-            if newestID == nil { newestID = row.text(0) }
-        }
-        return (count, newestID)
-    }
-
     /// Every conversation with at least one message, newest activity first, with its
     /// participants, unread count, and last message (reactions and group events left out).
     func chats() throws -> [ChatRow] {

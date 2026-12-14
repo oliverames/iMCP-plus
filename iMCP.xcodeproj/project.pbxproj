@@ -29,7 +29,6 @@
 		4D5347000000000000000020 /* MessagesTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4D5347000000000000000010 /* MessagesTests.swift */; };
 		4D5347000000000000000021 /* ../../App/Services/Messages.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4D5347000000000000000011 /* ../../App/Services/Messages.swift */; };
 		4D5347000000000000000022 /* ../../App/Services/MessagesStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4D5347000000000000000012 /* ../../App/Services/MessagesStore.swift */; };
-		4D5347000000000000000091 /* ../../App/Services/MessagesMarkRead.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4D5347000000000000000092 /* ../../App/Services/MessagesMarkRead.swift */; };
 		4D5347000000000000000023 /* MessagesStoreTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4D5347000000000000000013 /* MessagesStoreTests.swift */; };
 		4D5347000000000000000024 /* ../../App/Services/MessagesMore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4D5347000000000000000014 /* ../../App/Services/MessagesMore.swift */; };
 		4D5347000000000000000030 /* iMessage in Frameworks */ = {isa = PBXBuildFile; productRef = 4D5347000000000000000040 /* iMessage */; };
@@ -400,7 +399,6 @@
 		4D5347000000000000000010 /* MessagesTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MessagesTests.swift; sourceTree = "<group>"; };
 		4D5347000000000000000011 /* ../../App/Services/Messages.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../App/Services/Messages.swift; sourceTree = "<group>"; };
 		4D5347000000000000000012 /* ../../App/Services/MessagesStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../App/Services/MessagesStore.swift; sourceTree = "<group>"; };
-		4D5347000000000000000092 /* ../../App/Services/MessagesMarkRead.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = MessagesMarkRead.swift; path = ../../App/Services/MessagesMarkRead.swift; sourceTree = "<group>"; };
 		4D5347000000000000000013 /* MessagesStoreTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MessagesStoreTests.swift; sourceTree = "<group>"; };
 		4D5347000000000000000014 /* ../../App/Services/MessagesMore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../App/Services/MessagesMore.swift; sourceTree = "<group>"; };
 		50F7ED0000000000000000A1 /* LocalizedNameOrderTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LocalizedNameOrderTests.swift; sourceTree = "<group>"; };
@@ -1122,7 +1120,6 @@
 				4D5347000000000000000010 /* MessagesTests.swift */,
 				4D5347000000000000000011 /* ../../App/Services/Messages.swift */,
 				4D5347000000000000000012 /* ../../App/Services/MessagesStore.swift */,
-				4D5347000000000000000092 /* ../../App/Services/MessagesMarkRead.swift */,
 				5B00000000000000000B0101 /* ../../Shared/VoiceMemos/VoiceMemoWriter.swift */,
 				5B00000000000000000B0103 /* VoiceMemoWriterTests.swift */,
 				4D5347000000000000000014 /* ../../App/Services/MessagesMore.swift */,
@@ -1812,7 +1809,6 @@
 				4D5347000000000000000020 /* MessagesTests.swift in Sources */,
 				4D5347000000000000000021 /* ../../App/Services/Messages.swift in Sources */,
 				4D5347000000000000000022 /* ../../App/Services/MessagesStore.swift in Sources */,
-				4D5347000000000000000091 /* ../../App/Services/MessagesMarkRead.swift in Sources */,
 				5B00000000000000000B0201 /* ../../Shared/VoiceMemos/VoiceMemoWriter.swift in Sources */,
 				5B00000000000000000B0203 /* VoiceMemoWriterTests.swift in Sources */,
 				4D5347000000000000000024 /* ../../App/Services/MessagesMore.swift in Sources */,
