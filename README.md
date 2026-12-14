@@ -928,6 +928,9 @@ and the client connects with an access token.
 iMCP+ joins your tailnet as its own device,
 so you don't need the Tailscale app on the Mac.
 
+To have a coding agent walk you through it, copy the Tailscale or Cloudflare Tunnel
+instructions under Settings > Remote Access.
+
 1. In iMCP+'s Settings, choose Remote Access.
 2. Click "Sign In…", and log in to Tailscale in your browser
    with the account that you use on your other devices.

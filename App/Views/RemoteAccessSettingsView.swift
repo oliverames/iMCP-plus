@@ -42,10 +42,12 @@ struct RemoteAccessSettingsView: View {
                     Button("Use Tailscale Instead") { remote.choose(.funnel) }
                 }
                 publicAddressSection
+                codingAgentSection
                 advancedJoinHubSection
             } else {
                 tailscaleSection
                 publicAddressSection
+                codingAgentSection
                 advancedSection
             }
         }
@@ -170,6 +172,25 @@ struct RemoteAccessSettingsView: View {
             } header: {
                 Text("Public address")
             }
+        }
+    }
+
+    private var codingAgentSection: some View {
+        Section {
+            ForEach(RemoteSetupInstructions.allCases, id: \.self) { instructions in
+                LabeledContent {
+                    Button("Copy") { copyToSettingsPasteboard(instructions.text) }
+                        .accessibilityLabel("Copy \(instructions.title) instructions")
+                } label: {
+                    RowLabel(title: "\(instructions.title) instructions") {
+                        SettingsIcon(symbol: "terminal", color: .gray)
+                    }
+                }
+            }
+        } header: {
+            Text("Set up with a coding agent")
+        } footer: {
+            Text("Paste these into the coding agent you use, and it walks you through the setup.")
         }
     }
 
