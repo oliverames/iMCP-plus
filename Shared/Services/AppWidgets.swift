@@ -288,7 +288,6 @@ enum AppWidget: String, CaseIterable, Sendable {
         case "alarms_cancel": return "done:Alarm Canceled"
         case "timers_create": return "done:Timer Started"
         case "shortcuts_create": return "done:Shortcut Created"
-        case "terminal_add_tool": return "done:Tool Saved"
         case "terminal_discover": return "auto"
         case _ where name.hasPrefix("terminal_"): return "terminal"
         default: return "auto"

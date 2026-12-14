@@ -826,7 +826,7 @@ final class ListedToolsShapeTests: XCTestCase {
         "safari_reading_list", "safari_reading_list_add", "safari_tabs_list", "scenes_create",
         "scenes_execute", "scenes_list", "scenes_remove", "scenes_update", "services_rename",
         "shortcuts_create", "shortcuts_folders", "shortcuts_list", "shortcuts_run",
-        "shortcuts_view", "terminal_add_tool", "terminal_discover", "terminal_job", "timers_create",
+        "shortcuts_view", "terminal_discover", "terminal_job", "timers_create",
         "workouts_fetch", "zones_create", "zones_list", "zones_remove", "zones_update",
     ]
 

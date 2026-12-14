@@ -308,9 +308,9 @@ final class TerminalServiceTests: XCTestCase {
         ServiceWrites.setEnabled(true, serviceID: service.serviceID, defaults: defaults)
         XCTAssertEqual(
             service.listedTools(defaults: defaults).map(\.name),
-            ["terminal_discover", "terminal_add_tool", "terminal_job", "terminal_read", "terminal_write"]
+            ["terminal_discover", "terminal_job", "terminal_read", "terminal_write"]
         )
-        XCTAssertEqual(service.writeToolNames, ["terminal_add_tool", "terminal_write"])
+        XCTAssertEqual(service.writeToolNames, ["terminal_write"])
     }
 
     func testADeclinedRunNeverReachesTheHelper() async throws {
@@ -496,7 +496,7 @@ final class TerminalServiceTests: XCTestCase {
         copy.name = "Bad Name"
         XCTAssertThrowsError(try service.store.save(copy))
         service.store.remove(reader.id)
-        XCTAssertEqual(service.tools.map(\.name), ["terminal_discover", "terminal_add_tool", "terminal_job"])
+        XCTAssertEqual(service.tools.map(\.name), ["terminal_discover", "terminal_job"])
     }
 
     func testOnlyTheCatalogsCurrentCommandsAreReadOnly() throws {
@@ -1118,147 +1118,6 @@ final class TerminalDiscoverToolTests: XCTestCase {
         XCTAssertEqual(empty["found"]?.arrayValue?.count, 0)
     }
 
-    // MARK: - terminal_add_tool arguments
-
-    func testAddArgumentsNeedACatalogNameOrAProgram() throws {
-        let catalog = try TerminalAddRequest(["catalog_name": "rg_search", "timeout_seconds": 30])
-        XCTAssertEqual(catalog.catalogName, "rg_search")
-        XCTAssertEqual(catalog.timeoutSeconds, 30)
-
-        let program = try TerminalAddRequest([
-            "program": "tokei", "use_imcp_permissions": true, "working_folder": "~/work",
-        ])
-        XCTAssertEqual(program.program, "tokei")
-        XCTAssertEqual(program.inheritsPermissions, true)
-        XCTAssertEqual(program.workingDirectory, "~/work")
-
-        XCTAssertThrowsError(try TerminalAddRequest([:]))
-        XCTAssertThrowsError(try TerminalAddRequest(["program": "  "]))
-        XCTAssertThrowsError(try TerminalAddRequest(["catalog_name": "a", "program": "ls"]))
-        XCTAssertThrowsError(try TerminalAddRequest(["catalog_name": 3]))
-        XCTAssertThrowsError(try TerminalAddRequest(["catalog_name": "a", "timeout_seconds": 0]))
-        // The longest limit is Terminal's setting, an hour until the person picks another.
-        XCTAssertEqual(try TerminalAddRequest(["catalog_name": "a", "timeout_seconds": 3600]).timeoutSeconds, 3600)
-        XCTAssertThrowsError(try TerminalAddRequest(["catalog_name": "a", "timeout_seconds": 3601]))
-        XCTAssertThrowsError(try TerminalAddRequest(["catalog_name": "a", "timeout_seconds": "30"]))
-    }
-
-    // MARK: - terminal_add_tool
-
-    func testAddingACatalogCommandNeedsApprovalAndSavesItWithTheFoundPath() async throws {
-        let mac = Mac(["rg": "/opt/homebrew/bin/rg"])
-        let confirmer = Confirmer()
-        let service = try makeService(mac: mac, confirmer: confirmer)
-        let changes = OSAllocatedCounter()
-        service.onToolsChanged = { changes.increment() }
-        let rg = try XCTUnwrap(TerminalCatalog.entries.first { $0.program == "rg" })
-        // A command's name from before one tool per program finds the program's tool.
-        let template = try XCTUnwrap(rg.templates.first)
-
-        confirmer.answer = .declined
-        do {
-            _ = try await call(service, "terminal_add_tool", ["catalog_name": .string(template.name)])
-            XCTFail("A declined add must fail.")
-        } catch is OutboundConfirmationError {}
-        XCTAssertTrue(service.store.definitions.isEmpty)
-        XCTAssertEqual(changes.value, 0)
-
-        confirmer.answer = .approved
-        let result = try await call(
-            service,
-            "terminal_add_tool",
-            ["catalog_name": .string(template.name), "timeout_seconds": 20]
-        )
-        XCTAssertEqual(result["added"]?.stringValue, "terminal_rg")
-        XCTAssertEqual(result["read_only_commands"]?.arrayValue?.count, rg.templates.count)
-        let saved = try XCTUnwrap(service.store.definitions.first)
-        XCTAssertEqual(saved.programPath, "/opt/homebrew/bin/rg")
-        XCTAssertEqual(saved.command, "rg {args...}")
-        XCTAssertEqual(saved.timeoutSeconds, 20)
-        XCTAssertFalse(saved.isReadOnly)
-        XCTAssertEqual(saved.readOnlyCommands, rg.templates.map(\.command))
-        XCTAssertEqual(changes.value, 1)
-        let shown = try XCTUnwrap(confirmer.requests.last)
-        XCTAssertEqual(shown.action, "Add Terminal Tool")
-        XCTAssertTrue(shown.details.contains { $0.label == "Program" && $0.value == "/opt/homebrew/bin/rg" })
-        XCTAssertTrue(shown.details.contains { $0.label == "Runs without asking" })
-
-        // The same program is refused before anyone is asked, by either name.
-        let asked = confirmer.requests.count
-        for name in ["rg", template.name] {
-            do {
-                _ = try await call(service, "terminal_add_tool", ["catalog_name": .string(name)])
-                XCTFail("A program that has a tool must be refused.")
-            } catch let error as TerminalError {
-                XCTAssertTrue(error.message.hasPrefix("terminal_rg already runs /opt/homebrew/bin/rg."))
-            }
-        }
-        XCTAssertEqual(confirmer.requests.count, asked)
-
-        // With a setting, the same call changes the existing tool, after approval.
-        let id = saved.id
-        let changed = try await call(service, "terminal_add_tool", ["catalog_name": "rg", "timeout_seconds": 600])
-        XCTAssertEqual(changed["changed"]?.stringValue, "terminal_rg")
-        XCTAssertEqual(service.store.definitions.count, 1)
-        XCTAssertEqual(service.store.definitions.first?.id, id)
-        XCTAssertEqual(service.store.definitions.first?.timeoutSeconds, 600)
-        XCTAssertEqual(confirmer.requests.last?.action, "Change Terminal Tool")
-        XCTAssertEqual(changes.value, 2)
-    }
-
-    func testAddingAProgramFindsItAndRefusesASecondTool() async throws {
-        let mac = Mac(["tokei": "/opt/homebrew/bin/tokei", "git": "/usr/bin/git"])
-        let confirmer = Confirmer()
-        let service = try makeService(mac: mac, confirmer: confirmer)
-
-        let result = try await call(service, "terminal_add_tool", ["program": "tokei"])
-        XCTAssertEqual(result["added"]?.stringValue, "terminal_tokei")
-        XCTAssertEqual(result["read_only_commands"], [])
-        XCTAssertEqual(service.store.definitions.first?.command, "/opt/homebrew/bin/tokei {args...}")
-        // A program the catalog knows gets the catalog's tool, read-only commands included.
-        let git = try await call(service, "terminal_add_tool", ["program": "/usr/bin/git"])
-        XCTAssertEqual(git["added"]?.stringValue, "terminal_git")
-        XCTAssertFalse(git["read_only_commands"]?.arrayValue?.isEmpty ?? true)
-
-        let failures: [(String, [String: Value])] = [
-            ("duplicate", ["program": "tokei"]),
-            ("missing program", ["program": "nothing"]),
-            ("relative folder", ["catalog_name": "nope", "working_folder": "work"]),
-        ]
-        let asked = confirmer.requests.count
-        for (label, values) in failures {
-            do {
-                _ = try await call(service, "terminal_add_tool", values)
-                XCTFail("\(label) must be refused.")
-            } catch is TerminalError {}
-        }
-        XCTAssertEqual(confirmer.requests.count, asked, "Nobody is asked about a tool that can't be saved.")
-        XCTAssertEqual(service.store.definitions.count, 2)
-    }
-
-    func testACatalogProgramMustBeInstalledAndKnown() async throws {
-        let mac = Mac(["ffmpeg": "/opt/homebrew/bin/ffmpeg"])
-        let service = try makeService(mac: mac)
-        let xcodebuild = try XCTUnwrap(TerminalCatalog.entries.first { $0.title == "xcodebuild" })
-        do {
-            _ = try await call(
-                service,
-                "terminal_add_tool",
-                ["catalog_name": .string(xcodebuild.templates[0].name)]
-            )
-            XCTFail("A program that isn't installed can't be added.")
-        } catch let error as TerminalError {
-            XCTAssertTrue(error.message.contains("isn't installed"), error.message)
-        }
-        do {
-            _ = try await call(service, "terminal_add_tool", ["catalog_name": "nope"])
-            XCTFail("An unknown catalog name must fail.")
-        } catch let error as TerminalError {
-            XCTAssertTrue(error.message.contains("terminal_discover"), error.message)
-        }
-        XCTAssertTrue(service.store.definitions.isEmpty)
-    }
-
     // MARK: - Other command-line tools
 
     func testListingKeepsOnlyRunnableProgramsOnceEach() throws {
@@ -1377,12 +1236,6 @@ final class TerminalDiscoverToolTests: XCTestCase {
         )
         XCTAssertEqual(names["newbie"], true)
         XCTAssertEqual(names["tokei"], false)
-
-        // The suggestion adds with the same tool, by its path, approved by the person.
-        await mac.install("tokei", at: "/opt/homebrew/bin/tokei")
-        let result = try await call(service, "terminal_add_tool", ["program": "/opt/homebrew/bin/tokei"])
-        XCTAssertEqual(result["added"]?.stringValue, "terminal_tokei")
-        XCTAssertEqual(service.store.definitions.last?.programPath, "/opt/homebrew/bin/tokei")
     }
 
     // MARK: - On this Mac

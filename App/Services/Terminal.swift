@@ -333,7 +333,7 @@ final class TerminalService: Service {
             guard let command = try? TerminalCommand(definition.command) else { return nil }
             return tool(for: definition, command: command)
         }
-        return [discoverTool, addTool, jobTool] + saved
+        return [discoverTool, jobTool] + saved
     }
 
     // MARK: - Finding and adding tools
@@ -342,7 +342,7 @@ final class TerminalService: Service {
         Tool(
             name: "terminal_discover",
             description:
-                "Finds command-line tools on this Mac. found lists common ones, such as ffmpeg and rg, with their common uses; other_tools lists the rest from Homebrew, /usr/local/bin and ~/.local/bin. Each program becomes one tool that takes any arguments, which needs Terminal's \"Allow tools that make changes\": its read-only commands run without asking when their paths are in a folder shared in Files, and anything else needs the user's approval. Shows what is already added. Set refresh to scan again instead of using the last scan.",
+                "Finds command-line tools on this Mac. found lists common ones, such as ffmpeg and rg, with their common uses; other_tools lists the rest from Homebrew, /usr/local/bin and ~/.local/bin. Each program becomes one tool that takes any arguments, which needs Terminal's \"Allow tools that make changes\": its read-only commands run without asking when their paths are in a folder shared in Files, and anything else needs the user's approval. Shows what is already added. Only the person adds, changes or removes a tool, in iMCP+'s Terminal settings, so suggest one to them. Set refresh to scan again instead of using the last scan.",
             inputSchema: .object(
                 properties: [
                     "refresh": .boolean(description: "Scan the Mac again. Off by default, which uses the last scan.")
@@ -351,7 +351,7 @@ final class TerminalService: Service {
             ),
             annotations: .init(title: "Find Terminal Tools", readOnlyHint: true, openWorldHint: false)
         ) { [self] values in
-            let refresh = try TerminalAddRequest.flag("refresh", in: values) ?? false
+            let refresh = try TerminalArguments.flag("refresh", in: values) ?? false
             let (scan, cached) = try await discover(refresh: refresh)
             return Self.discoverResult(scan: scan, cached: cached, added: store.definitions)
         }
@@ -372,7 +372,7 @@ final class TerminalService: Service {
             ),
             annotations: .init(title: "Read Terminal Run", readOnlyHint: true, openWorldHint: false)
         ) { values in
-            guard let id = try TerminalAddRequest.text("job_id", in: values) else {
+            guard let id = try TerminalArguments.text("job_id", in: values) else {
                 throw TerminalError("job_id is missing.")
             }
             guard let job = await TerminalJobs.shared.job(id) else {
@@ -381,45 +381,6 @@ final class TerminalService: Service {
                 )
             }
             return job.value()
-        }
-    }
-
-    private var addTool: Tool {
-        Tool(
-            name: "terminal_add_tool",
-            description:
-                "Adds one Terminal tool for a program, which then takes any arguments. Give catalog_name from terminal_discover, or program (a name, such as tokei, or a full path). The user approves it on the Mac. Each program gets one tool: for a program that already has one, give timeout_seconds, working_folder or use_imcp_permissions to change that tool instead.",
-            inputSchema: .object(
-                properties: [
-                    "catalog_name": .string(
-                        description: "The catalog_name of a program that terminal_discover listed."
-                    ),
-                    "program": .string(
-                        description: "Any other program: its name, looked for in the usual folders, or a full path."
-                    ),
-                    "use_imcp_permissions": .boolean(
-                        description:
-                            "Give the program iMCP+'s macOS permissions, such as Full Disk Access. Off by default."
-                    ),
-                    "working_folder": .string(description: "A full path, or one starting with ~/."),
-                    "timeout_seconds": .integer(
-                        description:
-                            "How long a run may take, from 1 to \(TerminalLimits.timeouts.upperBound), the longest that Terminal's settings allow. The default is \(TerminalLimits.defaultTimeout).",
-                        minimum: TerminalLimits.timeouts.lowerBound,
-                        maximum: TerminalLimits.timeouts.upperBound
-                    ),
-                ],
-                additionalProperties: false
-            ),
-            annotations: .init(
-                title: "Add Terminal Tool",
-                readOnlyHint: false,
-                destructiveHint: false,
-                idempotentHint: false,
-                openWorldHint: false
-            )
-        ) { [self] values in
-            try await addTool(TerminalAddRequest(values), clientName: ToolCallContext.clientName)
         }
     }
 
@@ -435,98 +396,6 @@ final class TerminalService: Service {
             command: "\(TerminalCommand.quoted(path)) {args...}",
             programPath: path,
             parameterDescriptions: ["args": "The arguments for \(name), one per item, as you would type them after it."]
-        )
-    }
-
-    /// Builds the tool, asks the person, and saves it. Nothing is saved without approval.
-    func addTool(_ request: TerminalAddRequest, clientName: String?) async throws -> Value {
-        var definition: TerminalToolDefinition
-        if let catalogName = request.catalogName {
-            // A command's name from before one tool per program still finds its program.
-            guard
-                let entry = TerminalCatalog.entries.first(where: {
-                    $0.toolName == catalogName || $0.templates.contains { $0.name == catalogName }
-                })
-            else {
-                throw TerminalError(
-                    "There is no catalog program named \(catalogName). Call terminal_discover for the names."
-                )
-            }
-            var found = try await discover().scan.suggestions.first { $0.id == entry.id }
-            if found == nil { found = try await discover(refresh: true).scan.suggestions.first { $0.id == entry.id } }
-            guard let found else { throw TerminalError("\(entry.title) isn't installed on this Mac.") }
-            definition = entry.definition(programPath: found.path)
-        } else {
-            // `TerminalAddRequest` has checked that one of the two is given.
-            definition = Self.definition(forProgramAt: try await resolve(request.program ?? ""))
-        }
-        var isChange = false
-        if let existing = store.definitions.first(where: { $0.programKey == definition.programPath }) {
-            guard request.changesSettings else {
-                throw TerminalError(
-                    "\(existing.toolName) already runs \(definition.programPath). To change it, call again with timeout_seconds, working_folder or use_imcp_permissions."
-                )
-            }
-            definition = existing
-            isChange = true
-        }
-        if let value = request.inheritsPermissions { definition.inheritsPermissions = value }
-        if let value = request.workingDirectory { definition.workingDirectory = value }
-        if let value = request.timeoutSeconds { definition.timeoutSeconds = value }
-
-        let command = try definition.validate(against: store.definitions)
-        let confirmation = Self.addConfirmation(
-            for: definition,
-            command: command,
-            clientName: clientName,
-            isChange: isChange
-        )
-        return try await confirmer.approve(confirmation) {
-            try store.save(definition)
-            onToolsChanged?()
-            return [
-                isChange ? "changed" : "added": .string(definition.toolName),
-                "timeout_seconds": .int(definition.timeoutSeconds),
-                "program": .string(definition.programPath),
-                "read_only_commands": .array(definition.allReadOnlyCommands(for: command).map { .string($0) }),
-            ]
-        }
-    }
-
-    static func addConfirmation(
-        for definition: TerminalToolDefinition,
-        command: TerminalCommand,
-        clientName: String?,
-        isChange: Bool = false
-    ) -> OutboundConfirmationRequest {
-        let forms = definition.allReadOnlyCommands(for: command)
-        var details: [OutboundConfirmationRequest.Detail] = [
-            .init(label: "Tool", value: definition.toolName, isIdentifier: true),
-            .init(label: "Program", value: definition.programPath, isIdentifier: true),
-            .init(
-                label: "Runs",
-                value: definition.isEffectivelyReadOnly(command)
-                    ? "Without asking when its paths are in folders shared in Files, because it only reads"
-                    : "Any arguments, when \"Allow tools that make changes\" is on and you approve each run"
-            ),
-        ]
-        if !forms.isEmpty {
-            details.append(
-                .init(label: "Runs without asking", value: forms.joined(separator: "\n"), isIdentifier: true)
-            )
-        }
-        if definition.inheritsPermissions {
-            details.append(.init(label: "Access", value: "iMCP+'s permissions, including Full Disk Access"))
-        }
-        if !definition.workingDirectory.isEmpty {
-            details.append(.init(label: "Folder", value: definition.workingDirectory, isIdentifier: true))
-        }
-        details.append(.init(label: "Time limit", value: Self.timeLimit(definition.timeoutSeconds)))
-        return OutboundConfirmationRequest(
-            action: isChange ? "Change Terminal Tool" : "Add Terminal Tool",
-            clientName: clientName,
-            details: details,
-            body: definition.summary
         )
     }
 
@@ -609,7 +478,7 @@ final class TerminalService: Service {
         var values = values
         var inBackground = false
         if !command.parameters.contains(where: { $0.name == TerminalJobs.argument }) {
-            inBackground = try TerminalAddRequest.flag(TerminalJobs.argument, in: values) ?? false
+            inBackground = try TerminalArguments.flag(TerminalJobs.argument, in: values) ?? false
             values[TerminalJobs.argument] = nil
         }
         let arguments = try command.arguments(for: values, home: home)
@@ -1019,39 +888,8 @@ actor TerminalJobs {
     func job(_ id: String) -> Job? { jobs[id.lowercased()] }
 }
 
-/// What a client asked `terminal_add_tool` for, checked for type and completeness.
-struct TerminalAddRequest: Equatable, Sendable {
-    var catalogName: String?
-    var program: String?
-    var inheritsPermissions: Bool?
-    var workingDirectory: String?
-    var timeoutSeconds: Int?
-
-    /// Whether the request sets anything that an existing tool could take.
-    var changesSettings: Bool { inheritsPermissions != nil || workingDirectory != nil || timeoutSeconds != nil }
-
-    init(_ values: [String: Value]) throws {
-        catalogName = try Self.text("catalog_name", in: values)
-        program = try Self.text("program", in: values)
-        inheritsPermissions = try Self.flag("use_imcp_permissions", in: values)
-        workingDirectory = try Self.text("working_folder", in: values)
-        if let value = values["timeout_seconds"], !value.isNull {
-            guard let seconds = value.intValue, TerminalLimits.timeouts.contains(seconds) else {
-                throw TerminalError(
-                    "timeout_seconds must be a whole number from \(TerminalLimits.timeouts.lowerBound) to \(TerminalLimits.timeouts.upperBound)."
-                )
-            }
-            timeoutSeconds = seconds
-        }
-        switch (catalogName, program) {
-        case (nil, nil): throw TerminalError("Give catalog_name or program.")
-        case (.some, .some): throw TerminalError("Give catalog_name or program, not both.")
-        case (nil, .some(let program)) where program.trimmingCharacters(in: .whitespaces).isEmpty:
-            throw TerminalError("program can't be empty.")
-        default: break
-        }
-    }
-
+/// Reads a Terminal tool call's own arguments, checking their types.
+enum TerminalArguments {
     /// A boolean argument, or nil when it is left out.
     static func flag(_ key: String, in values: [String: Value]) throws -> Bool? {
         guard let value = values[key], !value.isNull else { return nil }
