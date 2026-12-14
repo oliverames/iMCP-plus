@@ -277,6 +277,33 @@ enum HomeHelperIdentity {
         agentLabel(appBundleIdentifier: appBundleIdentifier) + ".plist"
     }
 
+    /// Terminal commands that load the helper's agent by hand, for a Mac where macOS refuses to register it:
+    /// it won't register an unsandboxed helper for a sandboxed app that never registered it before.
+    static func manualAgentCommand(appBundleIdentifier: String, appPath: String) -> String? {
+        let label = agentLabel(appBundleIdentifier: appBundleIdentifier)
+        let agent: [String: Any] = [
+            "Label": label,
+            "Program": appPath + "/Contents/Helpers/iMCP Helper.app/Contents/MacOS/iMCP Helper",
+            "AssociatedBundleIdentifiers": [appBundleIdentifier],
+            "MachServices": [machServiceName(appBundleIdentifier: appBundleIdentifier): true],
+            "LimitLoadToSessionType": "Aqua",
+            "ProcessType": "Interactive",
+            "RunAtLoad": false,
+        ]
+        guard isValidIdentifier(appBundleIdentifier),
+            let data = try? PropertyListSerialization.data(fromPropertyList: agent, format: .xml, options: 0),
+            let plist = String(data: data, encoding: .utf8)
+        else { return nil }
+        let file = "\"$HOME/Library/LaunchAgents/\(label).plist\""
+        return """
+            mkdir -p "$HOME/Library/LaunchAgents" && cat > \(file) <<'PLIST'
+            \(plist.trimmingCharacters(in: .newlines))
+            PLIST
+            launchctl bootout "gui/$(id -u)/\(label)" 2>/dev/null
+            launchctl bootstrap "gui/$(id -u)" \(file)
+            """
+    }
+
     // MARK: - Code signing
 
     /// A signing identifier that is safe to put between quotes in a requirement.

@@ -66,6 +66,24 @@ final class HomeXPCProtocolTests: XCTestCase {
 }
 
 final class HomeHelperIdentityTests: XCTestCase {
+    func testTheManualAgentCommandWritesAPlistThatNamesTheHelper() throws {
+        let command = try XCTUnwrap(
+            HomeHelperIdentity.manualAgentCommand(appBundleIdentifier: "a.b", appPath: "/Apps & Tools/iMCP.app")
+        )
+        let start = try XCTUnwrap(command.range(of: "<<'PLIST'\n")).upperBound
+        let end = try XCTUnwrap(command.range(of: "\nPLIST\n")).lowerBound
+        let plist = try XCTUnwrap(
+            PropertyListSerialization.propertyList(from: Data(command[start ..< end].utf8), format: nil)
+                as? [String: Any]
+        )
+        XCTAssertEqual(plist["Label"] as? String, "a.b.home-helper")
+        XCTAssertEqual(
+            plist["Program"] as? String,
+            "/Apps & Tools/iMCP.app/Contents/Helpers/iMCP Helper.app/Contents/MacOS/iMCP Helper"
+        )
+        XCTAssertEqual(plist["MachServices"] as? [String: Bool], ["a.b.home-xpc": true])
+    }
+
     /// 12: the `messagesAction` method was removed, so a helper from protocol 11 is refused.
     func testTheXPCProtocolVersionCoversTheRemovedMessagesActionMethod() {
         _ = NSXPCInterface(with: HomeHelperXPC.self)

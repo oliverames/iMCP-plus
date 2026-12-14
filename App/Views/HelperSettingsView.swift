@@ -86,14 +86,32 @@ struct HelperSettingsView: View {
             }
         } footer: {
             if let problem = statusProblem(status) {
-                Text(problem)
-                    .foregroundStyle(.red)
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(problem)
+                        .foregroundStyle(.red)
+                    // macOS can refuse to register the helper on a Mac that never had it.
+                    if case .notRegistered = status, let command = manualAgentCommand {
+                        Text("If Turn On keeps failing, run this command in Terminal, then choose Turn On again.")
+                        Button("Copy Setup Command") {
+                            NSPasteboard.general.clearContents()
+                            NSPasteboard.general.setString(command, forType: .string)
+                        }
+                    }
+                }
             } else {
                 Text(
                     "iMCP+ Helper is part of iMCP+. It does the work that macOS doesn't allow inside iMCP+ itself. If it stops answering, iMCP+ turns it back on."
                 )
             }
         }
+    }
+
+    private var manualAgentCommand: String? {
+        guard let identifier = Bundle.main.bundleIdentifier else { return nil }
+        return HomeHelperIdentity.manualAgentCommand(
+            appBundleIdentifier: identifier,
+            appPath: Bundle.main.bundlePath
+        )
     }
 
     @ViewBuilder
