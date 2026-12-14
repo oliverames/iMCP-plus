@@ -752,7 +752,7 @@ enum FilesTools {
                     throw FilesError.invalidArgument("mode must be add, replace, or remove")
                 }
                 let unnamedColors = mode == .remove ? [] : requests.filter { $0.color == nil }.map(\.name)
-                let catalog = tagCatalog(unnamedColors)
+                let catalog = await tagCatalog(unnamedColors)
                 let labels = FilesTags.colorLabels()
                 return try await run(provider) { access in
                     guard isBatch else {

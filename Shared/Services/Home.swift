@@ -617,6 +617,25 @@ actor HomeService: Service, HomeBackend {
         }
     }
 
+    /// Asks the helper for the colors that the person gave these Finder tags, which the sandboxed app can't read.
+    func tagColors(_ names: [String]) async throws -> [String: Int] {
+        let link = try await openLink()
+        let data = try JSONEncoder().encode(TagColorsRequest(names: names))
+        let reply: Data
+        do {
+            reply = try await Self.ask(link) { proxy, reply in proxy.tagColors(data, reply: reply) }
+        } catch is ConnectionLost {
+            drop(link)
+            throw EngineError("The iMCP+ Helper connection was lost.")
+        }
+        let response: TagColorsResponse
+        do { response = try JSONDecoder().decode(TagColorsResponse.self, from: reply) } catch {
+            throw EngineError("iMCP+ Helper returned an unreadable response.")
+        }
+        if let error = response.error { throw EngineError(error) }
+        return response.colors ?? [:]
+    }
+
     /// Reads the helper's status until HomeKit is ready, for at most 30 seconds.
     /// It doesn't wait for access that nobody asked for, or that was refused.
     private func waitUntilReady(over connection: NSXPCConnection) async throws {

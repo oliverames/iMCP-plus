@@ -33,7 +33,7 @@ enum FilesTags {
     }
 
     /// Looks up the colors that the person gave tags in Finder, by name. Names without a color are left out.
-    typealias Catalog = @Sendable ([String]) -> [String: Int]
+    typealias Catalog = @Sendable ([String]) async -> [String: Int]
 
     // MARK: - Encoding
 
@@ -286,9 +286,17 @@ enum FilesTags {
         return labels.count == colorNames.count ? labels : colorNames.map(\.capitalized)
     }
 
-    /// Asks the system which colors the person gave these tags, by tagging a scratch file and reading back
-    /// the colors it stored. The tag names alone are sent; nothing in the shared folders is touched.
+    /// The colors the person gave these tags in Finder. The list is in iCloud key-value storage, which the sandbox
+    /// can't read, so iMCP Helper looks them up; without the helper, the app tries itself, which works unsandboxed.
     static let systemCatalog: Catalog = { names in
+        guard !names.isEmpty else { return [:] }
+        if let colors = try? await HomeService.shared.tagColors(names) { return colors }
+        return localCatalog(names)
+    }
+
+    /// Tags a scratch file with the names and reads back the colors the system stored.
+    /// Nothing in the shared folders is touched.
+    static func localCatalog(_ names: [String]) -> [String: Int] {
         guard !names.isEmpty else { return [:] }
         let probe = FileManager.default.temporaryDirectory
             .appendingPathComponent("imcp-tag-colors-\(UUID().uuidString)")

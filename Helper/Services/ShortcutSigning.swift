@@ -81,7 +81,7 @@ enum ShortcutSigning {
 }
 
 /// Minimal `posix_spawn` child process with pipes for standard I/O (Mac Catalyst has no `Process`).
-private final class SpawnedProcess: @unchecked Sendable {
+final class SpawnedProcess: @unchecked Sendable {
     let processIdentifier: pid_t
     let input: Int32
     let output: Int32

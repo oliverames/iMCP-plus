@@ -36,6 +36,23 @@ protocol HomeHelperXPC {
     /// Takes a JSON-encoded `ShortcutSignRequest` and replies with a JSON-encoded `ShortcutSignResponse`.
     /// The helper signs a shortcut file with `shortcuts sign`, which fails with an HTTP 400 inside the sandboxed app.
     func signShortcut(_ request: Data, reply: @escaping @Sendable (Data) -> Void)
+    /// Takes a JSON-encoded `TagColorsRequest` and replies with a JSON-encoded `TagColorsResponse`.
+    /// The colors that the person gave Finder tags live in iCloud key-value storage, which the sandboxed app can't read.
+    func tagColors(_ request: Data, reply: @escaping @Sendable (Data) -> Void)
+}
+
+/// Tag names whose Finder colors the app wants.
+struct TagColorsRequest: Codable, Equatable, Sendable {
+    static let maximumNames = 500
+    var names: [String]
+}
+
+/// The Finder color number (1 through 7) of each name that has one. Names without a color are left out.
+struct TagColorsResponse: Codable, Equatable, Sendable {
+    var colors: [String: Int]?
+    var error: String?
+
+    static func failure(_ message: String) -> Self { .init(colors: nil, error: message) }
 }
 
 /// A request to stage, or to remove, a file that Messages sends.
@@ -194,7 +211,7 @@ struct HomeXPCStatus: Codable, Equatable, Sendable {
 /// so a build with its own identifiers finds its own helper and not the upstream one.
 enum HomeHelperIdentity {
     /// The version of the XPC interface. The helper reports it in its status.
-    static let protocolVersion = 13
+    static let protocolVersion = 14
     /// The Info.plist key that marks an app as iMCP Helper.
     static let markerKey = "iMCPHelper"
 

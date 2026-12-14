@@ -290,6 +290,7 @@
 		F5C100000000000000000021 /* ../../App/Services/ShortcutsCreate.swift in Sources */ = {isa = PBXBuildFile; fileRef = F5C100000000000000000020 /* ../../App/Services/ShortcutsCreate.swift */; };
 		F5C100000000000000000031 /* ../../App/Services/Shortcuts.swift in Sources */ = {isa = PBXBuildFile; fileRef = F5C100000000000000000030 /* ../../App/Services/Shortcuts.swift */; };
 		F5C100000000000000000041 /* ../../Helper/Services/ShortcutSigning.swift in Sources */ = {isa = PBXBuildFile; fileRef = F5C100000000000000000040 /* ../../Helper/Services/ShortcutSigning.swift */; };
+		B137000000000000000000F3 /* ../../Helper/Services/TagColors.swift in Sources */ = {isa = PBXBuildFile; fileRef = B137000000000000000000F4 /* ../../Helper/Services/TagColors.swift */; };
 		F5C100000000000000000051 /* ../../Shared/Shortcuts/ShortcutSigningModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = F5C100000000000000000050 /* ../../Shared/Shortcuts/ShortcutSigningModels.swift */; };
 		F809556E2D7888920055B911 /* TypedStream in Frameworks */ = {isa = PBXBuildFile; productRef = F809556D2D7888920055B911 /* TypedStream */; };
 		F80955702D7888920055B911 /* iMessage in Frameworks */ = {isa = PBXBuildFile; productRef = F809556F2D7888920055B911 /* iMessage */; };
@@ -636,6 +637,7 @@
 		F5C100000000000000000020 /* ../../App/Services/ShortcutsCreate.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../App/Services/ShortcutsCreate.swift; sourceTree = "<group>"; };
 		F5C100000000000000000030 /* ../../App/Services/Shortcuts.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../App/Services/Shortcuts.swift; sourceTree = "<group>"; };
 		F5C100000000000000000040 /* ../../Helper/Services/ShortcutSigning.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../Helper/Services/ShortcutSigning.swift; sourceTree = "<group>"; };
+		B137000000000000000000F4 /* ../../Helper/Services/TagColors.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../Helper/Services/TagColors.swift; sourceTree = "<group>"; };
 		F5C100000000000000000050 /* ../../Shared/Shortcuts/ShortcutSigningModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../Shared/Shortcuts/ShortcutSigningModels.swift; sourceTree = "<group>"; };
 		F8F44E6D2D59038D0075D79C /* iMCP.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = iMCP.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		F8F44EB62D5908D00075D79C /* imcp-server */ = {isa = PBXFileReference; explicitFileType = "compiled.mach-o.executable"; includeInIndex = 0; path = "imcp-server"; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -1049,6 +1051,7 @@
 				F5C100000000000000000020 /* ../../App/Services/ShortcutsCreate.swift */,
 				F5C100000000000000000030 /* ../../App/Services/Shortcuts.swift */,
 				F5C100000000000000000040 /* ../../Helper/Services/ShortcutSigning.swift */,
+				B137000000000000000000F4 /* ../../Helper/Services/TagColors.swift */,
 				F5C100000000000000000050 /* ../../Shared/Shortcuts/ShortcutSigningModels.swift */,
 				B13300000000000000000010 /* MusicTests.swift */,
 				B13700000000000000000010 /* FilesTests.swift */,
@@ -1744,6 +1747,7 @@
 				F5C100000000000000000021 /* ../../App/Services/ShortcutsCreate.swift in Sources */,
 				F5C100000000000000000031 /* ../../App/Services/Shortcuts.swift in Sources */,
 				F5C100000000000000000041 /* ../../Helper/Services/ShortcutSigning.swift in Sources */,
+				B137000000000000000000F3 /* ../../Helper/Services/TagColors.swift in Sources */,
 				F5C100000000000000000051 /* ../../Shared/Shortcuts/ShortcutSigningModels.swift in Sources */,
 				B13300000000000000000020 /* MusicTests.swift in Sources */,
 				B13700000000000000000020 /* FilesTests.swift in Sources */,

@@ -1374,6 +1374,20 @@ final class FilesTests: XCTestCase {
         XCTAssertEqual(try finderTags(file), [])
     }
 
+    /// The helper's lookup reads colors back from a real tagged scratch file. Explicit colors aren't in play here,
+    /// so a tag that is new to Finder comes back without one, and a name that Finder can't store is refused.
+    func testTheHelperReadsTagColorsBackFromTheSystem() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("tag-colors-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let unknown = "iMCP test tag \(UUID().uuidString)"
+        let response = TagColors.perform(TagColorsRequest(names: [unknown]), workDirectory: folder)
+        XCTAssertNil(response.error)
+        XCTAssertEqual(response.colors, [:])
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: folder.path), [])
+        XCTAssertNotNil(TagColors.perform(TagColorsRequest(names: ["a\nb"]), workDirectory: folder).error)
+    }
+
     // MARK: - Links swapped in after the check
 
     /// Replaces a folder with a link to `target`, as another process could between the check and the use.

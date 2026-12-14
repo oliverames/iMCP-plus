@@ -223,6 +223,19 @@ final class HelperXPCService: NSObject, HomeHelperXPC, @unchecked Sendable {
         )
     }
 
+    func tagColors(_ request: Data, reply: @escaping @Sendable (Data) -> Void) {
+        let response: TagColorsResponse
+        if let decoded = try? JSONDecoder().decode(TagColorsRequest.self, from: request) {
+            response = TagColors.perform(decoded)
+        } else {
+            response = .failure("iMCP+ Helper couldn't read the request.")
+        }
+        reply(
+            (try? JSONEncoder().encode(response))
+                ?? Data(#"{"error":"iMCP Helper couldn't encode its response."}"#.utf8)
+        )
+    }
+
     func status(reply: @escaping @Sendable (Data) -> Void) {
         reply((try? JSONEncoder().encode(status.current)) ?? Data())
     }
