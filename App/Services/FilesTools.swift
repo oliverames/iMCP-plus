@@ -364,7 +364,7 @@ enum FilesTools {
             Tool(
                 name: "files_tags",
                 description:
-                    "Read the Finder tags on a file or folder, or on up to \(maximumTagReads) of them with paths. Each tag has its name and its Finder color (none, gray, green, purple, blue, yellow, red, or orange). The result also lists the names of Finder's seven color labels, in colorLabels, as the person has named them.",
+                    "Read the Finder tags on a file or folder, or on up to \(maximumTagReads) of them with paths. Each tag has its name and the color Finder shows for it (none, gray, green, purple, blue, yellow, red, or orange): the color the tag has in Finder's tag list, which Finder uses over the color stored on the item. Where they differ, storedColor is the stored one; iCloud Drive stores gray. The result also lists the names of Finder's seven color labels, in colorLabels, as the person has named them.",
                 inputSchema: .object(
                     properties: [
                         "path": .string(description: pathDescription),
@@ -380,7 +380,7 @@ enum FilesTools {
             ) { arguments in
                 let (paths, isBatch) = try FilesTags.paths(in: arguments, maximum: maximumTagReads)
                 let labels = labelsValue()
-                return try await run(provider) { access in
+                let stored = try await run(provider) { access in
                     guard isBatch else {
                         guard case .object(var value) = try FilesTags.read(try access.resolve(paths[0])) else {
                             return Value.null
@@ -399,6 +399,8 @@ enum FilesTools {
                     }
                     return ["items": .array(items), "failed": .array(failed), "colorLabels": labels] as Value
                 }
+                let names = Array(Set(FilesTags.names(in: stored)))
+                return FilesTags.shown(stored, catalog: await tagCatalog(names))
             },
         ]
     }
@@ -702,7 +704,7 @@ enum FilesTools {
             Tool(
                 name: "files_set_tags",
                 description:
-                    "Set the Finder tags of a file or folder, or of up to \(maximumTagWrites) of them with paths, in one call. mode add (the default) adds the tags and keeps the others, replace makes them the only tags, and remove takes them off. Each tag is a name, with an optional color (none, gray, green, purple, blue, yellow, red, or orange). A tag without a color takes the color the person gave it in Finder; if it has none there, it keeps the color the item already has for it, and a tag named like one of Finder's color labels (see files_tags) takes that label's color. Items in iCloud Drive say so (iCloudDrive), since iCloud can reset tag colors to gray a minute later. Paths that can't be tagged are listed in failed, and the others are still tagged. Allowed only while \(settingName) is on.",
+                    "Set the Finder tags of a file or folder, or of up to \(maximumTagWrites) of them with paths, in one call. mode add (the default) adds the tags and keeps the others, replace makes them the only tags, and remove takes them off. Each tag is a name, with an optional color (none, gray, green, purple, blue, yellow, red, or orange). A tag without a color takes the color the person gave it in Finder; if it has none there, it keeps the color the item already has for it, and a tag named like one of Finder's color labels (see files_tags) takes that label's color. Items in iCloud Drive say so (iCloudDrive): iCloud stores tag colors as gray, and Finder still shows each tag in the color it has in Finder's tag list. Paths that can't be tagged are listed in failed, and the others are still tagged. Allowed only while \(settingName) is on.",
                 inputSchema: .object(
                     properties: [
                         "path": .string(description: pathDescription),

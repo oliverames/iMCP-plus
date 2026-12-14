@@ -266,19 +266,54 @@ enum FilesTags {
             "tags": .array(tags.map(\.value)),
             "changed": .bool(tags != current),
         ]
-        // iCloud Drive can put gray back on custom tags within about a minute of a write that read back fine.
+        // iCloud Drive stores every tag's color as gray about a minute after a write. Finder still shows each tag
+        // in the color it has in Finder's tag list, which files_tags reports.
         if tags != current, tags.contains(where: { $0.color > 1 }),
             (try? item.url.resourceValues(forKeys: [.isUbiquitousItemKey]))?.isUbiquitousItem == true
         {
             result["iCloudDrive"] = true
             result["note"] = .string(
-                "This item is in iCloud Drive, which can reset tag colors to gray about a minute later. Check with files_tags after a minute."
+                "This item is in iCloud Drive, which stores tag colors as gray. Finder shows each tag in the color it has in Finder's tag list."
             )
         }
         return .object(result)
     }
 
     // MARK: - The person's tag colors
+
+    /// The tag names in a files_tags result, item or batch.
+    static func names(in value: Value) -> [String] {
+        let items = value.objectValue?["items"]?.arrayValue ?? [value]
+        return items.flatMap { item in
+            (item.objectValue?["tags"]?.arrayValue ?? []).compactMap { $0.objectValue?["name"]?.stringValue }
+        }
+    }
+
+    /// A files_tags result with each tag in the color Finder shows: the color it has in Finder's tag list, which
+    /// Finder uses over the color stored on the item (iCloud Drive stores gray). Where the two differ, the stored
+    /// one is kept as storedColor.
+    static func shown(_ value: Value, catalog: [String: Int]) -> Value {
+        func color(for name: String) -> Int? {
+            catalog.first { $0.key.caseInsensitiveCompare(name) == .orderedSame }?.value
+        }
+        func fix(_ item: Value) -> Value {
+            guard var object = item.objectValue, let tags = object["tags"]?.arrayValue else { return item }
+            object["tags"] = .array(
+                tags.map { tag in
+                    guard var fields = tag.objectValue, let name = fields["name"]?.stringValue,
+                        let listed = color(for: name), fields["color"]?.stringValue != colorNames[listed]
+                    else { return tag }
+                    fields["storedColor"] = fields["color"]
+                    fields["color"] = .string(colorNames[listed])
+                    return .object(fields)
+                }
+            )
+            return .object(object)
+        }
+        guard var object = value.objectValue, let items = object["items"]?.arrayValue else { return fix(value) }
+        object["items"] = .array(items.map(fix))
+        return .object(object)
+    }
 
     /// The names of the seven color labels, as Finder shows them, after the "None" entry.
     static func colorLabels() -> [String] {

@@ -1374,6 +1374,30 @@ final class FilesTests: XCTestCase {
         XCTAssertEqual(try finderTags(file), [])
     }
 
+    /// Finder shows a tag in its tag list's color whatever the item stores; iCloud Drive stores gray.
+    func testTagsReadAsTheColorFinderShows() {
+        let stored: Value = [
+            "items": [
+                ["path": "A", "tags": [["name": "Work", "color": "gray"], ["name": "Plain", "color": "none"]]],
+                ["path": "B", "tags": [["name": "work", "color": "yellow"]]],
+            ]
+        ]
+        XCTAssertEqual(Set(FilesTags.names(in: stored)), ["Work", "Plain", "work"])
+        let shown = FilesTags.shown(stored, catalog: ["Work": 5])
+        XCTAssertEqual(
+            shown.objectValue?["items"],
+            [
+                [
+                    "path": "A",
+                    "tags": [
+                        ["name": "Work", "color": "yellow", "storedColor": "gray"], ["name": "Plain", "color": "none"],
+                    ],
+                ],
+                ["path": "B", "tags": [["name": "work", "color": "yellow"]]],
+            ]
+        )
+    }
+
     /// The helper's lookup reads colors back from a real tagged scratch file. Explicit colors aren't in play here,
     /// so a tag that is new to Finder comes back without one, and a name that Finder can't store is refused.
     func testTheHelperReadsTagColorsBackFromTheSystem() throws {
