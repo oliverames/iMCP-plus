@@ -10,8 +10,8 @@ extension MessageService {
             description:
                 """
                 Mark a conversation (one-to-one or group) as read, such as after replying. \
-                iMCP opens the conversation in the Messages window on the Mac, then checks the Messages \
-                database. It reports a failure if messages stay unread, for example when the screen is locked.
+                iMCP opens the conversation in Messages on the Mac without bringing it to the front, then checks \
+                the Messages database. It reports a failure if messages stay unread.
                 """,
             inputSchema: .object(
                 properties: [
@@ -35,7 +35,12 @@ extension MessageService {
             return try await Self.markRead(
                 chatID,
                 unread: { try self.withStore { try $0.unread(inChat: chatID) } },
-                open: { url in await MainActor.run { NSWorkspace.shared.open(url) } }
+                open: { url in
+                    // The person is using the Mac, so Messages must not come to the front.
+                    let configuration = NSWorkspace.OpenConfiguration()
+                    configuration.activates = false
+                    return (try? await NSWorkspace.shared.open(url, configuration: configuration)) != nil
+                }
             )
         }
     }
@@ -69,7 +74,7 @@ extension MessageService {
         ]
         if state.count > 0 {
             result["description"] =
-                "The conversation still has unread messages. The Mac's screen may be locked, or Messages didn't bring the conversation forward."
+                "The conversation still has unread messages. Messages may not mark them read while it's in the background, or its window is closed."
         }
         return .object(result)
     }
