@@ -4,6 +4,20 @@ import MCP
 import XCTest
 
 final class TerminalCommandTests: XCTestCase {
+    /// #77: progress lines written over with a carriage return or an erase-line escape leave only what replaced them.
+    func testProgressLinesCollapseToWhatATerminalWouldShow() {
+        let raw =
+            "Updating marketplace: personal-plugins...\rRefreshing marketplace cache (timeout: 120s)…"
+            + "\u{1B}[2K\u{1B}[1G\u{1B}[32m✔\u{1B}[39m Successfully updated marketplace: personal-plugins\n"
+        XCTAssertEqual(
+            TerminalService.screenText(raw),
+            "✔ Successfully updated marketplace: personal-plugins\n"
+        )
+        XCTAssertEqual(TerminalService.screenText("50%\r100%\ndone\n"), "100%\ndone\n")
+        XCTAssertEqual(TerminalService.screenText("one\ntwo\n\u{1B}[1A\u{1B}[2Kthree\n"), "one\nthree\n")
+        XCTAssertEqual(TerminalService.screenText("plain text\n"), "plain text\n")
+    }
+
     private let example = "rg [--ignore-case] [--max-count {limit:integer}] {pattern} [{folders...}]"
 
     func testPlaceholdersBecomeParameters() throws {

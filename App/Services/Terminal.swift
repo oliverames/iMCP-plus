@@ -852,6 +852,86 @@ final class TerminalService: Service {
 
     // MARK: - Results
 
+    /// The text a terminal would show at the end, for output written with progress lines: a carriage return,
+    /// an erase-line or column-one escape, or a cursor-up escape writes over what was there, so a spinner or
+    /// "Updating…" line leaves only what replaced it. Other escapes (colors) are dropped.
+    static func screenText(_ raw: String) -> String {
+        guard raw.contains("\r") || raw.contains("\u{1B}") || raw.contains("\u{08}") else { return raw }
+        var lines: [[Character]] = [[]]
+        var row = 0
+        var column = 0
+        func put(_ character: Character) {
+            while lines[row].count < column { lines[row].append(" ") }
+            if column < lines[row].count { lines[row][column] = character } else { lines[row].append(character) }
+            column += 1
+        }
+        let characters = Array(raw)
+        var index = 0
+        while index < characters.count {
+            let character = characters[index]
+            index += 1
+            switch character {
+            case "\r\n", "\n":
+                row += 1
+                column = 0
+                if row == lines.count { lines.append([]) }
+            case "\r":
+                column = 0
+            case "\u{08}":
+                column = max(0, column - 1)
+            case "\u{1B}":
+                guard index < characters.count else { break }
+                if characters[index] == "[" {
+                    // A control sequence: parameters, then one final letter.
+                    index += 1
+                    var parameters = ""
+                    while index < characters.count, !(characters[index].isLetter || characters[index] == "@") {
+                        parameters.append(characters[index])
+                        index += 1
+                    }
+                    guard index < characters.count else { break }
+                    let final = characters[index]
+                    index += 1
+                    let number = Int(parameters.split(separator: ";").first ?? "") ?? 0
+                    switch final {
+                    case "K":
+                        // 0 or none erases to the end of the line, 1 to its start, 2 the whole line.
+                        if number == 2 {
+                            lines[row] = []
+                        } else if number == 1 {
+                            for position in 0 ..< min(column, lines[row].count) { lines[row][position] = " " }
+                        } else if column < lines[row].count {
+                            lines[row].removeSubrange(column...)
+                        }
+                    case "G":
+                        column = max(0, number - 1)
+                    case "A", "F":
+                        row = max(0, row - max(1, number))
+                        if final == "F" { column = 0 }
+                    case "J":
+                        if row + 1 < lines.count { lines.removeSubrange((row + 1)...) }
+                        if column < lines[row].count { lines[row].removeSubrange(column...) }
+                    default:
+                        break
+                    }
+                } else if characters[index] == "]" {
+                    // An operating system command, such as a window title, up to BEL or ST.
+                    while index < characters.count, characters[index] != "\u{07}", characters[index] != "\u{1B}" {
+                        index += 1
+                    }
+                    if index < characters.count, characters[index] == "\u{1B}" { index += 1 }
+                    index += 1
+                } else {
+                    index += 1
+                }
+            default:
+                put(character)
+            }
+        }
+        return lines.map { String($0).replacingOccurrences(of: "\\s+$", with: "", options: .regularExpression) }
+            .joined(separator: "\n")
+    }
+
     /// A time limit in words, such as "10 minutes".
     static func timeLimit(_ seconds: Int) -> String {
         Duration.seconds(seconds).formatted(.units(allowed: [.hours, .minutes, .seconds], width: .wide))
@@ -868,8 +948,9 @@ final class TerminalService: Service {
             if result.truncated { message += "\n\n(Output was cut at iMCP+'s limit.)" }
             throw TerminalError(message)
         }
-        var value: [String: Value] = ["output": .string(result.output)]
-        if !result.errorOutput.isEmpty { value["errorOutput"] = .string(result.errorOutput) }
+        var value: [String: Value] = ["output": .string(screenText(result.output))]
+        let errorOutput = screenText(result.errorOutput)
+        if !errorOutput.isEmpty { value["errorOutput"] = .string(errorOutput) }
         if result.truncated { value["truncated"] = true }
         return .object(value)
     }
