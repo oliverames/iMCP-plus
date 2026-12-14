@@ -2363,6 +2363,14 @@ body {
   }
   function renderTerminal(data) {
     if (!data || typeof data !== "object" || typeof data.output !== "string") return renderAuto(data);
+    // A program run with a JSON option, such as --json, gets its rows and fields drawn instead of the raw text.
+    const trimmed = data.output.trim();
+    if (!data.truncated && /^[\[{]/.test(trimmed)) {
+      try {
+        const parsed = JSON.parse(trimmed);
+        if (parsed && typeof parsed === "object") { const drawn = renderAuto(parsed); if (drawn) return drawn; }
+      } catch (_) { /* not JSON after all */ }
+    }
     const card = el("article", "card mac term");
     const out = data.output.replace(/\s+$/, ""), err = typeof data.errorOutput === "string" ? data.errorOutput.replace(/\s+$/, "") : "";
     const lines = out ? out.split("\n").length : 0;
