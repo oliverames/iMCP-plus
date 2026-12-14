@@ -527,6 +527,7 @@ final class MessageService: NSObject, Service, NSOpenSavePanelDelegate {
                 Give exactly one destination: recipient (phone number or email) with an optional service, \
                 or chatId (a conversation @id from messages_chats or messages_fetch, including a group chat) without service. \
                 Unless the user has turned on Approve automatically, they must confirm the recipient, service, and full text in iMCP. \
+                To mark a conversation read after replying, call messages_mark_read with its chatId. \
                 Canceling or leaving the confirmation unanswered for \(Int(OutboundConfirmation.timeout.components.seconds)) seconds sends nothing. \
                 The message goes to the conversation, not to a thread. \
                 iMCP can't send a tapback, a threaded reply, an edit, or an unsend: \
@@ -613,6 +614,7 @@ final class MessageService: NSObject, Service, NSOpenSavePanelDelegate {
                 }
             )
             Self.addServiceReason(serviceReason, to: &result)
+            Self.addConversationName(of: request, chat: approvedChat, to: &result)
             return result
         }
 
@@ -673,8 +675,30 @@ final class MessageService: NSObject, Service, NSOpenSavePanelDelegate {
                 try await self.deliverAttachment(request, approvedChat: approvedChat)
             }
             Self.addServiceReason(serviceReason, to: &result)
+            Self.addConversationName(of: request.destinationRequest, chat: approvedChat, to: &result)
             return result
         }
+
+        markReadTool
+    }
+
+    /// Names the conversation a message went to, so a result never shows its bare id:
+    /// the group's name, else the people in it.
+    static func addConversationName(
+        of request: SendRequest,
+        chat: ChatDetails?,
+        to result: inout [String: Value],
+        names: MessagesContactNames? = MessagesContactNames.isAuthorized ? .shared : nil
+    ) {
+        guard case .chat = request.destination, let chat, var recipient = result["recipient"]?.objectValue
+        else { return }
+        var name = OutboundConfirmationRequest.sanitized(chat.displayName ?? "", maxLength: 80)
+        if name.isEmpty {
+            name = chat.participants.map { names?.name(for: $0) ?? $0 }.joined(separator: ", ")
+        }
+        guard !name.isEmpty else { return }
+        recipient["name"] = .string(name)
+        result["recipient"] = .object(recipient)
     }
 
     /// Runs `body` with a read-only store on the granted database.

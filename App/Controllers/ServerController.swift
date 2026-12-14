@@ -2847,7 +2847,7 @@ actor ServerNetworkManager {
                         }
                     } catch {
                         log.error(
-                            "Error executing tool \(params.name): \(error.localizedDescription)"
+                            "Error executing tool \(params.name, privacy: .public): \(error.localizedDescription)"
                         )
                         let outcome: MobileActivityEvent.Outcome =
                             (error is WritesDisabledError || error is OutboundConfirmationError

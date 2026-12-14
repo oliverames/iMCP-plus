@@ -283,6 +283,8 @@ actor RemoteAccessServer {
         let server: MCP.Server
         var lastActivity: Date
         var openStreams: Int
+        /// Requests received and not yet answered.
+        var pendingCalls = 0
         /// Whether the next answered request also tells the client that the tool list changed.
         var announcesToolList = false
     }
@@ -1434,9 +1436,15 @@ actor RemoteAccessServer {
             session.lastActivity = Date()
             sessions[sessionID] = session
             let rpcMethod = message.method == "POST" ? Self.rpcMethod(of: message.body) : nil
+            if rpcMethod != nil { sessions[sessionID]?.pendingCalls += 1 }
             var response = await session.transport.handleRequest(request)
-            if case .stream = response {
+            if case .stream(let stream, let headers) = response {
                 sessions[sessionID]?.openStreams += 1
+                if rpcMethod != nil {
+                    response = .stream(tracking(stream, sessionID: sessionID), headers: headers)
+                }
+            } else if rpcMethod != nil {
+                callAnswered(sessionID: sessionID)
             }
             if rpcMethod == "tools/list", response.statusCode == 200 {
                 await toolListWasFetched(by: caller.id)
@@ -1475,12 +1483,15 @@ actor RemoteAccessServer {
         // The node's loop also does this, but it doesn't run when Cloudflare Tunnel is the only route.
         await closeIdleSessions()
         if sessions.count + pendingSessions > Self.maximumSessions {
-            // Make room by ending the session that has waited longest without a request.
+            // Make room by ending the session that has waited longest without a request,
+            // passing over any that still owes a reply: closing it would lose that reply.
             // An open stream is not evidence of life: keep-alive writes can succeed into a
             // dead relay, stranding the session the client has already left.
             // Only sessions still starting (counted in pendingSessions, not yet in
             // `sessions`) can make room impossible.
-            if let oldest = sessions.values.min(by: { $0.lastActivity < $1.lastActivity }) {
+            if let oldest = sessions.values.min(by: {
+                ($0.pendingCalls > 0 ? 1 : 0, $0.lastActivity) < ($1.pendingCalls > 0 ? 1 : 0, $1.lastActivity)
+            }) {
                 log.notice("Evicting the stalest remote session to start a new one")
                 await closeSessions { $0.transport === oldest.transport }
             } else {
@@ -1608,6 +1619,29 @@ actor RemoteAccessServer {
             "Rejected remote request from \(peer.deviceName, privacy: .public), node \(peer.stableID, privacy: .public): access token is bound to another device"
         )
         return .error(statusCode: 403, .invalidRequest("Forbidden: This access token is bound to another device."))
+    }
+
+    /// Passes a reply stream on, and notes when the call it answers is done.
+    private func tracking(
+        _ stream: AsyncThrowingStream<Data, any Error>,
+        sessionID: String
+    ) -> AsyncThrowingStream<Data, any Error> {
+        let (result, continuation) = AsyncThrowingStream<Data, any Error>.makeStream()
+        Task {
+            do {
+                for try await chunk in stream { continuation.yield(chunk) }
+                continuation.finish()
+            } catch {
+                continuation.finish(throwing: error)
+            }
+            self.callAnswered(sessionID: sessionID)
+        }
+        return result
+    }
+
+    private func callAnswered(sessionID: String) {
+        guard let session = sessions[sessionID] else { return }
+        sessions[sessionID]?.pendingCalls = max(0, session.pendingCalls - 1)
     }
 
     /// Called when a response stream to a client finishes. Internal so tests can end the stream `respond(to:from:)` returns.
@@ -1933,6 +1967,7 @@ final class HTTPServerConnection: @unchecked Sendable {
         if sent {
             sent = await send(HTTPResponseEncoder.lastChunk)
         }
+        if !sent { log.notice("A reply stream ended before the client received all of it") }
         await streamEnded(sessionID)
         return sent
     }

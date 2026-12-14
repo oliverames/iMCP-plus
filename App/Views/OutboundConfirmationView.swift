@@ -73,11 +73,13 @@ struct OutboundConfirmationView: View {
             HStack(spacing: 12) {
                 Spacer()
 
+                // No keyboard shortcut either: the window takes focus as it appears,
+                // and an Escape meant for another app must not count as a decline.
                 Button("Cancel") {
                     onDecline()
                 }
                 .buttonStyle(.bordered)
-                .keyboardShortcut(.cancelAction)
+                .disabled(!isApproveEnabled)
 
                 Button(request.action) {
                     onApprove()
@@ -104,21 +106,21 @@ final class OutboundConfirmationWindowController: NSObject, NSWindowDelegate {
     /// Confirmation windows by request.
     private var windows: [UUID: NSWindow] = [:]
     /// Handlers for unanswered confirmations.
-    private var answerHandlers: [UUID: (Bool) -> Void] = [:]
+    private var answerHandlers: [UUID: (OutboundConfirmationAnswer) -> Void] = [:]
 
     /// Shows a confirmation window.
     ///
-    /// Calls `onAnswer` at most once: `true` to approve, `false` for Cancel or close.
+    /// Calls `onAnswer` at most once, saying whether a button was clicked or the window closed.
     /// Returns a closure that closes the window without an answer.
     func show(
         _ request: OutboundConfirmationRequest,
-        onAnswer: @escaping (Bool) -> Void
+        onAnswer: @escaping (OutboundConfirmationAnswer) -> Void
     ) -> () -> Void {
         let id = UUID()
         let view = OutboundConfirmationView(
             request: request,
-            onApprove: { [weak self] in self?.answer(id, true) },
-            onDecline: { [weak self] in self?.answer(id, false) }
+            onApprove: { [weak self] in self?.answer(id, .approved) },
+            onDecline: { [weak self] in self?.answer(id, .declined) }
         )
 
         let window = NSWindow(contentViewController: NSHostingController(rootView: view))
@@ -139,10 +141,10 @@ final class OutboundConfirmationWindowController: NSObject, NSWindowDelegate {
         return { [weak self] in self?.close(id) }
     }
 
-    private func answer(_ id: UUID, _ approved: Bool) {
+    private func answer(_ id: UUID, _ answer: OutboundConfirmationAnswer) {
         guard let handler = answerHandlers.removeValue(forKey: id) else { return }
         close(id)
-        handler(approved)
+        handler(answer)
     }
 
     private func close(_ id: UUID) {
@@ -152,7 +154,7 @@ final class OutboundConfirmationWindowController: NSObject, NSWindowDelegate {
         window.close()
     }
 
-    /// Treat closing a window with the title bar button as Cancel.
+    /// A window closed without a button click approves nothing and isn't a decline.
     func windowWillClose(_ notification: Foundation.Notification) {
         guard let window = notification.object as? NSWindow,
             let id = windows.first(where: { $0.value === window })?.key
@@ -160,7 +162,7 @@ final class OutboundConfirmationWindowController: NSObject, NSWindowDelegate {
 
         windows.removeValue(forKey: id)
         window.delegate = nil
-        answerHandlers.removeValue(forKey: id)?(false)
+        answerHandlers.removeValue(forKey: id)?(.dismissed)
     }
 }
 
@@ -200,7 +202,7 @@ struct MacOutboundConfirmer: OutboundConfirming {
                 )
             ) { outcome in
                 // The window's own timeout reports an expiry.
-                if outcome != .expired { onAnswer(outcome.isApproved) }
+                if outcome != .expired { onAnswer(outcome.isApproved ? .approved : .declinedOnPhone) }
             }
             return {
                 RemoteApprovals.shared.withdraw(id)

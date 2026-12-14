@@ -389,7 +389,11 @@ final class ContactsService: Service {
                 let saveRequest = CNSaveRequest()
                 saveRequest.update(updatedContact)
 
-                try self.contactStore.execute(saveRequest)
+                do {
+                    try self.contactStore.execute(saveRequest)
+                } catch let error as NSError where NotedContactSave.isNeeded(for: error) {
+                    try NotedContactSave.save(updatedContact, fields: Set(arguments.keys))
+                }
                 return ContactCard(updatedContact)
             }
         }

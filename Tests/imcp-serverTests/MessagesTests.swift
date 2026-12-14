@@ -10,6 +10,22 @@ final class MessagesTests: XCTestCase {
     private typealias SendError = MessageService.SendError
     private typealias OutgoingMessage = MessageService.OutgoingMessage
 
+    // MARK: - Mark read
+
+    func testMarkReadOpensTheNewestUnreadMessageAndReportsOneLeftUnread() async throws {
+        var opened: [URL] = []
+        let stuck = try await MessageService.markRead(
+            "any;+;group",
+            unread: { (2, "ABC-1") },
+            timeout: .milliseconds(10)
+        ) {
+            opened.append($0)
+            return true
+        }
+        XCTAssertEqual(stuck.objectValue?["actionStatus"], "FailedActionStatus")
+        XCTAssertEqual(opened.map(\.absoluteString), ["imessage://open?message-guid=ABC%2D1"])
+    }
+
     // MARK: - Arguments
 
     func testRecipientsAreNormalizedPhoneNumbersOrEmailAddresses() {
@@ -992,7 +1008,7 @@ final class MessagesTests: XCTestCase {
     func testMessagesWritesAreOffUntilTheUserTurnsThemOn() throws {
         let service = MessageService(confirmer: Answering(.approved), automationCheck: {})
         XCTAssertFalse(service.writesEnabledByDefault)
-        XCTAssertEqual(service.writeToolNames, ["messages_send", "messages_send_attachment"])
+        XCTAssertEqual(service.writeToolNames, ["messages_send", "messages_send_attachment", "messages_mark_read"])
         XCTAssertFalse(service.areWritesEnabled(defaults: try writesDefaults(enabled: nil)))
         XCTAssertTrue(service.areWritesEnabled(defaults: try writesDefaults(enabled: true)))
     }

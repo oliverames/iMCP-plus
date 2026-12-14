@@ -614,7 +614,13 @@ final class TerminalService: Service {
         }
         let arguments = try command.arguments(for: values, home: home)
         let folder = definition.workingDirectory
-        let workingDirectory = folder == "~" || folder.hasPrefix("~/") ? home + folder.dropFirst() : folder
+        var workingDirectory = folder == "~" || folder.hasPrefix("~/") ? home + folder.dropFirst() : folder
+        // A saved folder that was since moved or deleted must not break every run. Only `gh`, which
+        // uses it just to guess the repository, and read-only runs go on from the home folder.
+        let missingFolder = !workingDirectory.isEmpty && !FileManager.default.fileExists(atPath: workingDirectory)
+        if missingFolder, (command.program as NSString).lastPathComponent == "gh" || readOnly {
+            workingDirectory = ""
+        }
         let reads = isReadOnlyRun(
             definition,
             command: command,
