@@ -241,6 +241,9 @@ Tailscale and Funnel, and "Use your own Cloudflare domain" is under Advanced.
   only after both pass. Release builds carry no `get-task-allow` (`CODE_SIGN_INJECT_BASE_ENTITLEMENTS = NO` on the Mac
   targets; `Scripts/build-helper.sh` strips it from the Catalyst helper), so no process can attach a debugger and use
   iMCP Helper's permissions.
+- Where shell `xcodebuild` is blocked, build with the Xcode MCP from a throwaway worktree: copy the secrets file, set the
+  `iMCP` scheme to Release and `EMBED_HOME_HELPER = YES`, then open (or reopen) the workspace. Without that setting the
+  app ships without iMCP Helper, so check `Contents/Helpers/iMCP Helper.app` before installing.
 - Install on the MacBook Pro first, then on home-server: copy the current app to `../iMCP-backups/iMCP-before-<change>-<date>.app`
   (`~/iMCP-backups` on home-server), quit iMCP, replace `/Applications/iMCP.app`, restart iMCP Helper, open iMCP.
 - iMCP+ releases (Sparkle through GitHub): `VERSION=<x.y.z> Scripts/release.sh local` builds without the dev
