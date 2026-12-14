@@ -307,6 +307,11 @@ enum AppWidget: String, CaseIterable, Sendable {
     /// The person's choice to see a card only when a change left something for them to do.
     static let onlyWhenActionNeededKey = "cardsOnlyWhenActionNeeded"
 
+    /// On unless the person turns it off.
+    static func onlyWhenActionNeeded(in defaults: UserDefaults = .standard) -> Bool {
+        defaults.object(forKey: onlyWhenActionNeededKey) as? Bool ?? true
+    }
+
     /// Whether a change left something for the person to do: all or part of it failed.
     static func needsAction(_ result: Value) -> Bool {
         guard let object = result.objectValue else { return false }

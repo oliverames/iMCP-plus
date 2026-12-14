@@ -2846,7 +2846,7 @@ actor ServerNetworkManager {
                                     for: tool,
                                     viewData: viewData.data,
                                     changed: changed
-                                        && (!UserDefaults.standard.bool(forKey: AppWidget.onlyWhenActionNeededKey)
+                                        && (!AppWidget.onlyWhenActionNeeded()
                                             || AppWidget.needsAction(value))
                                 )
                             )
