@@ -77,6 +77,8 @@ in the sandbox.
 ## Result cards
 
 A card is for something the person can act on or check. Everything else comes back as data alone.
+Settings > General picks how many are drawn (`AppWidget.CardMode`): none, only a failed or partly failed
+change (the default), every change, or every result. The rules below are the "every change" set.
 
 - **Card**: a change that was made (a note edited, a message sent, a file written), a change that failed,
   and a choice the person has to make.

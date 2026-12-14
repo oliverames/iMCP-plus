@@ -915,13 +915,37 @@ final class ListedToolsShapeTests: XCTestCase {
     }
 }
 
-final class CardActionTests: XCTestCase {
-    func testOnlyAFailedOrPartlyFailedChangeNeedsAction() {
-        XCTAssertFalse(AppWidget.needsAction(["actionStatus": "CompletedActionStatus", "failed": []]))
-        XCTAssertFalse(AppWidget.needsAction(["failed": 0, "results": [["status": "ok"]]]))
-        XCTAssertTrue(AppWidget.needsAction(["actionStatus": "FailedActionStatus"]))
-        XCTAssertTrue(AppWidget.needsAction(["failed": ["a.txt"]]))
-        XCTAssertTrue(AppWidget.needsAction(["failed": 2]))
-        XCTAssertTrue(AppWidget.needsAction(["items": [["status": "ok"], ["status": "failed"]]]))
+final class CardModeTests: XCTestCase {
+    private func tool(_ name: String, readOnly: Bool) -> Tool {
+        Tool(
+            name: name,
+            description: "",
+            inputSchema: .object(properties: [:]),
+            annotations: .init(readOnlyHint: readOnly)
+        ) { _ in "" }
+    }
+
+    func testEachModeDrawsItsOwnSetOfResults() {
+        let done: Value = ["actionStatus": "CompletedActionStatus", "failed": []]
+        let partly: Value = ["items": [["status": "ok"], ["status": "failed"]]]
+        let change = tool("reminders_create", readOnly: false)
+        let read = tool("reminders_fetch", readOnly: true)
+        let expected: [(AppWidget.CardMode, [Bool])] = [
+            // change listed, read listed, done drawn, partly failed drawn, read drawn
+            (.none, [false, false, false, false, false]),
+            (.actionNeeded, [true, false, false, true, false]),
+            (.changes, [true, false, true, true, false]),
+            (.every, [true, true, true, true, true]),
+        ]
+        for (mode, values) in expected {
+            let actual = [
+                AppWidget.showsCard(for: change, mode: mode),
+                AppWidget.showsCard(for: read, mode: mode),
+                AppWidget.draws(changed: true, result: done, mode: mode),
+                AppWidget.draws(changed: true, result: partly, mode: mode),
+                AppWidget.draws(changed: false, result: done, mode: mode),
+            ]
+            XCTAssertEqual(actual, values, mode.rawValue)
+        }
     }
 }

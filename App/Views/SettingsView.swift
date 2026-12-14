@@ -99,7 +99,7 @@ struct GeneralSettingsView: View {
     @AppStorage(ConnectionNotificationMode.defaultsKey)
     private var notificationModeRaw = ConnectionNotificationMode.default.rawValue
     @AppStorage(Unattended.defaultsKey) private var approveAutomatically = false
-    @AppStorage(AppWidget.onlyWhenActionNeededKey) private var cardsOnlyWhenActionNeeded = true
+    @AppStorage(AppWidget.cardModeKey) private var cardMode = AppWidget.CardMode.actionNeeded
     @State private var mutedApps = MutedConnectionApps.load()
     var isMenuBarExtraInserted: Bool
     var updater: SPUUpdater?
@@ -175,13 +175,19 @@ struct GeneralSettingsView: View {
             }
 
             Section {
-                Toggle(isOn: $cardsOnlyWhenActionNeeded) {
-                    RowLabel(
-                        title: "Cards only when I need to act",
-                        subtitle: "Hide result cards unless a change failed"
-                    ) {
-                        SettingsIcon(symbol: "rectangle.on.rectangle.slash.fill", color: .indigo)
+                Picker(selection: $cardMode) {
+                    Text("No cards").tag(AppWidget.CardMode.none)
+                    Text("Only when I need to act").tag(AppWidget.CardMode.actionNeeded)
+                    Text("Changes I might review").tag(AppWidget.CardMode.changes)
+                    Text("Every result").tag(AppWidget.CardMode.every)
+                } label: {
+                    RowLabel(title: "Show cards", subtitle: "For tool results in AI apps") {
+                        SettingsIcon(symbol: "rectangle.on.rectangle.fill", color: .indigo)
                     }
+                }
+                .onChange(of: cardMode) { _, _ in
+                    // Clients learn which tools draw a card from the tool list.
+                    serverController.toolListChanged()
                 }
             } header: {
                 Text("Result Cards")

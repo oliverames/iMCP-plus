@@ -2845,9 +2845,11 @@ actor ServerNetworkManager {
                                 _meta: AppWidget.resultMeta(
                                     for: tool,
                                     viewData: viewData.data,
-                                    changed: changed
-                                        && (!AppWidget.onlyWhenActionNeeded()
-                                            || AppWidget.needsAction(value))
+                                    changed: AppWidget.draws(
+                                        changed: changed,
+                                        result: value,
+                                        mode: AppWidget.cardMode()
+                                    )
                                 )
                             )
                         }
@@ -2869,7 +2871,10 @@ actor ServerNetworkManager {
                                 .text(text: "Error: \(ToolErrorText.message(for: error))", annotations: nil, _meta: nil)
                             ],
                             isError: true,
-                            _meta: AppWidget.failureMeta(for: tool, changed: changed)
+                            _meta: AppWidget.failureMeta(
+                                for: tool,
+                                changed: changed || AppWidget.cardMode() == .every
+                            )
                         )
                     }
                 }
