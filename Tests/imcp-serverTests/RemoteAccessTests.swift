@@ -704,24 +704,37 @@ final class RemoteAccessBindingTests: XCTestCase {
         let (token, secret) = AccessToken.make(name: "Laptop", permissions: .readOnly)
         try store.add(token)
         let limit = RemoteAccessServer.maximumSessions
-        let barrier = SessionStartBarrier(count: limit)
+        // The barrier opens only when the test says so, so every session is still starting
+        // when the last request arrives. Left to the scheduler, that request could arrive after
+        // the others were established, and starting a session then evicts the stalest one.
+        let barrier = SessionStartBarrier(count: .max)
         let server = RemoteAccessServer.forTesting(tokenStore: store) { _ in
             await barrier.wait()
             return MCP.Server(name: "test", version: "1")
         }
         let message = request(secret: secret)
         let peer = first
-        let statuses = await withTaskGroup(of: Int.self) { group in
-            for _ in 0 ... limit {
-                group.addTask { await server.respond(to: message, from: peer).statusCode }
+        let starting = Task {
+            await withTaskGroup(of: Int.self) { group in
+                for _ in 0 ..< limit {
+                    group.addTask { await server.respond(to: message, from: peer).statusCode }
+                }
+                var statuses: [Int] = []
+                for await status in group { statuses.append(status) }
+                return statuses
             }
-            var statuses: [Int] = []
-            for await status in group { statuses.append(status) }
-            return statuses
         }
-        // Every session is still starting when the last request arrives, so none can make room.
+        let deadline = ContinuousClock.now + .seconds(10)
+        while await barrier.arrived < limit {
+            guard ContinuousClock.now < deadline else { return XCTFail("The sessions never started") }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+
+        let refused = await server.respond(to: message, from: peer).statusCode
+        await barrier.open()
+        let statuses = await starting.value
+        XCTAssertEqual(refused, 503)
         XCTAssertEqual(statuses.filter { $0 == 200 }.count, limit)
-        XCTAssertEqual(statuses.filter { $0 == 503 }.count, 1)
         await server.closeSessions(forToken: token.id)
     }
 
