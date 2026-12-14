@@ -1692,7 +1692,7 @@ extension MCP.Server {
         // so keep them on one line.
         MCP.Server(
             name: Bundle.main.name ?? "iMCP",
-            version: Bundle.main.shortVersionString ?? "unknown",
+            version: Bundle.main.serverVersion,
             instructions: """
                 Use iMCP for apps and data on the user's Mac: \
                 Calendar, Contacts, Location, Mail, Maps, Messages, Music, Notes, Phone, Photos, Reminders, Shortcuts, Voice Memos, Voicemail, Weather, \
@@ -1958,7 +1958,7 @@ actor ServerNetworkManager {
     func siriToolServer(device: MobileDevice) async -> MCP.Server {
         let server = MCP.Server(
             name: Bundle.main.name ?? "iMCP",
-            version: Bundle.main.shortVersionString ?? "unknown",
+            version: Bundle.main.serverVersion,
             instructions: """
                 These are the tools on the user's Mac, served live. \
                 When the user asks which tools the Mac has or what it can do, answer from this list, not from any other list of actions. \
@@ -1999,7 +1999,7 @@ actor ServerNetworkManager {
     func localSiriToolServer(confirmed: Bool) async -> MCP.Server {
         let server = MCP.Server(
             name: Bundle.main.name ?? "iMCP",
-            version: Bundle.main.shortVersionString ?? "unknown",
+            version: Bundle.main.serverVersion,
             instructions: """
                 These are the tools on this Mac, served live by iMCP+. \
                 Only the services turned on in iMCP+ have tools.
