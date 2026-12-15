@@ -140,7 +140,7 @@ The fork carries work that is not going upstream:
   `MenuBarController`, whose `MenuPanel` is the panel). Mattt declined it in
   #382 because it collides with #316.
 - **DEV app icon**: `App/AppIconDev.icon`, the blueprint version. The release icon,
-  `App/AppIcon.icon`, is offered upstream in #407 and replaces upstream's
+  `App/AppIcon.icon`, is offered upstream in #392 and replaces upstream's
   `AppIcon.appiconset`.
 - **Home helper**: the bundled XPC helper (`HomeHelperXPC`), with one concealed
   window (HomeKit refuses reads and writes from a helper without one), and
