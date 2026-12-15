@@ -121,7 +121,8 @@ The fork carries work that is not going upstream:
   `SafariTabs`. Mattt has his own Safari service in progress.
 - **Music playlist writes**: `MusicPlaylistWrites`, `MusicLibrary` and `MusicLibraryTools`. Mattt gave another
   contributor the first shot at the write side. The tools follow the Music
-  service's "Allow tools that make changes" switch, with no setting of their own.
+  service's "Allow tools that make changes" switch, with no setting of their own. The switch starts off for new
+  installs; installs that used Music before keep it on (`ServiceWrites.keepEarlierDefault`).
   Playlist and library membership stay independent: catalog songs reach a playlist through the Apple Music
   API's playlist endpoint by exact catalog ID, never through the library. Music resets a playlist the cloud
   library doesn't have yet, so playlists are created through the API and order changes refuse one the cloud

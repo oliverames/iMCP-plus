@@ -1236,6 +1236,7 @@ final class ServerController: ObservableObject {
 
     init() {
         ServiceWrites.migrateLegacySettings()
+        ServiceWrites.keepEarlierDefault(true, serviceID: MusicService.shared.serviceID, ifSet: "musicEnabled")
         // Before anything reads the per-tool switches: a Reminders tool that takes over from an engine tool
         // that was off starts off too. Nothing is ever turned on. Settings says what moved.
         RemindersMigration.migrate()
