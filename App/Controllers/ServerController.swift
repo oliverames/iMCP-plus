@@ -1426,6 +1426,9 @@ final class ServerController: ObservableObject {
             self.applyRemoteAccessConfiguration()
             self.hub.onSettingsApplied = { [weak self] keys in self?.applySyncedSettings(keys) }
             self.hub.mobileDomainsProvider = { await MobileService.shared.liveDomains() }
+            await self.networkManager.remoteAccess.setPeerSyncHandler { [weak self] in
+                await self?.hub.syncFresh()
+            }
             self.hub.start()
         }
     }

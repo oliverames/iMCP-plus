@@ -71,6 +71,12 @@ final class OAuthEndpoints: @unchecked Sendable {
     private let lock = NSLock()
     private var approve: ApprovalHandler?
     private var cancel: CancelHandler?
+    private var peerSync: PeerSyncHandler?
+
+    /// Trades sign-ins with the owner's other Macs, and returns once that is done or failed.
+    typealias PeerSyncHandler = @Sendable () async -> Void
+    /// How long a request waits for the other Macs' sign-ins. The hub being down must not stop a sign-in.
+    static let peerSyncLimit: Duration = .seconds(3)
 
     init(authority: OAuthAuthority, pollWindow: Duration = .seconds(15)) {
         self.authority = authority
@@ -85,6 +91,26 @@ final class OAuthEndpoints: @unchecked Sendable {
     /// Sets how iMCP closes a prompt that a newer request from the same app replaced.
     func setCancelHandler(_ handler: CancelHandler?) {
         lock.withLock { cancel = handler }
+    }
+
+    func setPeerSyncHandler(_ handler: PeerSyncHandler?) {
+        lock.withLock { peerSync = handler }
+    }
+
+    /// Trades sign-ins with the other Macs, waiting at most ``peerSyncLimit``.
+    func syncPeers() async {
+        guard let sync = lock.withLock({ peerSync }) else { return }
+        let (done, continuation) = AsyncStream<Void>.makeStream()
+        Task {
+            await sync()
+            continuation.finish()
+        }
+        let timeout = Task {
+            try? await Task.sleep(for: Self.peerSyncLimit)
+            continuation.finish()
+        }
+        for await _ in done {}
+        timeout.cancel()
     }
 
     /// - Parameter remote: The sender's address where it's known, or `""`.
@@ -167,7 +193,7 @@ final class OAuthEndpoints: @unchecked Sendable {
                     allowsMetadataClients: allowsMetadataClients
                 ) : methodNotAllowed("GET")
         case "/token":
-            return message.method == "POST" ? token(message, host: host) : methodNotAllowed("POST")
+            return message.method == "POST" ? await token(message, host: host) : methodNotAllowed("POST")
         default:
             return Self.json(404, ["error": "not_found"])
         }
@@ -432,12 +458,21 @@ final class OAuthEndpoints: @unchecked Sendable {
 
     // MARK: Token
 
-    private func token(_ message: HTTPRequestMessage, host: String) -> ServedResponse {
-        let result: Result<OAuthTokens, OAuthError>
+    private func token(_ message: HTTPRequestMessage, host: String) async -> ServedResponse {
+        var result: Result<OAuthTokens, OAuthError>
         if let form = Self.parseForm(String(decoding: message.body, as: UTF8.self)),
             message.header("Content-Type")?.lowercased().hasPrefix("application/x-www-form-urlencoded") == true
         {
             result = exchange(form, host: host)
+            // Any of the owner's Macs can get the next request. One that just took over may not know a token that
+            // another Mac replaced seconds ago, and refusing it signs the client out for good.
+            if case .failure(let error) = result, error.code == "invalid_grant", form["grant_type"] == "refresh_token",
+                authority.tokenRetryAfter() == nil
+            {
+                await syncPeers()
+                result = exchange(form, host: host)
+            }
+            if case .success = result { await syncPeers() }
         } else {
             result = .failure(.invalidRequest("Send the parameters as application/x-www-form-urlencoded."))
         }

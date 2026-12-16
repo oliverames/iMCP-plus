@@ -421,6 +421,11 @@ actor RemoteAccessServer {
         oauthEndpoints.setCancelHandler(handler)
     }
 
+    /// Sets how iMCP trades sign-ins with the owner's other Macs right away, rather than at the next regular sync.
+    func setPeerSyncHandler(_ handler: OAuthEndpoints.PeerSyncHandler?) {
+        oauthEndpoints.setPeerSyncHandler(handler)
+    }
+
     /// Sets the handlers for iPhone/iPad connections over Tailscale VPN and public WebSockets.
     func setMobileHandlers(
         tcp: (@Sendable (any TailnetConnection) async -> Void)?,
@@ -1335,6 +1340,14 @@ actor RemoteAccessServer {
         let resource = requestHost.map(FunnelPolicy.publicURL(host:))
         let oauth = oauthEndpoints.authority
         let remote = senderAddress(of: message, matchedHost: requestHost)
+        // Another Mac may have issued this token seconds ago, so ask for its sign-ins before refusing it.
+        if let resource, let token = FunnelPolicy.bearerToken(in: message.header(HTTPHeaderName.authorization)),
+            token.hasPrefix(OAuthAuthority.accessPrefix),
+            oauth.authenticate(accessToken: token, resource: resource) == nil,
+            failedAuth.withLimiter(key: remote, { $0.retryAfter(now: Date()) }) == nil
+        {
+            await oauthEndpoints.syncPeers()
+        }
         let decision = failedAuth.withLimiter(key: remote) { limiter in
             FunnelPolicy.authorize(
                 authorizationField: message.header(HTTPHeaderName.authorization),

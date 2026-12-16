@@ -1009,6 +1009,8 @@ final class HubController: ObservableObject {
     private var knownGrants: [String: String] = [:]
     private var loop: Task<Void, Never>?
     private var isSyncing = false
+    private var startedSyncs = 0
+    private var finishedSyncs = 0
     private var signingKey: Curve25519.Signing.PrivateKey?
     /// The Macs that are trusted on first use: the owner's Macs as the dev bootstrap names them.
     private let autoTrustedNodes: Set<String>
@@ -1331,6 +1333,17 @@ final class HubController: ObservableObject {
     }
 
     /// One sync with the hub.
+    /// Returns once a sync that started after this call has finished, so that it carries what changed just before.
+    /// Callers that wait at the same time share one sync.
+    func syncFresh() async {
+        let wanted = startedSyncs + 1
+        while isSyncing {
+            do { try await Task.sleep(for: .milliseconds(50)) } catch { return }
+        }
+        guard finishedSyncs < wanted else { return }
+        await syncNow()
+    }
+
     func syncNow() async {
         guard !isSyncing else { return }
         guard let identity, let key else {
@@ -1338,7 +1351,11 @@ final class HubController: ObservableObject {
             return
         }
         isSyncing = true
-        defer { isSyncing = false }
+        startedSyncs += 1
+        defer {
+            isSyncing = false
+            finishedSyncs = startedSyncs
+        }
 
         let names = calendarNames()
         let now = (Date().timeIntervalSince1970 * 1000).rounded()

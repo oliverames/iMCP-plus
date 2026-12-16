@@ -1077,6 +1077,53 @@ final class HubControllerTests: XCTestCase {
         XCTAssertEqual(oauthA.peerSnapshot().grants.map(\.id), [hubGrant.id])
     }
 
+    /// A refresh on one Mac, then the next request on the other before either Mac's regular sync (#103).
+    func testATokenRefreshedOnOneMacWorksOnTheOtherAtOnce() async throws {
+        let hub = FakeHub()
+        let resource = "https://mac.example.com/mcp"
+        let oauthA = OAuthAuthority(storage: InMemoryOAuthGrantStorage())
+        let oauthB = OAuthAuthority(storage: InMemoryOAuthGrantStorage())
+        let (macA, _) = try makeMac("mac-a", role: .primary, hub: hub, oauth: oauthA, resources: [resource])
+        let (macB, _) = try makeMac("mac-b", role: .fallback, hub: hub, oauth: oauthB, resources: [resource])
+        let refresh = OAuthAuthority.makeSecret(prefix: OAuthAuthority.refreshPrefix)
+        var grant = makeGrant()
+        grant.resource = resource
+        grant.refreshHash = OAuthAuthority.hash(refresh)
+        try oauthA.mergePeerSnapshot(OAuthPeerSnapshot(grants: [grant], tombstones: [:]), publicResources: [resource])
+        await macA.syncNow()
+        await macB.syncNow()
+
+        let endpointsA = OAuthEndpoints(authority: oauthA)
+        let endpointsB = OAuthEndpoints(authority: oauthB)
+        func post(_ endpoints: OAuthEndpoints, _ token: String) async throws -> (status: Int, refresh: String?) {
+            let body = "grant_type=refresh_token&client_id=\(grant.clientID)&refresh_token=\(token)"
+            let message = HTTPRequestMessage(
+                method: "POST",
+                path: "/token",
+                headers: ["Host": "mac.example.com", "Content-Type": "application/x-www-form-urlencoded"],
+                body: Data(body.utf8),
+                keepAlive: false
+            )
+            guard case .raw(let status, _, let data) = await endpoints.handle(message, host: "mac.example.com") else {
+                XCTFail("Expected a raw response")
+                return (0, nil)
+            }
+            let object = try JSONSerialization.jsonObject(with: data) as? [String: Any]
+            return (status, object?["refresh_token"] as? String)
+        }
+
+        endpointsB.setPeerSyncHandler { await macB.syncFresh() }
+        endpointsA.setPeerSyncHandler { await macA.syncFresh() }
+        let first = try await post(endpointsA, refresh)
+        XCTAssertEqual(first.status, 200)
+        let second = try await post(endpointsB, try XCTUnwrap(first.refresh))
+        XCTAssertEqual(second.status, 200, "mac-b takes the new token from the hub instead of refusing it")
+
+        // A token no Mac issued is still refused.
+        let bogus = try await post(endpointsB, OAuthAuthority.makeSecret(prefix: OAuthAuthority.refreshPrefix))
+        XCTAssertEqual(bogus.status, 400)
+    }
+
     // MARK: Signed sync
 
     private let signedResource = "https://mac.example.com/mcp"
