@@ -171,6 +171,8 @@ final class PhoneConnection: ObservableObject {
         case searching
         case connected
         case failed(String)
+        /// A Mac answered and has no pairing for this device. It stays until a connection succeeds.
+        case refused(String)
     }
 
     private static let transportModeDefaultsKey = "mobile.transportMode"
@@ -277,6 +279,7 @@ final class PhoneConnection: ObservableObject {
             try? await Task.sleep(for: .milliseconds(250))
         }
         if case .failed(let message) = phase { return message }
+        if case .refused(let message) = phase { return message }
         return "The Mac didn't answer. The phone keeps the configuration it has."
     }
 
@@ -295,6 +298,12 @@ final class PhoneConnection: ObservableObject {
     /// Whether the phone holds a connection to the Mac right now.
     var isConnected: Bool { channel != nil }
 
+    /// Whether the last Mac to answer had no pairing for this device.
+    var isRefused: Bool {
+        if case .refused = phase { return true }
+        return false
+    }
+
     /// Connects and reconnects until `stop()`.
     /// When the loop is already running but waiting out a backoff, it retries now.
     func start() {
@@ -312,13 +321,18 @@ final class PhoneConnection: ObservableObject {
                     try await self.serveTask?.value
                 } catch {
                     if Task.isCancelled { break }
-                    self.phase = .failed(error.localizedDescription)
+                    if error is MobileNotPairedError {
+                        self.phase = .refused(error.localizedDescription)
+                    } else if !self.isRefused {
+                        self.phase = .failed(error.localizedDescription)
+                    }
                     self.log.error("Connection failed: \(error.localizedDescription, privacy: .public)")
                 }
                 await self.refreshQueue()
                 try? await Task.sleep(for: delay)
-                delay = min(delay * 2, .seconds(10))
-                if self.credentials != nil, self.channel == nil { self.phase = .searching }
+                // The other Mac may know this phone, or learn of it, so a refused phone keeps trying, less often.
+                delay = min(delay * 2, self.isRefused ? .seconds(60) : .seconds(10))
+                if self.credentials != nil, self.channel == nil, !self.isRefused { self.phase = .searching }
             }
         }
     }
@@ -342,7 +356,7 @@ final class PhoneConnection: ObservableObject {
         if channel != nil { return }
         if let dialTask { return try await dialTask.value }
         guard let credentials else { throw MobileError("This device isn't paired with a Mac.") }
-        phase = .searching
+        if !isRefused { phase = .searching }
         let task = Task { try await self.establish(credentials, total: total) }
         dialTask = task
         defer { if dialTask == task { dialTask = nil } }
@@ -431,6 +445,7 @@ final class PhoneConnection: ObservableObject {
             queuedBatches = queued
             if collected, channel != nil, queued == 0 { break }
             if collected, channel == nil, case .failed = phase { break }
+            if collected, channel == nil, isRefused, dialTask == nil { break }
             try? await Task.sleep(for: .milliseconds(250))
         }
         await refreshQueue()
@@ -775,7 +790,8 @@ final class PhoneConnection: ObservableObject {
                     )
                 }
             } catch {
-                lastError = error
+                // A Mac that answered says more than a route that didn't.
+                if !(lastError is MobileNotPairedError) { lastError = error }
             }
         }
         throw lastError ?? MobileError("Couldn't reach the Mac.")

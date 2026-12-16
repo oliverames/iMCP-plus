@@ -760,8 +760,11 @@ actor MobileService: MobileBackend {
     /// Forgets a paired device and closes its connection.
     /// When no paired device remains,
     /// also deletes the Mac's copy of mobile data.
-    func unpair(_ device: String) async {
+    ///
+    /// `date` is when it was unpaired, which another Mac sends when the device was unpaired there.
+    func unpair(_ device: String, at date: Date = Date()) async {
         pairings.remove(device)
+        recordRemoval(of: device, at: date)
         if pairings is MobileKeychainPairings {
             DevBootstrap.markMacDeviceUnpaired(device)
         }
@@ -785,9 +788,86 @@ actor MobileService: MobileBackend {
         try? await updateListener()
     }
 
+    // MARK: Sharing pairings with the owner's other Macs
+
+    private static let removedDevicesKey = "mobileRemovedDevices"
+    /// Removals older than this are forgotten, long after every Mac has seen them.
+    private static let removalLifetime: TimeInterval = 365 * 86_400
+
+    private func removals() -> [String: Date] {
+        let stored = defaults.dictionary(forKey: Self.removedDevicesKey) as? [String: Date] ?? [:]
+        return stored.filter { $0.value.timeIntervalSinceNow > -Self.removalLifetime }
+    }
+
+    private func removedAt(_ device: String) -> Date? { removals()[device] }
+
+    private func recordRemoval(of device: String, at date: Date) {
+        var removed = removals()
+        removed[device] = max(removed[device] ?? date, date)
+        defaults.set(removed, forKey: Self.removedDevicesKey)
+    }
+
+    /// The pairings and removals that the owner's other Macs take, so that a phone paired with one Mac is known to
+    /// whichever Mac answers. The built-in pairing is left out: every Mac that has it makes its own.
+    func sharedPairings() -> HubPairings {
+        let devices = pairings.devices().filter { $0.id != DevBootstrap.deviceID }
+            .compactMap { device in
+                pairings.key(for: device.id).map { key in
+                    HubPairings.Device(
+                        id: device.id,
+                        name: device.name,
+                        pairedAt: device.pairedAt,
+                        key: key.withUnsafeBytes { Data($0) }
+                    )
+                }
+            }
+            .sorted { $0.id < $1.id }
+        return HubPairings(devices: devices, removed: removals())
+    }
+
+    /// Takes another Mac's pairings: the latest pairing or removal of each device wins.
+    func mergeSharedPairings(_ shared: HubPairings) async {
+        let removed = removals()
+        for (id, date) in shared.removed where id != DevBootstrap.deviceID {
+            // A date can change in its last digits on the way through JSON, so only a real difference counts.
+            guard date.timeIntervalSince(removed[id] ?? .distantPast) > 1 else { continue }
+            if let mine = pairings.devices().first(where: { $0.id == id }) {
+                guard mine.pairedAt < date else { continue }
+                log.notice("\(mine.name, privacy: .public) was unpaired on another Mac")
+                await unpair(id, at: date)
+            } else {
+                recordRemoval(of: id, at: date)
+            }
+        }
+        let known = removals()
+        var changed = false
+        for device in shared.devices.prefix(HubPairings.maximumDevices) where device.id != DevBootstrap.deviceID {
+            guard device.key.count == 32, device.pairedAt > known[device.id] ?? .distantPast else { continue }
+            let mine = pairings.devices().first { $0.id == device.id }
+            let sameKey = pairings.key(for: device.id)?.withUnsafeBytes { Data($0) } == device.key
+            if let mine, sameKey || mine.pairedAt >= device.pairedAt { continue }
+            do {
+                try pairings.save(
+                    MobileDevice(id: device.id, name: device.name, pairedAt: device.pairedAt),
+                    key: SymmetricKey(data: device.key)
+                )
+                changed = true
+                log.notice("Took the pairing of \(device.name, privacy: .public) from another Mac")
+            } catch {
+                log.error("Couldn't save a shared pairing: \(error.localizedDescription, privacy: .public)")
+            }
+        }
+        if changed { try? await updateListener() }
+    }
+
     private struct Refusal: Error {
         let message: String
-        init(_ message: String) { self.message = message }
+        /// A code the phone acts on, such as ``MobileWelcome/unpairedRefusal``.
+        let code: String?
+        init(_ message: String, code: String? = nil) {
+            self.message = message
+            self.code = code
+        }
     }
 
     private func makeWelcome(
@@ -901,19 +981,36 @@ actor MobileService: MobileBackend {
             context = nonce
         }
         let key = pairings.key(for: hello.device)
-        let device = pairings.devices().first(where: { $0.id == hello.device })
-        guard let key, let device,
-            MobileLink.verify(hello.proof, key: key, device: hello.device, purpose: purpose, context: context)
-        else {
+        let proven =
+            key.map {
+                MobileLink.verify(hello.proof, key: $0, device: hello.device, purpose: purpose, context: context)
+            } ?? false
+        var device = pairings.devices().first(where: { $0.id == hello.device })
+        if device == nil, proven, let key, removedAt(hello.device) == nil {
+            // The device list lives in the app's container and the keys in the Keychain, so a container that was
+            // recreated loses the list alone. Unpairing deletes the key, so a phone that still proves it is paired.
+            let restored = MobileDevice(id: hello.device, name: hello.name, pairedAt: Date())
+            do {
+                try pairings.save(restored, key: key)
+                device = restored
+                log.notice("Restored the pairing of \(hello.name, privacy: .public) from its key in the Keychain")
+            } catch {
+                log.error("Couldn't restore a pairing: \(error.localizedDescription, privacy: .public)")
+            }
+        }
+        guard let key, let device, proven else {
             // Which check failed, never the key or the proof, so a refusal can be told apart in the log.
             let reason =
                 device == nil
-                ? "no paired device with that id (\(pairings.devices().count) paired)"
+                ? "no paired device with that id (\(pairings.devices().count) paired, \(key == nil ? "no key" : "key found"))"
                 : key == nil ? "no key for the paired device" : "the proof didn't match (purpose \(purpose))"
             log.notice(
                 "Refused \(hello.role == .client ? "a tool" : "a sync", privacy: .public) connection from \(hello.name, privacy: .public): \(reason, privacy: .public)"
             )
-            throw Refusal("This device isn't paired with this Mac. Pair it again from iMCP+ Settings.")
+            throw Refusal(
+                "This device isn't paired with this Mac. Pair it again from iMCP+ Settings.",
+                code: MobileWelcome.unpairedRefusal
+            )
         }
 
         var macExchange: Data?
@@ -988,7 +1085,7 @@ actor MobileService: MobileBackend {
         } catch let refusal as Refusal {
             lastPairingError = refusal.message
             log.error("Refused a mobile connection: \(refusal.message, privacy: .public)")
-            try? await channel.write(MobileWelcome(ok: false, error: refusal.message))
+            try? await channel.write(MobileWelcome(ok: false, error: refusal.message, refusal: refusal.code))
             await channel.disconnect()
         } catch {
             log.error("A mobile connection failed: \(error.localizedDescription, privacy: .public)")
@@ -1057,7 +1154,9 @@ actor MobileService: MobileBackend {
         } catch let refusal as Refusal {
             lastPairingError = refusal.message
             log.error("Refused a WebSocket mobile connection: \(refusal.message, privacy: .public)")
-            if let data = try? MobileCoding.encoder.encode(MobileWelcome(ok: false, error: refusal.message)) {
+            if let data = try? MobileCoding.encoder.encode(
+                MobileWelcome(ok: false, error: refusal.message, refusal: refusal.code)
+            ) {
                 try? await wire.sendFrame(data)
             }
             await wire.close()

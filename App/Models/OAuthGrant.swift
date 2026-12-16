@@ -62,6 +62,10 @@ struct OAuthPeerSnapshot: Codable, Equatable, Sendable {
     /// The sending Mac's live access tokens, by hash, so that a client keeps working on the other Mac without
     /// refreshing first. Absent from an older iMCP's snapshot.
     var accessTokens: [OAuthPeerAccessToken]? = nil
+    /// The sending Mac's public key for sealing phone pairings to it. Its signature on the snapshot vouches for it.
+    var pairingKey: String? = nil
+    /// The sending Mac's phone pairings, sealed to each Mac it trusts, by node.
+    var pairings: [String: String]? = nil
 }
 
 /// An access token as Macs share it: only its hash, the grant it belongs to, and when it ends.

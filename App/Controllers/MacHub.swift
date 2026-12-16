@@ -205,6 +205,99 @@ enum HubSigningKeyStore {
     }
 }
 
+/// The phone pairings that the owner's Macs share, so that a phone paired with one Mac is known to all of them.
+struct HubPairings: Codable, Equatable, Sendable {
+    static let maximumDevices = 32
+
+    struct Device: Codable, Equatable, Sendable {
+        var id: String
+        var name: String
+        var pairedAt: Date
+        var key: Data
+    }
+
+    var devices: [Device] = []
+    /// When each unpaired device was unpaired, so that another Mac doesn't bring it back.
+    var removed: [String: Date] = [:]
+}
+
+/// Seals pairings from one Mac to another. They travel in the signed grant snapshot through the hub, which can read
+/// everything else in it, so each copy is encrypted with a key that only the two Macs can derive.
+enum HubPairingSeal {
+    /// A Mac's key agreement key, derived from its signing key, so there is no second secret to keep.
+    static func privateKey(for signing: Curve25519.Signing.PrivateKey) -> Curve25519.KeyAgreement.PrivateKey? {
+        let raw = HKDF<SHA256>.deriveKey(
+            inputKeyMaterial: SymmetricKey(data: signing.rawRepresentation),
+            info: Data("imcp-hub-pairing-agreement-v1".utf8),
+            outputByteCount: 32
+        )
+        return try? Curve25519.KeyAgreement.PrivateKey(rawRepresentation: raw.withUnsafeBytes { Data($0) })
+    }
+
+    static func publicKey(of key: Curve25519.KeyAgreement.PrivateKey) -> String {
+        key.publicKey.rawRepresentation.base64EncodedString()
+    }
+
+    /// The same pairings always seal to the same text, so an unchanged snapshot keeps its hash and isn't sent again.
+    /// The nonce comes from the contents under a key of its own, so no nonce repeats for different contents.
+    static func seal(
+        _ pairings: HubPairings,
+        from sender: String,
+        to recipient: String,
+        with key: Curve25519.KeyAgreement.PrivateKey,
+        publicKey: String
+    ) -> String? {
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .secondsSince1970
+        encoder.outputFormatting = .sortedKeys
+        guard let keys = keys(from: sender, to: recipient, with: key, publicKey: publicKey),
+            let text = try? encoder.encode(pairings),
+            let nonce = try? ChaChaPoly.Nonce(
+                data: Data(HMAC<SHA256>.authenticationCode(for: text, using: keys.nonce)).prefix(12)
+            )
+        else { return nil }
+        return try? ChaChaPoly.seal(text, using: keys.seal, nonce: nonce).combined.base64EncodedString()
+    }
+
+    static func open(
+        _ sealed: String,
+        from sender: String,
+        to recipient: String,
+        with key: Curve25519.KeyAgreement.PrivateKey,
+        publicKey: String
+    ) -> HubPairings? {
+        guard let keys = keys(from: sender, to: recipient, with: key, publicKey: publicKey),
+            let data = Data(base64Encoded: sealed), let box = try? ChaChaPoly.SealedBox(combined: data),
+            let text = try? ChaChaPoly.open(box, using: keys.seal)
+        else { return nil }
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .secondsSince1970
+        return try? decoder.decode(HubPairings.self, from: text)
+    }
+
+    private static func keys(
+        from sender: String,
+        to recipient: String,
+        with key: Curve25519.KeyAgreement.PrivateKey,
+        publicKey: String
+    ) -> (seal: SymmetricKey, nonce: SymmetricKey)? {
+        guard let raw = Data(base64Encoded: publicKey),
+            let theirs = try? Curve25519.KeyAgreement.PublicKey(rawRepresentation: raw),
+            let secret = try? key.sharedSecretFromKeyAgreement(with: theirs)
+        else { return nil }
+        // The names give each direction its own keys.
+        func derive(_ use: String) -> SymmetricKey {
+            secret.hkdfDerivedSymmetricKey(
+                using: SHA256.self,
+                salt: Data("imcp-hub-pairings-v1".utf8),
+                sharedInfo: Data("\(use)|\(sender.utf8.count):\(sender)|\(recipient)".utf8),
+                outputByteCount: 32
+            )
+        }
+        return (derive("seal"), derive("nonce"))
+    }
+}
+
 /// What a Mac signs for the hub, and the checks on what the other Macs signed.
 ///
 /// Wire format: a Mac sends its public key as `signingKey` (base64 of the 32-byte raw key), the signature of its
@@ -996,6 +1089,15 @@ final class HubController: ObservableObject {
     /// The mobile domains this Mac's paired phone serves now, advertised to the hub with each sync.
     var mobileDomainsProvider: (@MainActor () async -> [String])?
 
+    /// This Mac's phone pairings, to share with the Macs it trusts.
+    var pairingsProvider: (@MainActor () async -> HubPairings)?
+    /// Called with the pairings that another trusted Mac shared.
+    var onPairings: (@MainActor (HubPairings) async -> Void)?
+    /// Pairings opened during a sync, to hand over once it has merged everything.
+    private var receivedPairings: [HubPairings] = []
+    /// The key agreement keys that trusted Macs sent in their signed snapshots, by node.
+    private static let pairingKeysDefaultsKey = "hubPairingKeys"
+
     private let defaults: UserDefaults
     private let tunnel: CloudflareTunnelController
     private let oauth: OAuthAuthority
@@ -1370,7 +1472,8 @@ final class HubController: ObservableObject {
         let pendingChanges = state.pendingChanges
         saveState()
 
-        let peerSnapshot = oauth.peerSnapshot()
+        var peerSnapshot = oauth.peerSnapshot()
+        await addPairings(to: &peerSnapshot, node: identity.node)
         let priorGrantsHash = lastUploadedGrantsHash
         let priorGrantsIssuedAt = lastGrantsIssuedAt
         let activeSigningKey = signingKey
@@ -1461,6 +1564,9 @@ final class HubController: ObservableObject {
         settleSentChanges(changes, response: response.settings, verified: verified, node: identity.node, now: received)
         applySettings(response.settings, verified: verified, names: names)
         mergeGrants(from: response.peers)
+        let shared = receivedPairings
+        receivedPairings = []
+        for pairings in shared { await onPairings?(pairings) }
         peers = response.peers.map {
             PeerStatus(
                 node: $0.node,
@@ -1673,6 +1779,43 @@ final class HubController: ObservableObject {
         }
     }
 
+    // MARK: Phone pairings
+
+    /// Seals this Mac's phone pairings to each Mac it trusts.
+    private func addPairings(to snapshot: inout OAuthPeerSnapshot, node: String) async {
+        guard let pairingsProvider, let own = signingKey.flatMap(HubPairingSeal.privateKey(for:)) else { return }
+        snapshot.pairingKey = HubPairingSeal.publicKey(of: own)
+        let keys = defaults.dictionary(forKey: Self.pairingKeysDefaultsKey) as? [String: String] ?? [:]
+        let trusted = keys.filter { $0.key != node && trustStore.pins[$0.key] != nil }
+        guard !trusted.isEmpty else { return }
+        let pairings = await pairingsProvider()
+        guard !pairings.devices.isEmpty || !pairings.removed.isEmpty else { return }
+        snapshot.pairings = Dictionary(
+            uniqueKeysWithValues: trusted.compactMap { peer, key in
+                HubPairingSeal.seal(pairings, from: node, to: peer, with: own, publicKey: key).map { (peer, $0) }
+            }
+        )
+    }
+
+    /// Reads a snapshot whose signature by a trusted Mac has been checked.
+    private func takePairings(from snapshot: OAuthPeerSnapshot, node: String) {
+        guard let theirs = snapshot.pairingKey, let identity else { return }
+        var keys = defaults.dictionary(forKey: Self.pairingKeysDefaultsKey) as? [String: String] ?? [:]
+        if keys[node] != theirs {
+            keys[node] = theirs
+            defaults.set(keys, forKey: Self.pairingKeysDefaultsKey)
+        }
+        guard let sealed = snapshot.pairings?[identity.node],
+            let own = signingKey.flatMap(HubPairingSeal.privateKey(for:))
+        else { return }
+        guard let pairings = HubPairingSeal.open(sealed, from: node, to: identity.node, with: own, publicKey: theirs)
+        else {
+            log.notice("Couldn't open the phone pairings that \(node, privacy: .public) shared")
+            return
+        }
+        receivedPairings.append(pairings)
+    }
+
     // MARK: Grants
 
     nonisolated static func encodedSnapshot(_ snapshot: OAuthPeerSnapshot) -> (json: String, hash: String)? {
@@ -1736,6 +1879,7 @@ final class HubController: ObservableObject {
             do {
                 let snapshot = try decoder.decode(OAuthPeerSnapshot.self, from: Data(json.utf8))
                 try oauth.mergePeerSnapshot(snapshot, publicResources: resources)
+                takePairings(from: snapshot, node: peer.node)
                 knownGrants[peer.node] = hash
                 trustStore.acceptedGrants[peer.node] = HubAcceptedGrants(issuedAt: issuedAt, hash: hash)
                 trustStore.save(to: defaults)

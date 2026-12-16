@@ -154,6 +154,9 @@ struct MacHomeView: View {
                         NavigationLink(value: MacTabRoute.connection) {
                             MacStatusCard(connection: connection)
                         }
+                        if connection.isRefused {
+                            Button("Pair Again…") { showingPairing = true }
+                        }
                     }
                 } footer: {
                     Text(
@@ -274,6 +277,8 @@ struct MacConnectionBadge: View {
             )
         case .failed:
             StatusBadge(text: "Not connected", kind: .attention, symbol: "exclamationmark.triangle.fill")
+        case .refused:
+            StatusBadge(text: "Needs pairing", kind: .attention, symbol: "exclamationmark.triangle.fill")
         }
     }
 }
@@ -313,6 +318,9 @@ extension PhoneConnection {
         case .failed(let message):
             if credentials == nil { return message }
             return "Changes wait on this device and go when it reconnects."
+        case .refused:
+            return
+                "Your Mac answered, but it isn't paired with this device anymore. In iMCP+ on the Mac, open Settings > iPhone & iPad and click Pair a New Device. Changes wait on this device until then."
         default:
             return nil
         }

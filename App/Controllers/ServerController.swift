@@ -1073,8 +1073,6 @@ final class ServerController: ObservableObject {
             // Approving from the phone allows this connection once; it never trusts the client.
             self?.finishApproval(key: key, approved: outcome.isApproved, alwaysTrust: false)
         }
-
-        NSApp.activate(ignoringOtherApps: true)
     }
 
     // MARK: - Approve on iPhone
@@ -1432,6 +1430,8 @@ final class ServerController: ObservableObject {
             self.applyRemoteAccessConfiguration()
             self.hub.onSettingsApplied = { [weak self] keys in self?.applySyncedSettings(keys) }
             self.hub.mobileDomainsProvider = { await MobileService.shared.liveDomains() }
+            self.hub.pairingsProvider = { await MobileService.shared.sharedPairings() }
+            self.hub.onPairings = { await MobileService.shared.mergeSharedPairings($0) }
             await self.networkManager.remoteAccess.setPeerSyncHandler { [weak self] in
                 await self?.hub.syncFresh()
             }

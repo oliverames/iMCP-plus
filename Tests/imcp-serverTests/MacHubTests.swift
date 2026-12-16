@@ -800,6 +800,9 @@ private final class FakeHub: @unchecked Sendable {
     /// The Mac whose change the hub holds for `key`.
     func node(of key: String) -> String? { lock.withLock { settings[key]?["node"] as? String } }
 
+    /// The grant snapshot the hub holds for a Mac, as it could read it.
+    func grantsJSON(of node: String) -> String? { lock.withLock { grants[node]?.json } }
+
     /// What someone holding only the hub key can post: grants and a signing key under any Mac's name.
     func plantGrants(
         node: String,
@@ -1122,6 +1125,65 @@ final class HubControllerTests: XCTestCase {
         // A token no Mac issued is still refused.
         let bogus = try await post(endpointsB, OAuthAuthority.makeSecret(prefix: OAuthAuthority.refreshPrefix))
         XCTAssertEqual(bogus.status, 400)
+    }
+
+    // MARK: Phone pairings
+
+    func testAPhonePairedWithOneMacReachesTheOtherSealed() async throws {
+        let hub = FakeHub()
+        let resource = "https://mac.example.com/mcp"
+        func mac(_ node: String, _ role: HubRole) throws -> HubController {
+            try makeMac(
+                node,
+                role: role,
+                hub: hub,
+                oauth: OAuthAuthority(storage: InMemoryOAuthGrantStorage()),
+                resources: [resource]
+            ).0
+        }
+        let macA = try mac("mac-a", .primary)
+        let macB = try mac("mac-b", .fallback)
+        let key = Data((0 ..< 32).map { UInt8($0) })
+        let paired = HubPairings(
+            devices: [
+                .init(id: "phone-1", name: "Phone", pairedAt: Date(timeIntervalSince1970: 1_800_000_000), key: key)
+            ],
+            removed: ["phone-0": Date(timeIntervalSince1970: 1_700_000_000)]
+        )
+        var received: [HubPairings] = []
+        macA.pairingsProvider = { paired }
+        macB.pairingsProvider = { HubPairings() }
+        macB.onPairings = { received.append($0) }
+
+        await macA.syncNow()
+        await macB.syncNow()
+        // A learns B's key from B's signed snapshot, and from its next sync on seals its pairings to it.
+        await macA.syncNow()
+        await macA.syncNow()
+        await macB.syncNow()
+        XCTAssertEqual(received, [paired])
+
+        let relayed = try XCTUnwrap(hub.grantsJSON(of: "mac-a"))
+        XCTAssertFalse(relayed.contains(key.base64EncodedString()))
+        XCTAssertFalse(relayed.contains("phone-1"))
+        // Nothing changed, so nothing is sent or taken again.
+        await macA.syncNow()
+        XCTAssertEqual(hub.grantsJSON(of: "mac-a"), relayed)
+        await macB.syncNow()
+        XCTAssertEqual(received.count, 1)
+    }
+
+    func testSealedPairingsOpenOnlyForTheMacTheyWereSealedTo() throws {
+        let a = try XCTUnwrap(HubPairingSeal.privateKey(for: Curve25519.Signing.PrivateKey()))
+        let b = try XCTUnwrap(HubPairingSeal.privateKey(for: Curve25519.Signing.PrivateKey()))
+        let c = try XCTUnwrap(HubPairingSeal.privateKey(for: Curve25519.Signing.PrivateKey()))
+        let (publicA, publicB) = (HubPairingSeal.publicKey(of: a), HubPairingSeal.publicKey(of: b))
+        let pairings = HubPairings(removed: ["phone": Date(timeIntervalSince1970: 1)])
+        let sealed = try XCTUnwrap(HubPairingSeal.seal(pairings, from: "a", to: "b", with: a, publicKey: publicB))
+        XCTAssertEqual(HubPairingSeal.open(sealed, from: "a", to: "b", with: b, publicKey: publicA), pairings)
+        XCTAssertNil(HubPairingSeal.open(sealed, from: "a", to: "b", with: c, publicKey: publicA))
+        // Not A's own words sent back to it as B's.
+        XCTAssertNil(HubPairingSeal.open(sealed, from: "b", to: "a", with: a, publicKey: publicB))
     }
 
     // MARK: Signed sync

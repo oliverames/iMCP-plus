@@ -452,7 +452,9 @@ enum MobileDialer {
             try await channel.write(credentials.hello(boundTo: nonce.data))
             let welcome = try await channel.read(MobileWelcome.self, timeout: timeout)
             guard welcome.ok else {
-                throw MobileError(welcome.error ?? "The Mac refused the connection.")
+                let message = welcome.error ?? "The Mac refused the connection."
+                if welcome.refusal == MobileWelcome.unpairedRefusal { throw MobileNotPairedError(message: message) }
+                throw MobileError(message)
             }
             return Session(channel: channel, welcome: welcome, deviceKey: try credentials.deviceKey(from: welcome))
         } catch {
@@ -1255,7 +1257,9 @@ enum MobileWebSocketDialer {
                 return try await group.next()!
             }
             guard welcome.ok else {
-                throw MobileError(welcome.error ?? "The Mac refused the connection.")
+                let message = welcome.error ?? "The Mac refused the connection."
+                if welcome.refusal == MobileWelcome.unpairedRefusal { throw MobileNotPairedError(message: message) }
+                throw MobileError(message)
             }
             guard let exchange = credentials.exchange,
                 let macPub = welcome.exchange,

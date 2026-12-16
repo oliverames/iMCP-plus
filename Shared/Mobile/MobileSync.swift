@@ -460,8 +460,13 @@ struct MobileHello: Codable, Equatable, Sendable {
 
 /// The Mac's reply. When pairing succeeds, it carries the Mac's half of the key exchange.
 struct MobileWelcome: Codable, Equatable, Sendable {
+    /// `refusal` when the Mac has no pairing for the device, so trying again won't help until it is paired.
+    static let unpairedRefusal = "unpaired"
+
     var ok: Bool
     var error: String? = nil
+    /// Why the Mac refused, for the phone to act on. Absent from an older Mac and for other refusals.
+    var refusal: String? = nil
     var mac: String? = nil
     /// When pairing or over WebSocket: the Mac's one-time X25519 public key.
     var exchange: Data? = nil

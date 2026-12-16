@@ -224,8 +224,8 @@ Replaced by Mattt's version when upstream ships it:
 The Approve automatically switch (`Unattended`) stays fork-only and defaults to off for new installs.
 
 The Mac hub stays fork-only, like Cloudflare Tunnel. A Cloudflare Worker at the shared
-address routes each request to whichever Mac answers, and the Macs share heartbeats, settings and OAuth grants
-through it (`MacHub.swift`, `PublicSite.swift`). The Worker and its deploy setup are Oliver's personal
+address routes each request to whichever Mac answers, and the Macs share heartbeats, settings, OAuth grants
+and phone pairings (sealed from one Mac to another, so the hub can't read them) through it (`MacHub.swift`, `PublicSite.swift`). The Worker and its deploy setup are Oliver's personal
 configuration: they live in `../imcp-hub` (a local git repository), and
 the hub's domain and key reach a Mac through the dev bootstrap or a join code copied from a
 joined Mac. The hub is always on; a bootstrap Mac needs no setup in Settings, and a second

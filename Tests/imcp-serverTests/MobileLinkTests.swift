@@ -18,6 +18,8 @@ final class MobileLinkTests: XCTestCase {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         pairings = MobileMemoryPairings()
         enabled = Flag(true)
+        suiteName = "MobileLinkTests.\(UUID().uuidString)"
+        defaults = TestDefaults.suite(named: suiteName)
         service = makeService()
     }
 
@@ -29,6 +31,7 @@ final class MobileLinkTests: XCTestCase {
                 key: SymmetricKey(size: .bits256)
             ),
             pairings: pairings,
+            defaults: defaults,
             reconnectGrace: .milliseconds(500),
             advertise: false,
             pollInterval: .seconds(60),
@@ -40,8 +43,12 @@ final class MobileLinkTests: XCTestCase {
     override func tearDown() async throws {
         for task in phoneTasks { task.cancel() }
         await service.stop()
+        defaults.removePersistentDomain(forName: suiteName)
         try? FileManager.default.removeItem(at: directory)
     }
+
+    private var suiteName = ""
+    private var defaults: UserDefaults!
 
     private var endpoint: NWEndpoint {
         .hostPort(host: .ipv4(.loopback), port: NWEndpoint.Port(rawValue: port)!)
@@ -166,6 +173,66 @@ final class MobileLinkTests: XCTestCase {
             )
             XCTFail("An unpaired device must be rejected.")
         } catch {}
+    }
+
+    /// The Mac's container holds the device list and the Keychain holds the keys, so losing the container loses
+    /// only the list (#111). A phone that proves its key comes back; one that can't, or was unpaired, doesn't.
+    func testAPhoneWhoseKeySurvivedIsRestoredToTheList() async throws {
+        let key = SymmetricKey(size: .bits256)
+        pairings.forgetListed(MobileDevice(id: "phone-1", name: "Old name", pairedAt: Date()), key: key)
+        XCTAssertTrue(pairings.devices().isEmpty)
+
+        let stranger = await refusal(device: "phone-1", key: SymmetricKey(size: .bits256))
+        XCTAssertEqual(stranger, MobileWelcome.unpairedRefusal)
+        XCTAssertTrue(pairings.devices().isEmpty)
+
+        let known = await refusal(device: "phone-1", key: key)
+        XCTAssertNil(known)
+        XCTAssertEqual(pairings.devices().map(\.id), ["phone-1"])
+
+        await service.unpair("phone-1")
+        pairings.forgetListed(MobileDevice(id: "phone-1", name: "Old name", pairedAt: Date()), key: key)
+        let unpaired = await refusal(device: "phone-1", key: key)
+        XCTAssertEqual(unpaired, MobileWelcome.unpairedRefusal)
+    }
+
+    /// Says hello over a WebSocket wire, as the phone does through the hub, and returns why the Mac refused.
+    private func refusal(device: String, key: SymmetricKey) async -> String? {
+        let wire = HelloWire { nonce in
+            MobileWebSocketDialer.paired(device: device, name: "Test iPhone", key: key).hello(boundTo: nonce)
+        }
+        await service.acceptWebSocket(wire, transportMode: .cloudflare)
+        return await wire.welcome?.refusal
+    }
+
+    func testSharedPairingsFollowTheLatestPairingOrRemoval() async throws {
+        let start = Date(timeIntervalSinceNow: -1000)
+        func shared(_ offset: TimeInterval, key: UInt8) -> HubPairings {
+            HubPairings(devices: [
+                .init(
+                    id: "phone-1",
+                    name: "Phone",
+                    pairedAt: start + offset,
+                    key: Data(repeating: key, count: 32)
+                )
+            ])
+        }
+        func key() -> Data? { pairings.key(for: "phone-1")?.withUnsafeBytes { Data($0) } }
+
+        await service.mergeSharedPairings(shared(0, key: 1))
+        XCTAssertEqual(key(), Data(repeating: 1, count: 32))
+        // A later pairing replaces the key; an earlier one doesn't.
+        await service.mergeSharedPairings(shared(100, key: 2))
+        await service.mergeSharedPairings(shared(50, key: 3))
+        XCTAssertEqual(key(), Data(repeating: 2, count: 32))
+        // Unpaired on the other Mac: gone here, and an older copy doesn't bring it back.
+        await service.mergeSharedPairings(HubPairings(removed: ["phone-1": start + 200]))
+        XCTAssertTrue(pairings.devices().isEmpty)
+        await service.mergeSharedPairings(shared(100, key: 2))
+        XCTAssertTrue(pairings.devices().isEmpty)
+        // Paired again after that.
+        await service.mergeSharedPairings(shared(300, key: 4))
+        XCTAssertEqual(key(), Data(repeating: 4, count: 32))
     }
 
     func testMacCanRevokeAPairing() async throws {
@@ -787,13 +854,14 @@ final class MobileRetryTests: XCTestCase {
 final class MobileMemoryPairings: MobilePairingStore, @unchecked Sendable {
     private let lock = NSLock()
     private var entries: [String: (MobileDevice, SymmetricKey)] = [:]
+    private var unlistedKeys: [String: SymmetricKey] = [:]
 
     func devices() -> [MobileDevice] {
         lock.withLock { entries.values.map(\.0).sorted { $0.id < $1.id } }
     }
 
     func key(for device: String) -> SymmetricKey? {
-        lock.withLock { entries[device]?.1 }
+        lock.withLock { entries[device]?.1 ?? unlistedKeys[device] }
     }
 
     func save(_ device: MobileDevice, key: SymmetricKey) throws {
@@ -801,8 +869,44 @@ final class MobileMemoryPairings: MobilePairingStore, @unchecked Sendable {
     }
 
     func remove(_ device: String) {
-        lock.withLock { _ = entries.removeValue(forKey: device) }
+        lock.withLock {
+            _ = entries.removeValue(forKey: device)
+            _ = unlistedKeys.removeValue(forKey: device)
+        }
     }
+
+    /// Keeps a device's key without the device, as a Mac whose container was recreated does.
+    func forgetListed(_ device: MobileDevice, key: SymmetricKey) {
+        lock.withLock {
+            entries[device.id] = nil
+            unlistedKeys[device.id] = key
+        }
+    }
+}
+
+/// A phone that says hello and then hangs up, and keeps what the Mac answered.
+private actor HelloWire: MobileFrameWire {
+    private let hello: @Sendable (Data) -> MobileHello
+    private var nonce: Data?
+    private(set) var welcome: MobileWelcome?
+
+    init(_ hello: @escaping @Sendable (Data) -> MobileHello) { self.hello = hello }
+
+    func sendFrame(_ data: Data) async throws {
+        if nonce == nil {
+            nonce = try MobileCoding.decoder.decode(MobileNonce.self, from: data).data
+        } else if welcome == nil {
+            welcome = try MobileCoding.decoder.decode(MobileWelcome.self, from: data)
+        }
+    }
+
+    func receiveFrame() async throws -> Data? {
+        guard welcome == nil, let nonce else { return nil }
+        return try MobileCoding.encoder.encode(hello(nonce))
+    }
+
+    func peerAuthenticated() async {}
+    func close() async {}
 }
 
 /// A one-shot async signal for tests: `wait()` suspends until `signal()`.

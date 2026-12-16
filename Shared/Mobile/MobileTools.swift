@@ -18,6 +18,13 @@ struct MobileError: LocalizedError, CustomStringConvertible {
     var description: String { message }
 }
 
+/// A Mac answered and has no pairing for this device.
+struct MobileNotPairedError: LocalizedError, CustomStringConvertible {
+    let message: String
+    var errorDescription: String? { message }
+    var description: String { message }
+}
+
 /// Tool definitions shared by the Mac app and the iOS app.
 enum MobileTools {
     static let statusTool = "mobile_status"
