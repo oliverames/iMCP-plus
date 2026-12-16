@@ -431,7 +431,9 @@ enum MusicPlaylistScripts {
                 set folderFlag to ((special kind of thePlaylist) is folder)
                 set theCount to 0
                 if not folderFlag then set theCount to count of tracks of thePlaylist
-                return {(name of thePlaylist) as text, (description of thePlaylist) as text, theCount}
+                set theText to description of thePlaylist
+                if theText is missing value then set theText to ""
+                return {(name of thePlaylist) as text, theText as text, theCount}
             end tell
         end updateplaylist
 
