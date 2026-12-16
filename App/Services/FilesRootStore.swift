@@ -124,7 +124,7 @@ final class FilesRootStore: FilesRootProviding, @unchecked Sendable {
     enum Risk: Equatable {
         /// The home folder itself.
         case home
-        /// `~/Library` or a folder inside it.
+        /// `~/Library` or a folder inside it, other than the cloud storage folders.
         case library
         /// A folder that holds the home folder, such as `/Users`.
         case containsHome
@@ -177,7 +177,14 @@ final class FilesRootStore: FilesRootProviding, @unchecked Sendable {
         let homeComponents = components(home)
         let libraryComponents = homeComponents + ["Library"]
         if folder.count == homeComponents.count, starts(folder, with: homeComponents) { return .home }
-        if starts(folder, with: libraryComponents) { return .library }
+        if starts(folder, with: libraryComponents) {
+            // Google Drive, Dropbox, iCloud Drive and the like keep their files here, with no app data or
+            // LaunchAgents among them. Access stays inside the shared folder, so it is an ordinary one.
+            let holdsCloudFiles = ["CloudStorage", "Mobile Documents"].contains {
+                starts(folder, with: libraryComponents + [$0])
+            }
+            return holdsCloudFiles ? nil : .library
+        }
         if starts(libraryComponents, with: folder) { return .containsHome }
         let isMountPoint = folder.count == 3 && folder[1].caseInsensitiveCompare("Volumes") == .orderedSame
         if isMountPoint
