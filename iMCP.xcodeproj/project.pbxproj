@@ -1976,6 +1976,7 @@
 		81EAD9D730C381C3002FD415 /* Debug */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
+				DEVELOPMENT_TEAM = 84M4ZF255G;
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 87;
 				GENERATE_INFOPLIST_FILE = YES;
@@ -1997,6 +1998,7 @@
 		81EAD9D830C381C3002FD415 /* Release */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
+				DEVELOPMENT_TEAM = 84M4ZF255G;
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 87;
 				GENERATE_INFOPLIST_FILE = YES;
