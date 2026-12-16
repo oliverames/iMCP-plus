@@ -108,13 +108,15 @@ final class MessageService: NSObject, Service, NSOpenSavePanelDelegate {
         guard try await showDatabaseAccessAlert(upgrading: upgrading) else {
             // Keeping the old grant is a valid answer; the service stays on.
             if upgrading { return }
-            throw DatabaseAccessError.userDeclinedAccess
+            throw ToolCallContext.isClientCall
+                ? DatabaseAccessError.accessNotGranted : DatabaseAccessError.userDeclinedAccess
         }
 
         guard let selectedURL = try await showFolderPicker() else {
             // Dismissing the picker is the same answer as Cancel on the alert.
             if upgrading { return }
-            throw DatabaseAccessError.userDeclinedAccess
+            throw ToolCallContext.isClientCall
+                ? DatabaseAccessError.accessNotGranted : DatabaseAccessError.userDeclinedAccess
         }
 
         guard FileManager.default.isReadableFile(atPath: databaseURL(in: selectedURL).path) else {
@@ -1437,6 +1439,8 @@ final class MessageService: NSObject, Service, NSOpenSavePanelDelegate {
         case securityScopeAccessFailed
         case invalidParticipants
         case userDeclinedAccess
+        /// A tool call found no grant. It can't ask for one, so nobody declined.
+        case accessNotGranted
         case invalidFileSelected
         case fileNotReadable
         case queryFailed(String)
@@ -1449,6 +1453,9 @@ final class MessageService: NSObject, Service, NSOpenSavePanelDelegate {
                 return "Failed to access security-scoped resource"
             case .invalidParticipants:
                 return "Invalid participants provided"
+            case .accessNotGranted:
+                return
+                    "iMCP+ has no access to the Messages folder (~/Library/Messages) on this Mac. At the Mac, switch Messages off and on in the iMCP+ menu and select the folder when asked."
             case .userDeclinedAccess:
                 return "User declined to grant access to the messages database"
             case .invalidFileSelected:

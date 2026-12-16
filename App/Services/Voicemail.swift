@@ -262,12 +262,14 @@ final class VoicemailService: NSObject, Service, NSOpenSavePanelDelegate {
 
         log.debug("Opening folder picker for manual voicemail store selection")
         guard try await showDataStoreAccessAlert() else {
-            throw DataStoreAccessError.userDeclinedAccess
+            throw ToolCallContext.isClientCall
+                ? DataStoreAccessError.accessNotGranted : DataStoreAccessError.userDeclinedAccess
         }
 
         guard let selectedURL = try await showFolderPicker() else {
             // Dismissing the picker is the same answer as Cancel on the alert.
-            throw DataStoreAccessError.userDeclinedAccess
+            throw ToolCallContext.isClientCall
+                ? DataStoreAccessError.accessNotGranted : DataStoreAccessError.userDeclinedAccess
         }
 
         guard FileManager.default.isReadableFile(atPath: databaseURL(in: selectedURL).path) else {
@@ -389,6 +391,8 @@ final class VoicemailService: NSObject, Service, NSOpenSavePanelDelegate {
         case noBookmarkFound
         case securityScopeAccessFailed
         case userDeclinedAccess
+        /// A tool call found no grant. It can't ask for one, so nobody declined.
+        case accessNotGranted
         case invalidFolderSelected
         case fileNotReadable
 
@@ -398,6 +402,9 @@ final class VoicemailService: NSObject, Service, NSOpenSavePanelDelegate {
                 return "No stored bookmark found for voicemail store access"
             case .securityScopeAccessFailed:
                 return "Failed to access security-scoped resource"
+            case .accessNotGranted:
+                return
+                    "iMCP+ has no access to the voicemail folder on this Mac. At the Mac, switch Voicemail off and on in the iMCP+ menu and select the folder when asked."
             case .userDeclinedAccess:
                 return "User declined to grant access to the voicemail store"
             case .invalidFolderSelected:

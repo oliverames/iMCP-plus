@@ -337,12 +337,14 @@ final class VoiceMemosService: NSObject, Service, NSOpenSavePanelDelegate {
 
         log.debug("Opening folder picker for manual voice memos library selection")
         guard try await showRecordingsAccessAlert() else {
-            throw RecordingsAccessError.userDeclinedAccess
+            throw ToolCallContext.isClientCall
+                ? RecordingsAccessError.accessNotGranted : RecordingsAccessError.userDeclinedAccess
         }
 
         guard let selectedURL = try await showFolderPicker() else {
             // Dismissing the picker is the same answer as Cancel on the alert.
-            throw RecordingsAccessError.userDeclinedAccess
+            throw ToolCallContext.isClientCall
+                ? RecordingsAccessError.accessNotGranted : RecordingsAccessError.userDeclinedAccess
         }
 
         guard FileManager.default.isReadableFile(atPath: databaseURL(in: selectedURL).path) else {
@@ -483,6 +485,8 @@ final class VoiceMemosService: NSObject, Service, NSOpenSavePanelDelegate {
         case noBookmarkFound
         case securityScopeAccessFailed
         case userDeclinedAccess
+        /// A tool call found no grant. It can't ask for one, so nobody declined.
+        case accessNotGranted
         case invalidFolderSelected
         case fileNotReadable
 
@@ -494,6 +498,9 @@ final class VoiceMemosService: NSObject, Service, NSOpenSavePanelDelegate {
                 return "No stored bookmark found for Voice Memos library access"
             case .securityScopeAccessFailed:
                 return "Failed to access security-scoped resource"
+            case .accessNotGranted:
+                return
+                    "iMCP+ has no access to the Voice Memos library on this Mac. At the Mac, switch Voice Memos off and on in the iMCP+ menu and select the folder when asked."
             case .userDeclinedAccess:
                 return "User declined to grant access to the Voice Memos library"
             case .invalidFolderSelected:

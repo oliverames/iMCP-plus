@@ -204,12 +204,14 @@ final class PhoneService: NSObject, Service, NSOpenSavePanelDelegate {
 
         log.debug("Opening folder picker for manual database selection")
         guard try await showDatabaseAccessAlert() else {
-            throw DatabaseAccessError.userDeclinedAccess
+            throw ToolCallContext.isClientCall
+                ? DatabaseAccessError.accessNotGranted : DatabaseAccessError.userDeclinedAccess
         }
 
         guard let selectedURL = try await showFolderPicker() else {
             // Dismissing the picker is the same answer as Cancel on the alert.
-            throw DatabaseAccessError.userDeclinedAccess
+            throw ToolCallContext.isClientCall
+                ? DatabaseAccessError.accessNotGranted : DatabaseAccessError.userDeclinedAccess
         }
 
         guard FileManager.default.isReadableFile(atPath: databaseURL(in: selectedURL).path) else {
@@ -359,6 +361,8 @@ final class PhoneService: NSObject, Service, NSOpenSavePanelDelegate {
         case securityScopeAccessFailed
         case insufficientGrant
         case userDeclinedAccess
+        /// A tool call found no grant. It can't ask for one, so nobody declined.
+        case accessNotGranted
         case invalidFileSelected
         case fileNotReadable
 
@@ -371,6 +375,9 @@ final class PhoneService: NSObject, Service, NSOpenSavePanelDelegate {
             case .insufficientGrant:
                 return
                     "The stored grant covers the call history database file alone; grant the CallHistoryDB folder instead"
+            case .accessNotGranted:
+                return
+                    "iMCP+ has no access to the call history folder on this Mac. At the Mac, switch Phone off and on in the iMCP+ menu and select the folder when asked."
             case .userDeclinedAccess:
                 return "User declined to grant access to the call history database"
             case .invalidFileSelected:

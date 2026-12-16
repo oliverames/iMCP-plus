@@ -1489,12 +1489,14 @@ final class NotesService: NSObject, Service, NSOpenSavePanelDelegate {
 
         log.debug("Opening folder picker for manual Notes folder selection")
         guard try await showDatabaseAccessAlert() else {
-            throw DatabaseAccessError.userDeclinedAccess
+            throw ToolCallContext.isClientCall
+                ? DatabaseAccessError.accessNotGranted : DatabaseAccessError.userDeclinedAccess
         }
 
         guard let selectedURL = try await showFolderPicker() else {
             // Dismissing the picker is the same answer as Cancel on the alert.
-            throw DatabaseAccessError.userDeclinedAccess
+            throw ToolCallContext.isClientCall
+                ? DatabaseAccessError.accessNotGranted : DatabaseAccessError.userDeclinedAccess
         }
 
         // The picker grants access to the folder for as long as the app runs.
