@@ -3,7 +3,7 @@ import Logging
 import MCP
 import SystemPackage
 
-import struct Foundation.Data
+import Foundation
 
 /// A proxy between standard I/O and a connected socket to the iMCP app.
 actor StdioProxy {
@@ -20,6 +20,9 @@ actor StdioProxy {
     /// Once it has, the session belongs to this connection,
     /// and `imcp-server` must not continue it on another one.
     private(set) var hasReadInput = false
+
+    /// Fork-only: what outlives this connection.
+    private let clientSession: ClientSession
 
     /// Fork-only: runs if the app doesn't answer the client's first message at once.
     private let pendingNotice: DelayedNotice?
@@ -39,8 +42,10 @@ actor StdioProxy {
         stdinChunkSize: Int = 64 * 1024,
         inputDescriptor: FileDescriptor = .standardInput,
         outputDescriptor: FileDescriptor = .standardOutput,
-        pendingNotice: DelayedNotice? = nil
+        pendingNotice: DelayedNotice? = nil,
+        clientSession: ClientSession = ClientSession()
     ) {
+        self.clientSession = clientSession
         self.pendingNotice = pendingNotice
         self.channel = DispatchIO(type: .stream, fileDescriptor: socket, queue: queue) { _ in
             close(socket)
@@ -58,6 +63,7 @@ actor StdioProxy {
 
         do {
             try await write(hello)
+            if let initialize = await clientSession.beginConnection() { try await write(initialize) }
             try await relay()
         } catch {
             await stop()
@@ -140,8 +146,10 @@ actor StdioProxy {
         let stdin = inputDescriptor
         try setNonBlocking(fileDescriptor: stdin)
 
+        // The client's next message waits until a resumed session is initialized again.
+        while await !clientSession.isReady { try await Task.sleep(for: .milliseconds(20)) }
+
         var buffer = [UInt8](repeating: 0, count: chunkSize)
-        var frames = MCPStdinFrames()
 
         while true {
             guard isRunning else {
@@ -166,11 +174,11 @@ actor StdioProxy {
                 // a clean return made MCPService reconnect in a tight loop
                 // while stdin stayed at EOF.
                 await log.debug("EOF reached on stdin, stopping stdin handler")
-                throw StdioProxyError.connectionClosed
+                throw StdioProxyError.clientClosed
             }
 
             hasReadInput = true
-            for frame in try frames.append(Data(buffer[0 ..< bytesRead])) {
+            for frame in try await clientSession.framesFromClient(Data(buffer[0 ..< bytesRead])) {
                 try await write(frame)
                 pendingNotice?.arm()
                 await log.debug("Sent \(frame.count) bytes to iMCP")
@@ -203,7 +211,12 @@ actor StdioProxy {
             for try await chunk in chunks {
                 pendingNotice?.cancel()
                 await log.debug("Received \(chunk.count) bytes from iMCP")
-                try await writeToStdout(Data(chunk))
+                let (forClient, forApp) = await clientSession.linesFromApp(Data(chunk))
+                if !forClient.isEmpty { try await writeToStdout(forClient) }
+                if let forApp {
+                    try await write(forApp)
+                    await clientSession.setReady()
+                }
             }
         } catch is Errno {
             // The app reset the connection.
@@ -211,6 +224,11 @@ actor StdioProxy {
 
         await log.debug("iMCP closed the connection")
         throw StdioProxyError.connectionClosed
+    }
+
+    /// Fork-only: answers the calls that the closed connection left open.
+    func writeToClient(_ data: Data) async throws {
+        if !data.isEmpty { try await writeToStdout(data) }
     }
 
     private func writeToStdout(_ data: Data) async throws {

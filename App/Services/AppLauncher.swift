@@ -331,3 +331,47 @@ extension NSAppleScript {
         }
     }
 }
+
+/// The tool calls that are running, so that quitting can let them finish (#114).
+final class RunningCalls: @unchecked Sendable {
+    static let shared = RunningCalls()
+    static let refusal = "iMCP+ is quitting or updating, so nothing was run. Try again in about a minute."
+
+    private let lock = NSLock()
+    private var count = 0
+    private var isQuitting = false
+
+    /// Counts a call that starts now. Returns false, counting nothing, once iMCP is quitting.
+    func begin() -> Bool {
+        lock.withLock {
+            guard !isQuitting else { return false }
+            count += 1
+            return true
+        }
+    }
+
+    func end() { lock.withLock { count -= 1 } }
+
+    /// Refuses calls from now on, and returns whether none are running.
+    func startQuitting() -> Bool {
+        lock.withLock {
+            isQuitting = true
+            return count == 0
+        }
+    }
+
+    /// Returns once the running calls have finished and their answers had a moment to go out, or after `limit`.
+    func finish(within limit: Duration) async {
+        let deadline = ContinuousClock.now + limit
+        while ContinuousClock.now < deadline {
+            if lock.withLock({ count == 0 }) {
+                try? await Task.sleep(for: .seconds(1))
+                return
+            }
+            try? await Task.sleep(for: .milliseconds(100))
+        }
+        Logger.service("calls").notice(
+            "Quitting with \(self.lock.withLock { self.count }, privacy: .public) tool call(s) still running"
+        )
+    }
+}

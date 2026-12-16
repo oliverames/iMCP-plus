@@ -5,7 +5,13 @@ import ServiceLifecycle
 
 /// Connects to the menubar app over its Unix domain socket and proxies stdio to it.
 actor MCPService: Service {
+    /// Fork-only: the client's session, which a new connection to iMCP carries on.
+    private let clientSession = ClientSession()
+    /// Fork-only: how long a client's calls wait for iMCP to come back before `imcp-server` exits.
+    private static let reconnectLimit: Duration = .seconds(90)
+
     func run() async throws {
+        let lostConnection = LostConnection()
         let loop = MCPConnectionLoop<LocalSocketHello, (descriptor: Int32, path: String)>(
             isShuttingDown: { Task.isShuttingDownGracefully },
             socketExists: { LocalSocket.clientPaths().contains(where: LocalSocket.hasSocket(at:)) },
@@ -14,7 +20,12 @@ actor MCPService: Service {
                 // Check the app's code signature before writing anything to the socket.
                 try LocalSocket.connect(toFirstOf: LocalSocket.clientPaths(), requiring: CodeRequirement.server)
             },
-            session: { connection, hello in try await self.session(on: connection, hello: hello) },
+            session: { connection, hello in
+                lostConnection.since = nil
+                let decision = try await self.session(on: connection, hello: hello)
+                if await self.clientSession.canResume { lostConnection.since = .now }
+                return decision
+            },
             report: { event in
                 switch event {
                 case .unavailable(let error):
@@ -28,7 +39,8 @@ actor MCPService: Service {
                     await log.info("Will retry connection in 5 seconds...")
                 }
             },
-            sleep: { seconds in try await Task.sleep(for: .seconds(seconds)) }
+            sleep: { seconds in try await Task.sleep(for: .seconds(seconds)) },
+            shouldGiveUp: { lostConnection.since.map { ContinuousClock.now - $0 > Self.reconnectLimit } ?? false }
         )
         try await loop.run()
     }
@@ -56,7 +68,8 @@ actor MCPService: Service {
         }
         let proxy = StdioProxy(
             socket: connection.descriptor,
-            pendingNotice: notice
+            pendingNotice: notice,
+            clientSession: clientSession
         )
 
         let sessionError: (any Swift.Error)?
@@ -69,7 +82,14 @@ actor MCPService: Service {
         }
 
         let hasReadClientInput = await proxy.hasReadInput
-        let decision = MCPServiceLoop.decision(error: sessionError, hasReadClientInput: hasReadClientInput)
+        let decision = MCPServiceLoop.decision(
+            error: sessionError,
+            hasReadClientInput: hasReadClientInput,
+            canResume: await clientSession.canResume
+        )
+        if case .reconnect = decision {
+            try await proxy.writeToClient(await clientSession.answersForLostRequests())
+        }
         switch decision {
         case .terminate:
             if let sessionError {
@@ -148,4 +168,9 @@ actor MCPService: Service {
         hello.pairing = PairingOffer.make(credential: credential)
         return hello
     }
+}
+
+/// When the connection to iMCP was lost, for one connection loop, which uses it from one task.
+private final class LostConnection: @unchecked Sendable {
+    var since: ContinuousClock.Instant?
 }

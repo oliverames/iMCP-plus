@@ -148,7 +148,7 @@ extension MusicService {
         Tool(
             name: "music_playlist_create",
             description:
-                "Create an empty playlist in the user's Music library, at the top level or in a folder, with an optional description. It is made through Apple Music, so it is in the cloud library at once and can take catalog songs and be reordered right away. Music allows several playlists with the same name, so check music_playlists_list first to avoid a second one. \(writesNote)",
+                "Create an empty playlist in the user's Music library, at the top level or in a folder, with an optional description. It is made through Apple Music, so it is in the cloud library at once and can take catalog songs and be reordered right away. Music allows several playlists with the same name, so check music_playlists_list first to avoid a second one. \(MusicCreations.toolNote) \(writesNote)",
             inputSchema: .object(
                 properties: [
                     "name": .string(
@@ -157,6 +157,9 @@ extension MusicService {
                     ),
                     "description": .string(description: "The playlist's description"),
                     "folderID": .string(description: "The folder to create it in, from music_folders_list"),
+                    "allowDuplicate": .boolean(
+                        description: "Make another playlist even if one with this name was just made in the same place"
+                    ),
                 ],
                 required: ["name"],
                 additionalProperties: false
@@ -173,21 +176,26 @@ extension MusicService {
             }
             let description = try arguments["description"]?.stringValue.map(MusicPlaylistWrites.validatedDescription)
             let folderID = try Self.optionalID(arguments["folderID"], name: "folderID")
-            return try await self.createPlaylist(
-                name: try MusicPlaylistWrites.validatedName(name),
-                description: description,
-                folderID: folderID
-            )
+            let validName = try MusicPlaylistWrites.validatedName(name)
+            return try await MusicCreations.shared.create(
+                .init(kind: "playlist", name: validName, folderID: folderID),
+                again: arguments["allowDuplicate"]?.boolValue == true
+            ) {
+                try await self.createPlaylist(name: validName, description: description, folderID: folderID)
+            }
         }
 
         Tool(
             name: "music_folder_create",
             description:
-                "Create a playlist folder in the user's Music library, at the top level or inside another folder. It is made through Apple Music, so it stays when the library syncs. Move playlists into it with music_playlist_move; rename it with music_playlist_update. \(writesNote)",
+                "Create a playlist folder in the user's Music library, at the top level or inside another folder. It is made through Apple Music, so it stays when the library syncs. Move playlists into it with music_playlist_move; rename it with music_playlist_update. \(MusicCreations.toolNote) \(writesNote)",
             inputSchema: .object(
                 properties: [
                     "name": .string(description: "The folder's name"),
                     "parentID": .string(description: "A folder to create it in, from music_folders_list"),
+                    "allowDuplicate": .boolean(
+                        description: "Make another folder even if one with this name was just made in the same place"
+                    ),
                 ],
                 required: ["name"],
                 additionalProperties: false
@@ -203,7 +211,13 @@ extension MusicService {
                 throw MusicPlaylistWriteError.invalid("name is required")
             }
             let parentID = try Self.optionalID(arguments["parentID"], name: "parentID")
-            return try await self.createFolder(name: try MusicPlaylistWrites.validatedName(name), parentID: parentID)
+            let validName = try MusicPlaylistWrites.validatedName(name)
+            return try await MusicCreations.shared.create(
+                .init(kind: "folder", name: validName, folderID: parentID),
+                again: arguments["allowDuplicate"]?.boolValue == true
+            ) {
+                try await self.createFolder(name: validName, parentID: parentID)
+            }
         }
 
         Tool(
@@ -1678,11 +1692,12 @@ extension MusicService {
 
     func movePlaylists(_ ids: [String], to folderID: String?) async throws -> Value {
         let snapshot = try await MusicLibraryIndex.read()
+        var isCloudKnown = true
         if let folderID {
             guard let folder = snapshot.playlist(folderID), folder.kind == "folder" else {
                 throw MusicPlaylistWriteError.invalid("folderID \(folderID) isn't a folder; see music_folders_list")
             }
-            _ = try await cloudFolderID(folder, in: snapshot)
+            isCloudKnown = try await cloudFolderID(folder, in: snapshot) != nil
         }
         func ancestors(of id: String) -> [String] {
             var result: [String] = []
@@ -1713,6 +1728,10 @@ extension MusicService {
                     if let folderID {
                         try await moveByScript(id, to: folderID)
                         object["status"] = "moved"
+                        if !isCloudKnown {
+                            object["note"] =
+                                "Apple Music couldn't be asked whether it has this folder. If it doesn't, Music puts this back at the top level when it syncs, so check with music_playlists_list in a minute."
+                        }
                     } else {
                         let newID = try await moveToTop(playlist)
                         object["status"] = "moved"
@@ -1789,6 +1808,7 @@ extension MusicService {
                 && (memberships[trackID] ?? []).allSatisfy { $0.id == id }
         }
         let name = try await runPlaylistScript(MusicPlaylistScripts.deletePlaylist(playlistID: id)).stringValue
+        await MusicCreations.shared.forget(id)
         return [
             "id": .string(id), "name": .string(name ?? playlist.name), "deleted": true,
             "trackCountBefore": .int(playlist.trackIDs.count), "trackCount": 0,

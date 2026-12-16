@@ -149,6 +149,55 @@ final class MusicPlaylistWritesTests: XCTestCase {
         }
     }
 
+    /// A create whose answer was lost, asked for again, must not make a second playlist (#116).
+    func testARepeatedCreateReturnsTheFirstPlaylist() async throws {
+        actor Maker {
+            private(set) var count = 0
+            func make(after delay: Duration) async throws -> Value {
+                count += 1
+                let id = "ID\(count)"
+                try await Task.sleep(for: delay)
+                return ["id": .string(id)]
+            }
+        }
+        let maker = Maker()
+        let creations = MusicCreations(patience: .milliseconds(100))
+        let request = MusicCreations.Request(kind: "playlist", name: "Mix", folderID: nil)
+
+        // Music is slow to show it: the answer is pending, and the work goes on.
+        let first = try await creations.create(request) { try await maker.make(after: .milliseconds(400)) }
+        XCTAssertEqual(first.objectValue?["status"], "pending")
+        try await Task.sleep(for: .milliseconds(600))
+        let second = try await creations.create(request) { try await maker.make(after: .zero) }
+        XCTAssertEqual(second.objectValue?["id"], "ID1")
+        XCTAssertEqual(second.objectValue?["alreadyCreated"], true)
+        var count = await maker.count
+        XCTAssertEqual(count, 1)
+
+        // Another place, asking for another, or the first one deleted: each makes one.
+        let inFolder = MusicCreations.Request(kind: "playlist", name: "Mix", folderID: "F")
+        _ = try await creations.create(inFolder) { try await maker.make(after: .zero) }
+        _ = try await creations.create(request, again: true) { try await maker.make(after: .zero) }
+        try await Task.sleep(for: .milliseconds(50))
+        await creations.forget("ID3")
+        let fresh = try await creations.create(request) { try await maker.make(after: .zero) }
+        XCTAssertEqual(fresh.objectValue?["id"], "ID4")
+        count = await maker.count
+        XCTAssertEqual(count, 4)
+    }
+
+    func testAFailedCreateCanBeTriedAgain() async throws {
+        let creations = MusicCreations(patience: .seconds(5))
+        let request = MusicCreations.Request(kind: "folder", name: "Mix", folderID: nil)
+        do {
+            _ = try await creations.create(request) { throw MusicPlaylistWriteError.failed("no") }
+            XCTFail("The failure must reach the caller.")
+        } catch {}
+        try await Task.sleep(for: .milliseconds(50))
+        let value = try await creations.create(request) { ["id": "A"] }
+        XCTAssertNil(value.objectValue?["alreadyCreated"])
+    }
+
     func testADryRunTokenWorksOnceAndExpires() async {
         let tokens = MusicLibraryRemoval.Tokens()
         let listed = MusicLibraryRemoval.Listed(trackIDs: ["A", "B"], onlyInPlaylists: true)

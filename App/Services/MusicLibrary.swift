@@ -144,6 +144,106 @@ enum MusicLibraryIndex {
     }
 }
 
+/// Playlists and folders being made, or made in the last few minutes (#116).
+///
+/// Music can take over a minute to show what Apple Music made, longer than some connections last, and a client whose
+/// answer was lost sees nothing new in the library and asks again. So an answer doesn't wait for Music for long, the
+/// work goes on without its caller, and asking again returns the first one instead of making a second.
+actor MusicCreations {
+    struct Request: Hashable, Sendable {
+        var kind: String
+        var name: String
+        var folderID: String?
+    }
+
+    static let shared = MusicCreations()
+    static let lifetime: TimeInterval = 600
+    static let toolNote =
+        "If Music takes more than about 20 seconds to show it, the status is pending and it arrives by itself; the same call again returns it. Within 10 minutes, the same name in the same place returns the one already made (alreadyCreated) unless allowDuplicate is true."
+
+    private struct Entry {
+        var started: Date
+        var work: Task<Value, any Error>
+        var id: String?
+    }
+
+    private let patience: Duration
+    private var entries: [Request: Entry] = [:]
+
+    init(patience: Duration = .seconds(20)) { self.patience = patience }
+
+    func create(
+        _ request: Request,
+        again: Bool = false,
+        now: Date = Date(),
+        make: @escaping @Sendable () async throws -> Value
+    ) async throws -> Value {
+        entries = entries.filter { now.timeIntervalSince($0.value.started) < Self.lifetime }
+        let earlier = again ? nil : entries[request]
+        let work: Task<Value, any Error>
+        if let earlier {
+            work = earlier.work
+        } else {
+            work = Task.detached(priority: .userInitiated) {
+                // Quitting waits for it, as it does for a call.
+                let isCounted = RunningCalls.shared.begin()
+                defer { if isCounted { RunningCalls.shared.end() } }
+                return try await make()
+            }
+            entries[request] = Entry(started: now, work: work)
+            Task { await self.settle(request, work) }
+        }
+        guard var object = try await Self.value(of: work, within: patience)?.objectValue else {
+            return [
+                "name": .string(request.name), "kind": .string(request.kind), "status": "pending",
+                "note": .string(
+                    "Music hasn't shown the new \(request.kind) yet. It will arrive by itself. Make the same call again in a minute for its ID; that won't make a second one."
+                ),
+            ] as Value
+        }
+        if earlier != nil {
+            object["alreadyCreated"] = true
+            let note =
+                "This \(request.kind) was made by an earlier call with the same name and place, so no other was made."
+            object["note"] = .string([object["note"]?.stringValue, note].compactMap { $0 }.joined(separator: " "))
+        }
+        return .object(object)
+    }
+
+    /// Forgets a playlist or folder that was deleted, so the same name can be made again.
+    func forget(_ id: String) {
+        entries = entries.filter { $0.value.id != id }
+    }
+
+    /// Keeps the new ID, or drops a creation that failed so that it can be tried again.
+    private func settle(_ request: Request, _ work: Task<Value, any Error>) async {
+        let result = await work.result
+        guard entries[request]?.work == work else { return }
+        switch result {
+        case .success(let value): entries[request]?.id = value.objectValue?["id"]?.stringValue
+        case .failure: entries[request] = nil
+        }
+    }
+
+    /// The work's value, or nil when it takes longer than `limit`. The work goes on either way.
+    private static func value(of work: Task<Value, any Error>, within limit: Duration) async throws -> Value? {
+        let (stream, continuation) = AsyncThrowingStream<Value?, any Error>.makeStream()
+        let waiter = Task {
+            do { continuation.yield(try await work.value) } catch { continuation.finish(throwing: error) }
+        }
+        let timer = Task {
+            try await Task.sleep(for: limit)
+            continuation.yield(nil)
+        }
+        defer {
+            waiter.cancel()
+            timer.cancel()
+        }
+        for try await value in stream { return value }
+        throw CancellationError()
+    }
+}
+
 /// When iMCP last had Music change the cloud library.
 ///
 /// Music keeps one connection to iCloud for its changes. After a minute or two without use it can be dead, and

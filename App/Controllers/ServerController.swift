@@ -2618,6 +2618,16 @@ actor ServerNetworkManager {
 
             log.notice("Tool call received from \(connectionID): \(params.name)")
 
+            guard RunningCalls.shared.begin() else {
+                log.notice("Tool call rejected: iMCP is quitting")
+                await record(.denied, detail: "iMCP+ is quitting")
+                return CallTool.Result(
+                    content: [.text(text: RunningCalls.refusal, annotations: nil, _meta: nil)],
+                    isError: true
+                )
+            }
+            defer { RunningCalls.shared.end() }
+
             guard await self.isEnabledState else {
                 log.notice("Tool call rejected: iMCP is disabled")
                 await record(.denied, detail: "iMCP+ is disabled")

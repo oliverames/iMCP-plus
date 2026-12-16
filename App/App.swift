@@ -176,6 +176,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         }
     }
 
+    /// Lets running tool calls finish before iMCP quits, for an update as much as for the person's own Quit.
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        if RunningCalls.shared.startQuitting() { return .terminateNow }
+        // Logging out, restarting and shutting down carry a reason, and shouldn't be held up.
+        let reason = NSAppleEventManager.shared().currentAppleEvent?
+            .attributeDescriptor(forKeyword: AEKeyword(kAEQuitReason))
+        Task { @MainActor in
+            await RunningCalls.shared.finish(within: reason == nil ? .seconds(30) : .seconds(3))
+            sender.reply(toApplicationShouldTerminate: true)
+        }
+        return .terminateLater
+    }
+
     /// Opens the paragraph links that iMCP made, which arrive from wherever the person clicked one.
     func application(_ application: NSApplication, open urls: [URL]) {
         for url in urls where NotesParagraphLinks.isLink(url) {

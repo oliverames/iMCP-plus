@@ -126,4 +126,77 @@ final class MCPServiceLoopTests: XCTestCase {
         XCTAssertEqual(symlink(socket, link), 0)
         XCTAssertTrue(LocalSocket.hasSocket(at: link))
     }
+
+    // MARK: - Resuming after iMCP restarts (#114)
+
+    private func line(_ text: String) -> Data { Data((text + "\n").utf8) }
+    private func text(_ data: Data) -> String { String(decoding: data, as: UTF8.self) }
+
+    func testASessionGoesOnOverANewConnection() async throws {
+        let session = ClientSession()
+        let first = await session.beginConnection()
+        XCTAssertNil(first)
+        let initialize = line(#"{"jsonrpc":"2.0","id":0,"method":"initialize","params":{}}"#)
+        _ = try await session.framesFromClient(initialize)
+        let answer = line(#"{"jsonrpc":"2.0","id":0,"result":{}}"#)
+        // An answer in two reads reaches the client whole.
+        let half = await session.linesFromApp(answer.prefix(10))
+        XCTAssertTrue(half.forClient.isEmpty)
+        let rest = await session.linesFromApp(Data(answer.dropFirst(10)))
+        XCTAssertEqual(text(rest.forClient), text(answer))
+        _ = try await session.framesFromClient(line(#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#))
+        _ = try await session.framesFromClient(
+            line(#"{"jsonrpc":"2.0","id":"a","method":"tools/call"}"#)
+                + line(#"{"jsonrpc":"2.0","id":7,"method":"tools/call"}"#)
+        )
+        _ = await session.linesFromApp(line(#"{"jsonrpc":"2.0","id":"a","result":{}}"#))
+
+        // iMCP quits with call 7 open: it is answered, and only it.
+        let canResume = await session.canResume
+        XCTAssertTrue(canResume)
+        XCTAssertEqual(
+            MCPServiceLoop.decision(
+                error: StdioProxyError.connectionClosed,
+                hasReadClientInput: true,
+                canResume: canResume
+            ),
+            .reconnect(seconds: 1)
+        )
+        let lost = text(await session.answersForLostRequests())
+        XCTAssertTrue(lost.contains(#""id":7"#))
+        XCTAssertEqual(lost.filter { $0 == "\n" }.count, 1)
+
+        // The new connection gets the client's own initialize, and the client doesn't see its answer again.
+        let replay = await session.beginConnection()
+        XCTAssertEqual(replay.map(text), text(initialize))
+        var ready = await session.isReady
+        XCTAssertFalse(ready)
+        let resumed = await session.linesFromApp(answer)
+        XCTAssertFalse(text(resumed.forClient).contains("result"))
+        XCTAssertTrue(text(resumed.forClient).contains("tools/list_changed"))
+        XCTAssertTrue(text(try XCTUnwrap(resumed.forApp)).contains("notifications/initialized"))
+        await session.setReady()
+        ready = await session.isReady
+        XCTAssertTrue(ready)
+    }
+
+    /// A client that the person turned away must not ask again by itself.
+    func testAConnectionClosedWithoutAnAnswerIsNotResumed() async throws {
+        let session = ClientSession()
+        _ = await session.beginConnection()
+        _ = try await session.framesFromClient(line(#"{"jsonrpc":"2.0","id":0,"method":"initialize"}"#))
+        var canResume = await session.canResume
+        XCTAssertFalse(canResume)
+        _ = await session.linesFromApp(line(#"{"jsonrpc":"2.0","id":0,"result":{}}"#))
+        _ = await session.beginConnection()
+        canResume = await session.canResume
+        XCTAssertFalse(canResume)
+    }
+
+    func testAClientThatLeftIsNeverResumed() {
+        XCTAssertEqual(
+            MCPServiceLoop.decision(error: StdioProxyError.clientClosed, hasReadClientInput: true, canResume: true),
+            .terminate
+        )
+    }
 }

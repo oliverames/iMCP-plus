@@ -249,7 +249,7 @@ Tailscale and Funnel, and "Use your own Cloudflare domain" is under Advanced.
   `iMCP` scheme to Release and `EMBED_HOME_HELPER = YES`, then open (or reopen) the workspace. Without that setting the
   app ships without iMCP Helper, so check `Contents/Helpers/iMCP Helper.app` before installing.
 - Install on the MacBook Pro first, then on home-server: copy the current app to `../iMCP-backups/iMCP-before-<change>-<date>.app`
-  (`~/iMCP-backups` on home-server), quit iMCP, replace `/Applications/iMCP.app`, restart iMCP Helper, open iMCP.
+  (`~/iMCP-backups` on home-server), quit iMCP and wait until its process is gone (it finishes running calls first, up to 30 s), replace `/Applications/iMCP.app`, restart iMCP Helper, open iMCP.
 - iMCP+ releases (Sparkle through GitHub): `VERSION=<x.y.z> Scripts/release.sh local` builds without the dev
   bootstrap and with no engines (Reminders is native since M8; the Helper ships in public builds), and
   refuses an app that carries the bootstrap or any engine: every archive sets the developer's secrets file aside, builds with the empty one, and puts it
