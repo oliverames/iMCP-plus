@@ -5,7 +5,7 @@ description: Read and change Calendar events and Contacts on the Mac. Use when t
 
 # Mac Calendar and Contacts
 
-- List calendars with Run Mac Tool `calendars_list`; read events with `events_fetch` (give start and end).
-- Create with `events_create`; update with `events_update` (pass occurrence and span for a recurring event); delete with `events_delete` after confirming.
+- Read events with Calendar Events, giving the start and end of the days asked about. List calendars with Run Mac Tool `calendars_list`.
+- Add an event with Create Mac Event. Change one with Run Mac Tool `events_update` (pass occurrence and span for a recurring event); delete with `events_delete` after confirming.
 - A person the user names is a Mac Contact you can find yourself, with their phone numbers and email addresses. To text them from the Mac, use Message Mac Contact. The user's own card is Run Mac Tool `contacts_me`.
 - Confirm before deleting or moving an event.

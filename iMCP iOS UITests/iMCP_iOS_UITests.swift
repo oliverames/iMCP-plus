@@ -30,6 +30,7 @@ struct IMCPSiriEvaluationTests {
     static let readMacNote = appDefinitions.intents["ReadMacNoteIntent"]
     static let listSafariTabs = appDefinitions.intents["ListSafariTabsIntent"]
     static let remindersToday = appDefinitions.intents["RemindersTodayIntent"]
+    static let calendarEvents = appDefinitions.intents["CalendarEventsIntent"]
     static let macNote = appDefinitions.entities["MacNoteEntity"]
     static let routingSkill = appDefinitions.skills["imcp-routing"]
 
@@ -185,6 +186,50 @@ struct IMCPSiriEvaluationTests {
 
     @Test("Siri answers about one Mac app from the Mac", .evaluates(typedEvaluation))
     func usesTypedActions() {
+        let result = EvaluationContext.current.result
+        #expect(result.aggregateValue(.mean(of: .siriResponseAllPass)) == 1.0)
+    }
+
+    // A day the person names reaches the calendar action as a range, not its default week.
+    static let calendarDay = SiriScenario {
+        UserTurn("In iMCP+, what's on my Mac calendar this Friday?") {
+            Calls { calendarEvents.expect(start: .notNil) }
+        }
+    }
+
+    static let calendarEvaluation = IMCPEvaluation(
+        name: "iMCP+ - Calendar on a named day",
+        dataset: SiriScenarioLoader { calendarDay }
+    )
+
+    @Test("Siri reads the Mac calendar for a named day", .evaluates(calendarEvaluation))
+    func readsCalendarForADay() {
+        let result = EvaluationContext.current.result
+        #expect(result.aggregateValue(.mean(of: .intentsAllPass)) == 1.0)
+    }
+
+    // Like a note, these stop at the confirmation, so nothing is added to Reminders or Calendar.
+    static let createReminder = SiriScenario {
+        UserTurn("In iMCP+, add a reminder on my Mac to test the Siri suite tomorrow at 9 AM") {
+            SiriResponse(.contains("Add the reminder"))
+        }
+    }
+
+    static let createEvent = SiriScenario {
+        UserTurn("In iMCP+, add an event to my Mac calendar called Siri suite test tomorrow from 3 to 4 PM") {
+            SiriResponse(.contains("Add the event"))
+        }
+    }
+
+    static let createEvaluation = IMCPEvaluation(
+        name: "iMCP+ - Confirm a reminder and an event",
+        dataset: SiriScenarioLoader {
+            createReminder; createEvent
+        }
+    )
+
+    @Test("Siri asks to confirm a reminder and an event", .evaluates(createEvaluation))
+    func confirmsReminderAndEvent() {
         let result = EvaluationContext.current.result
         #expect(result.aggregateValue(.mean(of: .siriResponseAllPass)) == 1.0)
     }

@@ -307,14 +307,102 @@ struct RemindersTodayIntent {
 struct CalendarEventsIntent {
     static let title: LocalizedStringResource = "Calendar Events"
     static let description = IntentDescription(
-        "Reads the events on the user's computer calendar in a date range. Defaults to the next week from now.",
+        "Reads the events on the user's computer's calendar between two dates. Without dates, reads the next week from now.",
         searchKeywords: ["calendar", "event", "schedule", "meeting", "computer"]
     )
     static var supportedModes: IntentModes { .background }
-    static var parameterSummary: some ParameterSummary { Summary("Calendar events") }
+    static var parameterSummary: some ParameterSummary { Summary("Calendar events from \(\.$start) to \(\.$end)") }
+
+    @Parameter(title: "Start", description: "The start of the range. Leave it out to start now.")
+    var start: Date?
+
+    @Parameter(title: "End", description: "The end of the range. Leave it out for a week after the start.")
+    var end: Date?
 
     func perform() async throws -> some ReturnsValue<String> {
-        return .result(value: try await runMacTool("events_fetch", [:]))
+        var arguments: [String: Value] = [:]
+        if let start { arguments["start"] = .string(SiriDate.text(start)) }
+        if let end { arguments["end"] = .string(SiriDate.text(end)) }
+        return .result(value: try await runMacTool("events_fetch", arguments))
+    }
+}
+
+@available(iOS 27.3, *)
+@AppIntent(.tool)
+struct CreateMacReminderIntent {
+    static let title: LocalizedStringResource = "Create Mac Reminder"
+    static let description = IntentDescription(
+        "Adds a reminder to Reminders on the user's computer, not on this device, with an optional due date, list and notes. Confirms before adding it.",
+        searchKeywords: ["reminder", "create", "add", "to do", "task", "computer"]
+    )
+    static var supportedModes: IntentModes { .background }
+    static var parameterSummary: some ParameterSummary { Summary("Remind me to \(\.$text) at \(\.$due)") }
+
+    @Parameter(title: "Reminder", description: "What to be reminded of, such as Call the dentist.")
+    var text: String
+
+    @Parameter(title: "Due", description: "When it is due. Leave it out for a reminder with no date.")
+    var due: Date?
+
+    @Parameter(title: "List", description: "The name of the reminder list. Leave it out for the default list.")
+    var list: String?
+
+    @Parameter(title: "Notes", description: "More details to keep with the reminder.")
+    var notes: String?
+
+    func perform() async throws -> some ReturnsValue<String> {
+        var arguments: [String: Value] = ["title": .string(text)]
+        if let due { arguments["due"] = .string(SiriDate.text(due)) }
+        if let list, !list.isEmpty { arguments["list"] = .string(list) }
+        if let notes, !notes.isEmpty { arguments["notes"] = .string(notes) }
+        let when = due.map { ", due \(SiriDate.spoken($0))" } ?? ""
+        try await requestConfirmation(actionName: .add, dialog: "Add the reminder \(text)\(when)?")
+        return .result(value: try await runConfirmedMacTool("reminders_create", arguments))
+    }
+}
+
+@available(iOS 27.3, *)
+@AppIntent(.tool)
+struct CreateMacEventIntent {
+    static let title: LocalizedStringResource = "Create Mac Event"
+    static let description = IntentDescription(
+        "Adds an event to the calendar on the user's computer, not on this device, with a start, an end, and an optional location, calendar and notes. Confirms before adding it.",
+        searchKeywords: ["calendar", "event", "create", "add", "schedule", "meeting", "computer"]
+    )
+    static var supportedModes: IntentModes { .background }
+    static var parameterSummary: some ParameterSummary { Summary("Add \(\.$name) from \(\.$start) to \(\.$end)") }
+
+    @Parameter(title: "Name", description: "The event's title.")
+    var name: String
+
+    @Parameter(title: "Start", description: "When the event starts.")
+    var start: Date
+
+    @Parameter(title: "End", description: "When the event ends. Leave it out for an hour after the start.")
+    var end: Date?
+
+    @Parameter(title: "Location", description: "Where the event is.")
+    var location: String?
+
+    @Parameter(title: "Calendar", description: "The name of the calendar. Leave it out for the default calendar.")
+    var calendar: String?
+
+    @Parameter(title: "Notes", description: "More details to keep with the event.")
+    var notes: String?
+
+    func perform() async throws -> some ReturnsValue<String> {
+        let finish = end ?? start.addingTimeInterval(3600)
+        var arguments: [String: Value] = [
+            "title": .string(name), "start": .string(SiriDate.text(start)), "end": .string(SiriDate.text(finish)),
+        ]
+        if let location, !location.isEmpty { arguments["location"] = .string(location) }
+        if let calendar, !calendar.isEmpty { arguments["calendar"] = .string(calendar) }
+        if let notes, !notes.isEmpty { arguments["notes"] = .string(notes) }
+        try await requestConfirmation(
+            actionName: .add,
+            dialog: "Add the event \(name) on \(SiriDate.spoken(start))?"
+        )
+        return .result(value: try await runConfirmedMacTool("events_create", arguments))
     }
 }
 
