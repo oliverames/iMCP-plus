@@ -249,7 +249,7 @@ extension MusicService {
         Tool(
             name: "music_playlist_move",
             description:
-                "Move playlists or folders into a folder, ones someone else made and the user added included, or a playlist out of its folder to the top level (folderID omitted or empty). Music can't move a playlist out of a folder in place, so that makes a copy at the top level with the same tracks, name and description, deletes the original once the copy holds every track, and reports the new ID; a shared playlist's link doesn't carry over. Each playlist gets its own result. \(writesNote)",
+                "Move playlists or folders into a folder, ones someone else made and the user added included, or a playlist out of its folder to the top level (folderID omitted or empty). Music can't move a playlist out of a folder in place, so that makes a copy at the top level with the same tracks, name and description, deletes the original once the copy holds every track, and reports the new ID; a shared playlist's link doesn't carry over. Because of that delete, moving to the top level requires confirm: true. Each playlist gets its own result. \(writesNote)",
             inputSchema: .object(
                 properties: [
                     "ids": .array(
@@ -261,6 +261,9 @@ extension MusicService {
                     "folderID": .string(
                         description: "The folder to move them into; omit or leave empty for the top level"
                     ),
+                    "confirm": .boolean(
+                        description: "Must be true to move out of a folder, which deletes the original playlist"
+                    ),
                 ],
                 required: ["ids"],
                 additionalProperties: false
@@ -268,12 +271,18 @@ extension MusicService {
             annotations: .init(
                 title: "Move Playlists",
                 readOnlyHint: false,
-                destructiveHint: false,
+                destructiveHint: true,
                 openWorldHint: false
             )
         ) { arguments in
             let ids = try MusicPlaylistWrites.validatedTrackIDs(from: arguments["ids"], name: "ids")
             let folderID = try Self.optionalID(arguments["folderID"], name: "folderID")
+            if folderID == nil {
+                try MusicPlaylistWrites.requireConfirmation(
+                    arguments["confirm"],
+                    action: "move a playlist out of its folder, which replaces it with a copy and deletes the original"
+                )
+            }
             return try await self.movePlaylists(ids, to: folderID)
         }
 
@@ -504,7 +513,7 @@ extension MusicService {
         Tool(
             name: "music_library_remove",
             description:
-                "Remove songs from the user's library, by trackIDs from music_library_tracks or by the date they were added (addedAfter, addedBefore). Removing a song from the library leaves it in its playlists. Run it first with dryRun: true, which changes nothing and lists what would go, how many are in playlists the user filled, and the songs on no playlist (often the user's own adds, kept when onlyInPlaylists is on). Show the user that count, then apply with confirm: true and expectedCount set to the dry run's count; the call refuses if the selection no longer matches. onlyInPlaylists (on by default when selecting by date) keeps every song that isn't in one of the user's playlists. The result reports, for each song, every playlist it was in and whether it is still there, with each playlist's trackCount. \(writesNote)",
+                "Remove songs from the user's library, by trackIDs from music_library_tracks or by the date they were added (addedAfter, addedBefore). Removing a song from the library leaves it in its playlists. Run it first with dryRun: true, which changes nothing and lists what would go, how many are in playlists the user filled, and the songs on no playlist (often the user's own adds, kept when onlyInPlaylists is on). Show the user that count, then apply with only confirm: true and the dry run's dryRunToken, which removes exactly the songs it listed (up to \(MusicLibraryRemoval.maximumTracks); moreMatched counts the rest, which need another dry run). A token works once, for \(MusicLibraryRemoval.Tokens.lifetimeMinutes) minutes, and the call refuses if any of those songs changed since. onlyInPlaylists (on by default when selecting by date) keeps every song that isn't in one of the user's playlists. The result reports, for each song, every playlist it was in and whether it is still there, with each playlist's trackCount. \(writesNote)",
             inputSchema: .object(
                 properties: [
                     "trackIDs": .array(
@@ -520,9 +529,9 @@ extension MusicService {
                             "Remove only songs that are in at least one playlist the user filled. On by default when selecting by date"
                     ),
                     "dryRun": .boolean(description: "List what would be removed and change nothing", default: false),
-                    "expectedCount": .integer(
-                        description: "The number of songs the dry run listed; the removal refuses if it differs",
-                        minimum: 0
+                    "dryRunToken": .string(
+                        description:
+                            "The token the dry run returned. Required to remove anything; pass no selection with it"
                     ),
                     "confirm": .boolean(description: "Must be true to remove anything"),
                 ],
@@ -760,10 +769,7 @@ extension MusicService {
             }
             return parsed.date
         }
-        let isDryRun = arguments["dryRun"]?.boolValue == true
-        if !isDryRun {
-            try MusicPlaylistWrites.requireConfirmation(arguments["confirm"], action: "remove songs from the library")
-        }
+        guard arguments["dryRun"]?.boolValue == true else { return try await removeListedSongs(arguments) }
         var ids: [String]?
         if let value = arguments["trackIDs"], !value.isNull {
             ids = try MusicPlaylistWrites.validatedTrackIDs(from: value)
@@ -785,36 +791,62 @@ extension MusicService {
                 "playlists": .array((memberships[track.id] ?? []).map { .string($0.name) }),
             ]
         }
-        if isDryRun {
-            ToolCallContext.viewData?.set(AppWidget.unchangedKey, .bool(true))
-            return [
-                "dryRun": true,
-                "count": .int(plan.remove.count),
-                "inPlaylists": .int(plan.remove.filter { memberships[$0.id] != nil }.count),
-                "onNoPlaylist": .int(plan.remove.filter { memberships[$0.id] == nil }.count),
-                "keptOnNoPlaylist": .array(plan.keptOnNoPlaylist.map(entry)),
-                "notInLibrary": .array(plan.notInLibrary.map(Value.string)),
-                "libraryTrackCount": .int(snapshot.tracks.values.filter(\.inLibrary).count),
-                "tracks": .array(plan.remove.prefix(1000).map(entry)),
-                "note": .string(
-                    "Nothing was changed. To remove these, call again with the same selection, confirm: true and expectedCount: \(plan.remove.count)."
-                ),
-            ] as Value
-        }
-        if let expected = arguments["expectedCount"].flatMap(Self.exactInt), expected != plan.remove.count {
-            throw MusicPlaylistWriteError.invalid(
-                "the selection now has \(plan.remove.count) songs, not the \(expected) expected; run the dry run again and check it"
+        ToolCallContext.viewData?.set(AppWidget.unchangedKey, .bool(true))
+        var token: String?
+        if !plan.remove.isEmpty {
+            token = await MusicLibraryRemoval.Tokens.shared.issue(
+                .init(trackIDs: plan.remove.map(\.id), onlyInPlaylists: selection.onlyInPlaylists)
             )
         }
-        guard !plan.remove.isEmpty else {
-            return [
-                "removed": 0, "results": [],
-                "libraryTrackCount": .int(snapshot.tracks.values.filter(\.inLibrary).count),
-            ] as Value
+        return [
+            "dryRun": true,
+            "count": .int(plan.remove.count),
+            "dryRunToken": token.map(Value.string) ?? .null,
+            "moreMatched": .int(plan.moreMatched),
+            "inPlaylists": .int(plan.remove.filter { memberships[$0.id] != nil }.count),
+            "onNoPlaylist": .int(plan.remove.filter { memberships[$0.id] == nil }.count),
+            "keptOnNoPlaylist": .array(plan.keptOnNoPlaylist.map(entry)),
+            "notInLibrary": .array(plan.notInLibrary.map(Value.string)),
+            "libraryTrackCount": .int(snapshot.tracks.values.filter(\.inLibrary).count),
+            "tracks": .array(plan.remove.map(entry)),
+            "note": .string(
+                token == nil
+                    ? "Nothing matched, so there is nothing to remove."
+                    : "Nothing was changed. To remove exactly these songs, call again with only confirm: true and this dryRunToken."
+            ),
+        ] as Value
+    }
+
+    /// Removes exactly the songs that a dry run listed, and refuses when any of them changed since.
+    private func removeListedSongs(_ arguments: [String: Value]) async throws -> Value {
+        try MusicPlaylistWrites.requireConfirmation(arguments["confirm"], action: "remove songs from the library")
+        guard let token = arguments["dryRunToken"]?.stringValue, !token.isEmpty else {
+            throw MusicPlaylistWriteError.invalid(
+                "dryRunToken is required: run with dryRun: true first, show the person what it lists, then pass its dryRunToken"
+            )
+        }
+        let selecting = ["trackIDs", "addedAfter", "addedBefore", "onlyInPlaylists"].filter {
+            arguments[$0].map { !$0.isNull } ?? false
+        }
+        guard selecting.isEmpty else {
+            throw MusicPlaylistWriteError.invalid(
+                "pass dryRunToken without \(selecting.joined(separator: ", ")); the token already names the songs"
+            )
+        }
+        guard let listed = await MusicLibraryRemoval.Tokens.shared.take(token) else {
+            throw MusicPlaylistWriteError.invalid(
+                "that dryRunToken isn't valid: each works once, for \(MusicLibraryRemoval.Tokens.lifetimeMinutes) minutes. Run the dry run again"
+            )
+        }
+        let changed = MusicLibraryRemoval.changed(listed, in: try await MusicLibraryIndex.read())
+        guard changed.isEmpty else {
+            throw MusicPlaylistWriteError.invalid(
+                "\(changed.count) of the \(listed.trackIDs.count) songs changed since the dry run, so nothing was removed. Run the dry run again and check it"
+            )
         }
         var results: [Value] = []
         var last: Value = .null
-        let removeIDs = plan.remove.map(\.id)
+        let removeIDs = listed.trackIDs
         for start in stride(from: 0, to: removeIDs.count, by: MusicPlaylistWrites.maximumTracks) {
             last = try await removeFromLibrary(
                 Array(removeIDs[start ..< min(start + MusicPlaylistWrites.maximumTracks, removeIDs.count)])
@@ -829,7 +861,6 @@ extension MusicService {
         return [
             "removed": .int(results.filter { $0.objectValue?["status"] == "removed" }.count),
             "playlistEntriesLost": .int(lost.count),
-            "keptOnNoPlaylist": .int(plan.keptOnNoPlaylist.count),
             "libraryTrackCount": last.objectValue?["libraryTrackCount"] ?? .null,
             "results": .array(results),
         ] as Value

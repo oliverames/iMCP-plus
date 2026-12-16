@@ -481,8 +481,8 @@ enum MusicCloudLibrary {
 
 /// Choosing the songs a library removal takes, so a dry run and the removal choose the same ones.
 enum MusicLibraryRemoval {
-    /// The most songs one removal takes.
-    static let maximumTracks = 5000
+    /// The most songs one dry run lists, and so the most one removal takes.
+    static let maximumTracks = 1000
 
     struct Selection: Equatable {
         let trackIDs: [String]?
@@ -510,6 +510,52 @@ enum MusicLibraryRemoval {
         var keptOnNoPlaylist: [MusicLibrarySnapshot.Track] = []
         /// Asked-for IDs that aren't library songs.
         var notInLibrary: [String] = []
+        /// Songs that matched beyond ``maximumTracks``, which need another dry run.
+        var moreMatched = 0
+    }
+
+    /// The exact songs a dry run listed.
+    struct Listed: Equatable, Sendable {
+        var trackIDs: [String]
+        /// Whether the dry run left out songs that are on no playlist.
+        var onlyInPlaylists: Bool
+    }
+
+    /// The listed songs that a removal may no longer take: gone from the library, or, when the dry run kept songs
+    /// on no playlist, taken out of their last one.
+    static func changed(_ listed: Listed, in snapshot: MusicLibrarySnapshot) -> [String] {
+        let memberships = snapshot.memberships
+        return listed.trackIDs.filter { id in
+            snapshot.tracks[id]?.inLibrary != true || (listed.onlyInPlaylists && memberships[id] == nil)
+        }
+    }
+
+    /// The dry runs that can still be applied. They are kept in memory, so a restart forgets them.
+    actor Tokens {
+        static let shared = Tokens()
+        static let lifetimeMinutes = 30
+        private static let maximumCount = 20
+
+        private var entries: [(token: String, listed: Listed, issued: Date)] = []
+
+        func issue(_ listed: Listed, now: Date = Date()) -> String {
+            prune(now)
+            let token = UUID().uuidString
+            entries.append((token, listed, now))
+            if entries.count > Self.maximumCount { entries.removeFirst() }
+            return token
+        }
+
+        /// The songs behind a token, which is used up.
+        func take(_ token: String, now: Date = Date()) -> Listed? {
+            prune(now)
+            guard let index = entries.firstIndex(where: { $0.token == token }) else { return nil }
+            return entries.remove(at: index).listed
+        }
+
+        private func prune(_ now: Date) {
+            entries.removeAll { now.timeIntervalSince($0.issued) >= Double(Self.lifetimeMinutes) * 60 }
+        }
     }
 
     static func plan(_ selection: Selection, in snapshot: MusicLibrarySnapshot) -> Plan {
@@ -540,7 +586,10 @@ enum MusicLibraryRemoval {
                 plan.remove.append(track)
             }
         }
-        if plan.remove.count > maximumTracks { plan.remove = Array(plan.remove.prefix(maximumTracks)) }
+        if plan.remove.count > maximumTracks {
+            plan.moreMatched = plan.remove.count - maximumTracks
+            plan.remove = Array(plan.remove.prefix(maximumTracks))
+        }
         return plan
     }
 }

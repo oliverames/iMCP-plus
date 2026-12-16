@@ -118,6 +118,8 @@ final class MusicPlaylistWritesTests: XCTestCase {
             ("music_playlist_delete", ["id": .string("0123456789ABCDEF"), "confirm": false]),
             ("music_library_remove", ["trackIDs": .array(["0123456789ABCDEF"])]),
             ("music_library_remove", ["trackIDs": .array(["0123456789ABCDEF"]), "confirm": "true"]),
+            ("music_playlist_move", ["ids": .array(["0123456789ABCDEF"])]),
+            ("music_playlist_move", ["ids": .array(["0123456789ABCDEF"]), "folderID": "", "confirm": false]),
         ] {
             do {
                 _ = try await tools.first { $0.name == name }!.callAsFunction(arguments)
@@ -126,6 +128,39 @@ final class MusicPlaylistWritesTests: XCTestCase {
                 XCTAssertTrue("\(error)".contains("confirm"), "\(error)")
             }
         }
+    }
+
+    /// A confirmed removal takes nothing but a dry run's token, never a selection of its own.
+    func testLibraryRemovalNeedsADryRunToken() async {
+        let tool = MusicService.shared.tools.first { $0.name == "music_library_remove" }!
+        let ids = Value.array(["0123456789ABCDEF"])
+        for arguments: [String: Value] in [
+            ["trackIDs": ids, "confirm": true],
+            ["trackIDs": ids, "confirm": true, "expectedCount": 1],
+            ["trackIDs": ids, "confirm": true, "dryRunToken": "made up"],
+            ["confirm": true, "dryRunToken": "made up"],
+        ] {
+            do {
+                _ = try await tool.callAsFunction(arguments)
+                XCTFail("ran with \(arguments)")
+            } catch {
+                XCTAssertTrue("\(error)".contains("dryRunToken"), "\(error)")
+            }
+        }
+    }
+
+    func testADryRunTokenWorksOnceAndExpires() async {
+        let tokens = MusicLibraryRemoval.Tokens()
+        let listed = MusicLibraryRemoval.Listed(trackIDs: ["A", "B"], onlyInPlaylists: true)
+        let now = Date()
+        let token = await tokens.issue(listed, now: now)
+        let taken = await tokens.take(token, now: now)
+        XCTAssertEqual(taken, listed)
+        let again = await tokens.take(token, now: now)
+        XCTAssertNil(again)
+        let old = await tokens.issue(listed, now: now)
+        let late = await tokens.take(old, now: now + Double(MusicLibraryRemoval.Tokens.lifetimeMinutes * 60))
+        XCTAssertNil(late)
     }
 
     func testTheScriptCompilesWhereMusicIsInstalled() throws {
