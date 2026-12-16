@@ -1,4 +1,5 @@
 import Foundation
+import os
 import MCP
 import MusicKit
 import iTunesLibrary
@@ -541,6 +542,26 @@ enum MusicCloudLibrary {
         return id
     }
 
+    static func notEditableMessage(_ name: String) -> String {
+        "Apple Music doesn't let other apps change the songs in \"\(name)\": it's shared for collaboration, or someone else made it. Music would show the change and then undo it when it syncs, so nothing was changed. The user can add or remove the songs in Music itself, or turn off collaboration for the playlist while iMCP+ changes it. To help, put the songs in order in a new playlist that they can drag from."
+    }
+
+    /// When each playlist was last seen to take changes, so that a run of edits looks it up once.
+    private static let editable = OSAllocatedUnfairLock<[String: ContinuousClock.Instant]>(initialState: [:])
+
+    /// Refuses a playlist whose songs a script can't change for good. Music takes such an edit to a collaborative
+    /// playlist but sends Apple only its details, never the songs, and the next sync puts the old songs back (#119).
+    /// When Apple Music can't be asked, the edit goes ahead.
+    static func requireEditable(_ id: String) async throws {
+        let recent = editable.withLock { $0[id].map { $0.duration(to: .now) < .seconds(300) } ?? false }
+        if recent { return }
+        guard let playlist = try? await MusicLibraryIndex.read().playlist(id),
+            let candidates = try? await allPlaylists(), let found = match(playlist, in: candidates)
+        else { return }
+        guard found.canEdit else { throw MusicPlaylistWriteError.notEditable(notEditableMessage(playlist.name)) }
+        editable.withLock { $0[id] = .now }
+    }
+
     /// The cloud ID of a library playlist. A playlist made a moment ago reaches Apple Music after some
     /// seconds, so this keeps looking for up to `wait`.
     static func playlistID(for playlist: MusicLibrarySnapshot.Playlist, wait: Duration = .seconds(45)) async throws
@@ -553,7 +574,7 @@ enum MusicCloudLibrary {
             if let found = match(playlist, in: candidates) {
                 guard found.canEdit else {
                     throw MusicPlaylistWriteError.notEditable(
-                        "Apple Music doesn't take catalog songs for that playlist: it's someone else's, or it's shared for collaboration. If it's a shared one of yours, add the songs to another of your playlists first, then pass their trackIDs from there, which Music adds itself."
+                        notEditableMessage(playlist.name)
                     )
                 }
                 await IDs.shared.set(found.id, for: playlist.id)
