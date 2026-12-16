@@ -8,6 +8,18 @@
 
 ---
 
+## 2026-12-16 - Phone pairing, quitting without losing calls, repeated creates (builds 84 to 86)
+
+**What changed**: The Mac restores a phone's pairing when its key is still in the Keychain, and the Macs share pairings through the hub, sealed to each other (#111, f2715082). Library removal takes only a dry run's token, and a move out of a folder needs `confirm` (#100, afcc55bb). Quitting refuses new calls and waits up to 30 s for running ones, and `imcp-server` carries its client over a restart (#114, d7691deb). A playlist or folder create answers within about 20 s, and the same create again within 10 minutes returns the first one, after a restart too (#116). Merged mattt/iMCP#450 and #451, and took mattt/iMCP#449's connection requests that don't take keyboard focus.
+
+**Cause of #111**: the container recreated on 2026-12-14 held the device list; the key was still in the Keychain. On build 84 the phone reconnected by itself at 1:24 PM, home-server took the pairing at 1:26 PM, and the phone moved to home-server during two later restarts.
+
+**Verified**: all 2,480 tests on build 85's code, and the Music and proxy tests (40) on build 86's. Live: a quit sent during a create waited 20 s and the answer arrived; a repeated create returned the first playlist; removal without a token and a move without `confirm` were refused. Throwaway playlists and the folder are deleted. Build 86 is on both Macs.
+
+**Not verified**: a library removal with a token (it would change the library), the local proxy's reconnect in a real client, and a repeated create after a restart (unit tests only). The phone's "Needs pairing" message is on main but in no iPhone build. No release has any of this.
+
+---
+
 ## 2026-12-16 - 2.0.0-beta.11, and Music changes lost on the way to iCloud (builds 81 to 83)
 
 **What changed**: Published `2.0.0-beta.11` (build 81, 4df28e38). A folder that Apple Music doesn't have is refused instead of reported as a successful move (#107, a634045c). Music loses the first change it sends over a connection that died while idle (store error 7518, "The network connection was lost"), which brought deleted playlists back and left "For Kaya" on this Mac only. A change that is taken back now goes first after 45 idle seconds, and iMCP+'s own Apple Music changes send a GET first (#113, 6a17a470). A creation that wasn't confirmed isn't repeated. An empty description no longer reads "missing value" (c6045663). mattt/iMCP#440 has the same changes (f5bd2b1b).
