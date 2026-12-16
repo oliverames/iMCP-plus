@@ -1,5 +1,7 @@
 import AppKit
+import OSLog
 import SwiftUI
+import UserNotifications
 
 /// Asks the person to approve a client, laid out like a macOS alert:
 /// the app's icon, a bold message, explanatory text, and full-width buttons, all centered.
@@ -14,8 +16,7 @@ struct ConnectionApprovalView: View {
 
     /// How long the Allow buttons stay off after the dialog appears.
     ///
-    /// The dialog takes focus when it opens,
-    /// so a click or a key press meant for another window could land on it.
+    /// The dialog can appear under a click meant for another window.
     static let allowDelay: Duration = .seconds(1)
 
     /// The width of an alert's content, as in a system alert.
@@ -174,8 +175,21 @@ struct AppIcon<Icon: View>: View {
     }
 }
 
+/// A nonactivating panel normally takes focus only if the clicked view needs keyboard input.
+private final class ConnectionApprovalPanel: NSPanel {
+    override func sendEvent(_ event: NSEvent) {
+        if event.type == .leftMouseDown, !isKeyWindow {
+            makeKey()
+        }
+        super.sendEvent(event)
+    }
+}
+
 @MainActor
 class ConnectionApprovalWindowController: NSObject, NSWindowDelegate {
+    private var notificationID: String?
+    /// The connection requests on screen, which share one notification.
+    private var pendingConnectionRequests: Set<String> = []
     /// Open approval windows, keyed by approval key.
     /// Several clients can ask for approval at once,
     /// so each one gets its own window and its own close path.
@@ -205,7 +219,15 @@ class ConnectionApprovalWindowController: NSObject, NSWindowDelegate {
                 self?.closeWindow(for: id)
             }
         )
-        present(approvalView, id: id, title: "Connection Request", asAlert: true, onDeny: onDeny)
+        present(
+            approvalView,
+            id: id,
+            title: "Connection Request",
+            asAlert: true,
+            takesFocus: false,
+            onDeny: onDeny
+        )
+        notifyAboutPendingApproval(id: id)
     }
 
     /// Asks the owner to approve an app that wants public access through OAuth.
@@ -240,6 +262,7 @@ class ConnectionApprovalWindowController: NSObject, NSWindowDelegate {
         id: String,
         title: String,
         asAlert: Bool = false,
+        takesFocus: Bool = true,
         onDeny: @escaping () -> Void
     ) {
         // Replace any stale window for the same key.
@@ -249,13 +272,22 @@ class ConnectionApprovalWindowController: NSObject, NSWindowDelegate {
         let hostingController = NSHostingController(rootView: approvalView)
 
         // Size the window to fit the view, which grows with its notes.
-        let window = NSWindow(
-            contentRect: NSRect(origin: .zero, size: hostingController.view.fittingSize),
-            // An alert has no window buttons: Don't Allow or Escape answers it.
-            styleMask: asAlert ? [.titled, .fullSizeContentView] : [.titled, .closable],
-            backing: .buffered,
-            defer: false
-        )
+        let contentRect = NSRect(origin: .zero, size: hostingController.view.fittingSize)
+        // An alert has no window buttons: Don't Allow or Escape answers it.
+        let style: NSWindow.StyleMask = asAlert ? [.titled, .fullSizeContentView] : [.titled, .closable]
+        let window: NSWindow
+        if takesFocus {
+            window = NSWindow(contentRect: contentRect, styleMask: style, backing: .buffered, defer: false)
+        } else {
+            let panel = ConnectionApprovalPanel(
+                contentRect: contentRect,
+                styleMask: style.union(.nonactivatingPanel),
+                backing: .buffered,
+                defer: false
+            )
+            panel.hidesOnDeactivate = false
+            window = panel
+        }
 
         window.title = title
         window.titleVisibility = .hidden
@@ -279,11 +311,13 @@ class ConnectionApprovalWindowController: NSObject, NSWindowDelegate {
         windows[id] = window
         denyHandlers[id] = onDeny
 
-        // Activate the app first
-        NSApp.activate(ignoringOtherApps: true)
-
-        // Show the window
-        window.makeKeyAndOrderFront(nil)
+        if takesFocus {
+            NSApp.activate(ignoringOtherApps: true)
+            window.makeKeyAndOrderFront(nil)
+        } else {
+            // Leave keyboard focus with the current app until the person clicks the panel.
+            window.orderFrontRegardless()
+        }
 
         // Center again after showing to ensure proper positioning.
         // Offset each additional window so concurrent requests
@@ -300,7 +334,47 @@ class ConnectionApprovalWindowController: NSObject, NSWindowDelegate {
         }
     }
 
+    /// Sends one notification while connection requests are pending, only with prior permission.
+    private func notifyAboutPendingApproval(id: String) {
+        pendingConnectionRequests.insert(id)
+        guard notificationID == nil else { return }
+        let notification = "connection-approval-\(UUID().uuidString)"
+        notificationID = notification
+        Task {
+            let center = UNUserNotificationCenter.current()
+            guard await center.notificationSettings().authorizationStatus == .authorized,
+                notificationID == notification
+            else { return }
+            let content = UNMutableNotificationContent()
+            content.title = "Connection Request"
+            content.body = "An app wants to connect to iMCP+."
+            do {
+                try await center.add(
+                    UNNotificationRequest(identifier: notification, content: content, trigger: nil)
+                )
+                // The last panel may have closed while the notification was being scheduled.
+                if notificationID != notification { removeNotification(notification) }
+            } catch {
+                Logger.server.error("Failed to send approval notification: \(error.localizedDescription)")
+            }
+        }
+    }
+
+    private func approvalEnded(_ id: String) {
+        pendingConnectionRequests.remove(id)
+        guard pendingConnectionRequests.isEmpty, let notificationID else { return }
+        removeNotification(notificationID)
+        self.notificationID = nil
+    }
+
+    private func removeNotification(_ id: String) {
+        let center = UNUserNotificationCenter.current()
+        center.removePendingNotificationRequests(withIdentifiers: [id])
+        center.removeDeliveredNotifications(withIdentifiers: [id])
+    }
+
     func closeWindow(for id: String) {
+        approvalEnded(id)
         denyHandlers.removeValue(forKey: id)
         guard let window = windows.removeValue(forKey: id) else { return }
         window.delegate = nil
@@ -316,6 +390,7 @@ class ConnectionApprovalWindowController: NSObject, NSWindowDelegate {
 
         windows.removeValue(forKey: id)
         window.delegate = nil
+        approvalEnded(id)
         denyHandlers.removeValue(forKey: id)?()
     }
 }
