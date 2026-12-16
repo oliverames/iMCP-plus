@@ -891,7 +891,7 @@ enum NotesPrivateTools {
                 ),
                 "expectedContentHash": .string(
                     description:
-                        "The contentHash that notes_get returned for the note. Required for a write unless revisionBefore is passed instead; a dry run may omit it and derives it. The call is refused if the note changed since"
+                        "The contentHash that notes_get returned for the note. Required for a write unless revisionBefore is passed instead. A write is refused if the note changed since. A dry run may omit it, and given one that is not the note's, previews the note as it is now and says so (expectedContentHashMatches)"
                 ),
                 "folderIdentifier": .string(description: folderGuardHelp),
                 "folder_identifier": .string(

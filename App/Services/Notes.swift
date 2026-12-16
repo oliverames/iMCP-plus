@@ -2479,7 +2479,9 @@ final class NotesService: NSObject, Service, NSOpenSavePanelDelegate {
                             do {
                                 content = try snapshot.content(for: note.id)
                             } catch {
-                                if !unreadableIDs.contains(note.id) {
+                                if query.evaluateWithoutContents(view: view) != false,
+                                    !unreadableIDs.contains(note.id)
+                                {
                                     unreadableIDs.append(note.id)
                                 }
                             }

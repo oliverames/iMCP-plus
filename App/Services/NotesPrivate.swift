@@ -1657,6 +1657,9 @@ enum NotesPrivate {
     /// serial queue stays wedged behind a hung call either way, but the
     /// caller is freed with an honest error instead of hanging forever.
     static func perform(_ request: Request) async throws -> [String: Any] {
+        // Notes gives a write with no identity of its own a new random one, which the note then keeps for good.
+        let identity = ["replicaID": NotesReplicaIdentity.current(in: .standard).uuidString]
+        let request = Request(action: request.action, args: request.args.merging(identity) { given, _ in given })
         let reply = try await PrivateBridgeRunner.perform(
             className: "IMCPNotesSharedBridge",
             json: request.json,

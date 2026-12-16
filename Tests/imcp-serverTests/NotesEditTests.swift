@@ -633,6 +633,34 @@ final class NotesEditTests: XCTestCase {
         XCTAssertEqual(made.hunks.map(\.location), made.hunks.map(\.location).sorted(by: >))
     }
 
+    func testTheDiffPairsParagraphsByWhereTheyCameFrom() throws {
+        // Each case: the note, the edited note, where each edited paragraph came from, and the diff to show.
+        let cases: [([String], [String], [Int?], [String])] = [
+            // "two" deleted, "three" replaced.
+            (["T", "two", "three", "E"], ["T", "new", "E"], [0, 2, 3], ["delete two>", "replace three>new"]),
+            // A paragraph inserted before one that was replaced.
+            (["T", "one", "E"], ["T", "added", "ONE", "E"], [0, nil, 1, 2], ["insert >added", "replace one>ONE"]),
+            // "one" deleted and "added" put in after a replaced "two": as many paragraphs as before.
+            (
+                ["T", "one", "two", "E"], ["T", "TWO", "added", "E"], [0, 2, nil, 3],
+                ["delete one>", "insert >added", "replace two>TWO"]
+            ),
+            // One deleted and another added in the same place.
+            (["T", "one", "E"], ["T", "other", "E"], [0, nil, 2], ["delete one>", "insert >other"]),
+        ]
+        for (before, after, lineage, expected) in cases {
+            let made = try NotesEdit.plan(before: paragraphs(before), after: paragraphs(after), lineage: lineage)
+            XCTAssertEqual(
+                apply(made, to: paragraphs(before), from: paragraphs(after)),
+                after.joined(separator: "\n")
+            )
+            XCTAssertEqual(
+                made.diff.map { "\($0.op.rawValue) \($0.before ?? "")>\($0.after ?? "")" }.sorted(),
+                expected
+            )
+        }
+    }
+
     func testAParagraphThatOnlyChangesStyleIsRestyledAsAWhole() throws {
         let before = [
             paragraph("Title"), paragraph("Pack", key: "s103d0", style: "checklist", checked: false), paragraph("End"),
@@ -899,7 +927,7 @@ final class NotesEditTests: XCTestCase {
     func testADryRunPlansAndWritesNothingAndNeedsNoWritePermission() async throws {
         let ran = await call(dryRun: true, writes: false)
         XCTAssertNil(ran.error)
-        XCTAssertEqual(ran.calls.requests.map(\.action), ["revision", "edit_snapshot", "edit_decode"])
+        XCTAssertEqual(ran.calls.requests.map(\.action), ["edit_snapshot", "edit_decode"])
         XCTAssertEqual(ran.result?["dryRun"] as? Bool, true)
         XCTAssertEqual(ran.result?["changed"] as? Bool, true)
         XCTAssertEqual(ran.result?["resultText"] as? String, "Trip\nPack light")
@@ -1197,6 +1225,17 @@ final class NotesEditTests: XCTestCase {
         XCTAssertEqual(ran.calls.requests.map(\.action), ["revision", "edit_snapshot", "edit_decode"])
         XCTAssertEqual(ran.result?["changed"] as? Bool, false)
         XCTAssertEqual(ran.result?["verified"] as? Bool, true)
+    }
+
+    func testADryRunWithAnotherTextsHashPreviewsTheNoteAndSaysSo() async throws {
+        let ran = await call(dryRun: true, writes: false, hash: "other")
+        XCTAssertNil(ran.error)
+        XCTAssertEqual(ran.result?["expectedContentHashMatches"] as? Bool, false)
+        XCTAssertNotNil(ran.result?["warning"])
+        // The token is for the note as it is, not for the hash that was given.
+        XCTAssertEqual(ran.result?["baseContentHash"] as? String, NotesContentHash.hash(of: "Plan"))
+        let token = try NotesEdit.decodeEditRevision(try XCTUnwrap(ran.result?["revisionBefore"] as? String))
+        XCTAssertEqual(token.hash, NotesContentHash.hash(of: "Plan"))
     }
 
     func testAChangedNoteNeverReachesTheEditor() async {
@@ -1859,7 +1898,7 @@ final class NotesEditTests: XCTestCase {
             writes: false,
             before: rows
         )
-        XCTAssertEqual(dry.calls.requests.map(\.action), ["revision", "edit_snapshot"])
+        XCTAssertEqual(dry.calls.requests.map(\.action), ["edit_snapshot"])
         let shown = try XCTUnwrap((dry.result?["formats"] as? [[String: Any]])?.first)
         XCTAssertEqual(shown["link"] as? String, "https://example.org")
         XCTAssertEqual(shown["changed"] as? Bool, true)
@@ -1895,7 +1934,7 @@ final class NotesEditTests: XCTestCase {
             writes: false
         )
         XCTAssertNil(ran.error)
-        XCTAssertEqual(ran.calls.requests.map(\.action), ["revision", "edit_snapshot"])
+        XCTAssertEqual(ran.calls.requests.map(\.action), ["edit_snapshot"])
         XCTAssertEqual(ran.result?["changed"] as? Bool, true)
         XCTAssertEqual((ran.result?["formats"] as? [[String: Any]])?.first?["styleAfter"] as? String, "title")
         // The paragraphs are the note as the call leaves it, so they agree with formats.
@@ -2344,12 +2383,12 @@ final class NotesEditObjectTests: XCTestCase {
             plan: ["op": "move_attachment", "toParagraph": 2]
         )
         XCTAssertNil(ran.error)
-        XCTAssertEqual(ran.calls.requests.map(\.action), ["revision", "edit_snapshot", "edit_object"])
+        XCTAssertEqual(ran.calls.requests.map(\.action), ["edit_snapshot", "edit_object"])
         let request = try XCTUnwrap(ran.calls.requests.last)
         XCTAssertEqual(request.args["dryRun"] as? Bool, true)
         XCTAssertEqual(request.args["paragraph"] as? Int, 2)
         XCTAssertEqual(request.args["after"] as? Bool, true)
-        XCTAssertEqual(request.args["expectedRevisions"] as? [String: String], [id: "r1"])
+        XCTAssertNil(request.args["expectedRevisions"])
         XCTAssertNotNil(request.args["beforeTextSHA256"] as? String)
         XCTAssertEqual(ran.result?["dryRun"] as? Bool, true)
         XCTAssertEqual(ran.result?["planner"] as? String, "object")
@@ -2365,7 +2404,7 @@ final class NotesEditObjectTests: XCTestCase {
             plan: ["op": "delete_row", "tableBefore": tableRows, "tableAfter": [["a", "b"]]]
         )
         XCTAssertNil(ran.error)
-        XCTAssertEqual(ran.calls.requests.map(\.action), ["revision", "edit_snapshot", "edit_object"])
+        XCTAssertEqual(ran.calls.requests.map(\.action), ["edit_snapshot", "edit_object"])
         let write = try XCTUnwrap(ran.calls.requests.last)
         XCTAssertEqual(write.args["key"] as? String, "c")
         XCTAssertEqual(write.args["value"] as? String, "d")
@@ -2866,7 +2905,7 @@ final class NotesEditObjectTests: XCTestCase {
             plan: ["op": "insert_drawing", "strokeCount": 1]
         )
         XCTAssertNil(ran.error)
-        XCTAssertEqual(ran.calls.requests.map(\.action), ["revision", "edit_snapshot", "edit_object"])
+        XCTAssertEqual(ran.calls.requests.map(\.action), ["edit_snapshot", "edit_object"])
         let request = try XCTUnwrap(ran.calls.requests.last)
         XCTAssertEqual(request.args["dryRun"] as? Bool, true)
         XCTAssertEqual(ran.result?["widenedStrokes"] as? Int, 1)

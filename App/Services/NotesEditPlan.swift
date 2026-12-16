@@ -470,11 +470,10 @@ enum NotesEdit {
     ) async throws -> (token: String, hash: String) {
         var hash = parsed.expectedHash
         var folder = parsed.folderIdentifier
-        if hash == nil || folder == nil {
-            let current = try await NotesOrganizeTools.fetchNote(scriptID, runner: runner)
-            hash = hash ?? current.contentHash
-            folder = folder ?? current.folderID
-        }
+        let current = try await NotesOrganizeTools.fetchNote(scriptID, runner: runner)
+        // The note's own hash, not the caller's: a dry run previews the note as it is, so its token is for that text.
+        hash = current.contentHash
+        folder = folder ?? current.folderID
         let revision = EditRevision(
             note: scriptID,
             folder: folder ?? "",
@@ -484,6 +483,17 @@ enum NotesEdit {
             drawing: drawing
         )
         return (encodeEditRevision(revision), revision.hash)
+    }
+
+    /// Says in a dry run's result that the hash the caller gave is not the note's, which a write refuses.
+    private static func noteHashMismatch(_ parsed: Parsed, current: String, in result: inout [String: Any]) {
+        guard let given = parsed.expectedHash?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() else {
+            return
+        }
+        result["expectedContentHashMatches"] = given == current
+        guard given != current else { return }
+        result["warning"] =
+            "The note's text is not the one expectedContentHash was for, so this previews the note as it is now, and a write with that hash would be refused. Check the preview, then apply it with revisionBefore."
     }
 
     /// Refuses a token issued for another note, or for this note in another folder. The hash half
@@ -1360,7 +1370,24 @@ enum NotesEdit {
     static func plan(
         before given: [Paragraph],
         after edited: [Paragraph],
-        wholeParagraph: Bool = false
+        wholeParagraph: Bool = false,
+        lineage: [Int?]? = nil
+    ) throws -> Plan {
+        // Paired by where each paragraph came from when that is known, so the diff shows each edit as it was asked for.
+        // A pairing that can't be written as range edits falls back to pairing by position.
+        if let lineage, lineage.count == edited.count,
+            let made = try? paired(before: given, after: edited, wholeParagraph: wholeParagraph, lineage: lineage)
+        {
+            return made
+        }
+        return try paired(before: given, after: edited, wholeParagraph: wholeParagraph, lineage: nil)
+    }
+
+    private static func paired(
+        before given: [Paragraph],
+        after edited: [Paragraph],
+        wholeParagraph: Bool,
+        lineage: [Int?]?
     ) throws -> Plan {
         guard !given.isEmpty, !edited.isEmpty else { throw fail("edit_mismatch", "The note has no paragraphs.") }
         let before = markedTail(given), after = markedTail(edited)
@@ -1390,7 +1417,14 @@ enum NotesEdit {
             // holds an attachment with an unrelated one (a paragraph inserted ahead of it), and then plan to replace it.
             // A paragraph with attachments is instead paired with the paragraph of the same key and attachment count.
             var anchors: [(Int, Int)] = []
-            if i - firstOld != j - firstNew {
+            if let lineage {
+                var next = firstOld
+                for a in firstNew ..< j {
+                    guard let b = lineage[a], (next ..< i).contains(b) else { continue }
+                    anchors.append((b, a))
+                    next = b + 1
+                }
+            } else if i - firstOld != j - firstNew {
                 var next = firstNew
                 for b in firstOld ..< i where before[b].text.contains("\u{FFFC}") {
                     let marks = before[b].text.filter { $0 == "\u{FFFC}" }.count
@@ -1494,7 +1528,13 @@ enum NotesEdit {
             }
             var (o, n) = (firstOld, firstNew)
             for (b, a) in anchors + [(i, j)] {
-                if o < b || n < a { try group(o, b, n, a) }
+                if o < b, n < a, lineage != nil, !(b == before.count && before[b - 1].key == "tail") {
+                    // Paragraphs deleted and others added in the same place, not one turned into the other.
+                    try group(o, b, n, n)
+                    try group(b, b, n, a)
+                } else if o < b || n < a {
+                    try group(o, b, n, a)
+                }
                 if b < i { try pairUp(b, a) }
                 (o, n) = (b + 1, a + 1)
             }
@@ -1933,7 +1973,7 @@ enum NotesEdit {
             NotesPrivate.Request(
                 action: "edit_snapshot",
                 args: snapshotArgs,
-                expectedHashes: parsed.expectedHash.map { [parsed.id: $0] } ?? [:]
+                expectedHashes: parsed.dryRun ? [:] : parsed.expectedHash.map { [parsed.id: $0] } ?? [:]
             ),
             bridge: bridge,
             runner: runner
@@ -1981,7 +2021,22 @@ enum NotesEdit {
                 after = settledTail(before: before, after: planned.after)
             }
         }
-        let plan = try plan(before: before, after: after, wholeParagraph: edited != nil)
+        let traced =
+            native
+            ?? (parsed.edits.isEmpty
+                ? nil
+                : try? NativeNotesEdit.apply(
+                    parsed.edits,
+                    paragraphStyles: parsed.paragraphStyles,
+                    keepingAttachments: parsed.keepingAttachments,
+                    to: before
+                ))
+        let plan = try plan(
+            before: before,
+            after: after,
+            wholeParagraph: edited != nil,
+            lineage: traced.flatMap { $0.after.map(\.text) == after.map(\.text) ? $0.lineage : nil }
+        )
         let resolved = try resolve(parsed.formats + (native?.formats ?? []), in: after)
         let described = resolved.map { describe($0, in: after) }
         let formatsChange = described.contains { $0.1 }
@@ -2004,6 +2059,7 @@ enum NotesEdit {
             dryRun: parsed.dryRun
         )
         if let mintedRevision { shown["revisionBefore"] = mintedRevision }
+        if parsed.dryRun { noteHashMismatch(parsed, current: baseHash, in: &shown) }
         if !resolved.isEmpty {
             shown["formats"] = described.map(\.0)
             shown["changed"] = !plan.hunks.isEmpty || formatsChange
@@ -2323,7 +2379,7 @@ extension NotesEdit {
             NotesPrivate.Request(
                 action: "edit_snapshot",
                 args: snapshotArgs,
-                expectedHashes: parsed.expectedHash.map { [parsed.id: $0] } ?? [:]
+                expectedHashes: parsed.dryRun ? [:] : parsed.expectedHash.map { [parsed.id: $0] } ?? [:]
             ),
             bridge: bridge,
             runner: runner
@@ -2507,6 +2563,7 @@ extension NotesEdit {
                 drawing: drawingDigestValue
             )
             plan["revisionBefore"] = minted.token
+            noteHashMismatch(parsed, current: minted.hash, in: &plan)
             return NotesPrivate.shape(plan, isWrite: false)
         }
 

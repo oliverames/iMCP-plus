@@ -28,6 +28,8 @@ enum NativeNotesEdit {
     struct Result {
         var after: [NotesEdit.Paragraph]
         var origins: [Origin]
+        /// For each paragraph, the index of the note's paragraph it was before the edits, or nil for a new one.
+        var lineage: [Int?] = []
         /// `set_checked` edits, as formats on the edited paragraphs (they change an attribute, not text).
         var formats: [NotesEdit.Format]
     }
@@ -439,7 +441,8 @@ enum NativeNotesEdit {
                 formats.append(format)
             }
         }
-        return Result(after: after, origins: origins, formats: formats)
+        let lineage = state.lines.map { $0.origin == .existing && $0.id < before.count ? $0.id : nil }
+        return Result(after: after, origins: origins, lineage: lineage, formats: formats)
     }
 
     private static func styleName(_ style: NoteEdit.NewParagraph.Style) -> String {

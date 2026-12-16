@@ -346,6 +346,8 @@ static id findNote(NSString *ident) { return findNoteIn(store(), ident); }
 
 static BOOL isLocked(id note) { return boolVal(note, @"isPasswordProtected") || boolVal(note, @"passwordProtected"); }
 
+static void adoptEditReplica(id note);
+
 static void requireEditable(id note) {
     if (boolVal(note, @"markedForDeletion")) fail(@"note_deleted", @"That note is deleted.");
     if (isLocked(note)) fail(@"note_locked", @"That note is password protected, so it cannot be changed.");
@@ -357,6 +359,7 @@ static void requireEditable(id note) {
     }
     NSDictionary *body = [IMCPNotesRules bodyProblemForNote:note];
     if (body) fail(body[@"code"], body[@"message"]);
+    adoptEditReplica(note);
 }
 
 static void requireReadable(id note) {
@@ -4732,10 +4735,7 @@ static NSDictionary *actionEditDecode(NSDictionary *args) {
 /// iMCP, so it returns a new `[NSUUID UUID]` for each note object, and every one adds a replica to the
 /// note's vector timestamp. Setting `currentReplicaID` before the document loads, and the string's
 /// `replicaUUID` when a read has already loaded it, keeps one replica across notes and launches.
-static void useEditReplica(id note, NSDictionary *args) {
-    NSString *text = [args[@"replicaID"] isKindOfClass:[NSString class]] ? args[@"replicaID"] : nil;
-    NSUUID *replica = text ? [[NSUUID alloc] initWithUUIDString:text] : nil;
-    if (!replica) fail(@"invalid_request", @"An edit needs the replica identity to attribute it to.");
+static void useReplica(id note, NSUUID *replica) {
     sendV1(note, SEL_(setCurrentReplicaID:), replica);
     if (![note respondsToSelector:SEL_(hasLoadedDocument)] || !sendB0(note, SEL_(hasLoadedDocument))) return;
     id string = send0(note, SEL_(mergeableString));
@@ -4744,6 +4744,28 @@ static void useEditReplica(id note, NSDictionary *args) {
     sendV1(string, SEL_(setReplicaUUID:), replica);
     // Our clocks for this replica come from the timestamp, as they do when a document loads.
     if ([string respondsToSelector:SEL_(resetLocalReplicaClocksToTimestampValues)]) ((void (*)(id, SEL))objc_msgSend)(string, SEL_(resetLocalReplicaClocksToTimestampValues));
+}
+
+static NSUUID *replicaIn(NSDictionary *args) {
+    NSString *text = [args[@"replicaID"] isKindOfClass:[NSString class]] ? args[@"replicaID"] : nil;
+    return text ? [[NSUUID alloc] initWithUUIDString:text] : nil;
+}
+
+static void useEditReplica(id note, NSDictionary *args) {
+    NSUUID *replica = replicaIn(args);
+    if (!replica) fail(@"invalid_request", @"An edit needs the replica identity to attribute it to.");
+    useReplica(note, replica);
+}
+
+/// The replica of the request being performed, for the writes that check a note with requireEditable.
+static NSUUID *gRequestReplica;
+
+/// Every kind of write, not only notes_edit's, goes to iMCP's replica. Only a note in the context that writes takes
+/// it, so a read's copy is left alone.
+static void adoptEditReplica(id note) {
+    if (!gRequestReplica || ![note respondsToSelector:SEL_(setCurrentReplicaID:)]) return;
+    if (((NSManagedObject *)note).managedObjectContext != store()) return;
+    useReplica(note, gRequestReplica);
 }
 
 /// The style number for a name that notes_edit's set_style takes, or NSNotFound.
@@ -4969,10 +4991,25 @@ static void applyFormat(id note, NSMutableAttributedString *source, NSDictionary
 }
 
 /// What a format read back as, for one paragraph of the saved note, or nil when it is as asked.
-static NSString *formatProblem(NSAttributedString *now, NSArray *got, NSDictionary *f) {
+///
+/// `later` are the formats applied after this one. Where one of them covers part of this one's text, that part is held
+/// to the later format for the attributes both set, so bold off for a paragraph and then on for one word is as asked.
+static NSString *formatProblem(NSAttributedString *now, NSArray *got, NSDictionary *f, NSArray *later) {
+    NSMutableIndexSet *(^overridden)(NSArray *) = ^NSMutableIndexSet *(NSArray *keys) {
+        NSMutableIndexSet *set = [NSMutableIndexSet indexSet];
+        for (NSDictionary *l in later) {
+            if (![l[@"paragraph"] isEqual:f[@"paragraph"]]) continue;
+            for (NSString *key in keys) {
+                if (!l[key]) continue;
+                [set addIndexesInRange:NSMakeRange([l[@"start"] unsignedIntegerValue], [l[@"length"] unsignedIntegerValue])];
+            }
+        }
+        return set;
+    };
     NSUInteger index = [f[@"paragraph"] unsignedIntegerValue];
     NSRange para = paragraphRangeAt(now.string, index);
     if (para.location == NSNotFound || index >= got.count) return @"The paragraph is missing after the save.";
+    for (NSDictionary *l in later) if ([l[@"paragraph"] isEqual:f[@"paragraph"]] && (l[@"style"] || l[@"checked"])) { NSMutableDictionary *rest = [f mutableCopy]; if (l[@"style"]) [rest removeObjectForKey:@"style"]; if (l[@"checked"]) [rest removeObjectForKey:@"checked"]; f = rest; }
     if (f[@"style"] && ![got[index][@"style"] isEqualToString:f[@"style"]]) return [NSString stringWithFormat:@"Paragraph %lu read back as %@, not %@.", (unsigned long)index, got[index][@"style"], f[@"style"]];
     if (f[@"checked"] && [got[index][@"checked"] boolValue] != [f[@"checked"] boolValue]) return [NSString stringWithFormat:@"Paragraph %lu's checklist state did not read back as asked.", (unsigned long)index];
     if ([now.string characterAtIndex:para.location] == '\n') return nil;
@@ -4986,8 +5023,9 @@ static NSString *formatProblem(NSAttributedString *now, NSArray *got, NSDictiona
         // The link covers the asked text only, never the line feed; an attachment's run keeps its own.
         NSRange linkRange = NSMakeRange(inside.location, MIN(inside.length, NSMaxRange(para) - inside.location));
         NSString *want = [link isKindOfClass:[NSURL class]] ? [(NSURL *)link absoluteString] : nil;
+        NSIndexSet *changed = overridden(@[ @"link" ]);
         [now enumerateAttributesInRange:linkRange options:0 usingBlock:^(NSDictionary *attrs, NSRange r, BOOL *stop) {
-            if (attrs[NSAttachmentAttributeName]) return;
+            if (attrs[NSAttachmentAttributeName] || [changed containsIndexesInRange:NSMakeRange(r.location - para.location, r.length)]) return;
             id v = attrs[NSLinkAttributeName];
             if (want && ![[v description] isEqualToString:want]) problem = @"The text's link did not read back as asked.";
             else if (!want && v) problem = @"The text still has a link.";
@@ -4995,9 +5033,20 @@ static NSString *formatProblem(NSAttributedString *now, NSArray *got, NSDictiona
         }];
         if (problem) return problem;
     }
+    NSIndexSet *boldChanged = overridden(@[ @"bold", @"clearBold" ]), *italicChanged = overridden(@[ @"italic" ]), *underlineChanged = overridden(@[ @"underline" ]);
+    NSIndexSet *strikeChanged = overridden(@[ @"strikethrough" ]), *highlightChanged = overridden(@[ @"highlight" ]);
+    NSDictionary *asked = f;
     [now enumerateAttributesInRange:inside options:0 usingBlock:^(NSDictionary *attrs, NSRange r, BOOL *stop) {
         if (attrs[NSAttachmentAttributeName]) return;
         unsigned hints = hintsOf(attrs);
+        NSRange local = NSMakeRange(r.location - para.location, r.length);
+        // A run only partly covered by a later format looks the same on both sides of its edge, so it is still checked.
+        NSMutableDictionary *f = [asked mutableCopy];
+        if ([boldChanged containsIndexesInRange:local]) [f removeObjectsForKeys:@[ @"bold", @"clearBold" ]];
+        if ([italicChanged containsIndexesInRange:local]) [f removeObjectForKey:@"italic"];
+        if ([underlineChanged containsIndexesInRange:local]) [f removeObjectForKey:@"underline"];
+        if ([strikeChanged containsIndexesInRange:local]) [f removeObjectForKey:@"strikethrough"];
+        if ([highlightChanged containsIndexesInRange:local]) [f removeObjectForKey:@"highlight"];
         BOOL wantsBoldOff = [f[@"clearBold"] boolValue] || (f[@"bold"] && ![f[@"bold"] boolValue]);
         if (wantsBoldOff && (hints & 1)) problem = @"The text is still bold.";
         else if (f[@"bold"] && [f[@"bold"] boolValue] && !(hints & 1)) problem = @"The text did not read back as bold.";
@@ -5128,7 +5177,9 @@ static NSDictionary *actionEditApply(NSDictionary *args) {
         for (id f in formats) {
             if (![f isKindOfClass:[NSDictionary class]]) fail(@"invalid_request", @"A format is malformed.");
             NSMutableDictionary *into = nil;
-            for (NSMutableDictionary *e in merged) if ([e[@"paragraph"] isEqual:f[@"paragraph"]] && [e[@"start"] isEqual:f[@"start"]] && [e[@"length"] isEqual:f[@"length"]]) into = e;
+            for (NSMutableDictionary *e in merged) if ([e[@"paragraph"] isEqual:f[@"paragraph"]]) into = e;
+            // Only with the paragraph's latest format, so that formats still apply in the order given.
+            if (into && !([into[@"start"] isEqual:f[@"start"]] && [into[@"length"] isEqual:f[@"length"]])) into = nil;
             if (into) [into addEntriesFromDictionary:f]; else [merged addObject:[f mutableCopy]];
         }
         if (merged.count) {
@@ -5170,9 +5221,10 @@ static NSDictionary *actionEditApply(NSDictionary *args) {
             NSAttributedString *now = bodyOf(fn);
             NSMutableArray *differing = [NSMutableArray array];
             NSArray *got = editParagraphs(now, NO);
-            // Notes ends a note that ends in an attachment with a line feed when it saves. That is its own change, not the edit's.
+            // Notes can end a note with a line feed when it saves, as it does after an attachment or a list item. That is
+            // its own change, not the edit's, and the whole text must still match apart from it.
             BOOL settledTail = got.count == expected.count + 1 && [got.lastObject[@"text"] length] == 0 && expected.count > 0
-                && [expected.lastObject[@"text"] rangeOfString:@"\uFFFC"].location != NSNotFound;
+                && [now.string isEqualToString:[after.string stringByAppendingString:@"\n"]];
             if (settledTail) got = [got subarrayWithRange:NSMakeRange(0, got.count - 1)];
             BOOL sameCount = got.count == expected.count;
             for (NSUInteger i = 0; i < MAX(got.count, expected.count) && differing.count < 20; i++) {
@@ -5189,11 +5241,12 @@ static NSDictionary *actionEditApply(NSDictionary *args) {
                 if (![got[i][@"key"] isEqualToString:want] || (fine.length && ![got[i][@"fine"] isEqualToString:fine])) [differing addObject:@(i)];
             }
             BOOL kept = [attachmentIdentifiers(now) isEqualToArray:attachmentsBefore];
-            BOOL textOk = [now.string isEqualToString:after.string] || (settledTail && [now.string isEqualToString:[after.string stringByAppendingString:@"\n"]]);
+            BOOL textOk = [now.string isEqualToString:after.string] || settledTail;
             NSString *formatIssue = nil;
-            for (NSDictionary *fm in merged) { formatIssue = formatProblem(now, got, fm); if (formatIssue) break; }
+            for (NSUInteger i = 0; i < merged.count && !formatIssue; i++) formatIssue = formatProblem(now, got, merged[i], [merged subarrayWithRange:NSMakeRange(i + 1, merged.count - i - 1)]);
             NSMutableDictionary *r = [@{ @"attachmentsKept" : YN(kept), @"textMatches" : YN(textOk), @"differing" : differing, @"sameCount" : YN(sameCount), @"replicasAfter" : replicaCountOf(fn), @"cloudSync" : cloudSyncOf(fn) } mutableCopy];
             if (formatIssue) r[@"formatProblem"] = formatIssue;
+            if (settledTail) r[@"finalLineFeedAdded"] = @YES;
             if (differing.count) {
                 // What each side's key is built from, for the first few differing paragraphs, so a false difference can be told from a real one.
                 NSArray *gotFull = editParagraphs(now, YES), *wantFull = editParagraphs(linkedAfter, YES);
@@ -5222,6 +5275,7 @@ static NSDictionary *actionEditApply(NSDictionary *args) {
         if (!ok) result[@"differingParagraphs"] = check[@"differing"];
         result[@"replicasAfter"] = check[@"replicasAfter"];
         result[@"cloudSync"] = check[@"cloudSync"];
+        if (check[@"finalLineFeedAdded"]) result[@"finalLineFeedAdded"] = @YES;
         NSMutableDictionary *written = [writeResult(result, ok, detail) mutableCopy];
         // The components that build each paragraph's key, for the paragraphs that differ (at most 5).
         if (!ok) written[@"verifyDetail"] = @{ @"message" : detail, @"differingTotal" : @([check[@"differing"] count]), @"paragraphs" : check[@"verifyRows"] ?: @[] };
@@ -6699,6 +6753,7 @@ static NSDictionary *actionDebug(NSString *action, NSDictionary *args) {
         } else {
             NSDictionary *args = [req[@"args"] isKindOfClass:[NSDictionary class]] ? req[@"args"] : @{};
             @synchronized(self) {
+                gRequestReplica = replicaIn(args);
                 @try {
                     out = @{ @"ok" : @YES, @"result" : [self dispatch:req[@"action"] args:args] };
                 } @catch (NSException *ex) {

@@ -214,6 +214,43 @@ enum NotesHTML {
         return result
     }
 
+    /// Adds the semicolon that Notes leaves off some named entities in the HTML it gives ("&amp Gear", "&quotx&quot").
+    ///
+    /// Notes writes a real "&" as an entity, so text that holds "&amp" arrives as "&ampamp" and is not misread. Inside a
+    /// tag, where an address may hold a plain "&", a name followed by a letter, a digit or "=" is left alone, as a
+    /// browser leaves it.
+    static func repairingEntities(_ html: String) -> String {
+        guard html.utf8.contains(UInt8(ascii: "&")) else { return html }
+        let names = ["quot", "apos", "nbsp", "amp", "lt", "gt"].map { Array($0.utf8) }
+        let bytes = Array(html.utf8)
+        var out: [UInt8] = []
+        out.reserveCapacity(bytes.count + 64)
+        var inTag = false
+        var index = 0
+        while index < bytes.count {
+            let byte = bytes[index]
+            out.append(byte)
+            index += 1
+            if byte == UInt8(ascii: "<") { inTag = true }
+            if byte == UInt8(ascii: ">") { inTag = false }
+            guard byte == UInt8(ascii: "&"), let name = names.first(where: { bytes[index...].starts(with: $0) }) else {
+                continue
+            }
+            let next = index + name.count < bytes.count ? bytes[index + name.count] : nil
+            if next == UInt8(ascii: ";") { continue }
+            if inTag, let next,
+                next == UInt8(ascii: "=") || Character(UnicodeScalar(next)).isLetter
+                    || Character(UnicodeScalar(next)).isNumber
+            {
+                continue
+            }
+            out.append(contentsOf: name)
+            out.append(UInt8(ascii: ";"))
+            index += name.count
+        }
+        return String(decoding: out, as: UTF8.self)
+    }
+
     /// Escapes text for the inside of a double-quoted attribute.
     static func escapeAttribute(_ text: some StringProtocol) -> String {
         escape(text).replacingOccurrences(of: "\"", with: "&quot;")

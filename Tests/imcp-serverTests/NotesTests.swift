@@ -833,6 +833,39 @@ final class NotesTests: XCTestCase {
         )
     }
 
+    func testOnlyNotesTheirDetailsDoNotRuleOutCountAsUnread() throws {
+        var view = BooleanNoteView()
+        view.title = "Bank"
+        view.folder = "Secrets"
+        func result(_ query: String) throws -> Bool? {
+            try parseBooleanNoteQuery(query).evaluateWithoutContents(view: view)
+        }
+        XCTAssertEqual(try result("folder:Work AND body:plan"), false)
+        XCTAssertEqual(try result("folder:Work"), false)
+        XCTAssertEqual(try result("folder:Secrets"), true)
+        XCTAssertNil(try result("folder:Secrets AND body:plan"))
+        XCTAssertNil(try result("folder:Work OR has:link"))
+        XCTAssertNil(try result("NOT body:plan"))
+        XCTAssertEqual(try result("bank"), true)
+    }
+
+    func testEntitiesThatNotesLeftOpenAreClosed() {
+        let cases = [
+            (
+                "<div>A &amp Marketplaces &quotx&quot &ltmkt&gt</div>",
+                "<div>A &amp; Marketplaces &quot;x&quot; &lt;mkt&gt;</div>"
+            ),
+            ("a &amp; b&nbsp;c", "a &amp; b&nbsp;c"),
+            ("shown as &ampamp;", "shown as &amp;amp;"),
+            (
+                "<a href=\"https://x.test/?a=1&lt=2&amp;b=3\">x</a>",
+                "<a href=\"https://x.test/?a=1&lt=2&amp;b=3\">x</a>"
+            ),
+            ("caf\u{e9} & co", "caf\u{e9} & co"),
+        ]
+        for (given, expected) in cases { XCTAssertEqual(NotesHTML.repairingEntities(given), expected) }
+    }
+
     func testBooleanEvaluatorAgainstOneNote() throws {
         var view = BooleanNoteView()
         view.title = "Trip Plan"

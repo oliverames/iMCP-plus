@@ -38,7 +38,7 @@ struct NotesScriptNote: Equatable, Sendable {
         created = NotesDates.date(fromLocalISO: fields[4])
         modified = NotesDates.date(fromLocalISO: fields[5])
         plainText = fields[6]
-        bodyHTML = fields[7]
+        bodyHTML = NotesHTML.repairingEntities(fields[7])
         isPasswordProtected = fields[8] == "true"
         isShared = fields[9] == "true"
         attachmentCount = Int(fields[10]) ?? 0

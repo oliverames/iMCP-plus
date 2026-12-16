@@ -1195,6 +1195,29 @@ indirect enum BooleanNoteQuery: Equatable, Sendable {
         }
     }
 
+    /// Whether a note whose contents could not be read may still match: false when its title, folder, dates and other
+    /// details already rule it out, true when they settle that it matches, and nil when only its contents can say.
+    func evaluateWithoutContents(view: BooleanNoteView) -> Bool? {
+        switch self {
+        case .and(let left, let right):
+            let sides = [left.evaluateWithoutContents(view: view), right.evaluateWithoutContents(view: view)]
+            return sides.contains(false) ? false : sides.contains(nil) ? nil : true
+        case .or(let left, let right):
+            let sides = [left.evaluateWithoutContents(view: view), right.evaluateWithoutContents(view: view)]
+            return sides.contains(true) ? true : sides.contains(nil) ? nil : false
+        case .not(let child):
+            return child.evaluateWithoutContents(view: view).map { !$0 }
+        case .term(let term):
+            let matched = Self.matches(term, view: view)
+            switch term.field {
+            case "text": return matched ? true : nil
+            case "title", "folder", "account", "tag", "pinned", "locked", "shared", "quicknote", "created", "modified":
+                return matched
+            default: return nil
+            }
+        }
+    }
+
     private static func matches(_ term: BooleanNoteTerm, view: BooleanNoteView) -> Bool {
         switch term.op {
         case "contains":
