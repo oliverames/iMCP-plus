@@ -91,6 +91,7 @@ enum AppWidget: String, CaseIterable, Sendable {
         case "messages_chats": return "messages-chats"
         case "messages_fetch": return "messages-thread"
         case "messages_send": return "messages-sent"
+        case "messages_draft": return "messages-draft"
         case "notes_get", "notes_create", "notes_create_markdown", "notes_update", "notes_append", "notes_append_rich",
             "notes_edit", "notes_checklist", "notes_table", "notes_native_tags", "notes_pin", "notes_link",
             "notes_add_attachment":
@@ -338,6 +339,12 @@ enum AppWidget: String, CaseIterable, Sendable {
         "maps_search", "maps_directions", "maps_eta",
     ]
 
+    /// Tools whose card is the way to act on the result, so they get one whenever cards are on at all.
+    static let actedOn: Set<String> = ["messages_draft"]
+
+    /// The `_meta` of a tool that only a card calls. Clients that support MCP Apps keep it from the model.
+    static let cardOnlyMeta: [String: Value] = ["ui": ["visibility": ["app"]]]
+
     /// The `_meta` keys that point a client at the widget.
     private static let widgetKeys: Set<String> = ["ui", "ui/resourceUri", "openai/outputTemplate"]
 
@@ -347,6 +354,8 @@ enum AppWidget: String, CaseIterable, Sendable {
     /// change itself: a kind of its own, or a widget of its own. A tool that only reads gets none,
     /// and neither does one whose result the card could only list as fields (`auto`).
     static func showsCard(for tool: Tool, mode: CardMode = cardMode()) -> Bool {
+        if tool.meta == cardOnlyMeta { return false }
+        if actedOn.contains(tool.name) { return mode != .none }
         let reads = tool.annotations.readOnlyHint == true
         switch mode {
         case .none: return false
@@ -368,7 +377,7 @@ enum AppWidget: String, CaseIterable, Sendable {
     /// The tool's `tools/list` entry: with the view's `_meta` when its results get a card, without any widget otherwise.
     static func listing(of tool: Tool, mode: CardMode = cardMode()) throws -> MCP.Tool {
         guard showsCard(for: tool, mode: mode) else {
-            return try tool.listing(extraMeta: [:], removing: widgetKeys)
+            return try tool.listing(extraMeta: [:], removing: tool.meta == cardOnlyMeta ? [] : widgetKeys)
         }
         return try tool.listing(extraMeta: defaultToolMeta(for: tool))
     }

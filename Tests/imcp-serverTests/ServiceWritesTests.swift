@@ -775,7 +775,12 @@ final class ListedToolsShapeTests: XCTestCase {
     /// change gets one unless it is a routine action. A new tool fails here until it takes a side.
     func testReadsGetNoCardAndChangesGetOneUnlessRoutine() async {
         for tool in await offered(writesDefaults: writesOn, isToolAllowed: nil) {
-            if tool.annotations.readOnlyHint == true {
+            if AppWidget.actedOn.contains(tool.name) {
+                // The card is how the person acts on it.
+                XCTAssertTrue(AppWidget.showsCard(for: tool, mode: .asked), tool.name)
+            } else if tool.meta == AppWidget.cardOnlyMeta {
+                XCTAssertFalse(AppWidget.showsCard(for: tool, mode: .every), tool.name)
+            } else if tool.annotations.readOnlyHint == true {
                 XCTAssertFalse(AppWidget.showsCard(for: tool, mode: .changes), tool.name)
             } else {
                 XCTAssertEqual(
@@ -824,8 +829,9 @@ final class ListedToolsShapeTests: XCTestCase {
         "mail_senders_list", "mail_show", "mail_signatures_list", "mail_smart_mailboxes_list",
         "mail_status", "mail_store_stats", "mail_summaries", "mail_template_delete",
         "mail_template_save", "mail_templates_list", "mail_thread", "mail_vips_list",
-        "messages_attachment_read", "messages_attachments", "messages_chats", "messages_export",
-        "messages_fetch", "messages_send", "messages_send_attachment", "messages_tapback_types",
+        "messages_attachment_read", "messages_attachments", "messages_chats", "messages_draft", "messages_export",
+        "messages_fetch", "messages_send", "messages_send_attachment", "messages_send_draft",
+        "messages_tapback_types",
         "mobile_status", "music_catalog_search", "music_control", "music_folder_create",
         "music_folders_list", "music_library_add", "music_library_remove", "music_library_tracks",
         "music_now_playing", "music_playlist_add_tracks", "music_playlist_create", "music_playlist_delete",
@@ -891,7 +897,7 @@ final class ListedToolsShapeTests: XCTestCase {
         "mail_rules_list", "mail_senders_list", "mail_show", "mail_signatures_list",
         "mail_smart_mailboxes_list", "mail_status", "mail_store_stats", "mail_summaries",
         "mail_templates_list", "mail_thread", "mail_vips_list", "messages_attachment_read",
-        "messages_attachments", "messages_chats", "messages_export", "messages_fetch",
+        "messages_attachments", "messages_chats", "messages_draft", "messages_export", "messages_fetch",
         "messages_tapback_types", "mobile_status", "music_catalog_search", "music_folders_list", "music_library_tracks",
         "music_now_playing", "music_playlist_tracks", "music_playlists_list", "notes_accounts", "notes_add_attachment",
         "notes_append_rich",

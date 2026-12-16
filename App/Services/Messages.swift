@@ -22,6 +22,8 @@ final class MessageService: NSObject, Service, NSOpenSavePanelDelegate {
 
     /// Asks the person to approve each send. Tests replace it so that no window opens.
     private let confirmer: any OutboundConfirming
+    private let drafts: MessageDrafts
+    private let defaults: UserDefaults
     /// Rejects a known Automation denial before the person is asked.
     private let automationCheck: @Sendable () throws -> Void
     /// Puts a file where Messages can read it. Tests replace it so that no helper is needed.
@@ -29,10 +31,14 @@ final class MessageService: NSObject, Service, NSOpenSavePanelDelegate {
 
     init(
         confirmer: any OutboundConfirming = MacOutboundConfirmer(),
+        drafts: MessageDrafts = .shared,
+        defaults: UserDefaults = .standard,
         automationCheck: @escaping @Sendable () throws -> Void = { try MessageService.checkAutomationPermission() },
         stager: AttachmentStager = .helper
     ) {
         self.confirmer = confirmer
+        self.drafts = drafts
+        self.defaults = defaults
         self.stager = stager
         self.automationCheck = automationCheck
         super.init()
@@ -163,7 +169,7 @@ final class MessageService: NSObject, Service, NSOpenSavePanelDelegate {
 
     var tools: [Tool] {
         // `return` turns off the protocol's result builder.
-        return readTools + moreReadTools + writeTools
+        return readTools + moreReadTools + [draftTool] + writeTools
     }
 
     @ToolBuilder private var readTools: [Tool] {
@@ -525,16 +531,128 @@ final class MessageService: NSObject, Service, NSOpenSavePanelDelegate {
 
     }
 
+    private var draftTool: Tool {
+        Tool(
+            name: "messages_draft",
+            description:
+                """
+                Show a text message to the user before it is sent, on a card with the recipient, the full text and a Send button. \
+                Use it whenever the user should look at a message first. It sends nothing itself. \
+                Takes the same destination and text as messages_send. Call it once for each message, and again for a new wording. \
+                The user sends it by pressing Send on the card, so don't ask them to type that they approve, and don't call messages_send for the same message. \
+                If they say the card has no Send button, or agree in the chat instead, call messages_send.
+                """,
+            inputSchema: .object(
+                properties: [
+                    "recipient": .string(
+                        description:
+                            "Phone number (prefer E.164) or email address. Give either recipient or chatId"
+                    ),
+                    "chatId": .string(
+                        description:
+                            "Conversation @id from messages_chats or messages_fetch. Give either recipient or chatId"
+                    ),
+                    "text": .string(description: "The message text, exactly as it would be sent"),
+                    "service": .string(
+                        description: "Service for recipient, as in messages_send; defaults to iMessage",
+                        enum: SendService.allCases.map { .string($0.rawValue) } + [.string("auto")]
+                    ),
+                ],
+                required: ["text"],
+                additionalProperties: false
+            ),
+            annotations: .init(title: "Draft Message", readOnlyHint: true, openWorldHint: false)
+        ) { arguments in
+            let (arguments, serviceReason) = self.resolvingAutomaticService(arguments)
+            let request = try SendRequest(arguments: arguments)
+            let chat = try self.chatDetails(for: request)
+            let target = try Self.resolvedTarget(for: request, chat: chat)
+            let (id, key) = await self.drafts.add(request, target: target)
+            ToolCallContext.viewData?.set("draft", ["id": .string(id), "key": .string(key)])
+            var recipient: [String: Value] = ["@id": .string(target.recipient)]
+            let names: MessagesContactNames? = MessagesContactNames.isAuthorized ? .shared : nil
+            if case .recipient(let handle, _) = request.destination, let name = names?.name(for: handle) {
+                recipient["name"] = .string(name)
+            }
+            var result: [String: Value] = [
+                "status": "Not sent. The user can send it with the card's Send button.",
+                "recipient": .object(recipient),
+                "service": .string(target.service),
+                "text": .string(request.text),
+            ]
+            Self.addConversationName(of: request, chat: chat, to: &result)
+            Self.addServiceReason(serviceReason, to: &result)
+            return result
+        }
+    }
+
+    /// The conversation a draft was for is no longer the one its card showed.
+    struct DraftChanged: LocalizedError {
+        var errorDescription: String? {
+            "The conversation changed after this draft was shown. Ask for the draft again. Nothing was sent."
+        }
+    }
+
+    /// Sends `request` once `confirmer` approves it. `shown` is what a draft's card named, when there is one.
+    private func sendApproved(
+        _ request: SendRequest,
+        shown: SendTarget? = nil,
+        serviceReason: String? = nil,
+        confirmer: any OutboundConfirming
+    ) async throws -> [String: Value] {
+        let approvedChat = try self.chatDetails(for: request)
+        let target = try Self.resolvedTarget(for: request, chat: approvedChat)
+        if let shown, shown != target { throw DraftChanged() }
+        try self.automationCheck()
+        var result = try await Self.send(
+            request,
+            identity: Self.sendIdentity(for: request, target: target, chat: approvedChat),
+            confirmation: Self.explaining(
+                Self.confirmation(
+                    for: request,
+                    target: target,
+                    clientName: ToolCallContext.clientName
+                ),
+                serviceReason: serviceReason
+            ),
+            confirmer: confirmer,
+            deliver: { request in
+                try await self.deliver(request, approvedChat: approvedChat)
+            },
+            locate: { request, baseline in
+                guard
+                    let found = await Self.awaitSentMessage(
+                        for: request,
+                        service: target.service,
+                        after: baseline,
+                        timeout: Self.sentMessageLookupTimeout,
+                        interval: .milliseconds(250),
+                        read: { try self.outgoingMessages(after: baseline) }
+                    )
+                else { return nil }
+                return await Self.settledDelivery(
+                    of: found,
+                    timeout: Self.deliveryReceiptWait,
+                    interval: .milliseconds(250)
+                ) {
+                    (try? self.outgoingMessages(after: baseline))?.first { $0.rowID == found.rowID }
+                }
+            }
+        )
+        Self.addServiceReason(serviceReason, to: &result)
+        Self.addConversationName(of: request, chat: approvedChat, to: &result)
+        return result
+    }
+
     @ToolBuilder private var writeTools: [Tool] {
         Tool(
             name: "messages_send",
             description:
                 """
                 Send a text message with the Messages app. \
-                Calling this tool is what sends: iMCP has no separate draft or Send button. \
-                To show a draft first, write it in your reply, naming the person rather than only their number; \
-                a message draft card from the client can't send through iMCP. \
-                Once the user has agreed to the text, call this tool rather than asking them to send it themselves. \
+                Calling this tool is what sends. \
+                When the user hasn't agreed to the exact text yet, call messages_draft instead: it shows the message on a card with a Send button. \
+                Once the user has agreed to the text in the chat, call this tool rather than asking them to send it themselves. \
                 Give exactly one destination: recipient (phone number or email) with an optional service, \
                 or chatId (a conversation @id from messages_chats or messages_fetch, including a group chat) without service. \
                 Unless the user has turned on Approve automatically, they must confirm the recipient, service, and full text in iMCP. \
@@ -584,48 +702,55 @@ final class MessageService: NSObject, Service, NSOpenSavePanelDelegate {
             )
         ) { arguments in
             let (arguments, serviceReason) = self.resolvingAutomaticService(arguments)
-            let request = try SendRequest(arguments: arguments)
-            let approvedChat = try self.chatDetails(for: request)
-            let target = try Self.resolvedTarget(for: request, chat: approvedChat)
-            try self.automationCheck()
-            var result = try await Self.send(
-                request,
-                identity: Self.sendIdentity(for: request, target: target, chat: approvedChat),
-                confirmation: Self.explaining(
-                    Self.confirmation(
-                        for: request,
-                        target: target,
-                        clientName: ToolCallContext.clientName
-                    ),
-                    serviceReason: serviceReason
-                ),
-                confirmer: self.confirmer,
-                deliver: { request in
-                    try await self.deliver(request, approvedChat: approvedChat)
-                },
-                locate: { request, baseline in
-                    guard
-                        let found = await Self.awaitSentMessage(
-                            for: request,
-                            service: target.service,
-                            after: baseline,
-                            timeout: Self.sentMessageLookupTimeout,
-                            interval: .milliseconds(250),
-                            read: { try self.outgoingMessages(after: baseline) }
-                        )
-                    else { return nil }
-                    return await Self.settledDelivery(
-                        of: found,
-                        timeout: Self.deliveryReceiptWait,
-                        interval: .milliseconds(250)
-                    ) {
-                        (try? self.outgoingMessages(after: baseline))?.first { $0.rowID == found.rowID }
-                    }
-                }
+            return try await self.sendApproved(
+                try SendRequest(arguments: arguments),
+                serviceReason: serviceReason,
+                confirmer: self.confirmer
             )
-            Self.addServiceReason(serviceReason, to: &result)
-            Self.addConversationName(of: request, chat: approvedChat, to: &result)
-            return result
+        }
+
+        Tool(
+            name: "messages_send_draft",
+            description:
+                """
+                For the card that messages_draft shows, not for the model: the card calls it when the person presses Send. \
+                To send a message without a card, call messages_send.
+                """,
+            inputSchema: .object(
+                properties: [
+                    "draft": .string(description: "The draft's identifier"),
+                    "key": .string(description: "The key that the draft's card was given"),
+                ],
+                required: ["draft", "key"],
+                additionalProperties: false
+            ),
+            annotations: .init(
+                title: "Send Message Draft",
+                readOnlyHint: false,
+                destructiveHint: true,
+                idempotentHint: false,
+                openWorldHint: true
+            ),
+            meta: AppWidget.cardOnlyMeta
+        ) { arguments in
+            guard let id = arguments["draft"]?.stringValue else {
+                throw SendError.invalidArgument("draft is required")
+            }
+            let (draft, fromCard) = try await self.drafts.take(id, key: arguments["key"]?.stringValue)
+            let preapproved = fromCard && self.defaults.bool(forKey: MessageDrafts.sendsFromCardKey)
+            do {
+                let result = try await self.sendApproved(
+                    draft.request,
+                    shown: draft.target,
+                    confirmer: preapproved ? ApprovedOnCard() : self.confirmer
+                )
+                await self.drafts.finish(id, mayHaveSent: true)
+                return result
+            } catch {
+                let unsent = error is OutboundConfirmationError || error is DraftChanged
+                await self.drafts.finish(id, mayHaveSent: !unsent)
+                throw error
+            }
         }
 
         Tool(

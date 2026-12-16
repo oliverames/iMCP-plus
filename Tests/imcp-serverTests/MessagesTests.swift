@@ -995,10 +995,75 @@ final class MessagesTests: XCTestCase {
         return defaults
     }
 
+    /// Pressing Send on a card asks on the Mac unless the person turned that off, only the card's own key counts as
+    /// the press, and a draft goes out at most once.
+    func testADraftIsSentOnceAndOnlyItsCardCanStandInForTheWindow() async throws {
+        let request = try MessageService.SendRequest(arguments: ["recipient": "+15551234567", "text": "Hi"])
+        let target = MessageService.SendTarget(recipient: "+15551234567", conversationID: nil, service: "iMessage")
+        let drafts = MessageDrafts()
+        let (id, key) = await drafts.add(request, target: target)
+
+        let guessed = try await drafts.take(id, key: "guess")
+        XCTAssertFalse(guessed.fromCard)
+        do {
+            _ = try await drafts.take(id, key: key)
+            XCTFail("expected the draft to be busy")
+        } catch { XCTAssertEqual(error as? MessageDrafts.Failure, .sending) }
+        await drafts.finish(id, mayHaveSent: false)
+
+        let pressed = try await drafts.take(id, key: key)
+        XCTAssertTrue(pressed.fromCard)
+        XCTAssertEqual(pressed.draft.request, request)
+        await drafts.finish(id, mayHaveSent: true)
+        do {
+            _ = try await drafts.take(id, key: key)
+            XCTFail("expected a second send to be refused")
+        } catch { XCTAssertEqual(error as? MessageDrafts.Failure, .sent) }
+
+        let (old, oldKey) = await drafts.add(request, target: target, now: Date(timeIntervalSinceNow: -7200))
+        do {
+            _ = try await drafts.take(old, key: oldKey)
+            XCTFail("expected the draft to have expired")
+        } catch { XCTAssertEqual(error as? MessageDrafts.Failure, .unknown) }
+    }
+
+    func testADraftCardsSendAsksOnTheMacUntilThePersonTurnsThatOff() async throws {
+        let confirmer = Answering(.declined)
+        let drafts = MessageDrafts()
+        let service = MessageService(
+            confirmer: confirmer,
+            drafts: drafts,
+            defaults: try writesDefaults(enabled: true),
+            automationCheck: {}
+        )
+        let box = ToolViewDataBox()
+        let shown = try await ToolCallContext.$viewData.withValue(box) {
+            try await service.call(
+                tool: "messages_draft",
+                with: ["recipient": "+15551234567", "text": "Hi"],
+                defaults: try writesDefaults(enabled: nil)
+            )
+        }
+        let draft = try XCTUnwrap(box.data["draft"]?.objectValue)
+        // The key is the card's alone.
+        let key = try XCTUnwrap(draft["key"]?.stringValue)
+        XCTAssertFalse(String(describing: shown).contains(key))
+        XCTAssertTrue(confirmer.requests.isEmpty)
+        do {
+            _ = try await service.call(
+                tool: "messages_send_draft",
+                with: ["draft": try XCTUnwrap(draft["id"]), "key": .string(key)],
+                defaults: try writesDefaults(enabled: true)
+            )
+            XCTFail("expected a decline")
+        } catch { XCTAssertEqual(error as? OutboundConfirmationError, .declined(action: "Send Message")) }
+        XCTAssertEqual(confirmer.requests.map(\.body), ["Hi"])
+    }
+
     func testMessagesWritesAreOffUntilTheUserTurnsThemOn() throws {
         let service = MessageService(confirmer: Answering(.approved), automationCheck: {})
         XCTAssertFalse(service.writesEnabledByDefault)
-        XCTAssertEqual(service.writeToolNames, ["messages_send", "messages_send_attachment"])
+        XCTAssertEqual(service.writeToolNames, ["messages_send", "messages_send_attachment", "messages_send_draft"])
         XCTAssertFalse(service.areWritesEnabled(defaults: try writesDefaults(enabled: nil)))
         XCTAssertTrue(service.areWritesEnabled(defaults: try writesDefaults(enabled: true)))
     }

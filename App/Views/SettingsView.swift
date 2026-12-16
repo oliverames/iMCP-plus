@@ -99,6 +99,7 @@ struct GeneralSettingsView: View {
     @AppStorage(ConnectionNotificationMode.defaultsKey)
     private var notificationModeRaw = ConnectionNotificationMode.default.rawValue
     @AppStorage(Unattended.defaultsKey) private var approveAutomatically = false
+    @AppStorage(MessageDrafts.sendsFromCardKey) private var sendsFromDraftCards = false
     @AppStorage(AppWidget.cardModeKey) private var cardMode = AppWidget.CardMode.asked
     @State private var mutedApps = MutedConnectionApps.load()
     var isMenuBarExtraInserted: Bool
@@ -170,6 +171,15 @@ struct GeneralSettingsView: View {
                         SettingsIcon(symbol: "hand.raised.fill", color: .purple)
                     }
                 }
+                Toggle(isOn: $sendsFromDraftCards) {
+                    RowLabel(
+                        title: "Send from message cards",
+                        subtitle: "Pressing Send on a message draft in an AI app sends it, with no window on this Mac"
+                    ) {
+                        SettingsIcon(symbol: "paperplane.fill", color: .green)
+                    }
+                }
+                .disabled(approveAutomatically)
             } header: {
                 Text("Approvals")
             }
