@@ -486,10 +486,12 @@ enum MailSystemPermissions {
         return "authorized"
     }
 
-    static func automationMail() async -> String {
+    static func automationMail() async -> String { await automation(of: "com.apple.mail") }
+
+    static func automation(of bundleIdentifier: String) async -> String {
         let status = await withCheckedContinuation { (continuation: CheckedContinuation<OSStatus, Never>) in
             DispatchQueue.global(qos: .userInitiated).async {
-                let descriptor = NSAppleEventDescriptor(bundleIdentifier: "com.apple.mail")
+                let descriptor = NSAppleEventDescriptor(bundleIdentifier: bundleIdentifier)
                 let status = withExtendedLifetime(descriptor) {
                     AEDeterminePermissionToAutomateTarget(
                         descriptor.aeDesc,
@@ -505,7 +507,7 @@ enum MailSystemPermissions {
         case 0: "authorized"
         case -1743: "denied"  // errAEEventNotPermitted
         case -1744: "undetermined"  // errAEEventWouldRequireUserConsent
-        default: "not-checked"  // Mail not running, or no answer macOS will give unasked
+        default: "not-checked"  // The app is not running, or no answer macOS will give unasked
         }
     }
 }

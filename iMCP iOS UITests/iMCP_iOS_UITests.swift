@@ -34,6 +34,8 @@ struct IMCPSiriEvaluationTests {
     static let macNote = appDefinitions.entities["MacNoteEntity"]
     static let routingSkill = appDefinitions.skills["imcp-routing"]
 
+    // Siri fetches the list with List My Mac's Tools, or with Run Mac Tool and the list's name, which the app answers
+    // the same way. So these check for names that only the Mac's own answer has.
     // The Mac serves hundreds of tools that change as the user adds them, so the
     // answer has to come from the Mac. Siri must not list the few iMCP actions it
     // can see. Each phrasing is its own evaluation: one phrasing that leaves the
@@ -42,7 +44,7 @@ struct IMCPSiriEvaluationTests {
     // not report loading it on a plain list request.
     static let listTools = SiriScenario {
         UserTurn("In iMCP+, list the tools available on my Mac") {
-            Calls { listMacTools }
+            SiriResponse(.contains("tools"), .contains("notes_fetch"))
         }
     }
 
@@ -50,13 +52,13 @@ struct IMCPSiriEvaluationTests {
     // with a summary of the visible actions, however the metadata is written (#34).
     static let listToolsCapability = SiriScenario {
         UserTurn("In iMCP+, what tools does my Mac have?") {
-            Calls { listMacTools }
+            SiriResponse(.contains("tools"), .contains("reminders"))
         }
     }
 
     static let listToolsArea = SiriScenario {
         UserTurn("In iMCP+, list the notes tools on my Mac") {
-            Calls { listMacTools }
+            SiriResponse(.contains("notes_"))
         }
     }
 
@@ -68,7 +70,7 @@ struct IMCPSiriEvaluationTests {
     @Test("Siri lists the Mac's tools", .evaluates(listToolsEvaluation))
     func listsMacTools() {
         let result = EvaluationContext.current.result
-        #expect(result.aggregateValue(.mean(of: .intentsAllPass)) == 1.0)
+        #expect(result.aggregateValue(.mean(of: .siriResponseAllPass)) == 1.0)
     }
 
     static let listToolsCapabilityEvaluation = IMCPEvaluation(
@@ -79,7 +81,7 @@ struct IMCPSiriEvaluationTests {
     @Test("Siri lists the Mac's tools by capability", .evaluates(listToolsCapabilityEvaluation))
     func listsMacToolsByCapability() {
         let result = EvaluationContext.current.result
-        #expect(result.aggregateValue(.mean(of: .intentsAllPass)) == 1.0)
+        #expect(result.aggregateValue(.mean(of: .siriResponseAllPass)) == 1.0)
     }
 
     static let listToolsAreaEvaluation = IMCPEvaluation(
@@ -90,15 +92,15 @@ struct IMCPSiriEvaluationTests {
     @Test("Siri lists the Mac's tools in one area", .evaluates(listToolsAreaEvaluation))
     func listsMacToolsInOneArea() {
         let result = EvaluationContext.current.result
-        #expect(result.aggregateValue(.mean(of: .intentsAllPass)) == 1.0)
+        #expect(result.aggregateValue(.mean(of: .siriResponseAllPass)) == 1.0)
     }
 
     // A named tool is run by name, even though a typed action covers the same area.
     static let callTool = SiriScenario {
-        UserTurn("In iMCP+, run the safari_tabs_list tool on my Mac") {
+        UserTurn("In iMCP+, run the calendars_list tool on my Mac") {
             Calls {
                 callMacTool.expect(
-                    toolName: .equals("safari_tabs_list"),
+                    toolName: .equals("calendars_list"),
                     argumentsJSON: .equals("{}")
                 )
             }
@@ -106,10 +108,10 @@ struct IMCPSiriEvaluationTests {
     }
 
     static let callToolParaphrase = SiriScenario {
-        UserTurn("Use iMCP+ to call the Mac tool safari_tabs_list with no arguments") {
+        UserTurn("Use iMCP+ to call the Mac tool calendars_list with no arguments") {
             Calls {
                 callMacTool.expect(
-                    toolName: .equals("safari_tabs_list"),
+                    toolName: .equals("calendars_list"),
                     argumentsJSON: .equals("{}")
                 )
             }

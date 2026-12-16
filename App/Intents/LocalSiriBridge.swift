@@ -27,7 +27,7 @@ enum LocalSiriError: Error, CustomLocalizedStringResourceConvertible, CustomStri
     }
 
     static func spoken(_ text: String) -> String {
-        var spoken = text
+        var spoken = text.replacingOccurrences(of: "^Error: ", with: "", options: .regularExpression)
         if spoken.hasPrefix("i_mcp_") {
             spoken.removeFirst("i_mcp_".count)
         }

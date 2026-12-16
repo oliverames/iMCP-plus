@@ -96,6 +96,7 @@ enum MacClientError: Error, CustomLocalizedStringResourceConvertible, CustomStri
     static func spoken(_ message: String) -> String {
         var text =
             message
+            .replacingOccurrences(of: "^Error: ", with: "", options: .regularExpression)
             .replacingOccurrences(of: "i_mcp_", with: "", options: .caseInsensitive)
             .replacingOccurrences(of: "imcp_", with: "", options: .caseInsensitive)
         for token in ["{\"query\":\"budget\"}", "{}", "\"", "{", "}"] {

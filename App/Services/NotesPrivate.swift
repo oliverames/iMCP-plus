@@ -1537,7 +1537,9 @@ enum NotesPrivate {
 
     /// The bridge's status check shaped as the engine's doctor and capabilities reports shaped theirs,
     /// so the widget draws `notes_status` the way it drew those. Pure.
-    static func statusReport(_ bridge: [String: Any], privateEnabled: Bool) -> [String: Any] {
+    static func statusReport(_ bridge: [String: Any], privateEnabled: Bool, notesAppAccess: String = "not-checked")
+        -> [String: Any]
+    {
         let missing = bridge["missingSelectors"] as? [String] ?? []
         let storeOpen = bridge["storeOpen"] as? Bool ?? false
         let ready = storeOpen && missing.isEmpty
@@ -1577,6 +1579,9 @@ enum NotesPrivate {
                 "paperSVGAnalysis": feature(privateEnabled && ready, privateReason ?? bridgeReason),
             ],
             "os": bridge["os"] ?? "",
+            "mac": Host.current().localizedName ?? "Mac",
+            // Most Notes tools work through the Notes app, which the store being readable says nothing about.
+            "notesAppAccess": notesAppAccess,
             "notes": bridge["notes"] ?? 0,
             "missingSelectors": missing,
         ]

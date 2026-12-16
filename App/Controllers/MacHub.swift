@@ -841,6 +841,18 @@ struct HubMacs: Codable, Equatable, Sendable {
         return known + nodes.filter { !known.contains($0) }
     }
 
+    /// What a remote client is told about the Mac that answered, when there are others: which Mac made a change, and
+    /// for any call, that this Mac stands in for the one that comes first.
+    func answerNote(from node: String, among others: [String], isWrite: Bool) -> String? {
+        let nodes = [node] + others.filter { $0 != node }
+        guard nodes.count > 1, let first = arranged(nodes).first(where: { !isPaused($0) }) else { return nil }
+        if !order.isEmpty, first != node {
+            return
+                "Answered by \(name(for: node)), which is standing in because \(name(for: first)) couldn't be reached. Its files, permissions and recent changes can differ. Tell the user before you change anything on it."
+        }
+        return isWrite ? "Done on \(name(for: node))." : nil
+    }
+
     /// A nickname as the hub keeps it: one line, without control characters, at most 60 characters.
     static func cleanNickname(_ text: String) -> String {
         var kept = String.UnicodeScalarView()
@@ -1068,6 +1080,12 @@ final class HubController: ObservableObject {
     }
 
     static let syncInterval: Duration = .seconds(10)
+
+    /// What to tell a remote client about this Mac's answer, or nil when there is nothing to tell.
+    func answerNote(isWrite: Bool) -> String? {
+        guard let node = identity?.node else { return nil }
+        return macs.answerNote(from: node, among: peers.map(\.node), isWrite: isWrite)
+    }
 
     @Published private(set) var identity: HubIdentity?
     @Published private(set) var hasKey: Bool

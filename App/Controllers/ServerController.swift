@@ -2859,8 +2859,15 @@ actor ServerNetworkManager {
                             let data = try encoder.encode(value)
                             let text = String(decoding: data, as: UTF8.self)
 
+                            var content: [MCP.Tool.Content] = [.text(text: text, annotations: nil, _meta: nil)]
+                            // After the result, which stays the first text for cards and scripts to read.
+                            if isRemote, !client.isPairedPhone,
+                                let note = await self.hub.answerNote(isWrite: effectiveIsWrite && changed)
+                            {
+                                content.append(.text(text: note, annotations: nil, _meta: nil))
+                            }
                             return CallTool.Result(
-                                content: [.text(text: text, annotations: nil, _meta: nil)],
+                                content: content,
                                 isError: false,
                                 _meta: AppWidget.resultMeta(
                                     for: tool,
@@ -2882,10 +2889,12 @@ actor ServerNetworkManager {
                             isWrite: serviceTool?.isWrite ?? defaultIsWrite,
                             detail: error.localizedDescription
                         )
+                        var message = "Error: \(ToolErrorText.message(for: error))"
+                        if isRemote, !client.isPairedPhone, let note = await self.hub.answerNote(isWrite: false) {
+                            message += "\n" + note
+                        }
                         return CallTool.Result(
-                            content: [
-                                .text(text: "Error: \(ToolErrorText.message(for: error))", annotations: nil, _meta: nil)
-                            ],
+                            content: [.text(text: message, annotations: nil, _meta: nil)],
                             isError: true,
                             _meta: AppWidget.failureMeta(for: tool)
                         )

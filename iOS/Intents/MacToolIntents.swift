@@ -13,7 +13,14 @@ private func runMacTool(
     _ arguments: [String: Value],
     timeout: Duration = MacToolCallBudget.default
 ) async throws -> String {
-    let value = try await MacMCPClient.callTool(name, arguments, timeout: timeout)
+    let value: Value
+    do {
+        value = try await MacMCPClient.callTool(name, arguments, timeout: timeout)
+    } catch let MacClientError.toolFailed(message) {
+        // Siri reads a thrown error out with its own error code in front. A read that the Mac turned down, such as
+        // Safari's tabs while Safari is closed, is an answer it can put in its own words.
+        value = ["found": .bool(false), "reason": .string(MacClientError.spoken(message))]
+    }
     let encoder = JSONEncoder()
     encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
     guard let data = try? encoder.encode(value) else { return "{}" }
@@ -47,7 +54,7 @@ enum MacToolCallBudget {
 struct ListMacToolsIntent {
     static let title: LocalizedStringResource = "List My Mac's Tools"
     static let description = IntentDescription(
-        "Gets how many tools the user's computer has, by area, with example names. Use it for questions about the computer's tools or abilities. Give an area, such as notes, for its tool names, or a tool name for its arguments. Reply in one sentence with the count and at most three names; never read the result out.",
+        "Gets how many tools the user's computer has, by area, with example names. Use it for questions about the computer's tools or abilities. The actions you can see are not the computer's tools, so always call this to answer. Give an area, such as notes, for its tool names, or a tool name for its arguments. Reply in one sentence with the count and at most three names; never read the result out.",
         searchKeywords: ["computer", "tools", "list", "available", "capabilities", "catalog", "discover", "what can"]
     )
     static var supportedModes: IntentModes { .background }

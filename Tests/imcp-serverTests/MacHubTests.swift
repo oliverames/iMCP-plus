@@ -636,6 +636,20 @@ final class ServerIdentityTests: XCTestCase {
 // MARK: - Hub
 
 final class SyncedSettingsTests: XCTestCase {
+    func testARemoteClientIsToldWhichMacAnsweredAndWhenItStandsIn() {
+        var macs = HubMacs(order: ["macbook-pro", "home-server"], nicknames: ["home-server": "Home Server"])
+        XCTAssertNil(macs.answerNote(from: "macbook-pro", among: ["home-server"], isWrite: false))
+        XCTAssertEqual(
+            macs.answerNote(from: "macbook-pro", among: ["home-server"], isWrite: true),
+            "Done on macbook-pro."
+        )
+        let standIn = macs.answerNote(from: "home-server", among: ["macbook-pro"], isWrite: false)
+        XCTAssertEqual(standIn?.hasPrefix("Answered by Home Server, which is standing in because macbook-pro"), true)
+        macs.paused = ["macbook-pro"]
+        XCTAssertNil(macs.answerNote(from: "home-server", among: ["macbook-pro"], isWrite: false))
+        XCTAssertNil(macs.answerNote(from: "home-server", among: [], isWrite: true))
+    }
+
     func testArrangementOrdersNamesAndPauses() throws {
         let macs = HubMacs(
             order: ["home-server", "gone"],

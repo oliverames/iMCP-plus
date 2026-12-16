@@ -185,7 +185,8 @@ enum NotesPrivateTools {
             return try Value(
                 jsonObject: NotesPrivate.statusReport(
                     bridge,
-                    privateEnabled: NotesPrivate.isEnabled(defaults: settings.defaults)
+                    privateEnabled: NotesPrivate.isEnabled(defaults: settings.defaults),
+                    notesAppAccess: await MailSystemPermissions.automation(of: "com.apple.Notes")
                 )
             )
         }

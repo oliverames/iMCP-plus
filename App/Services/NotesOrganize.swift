@@ -1070,7 +1070,9 @@ enum NotesOrganizeScripts {
         			set theNote to note id noteID
         			set ignored to id of theNote
         			return theNote
-        		on error
+        		on error errorText number errorNumber
+        			-- Only a note that can't be found is missing. Anything else, such as Notes refusing iMCP+, says what it is.
+        			if errorNumber is not in {-1728, -1719} then error errorText number errorNumber
         			error "There is no note with the id: " & noteID number 4004
         		end try
         	end tell
@@ -1273,7 +1275,8 @@ enum NotesOrganizeScripts {
         			set theFolder to folder id folderID
         			set ignored to id of theFolder
         			return theFolder
-        		on error
+        		on error errorText number errorNumber
+        			if errorNumber is not in {-1728, -1719} then error errorText number errorNumber
         			error "There is no folder with the id: " & folderID number 4002
         		end try
         	end tell
