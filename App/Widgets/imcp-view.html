@@ -9,7 +9,6 @@
 :root[data-theme="light"] { color-scheme: light; }
 :root[data-theme="dark"] { color-scheme: dark; }
 html, body { margin: 0; padding: 0; background: transparent; }
-:root[data-hidden], :root[data-hidden] body { display: none; height: 0; }
 * { box-sizing: border-box; }
 body {
   font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", var(--font-sans, system-ui), sans-serif;
@@ -32,6 +31,7 @@ body {
   color: var(--label);
 }
 .card { position: relative; overflow: hidden; background: var(--bg); border: 1px solid var(--line); border-radius: 18px; }
+.slim { padding: 6px 2px; font-size: 12.5px; color: var(--text2); }
 .empty { padding: 18px; font-size: 13px; color: var(--text2); text-align: center; }
 .more {
   display: block; width: 100%; margin: 0; padding: 10px 0 12px; font: inherit; font-size: 13px; font-weight: 600;
@@ -1319,7 +1319,7 @@ body {
       card.append(el("div", "output", data.__output || "No output."));
       return card;
     }
-    if (typeof data === "string" || typeof data === "number") { card.append(el("div", "plain", String(data))); return card; }
+    if (typeof data === "string" || typeof data === "number") { card.append(el("div", "plain", String(data).trim() || "No output.")); return card; }
     const items = listOf(data);
     if (items) {
       const title = data && !Array.isArray(data) && scalarText(data.name || data.title) || "";
@@ -2584,6 +2584,17 @@ body {
 
 
   // The kind is "failed": a change that didn't happen, under the tool's title, with the reason it gave.
+  // A call that changed nothing, though its tool makes changes: a read, a preview or a status check.
+  function renderUnchanged(title, raw) {
+    const data = unwrap(raw);
+    if (data == null || typeof data !== "object" || data.__error || data.__output != null) return renderAuto(raw);
+    if (data.dryRun === true || data.dry_run === true) return renderDone(title, raw);
+    if (Array.isArray(data) || COLLECTION_KEYS.some((k) => Array.isArray(data[k]))) return renderCollection(title, raw);
+    const card = el("article", "card mac auto");
+    card.append(el("div", "ahead", el("div", "atitle", title)));
+    renderPanel(card, data, []);
+    return card;
+  }
   function renderFailed(raw) {
     const text = typeof raw === "string" ? raw.replace(/^Error:\s*/, "") : scalarText(raw && (raw.error || raw.message)) || "";
     const card = el("article", "card mac auto");
@@ -2995,16 +3006,15 @@ body {
       cleanupMount = null;
     }
     root.textContent = "";
-    // A result that gets no card, for a host that still has the tools from before cards were limited.
-    if (kind === "none") { document.documentElement.dataset.hidden = ""; return; }
-    delete document.documentElement.dataset.hidden;
+    // Cards are off for this tool, but the host opened a frame from an older tool list and can't take it back.
+    if (kind === "none") { root.append(el("div", "slim", "The result is in the conversation.")); return; }
     let node = null;
     const done = /^done:/.test(kind) ? kind.slice(5) : null, set = /^collection:/.test(kind) ? kind.slice(11) : null;
-    const music = /^music:/.test(kind) ? kind.slice(6) : null;
+    const music = /^music:/.test(kind) ? kind.slice(6) : null, unchanged = /^result:/.test(kind) ? kind.slice(7) : null;
     const renderer = Object.hasOwn(RENDERERS, kind) ? RENDERERS[kind] : renderAuto;
     try {
       node = data == null ? null : kind === "failed" ? renderFailed(data) : music ? renderMusicChange(music, data)
-        : done ? renderDone(done, data) : set ? renderCollection(set, data) : renderer(data);
+        : unchanged ? renderUnchanged(unchanged, data) : done ? renderDone(done, data) : set ? renderCollection(set, data) : renderer(data);
     } catch (_) { node = null; }
     if (!node && data != null) { try { node = renderAuto(data); } catch (_) { node = null; } }
     // Cards are for changes, and a change's result is never an empty list. A card that found no rows
@@ -3032,9 +3042,8 @@ body {
   function reportSize() {
     if (!ready) return;
     const rect = document.documentElement.getBoundingClientRect();
-    const hidden = document.documentElement.hasAttribute("data-hidden");
-    const width = Math.ceil(rect.width) || (hidden ? Math.ceil(window.innerWidth) || 1 : 0), height = hidden ? 0 : Math.ceil(rect.height);
-    if (!(width > 0 && (height > 0 || hidden))) return;
+    const width = Math.ceil(rect.width), height = Math.ceil(rect.height);
+    if (!(width > 0 && height > 0)) return;
     const size = width + "x" + height;
     if (size === lastSize) return;
     lastSize = size;
@@ -3077,7 +3086,8 @@ body {
       }
       case "ui/notifications/host-context-changed": applyContext(message.params); break;
       case "ui/resource-teardown":
-        cleanupMount();
+        if (typeof cleanupMount === "function") cleanupMount();
+        cleanupMount = null;
         if (message.id != null) post({ jsonrpc: "2.0", id: message.id, result: {} });
         break;
     }

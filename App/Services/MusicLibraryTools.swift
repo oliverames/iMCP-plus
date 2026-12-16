@@ -598,8 +598,8 @@ extension MusicService {
                 "no job has the ID \(jobID). Jobs are forgotten when iMCP+ restarts; read the playlist or library to see what was added"
             )
         }
-        // A status read changes nothing, so it draws no card.
-        ToolCallContext.viewData?.set(AppWidget.hideCardKey, .bool(true))
+        // A status read changes nothing, so its card doesn't say it did.
+        ToolCallContext.viewData?.set(AppWidget.unchangedKey, .bool(true))
         return job.value()
     }
 
@@ -780,7 +780,7 @@ extension MusicService {
             ]
         }
         if isDryRun {
-            ToolCallContext.viewData?.set(AppWidget.hideCardKey, .bool(true))
+            ToolCallContext.viewData?.set(AppWidget.unchangedKey, .bool(true))
             return [
                 "dryRun": true,
                 "count": .int(plan.remove.count),

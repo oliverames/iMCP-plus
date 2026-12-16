@@ -294,25 +294,28 @@ enum AppWidget: String, CaseIterable, Sendable {
         }
     }
 
-    /// The kind of view for a result that gets no card. The view draws nothing for it:
-    /// a tool that gets cards for its changes still makes calls that get none, such as a dry run.
+    /// The kind of view for a result of a tool that gets no card, for a client that still holds an older tool
+    /// list and opened a frame anyway. A client can't take a frame back, so the view says where the result is.
     static let hiddenKind = "none"
+
+    /// The prefix of the kind of view for a call that changed nothing, though its tool makes changes: a read
+    /// action, a preview, or a status check. The rest of the kind is the title.
+    static let unchangedPrefix = "result:"
 
     /// The kind of view for a change that failed. The card names the tool and says it was not done.
     static let failedKind = "failed"
 
-    /// A view-data flag a tool sets when this call gets no card, though the tool's others may.
-    static let hideCardKey = "hideCard"
+    /// A view-data flag a tool sets when this call changed nothing, though the tool's others do.
+    static let unchangedKey = "unchanged"
 
-    /// Which results get a card, as the person chose in Settings > General.
+    /// Which tools get a card, as the person chose in Settings > General. A client opens a card's frame from the
+    /// tool list, before the call runs, so the choice is per tool: no setting can depend on how a call went.
     enum CardMode: String, CaseIterable {
-        /// No result gets one.
+        /// No tool gets one.
         case none
-        /// Only a change that left something for the person to do, because all or part of it failed.
-        case actionNeeded
-        /// Every change the person might want to check.
+        /// Every tool that makes changes the person might want to check.
         case changes
-        /// Every result the view can draw, reads included.
+        /// Every tool whose result the view can draw, reads included.
         case every
     }
 
@@ -320,31 +323,7 @@ enum AppWidget: String, CaseIterable, Sendable {
     static let cardModeKey = "resultCardsMode"
 
     static func cardMode(in defaults: UserDefaults = .standard) -> CardMode {
-        defaults.string(forKey: cardModeKey).flatMap(CardMode.init) ?? .actionNeeded
-    }
-
-    /// Whether this call's result is drawn. `changed` is false for a read, a preview and a dry run.
-    static func draws(changed: Bool, result: Value, mode: CardMode) -> Bool {
-        switch mode {
-        case .none: return false
-        case .actionNeeded: return changed && needsAction(result)
-        case .changes: return changed
-        case .every: return true
-        }
-    }
-
-    /// Whether a change left something for the person to do: all or part of it failed.
-    static func needsAction(_ result: Value) -> Bool {
-        guard let object = result.objectValue else { return false }
-        if object["actionStatus"]?.stringValue == "FailedActionStatus" { return true }
-        if ["failed", "partial"].contains(object["status"]?.stringValue ?? "") { return true }
-        if let failed = object["failed"] {
-            if let list = failed.arrayValue { return !list.isEmpty }
-            return failed.intValue.map { $0 > 0 } ?? (failed.stringValue != nil)
-        }
-        return ["items", "results"].contains { key in
-            object[key]?.arrayValue?.contains { $0.objectValue?["status"]?.stringValue == "failed" } == true
-        }
+        defaults.string(forKey: cardModeKey).flatMap(CardMode.init) ?? .none
     }
 
     /// The `_meta` keys that point a client at the widget.
@@ -364,7 +343,7 @@ enum AppWidget: String, CaseIterable, Sendable {
         return kind != nil && (kind != "auto" || mode == .every)
     }
 
-    /// Whether the arguments ask for a dry run, under either spelling. A dry run changes nothing, so it gets no card.
+    /// Whether the arguments ask for a dry run, under either spelling. A dry run changes nothing, so its card is a preview.
     static func asksForDryRun(_ arguments: [String: Value]) -> Bool {
         ["dryRun", "dry_run"].contains { arguments[$0]?.boolValue == true }
     }
@@ -385,29 +364,41 @@ enum AppWidget: String, CaseIterable, Sendable {
 
     /// The `_meta` of a result of `tool`: what kind of result it is, and any data the tool left for the view.
     /// `changed` is false for a call that changed nothing (a read action of a tool that also writes, a preview,
-    /// a dry run); that call gets no card.
+    /// a status check). Its frame is already open, so the card shows the result without saying a change was made.
     static func resultMeta(
         for tool: Tool,
         viewData: [String: Value] = [:],
         changed: Bool = true,
         mode: CardMode = cardMode()
     ) -> Metadata? {
-        let resolvedKind = tool.meta?[viewKey] ?? kind(forTool: tool.name).map(Value.string)
-        guard showsCard(for: tool, mode: mode), changed, viewData[hideCardKey] != .bool(true) else {
+        let resolvedKind = tool.meta?[viewKey]?.stringValue ?? kind(forTool: tool.name)
+        guard showsCard(for: tool, mode: mode) else {
             return tool.meta?["ui"] != nil || resolvedKind != nil
                 ? Metadata(additionalFields: [viewKey: .string(hiddenKind)]) : nil
         }
         guard let resolvedKind else { return nil }
-        var fields: [String: Value] = [viewKey: resolvedKind]
-        if !viewData.isEmpty { fields[viewDataKey] = .object(viewData.filter { $0.key != hideCardKey }) }
+        let reads = tool.annotations.readOnlyHint == true
+        let showsChange = reads || (changed && viewData[unchangedKey] != .bool(true))
+        var fields: [String: Value] = [
+            viewKey: .string(showsChange ? resolvedKind : unchangedKind(resolvedKind, for: tool))
+        ]
+        let data = viewData.filter { $0.key != unchangedKey }
+        if !data.isEmpty { fields[viewDataKey] = .object(data) }
         return Metadata(additionalFields: fields)
     }
 
-    /// The `_meta` of a failed call of `tool`. A change that failed gets a card that says so, under the
-    /// tool's title; a failed read or dry run gets none, as its success would.
-    static func failureMeta(for tool: Tool, changed: Bool = true, mode: CardMode = cardMode()) -> Metadata? {
+    /// The kind of view for a call of `tool` that changed nothing. Music's cards tell a preview and a running job
+    /// from a change themselves; the others would claim the change was made.
+    private static func unchangedKind(_ kind: String, for tool: Tool) -> String {
+        if kind.hasPrefix("music:") { return kind }
+        let collection = "collection:"
+        let title = kind.hasPrefix(collection) ? String(kind.dropFirst(collection.count)) : tool.annotations.title
+        return unchangedPrefix + (title ?? tool.name)
+    }
+
+    /// The `_meta` of a failed call of `tool`: a card that says so, under the tool's title.
+    static func failureMeta(for tool: Tool, mode: CardMode = cardMode()) -> Metadata? {
         guard showsCard(for: tool, mode: mode) else { return nil }
-        guard changed else { return Metadata(additionalFields: [viewKey: .string(hiddenKind)]) }
         return Metadata(additionalFields: [
             viewKey: .string(failedKind),
             viewDataKey: ["title": .string(tool.annotations.title ?? tool.name)],

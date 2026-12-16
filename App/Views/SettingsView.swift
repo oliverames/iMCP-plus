@@ -99,7 +99,7 @@ struct GeneralSettingsView: View {
     @AppStorage(ConnectionNotificationMode.defaultsKey)
     private var notificationModeRaw = ConnectionNotificationMode.default.rawValue
     @AppStorage(Unattended.defaultsKey) private var approveAutomatically = false
-    @AppStorage(AppWidget.cardModeKey) private var cardMode = AppWidget.CardMode.actionNeeded
+    @AppStorage(AppWidget.cardModeKey) private var cardMode = AppWidget.CardMode.none
     @State private var mutedApps = MutedConnectionApps.load()
     var isMenuBarExtraInserted: Bool
     var updater: SPUUpdater?
@@ -177,7 +177,6 @@ struct GeneralSettingsView: View {
             Section {
                 Picker(selection: $cardMode) {
                     Text("No cards").tag(AppWidget.CardMode.none)
-                    Text("Only when I need to act").tag(AppWidget.CardMode.actionNeeded)
                     Text("Changes I might review").tag(AppWidget.CardMode.changes)
                     Text("Every result").tag(AppWidget.CardMode.every)
                 } label: {

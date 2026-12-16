@@ -425,7 +425,7 @@ final class ResultCardsTests: XCTestCase {
     }
 
     private func hasWidget(_ tool: Tool) throws -> Bool {
-        let fields = try AppWidget.listing(of: tool)._meta?.fields ?? [:]
+        let fields = try AppWidget.listing(of: tool, mode: .changes)._meta?.fields ?? [:]
         return fields["ui"] != nil || fields["ui/resourceUri"] != nil || fields["openai/outputTemplate"] != nil
     }
 
@@ -448,39 +448,47 @@ final class ResultCardsTests: XCTestCase {
         }
     }
 
-    func testACallThatChangesNothingGetsNoCard() {
+    /// A client opens the frame from the tool list, so a call that changed nothing still has one to fill (#101).
+    func testACallThatChangesNothingStillFillsItsFrame() {
+        func kind(_ tool: Tool, viewData: [String: Value] = [:], changed: Bool = true) -> Value? {
+            AppWidget.resultMeta(for: tool, viewData: viewData, changed: changed, mode: .changes)?
+                .fields[AppWidget.viewKey]
+        }
         let move = tool("notes_batch_move", readOnly: false)
-        XCTAssertEqual(AppWidget.resultMeta(for: move)?.fields[AppWidget.viewKey], .string("done:Notes Moved"))
-        // A dry run, or a read action of a tool that also writes.
-        let unchanged = AppWidget.resultMeta(for: move, changed: false)
-        XCTAssertEqual(unchanged?.fields[AppWidget.viewKey], .string(AppWidget.hiddenKind))
+        XCTAssertEqual(kind(move), .string("done:Notes Moved"))
+        XCTAssertEqual(kind(move, changed: false), .string("result:notes_batch_move"))
+        XCTAssertEqual(
+            kind(tool("reminders_groups", readOnly: false), changed: false),
+            .string("result:List Groups")
+        )
+        let add = tool("music_playlist_add_tracks", readOnly: false)
+        XCTAssertEqual(kind(add, viewData: [AppWidget.unchangedKey: true]), .string("music:Added to Playlist"))
         XCTAssertTrue(AppWidget.asksForDryRun(["dryRun": true]))
         XCTAssertTrue(AppWidget.asksForDryRun(["dry_run": true]))
         XCTAssertFalse(AppWidget.asksForDryRun(["dryRun": false, "ids": ["a"]]))
 
         let checklist = tool("notes_checklist", readOnly: false)
-        let hidden = AppWidget.resultMeta(for: checklist, viewData: [AppWidget.hideCardKey: true])
-        XCTAssertEqual(hidden?.fields[AppWidget.viewKey], .string(AppWidget.hiddenKind))
-        let shown = AppWidget.resultMeta(for: checklist, viewData: ["note": ["title": "T"]])
+        XCTAssertEqual(
+            kind(checklist, viewData: [AppWidget.unchangedKey: true]),
+            .string("result:notes_checklist")
+        )
+        let shown = AppWidget.resultMeta(for: checklist, viewData: ["note": ["title": "T"]], mode: .changes)
         XCTAssertEqual(shown?.fields[AppWidget.viewKey], .string("note"))
-        XCTAssertNil(shown?.fields[AppWidget.viewDataKey]?.objectValue?[AppWidget.hideCardKey])
+        XCTAssertNil(shown?.fields[AppWidget.viewDataKey]?.objectValue?[AppWidget.unchangedKey])
     }
 
-    func testAFailedChangeGetsACardThatSaysSoAndAFailedReadGetsNone() {
+    func testAFailedCallGetsACardThatSaysSoWhenItsToolHasOne() {
         let move = Tool(
             name: "notes_batch_move",
             description: "move",
             inputSchema: .object(properties: [:], additionalProperties: false),
             annotations: .init(title: "Move Notes", readOnlyHint: false)
         ) { _ in "ok" }
-        let failed = AppWidget.failureMeta(for: move)
+        let failed = AppWidget.failureMeta(for: move, mode: .changes)
         XCTAssertEqual(failed?.fields[AppWidget.viewKey], .string(AppWidget.failedKind))
         XCTAssertEqual(failed?.fields[AppWidget.viewDataKey]?.objectValue?["title"], .string("Move Notes"))
-        XCTAssertEqual(
-            AppWidget.failureMeta(for: move, changed: false)?.fields[AppWidget.viewKey],
-            .string(AppWidget.hiddenKind)
-        )
-        XCTAssertNil(AppWidget.failureMeta(for: tool("notes_get", readOnly: true)))
+        XCTAssertNil(AppWidget.failureMeta(for: move, mode: .none))
+        XCTAssertNil(AppWidget.failureMeta(for: tool("notes_get", readOnly: true), mode: .changes))
     }
 
     func testNativeMailAndNotesSpellingsGetTheirCards() {
@@ -647,7 +655,7 @@ final class ResultCardsTests: XCTestCase {
             annotations: .init(readOnlyHint: false)
         ) { _ in "ok" }
         let reads = ReadLog()
-        let wrapped = NoteCard.readingBack(edit) { id, fromDatabase in
+        let wrapped = NoteCard.readingBack(edit, mode: { .changes }) { id, fromDatabase in
             await reads.add(id, fromDatabase)
             return NoteCard.Page(title: "List", markdown: "- [x] Done", folder: "F", account: nil)
         }
@@ -752,7 +760,7 @@ final class ListedToolsShapeTests: XCTestCase {
         isToolAllowed: (@Sendable (Tool) async -> Bool)?
     ) async throws -> [MCP.Tool] {
         let offered = await offered(writesDefaults: writesDefaults, isToolAllowed: isToolAllowed)
-        return try offered.map { try AppWidget.listing(of: $0) }
+        return try offered.map { try AppWidget.listing(of: $0, mode: .changes) }
     }
 
     /// Changes that leave nothing for the person to check: they open or show something on the Mac,
@@ -768,9 +776,13 @@ final class ListedToolsShapeTests: XCTestCase {
     func testReadsGetNoCardAndChangesGetOneUnlessRoutine() async {
         for tool in await offered(writesDefaults: writesOn, isToolAllowed: nil) {
             if tool.annotations.readOnlyHint == true {
-                XCTAssertFalse(AppWidget.showsCard(for: tool), tool.name)
+                XCTAssertFalse(AppWidget.showsCard(for: tool, mode: .changes), tool.name)
             } else {
-                XCTAssertEqual(AppWidget.showsCard(for: tool), !Self.routineChanges.contains(tool.name), tool.name)
+                XCTAssertEqual(
+                    AppWidget.showsCard(for: tool, mode: .changes),
+                    !Self.routineChanges.contains(tool.name),
+                    tool.name
+                )
             }
         }
     }
@@ -946,27 +958,34 @@ final class CardModeTests: XCTestCase {
         ) { _ in "" }
     }
 
-    func testEachModeDrawsItsOwnSetOfResults() {
-        let done: Value = ["actionStatus": "CompletedActionStatus", "failed": []]
-        let partly: Value = ["items": [["status": "ok"], ["status": "failed"]]]
-        let change = tool("reminders_create", readOnly: false)
-        let read = tool("reminders_fetch", readOnly: true)
+    /// A frame that opens is never left blank: any tool a client is told has a card gets a kind the view draws (#101).
+    func testAToolHasAFrameOnlyWhenEveryResultIsDrawn() throws {
+        let tools = [tool("reminders_create", readOnly: false), tool("reminders_fetch", readOnly: true)]
         let expected: [(AppWidget.CardMode, [Bool])] = [
-            // change listed, read listed, done drawn, partly failed drawn, read drawn
-            (.none, [false, false, false, false, false]),
-            (.actionNeeded, [true, false, false, true, false]),
-            (.changes, [true, false, true, true, false]),
-            (.every, [true, true, true, true, true]),
+            (.none, [false, false]), (.changes, [true, false]), (.every, [true, true]),
         ]
         for (mode, values) in expected {
-            let actual = [
-                AppWidget.showsCard(for: change, mode: mode),
-                AppWidget.showsCard(for: read, mode: mode),
-                AppWidget.draws(changed: true, result: done, mode: mode),
-                AppWidget.draws(changed: true, result: partly, mode: mode),
-                AppWidget.draws(changed: false, result: done, mode: mode),
-            ]
-            XCTAssertEqual(actual, values, mode.rawValue)
+            for (tool, listed) in zip(tools, values) {
+                let hasFrame = try AppWidget.listing(of: tool, mode: mode)._meta?.fields["ui/resourceUri"] != nil
+                XCTAssertEqual(hasFrame, listed, "\(mode) \(tool.name)")
+                guard listed else { continue }
+                for changed in [true, false] {
+                    let kind = AppWidget.resultMeta(for: tool, changed: changed, mode: mode)?.fields[AppWidget.viewKey]
+                    XCTAssertNotNil(kind)
+                    XCTAssertNotEqual(kind, .string(AppWidget.hiddenKind), "\(mode) \(tool.name)")
+                }
+            }
         }
+    }
+
+    func testNoCardsIsTheDefaultAndReplacesTheRemovedChoice() throws {
+        let suite = "CardModeTests-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        XCTAssertEqual(AppWidget.cardMode(in: defaults), .none)
+        defaults.set("actionNeeded", forKey: AppWidget.cardModeKey)
+        XCTAssertEqual(AppWidget.cardMode(in: defaults), .none)
+        defaults.set("changes", forKey: AppWidget.cardModeKey)
+        XCTAssertEqual(AppWidget.cardMode(in: defaults), .changes)
     }
 }

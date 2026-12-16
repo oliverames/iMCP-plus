@@ -2766,7 +2766,7 @@ actor ServerNetworkManager {
                     let effectiveTool = await MobileService.shared.routedTool(tool) ?? tool
 
                     let viewData = ToolViewDataBox()
-                    // A card is for a change. A read action of a tool that also writes, a preview and a dry run get none.
+                    // A read action of a tool that also writes, a preview and a dry run aren't drawn as a change.
                     let arguments = callArguments
                     let changed =
                         workspaceCallIsWrite(tool, arguments: arguments)
@@ -2846,11 +2846,7 @@ actor ServerNetworkManager {
                                 _meta: AppWidget.resultMeta(
                                     for: tool,
                                     viewData: viewData.data,
-                                    changed: AppWidget.draws(
-                                        changed: changed,
-                                        result: value,
-                                        mode: AppWidget.cardMode()
-                                    )
+                                    changed: changed
                                 )
                             )
                         }
@@ -2872,10 +2868,7 @@ actor ServerNetworkManager {
                                 .text(text: "Error: \(ToolErrorText.message(for: error))", annotations: nil, _meta: nil)
                             ],
                             isError: true,
-                            _meta: AppWidget.failureMeta(
-                                for: tool,
-                                changed: changed || AppWidget.cardMode() == .every
-                            )
+                            _meta: AppWidget.failureMeta(for: tool)
                         )
                     }
                 }

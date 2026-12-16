@@ -95,7 +95,11 @@ enum NoteCard {
     typealias Reader = @Sendable (_ id: String, _ fromDatabase: Bool) async -> Page?
 
     /// `tool`, made to draw its note on its card after it runs.
-    static func readingBack(_ tool: Tool, read: @escaping Reader) -> Tool {
+    static func readingBack(
+        _ tool: Tool,
+        mode: @escaping @Sendable () -> AppWidget.CardMode = { AppWidget.cardMode() },
+        read: @escaping Reader
+    ) -> Tool {
         guard readBackTools.contains(tool.name) else { return tool }
         return Tool(
             name: tool.name,
@@ -107,13 +111,13 @@ enum NoteCard {
         ) { arguments in
             let result = try await tool(arguments)
             let changed = changes(tool, arguments: arguments)
-            // A read action or a dry run comes back as text, with no card.
+            // A read action or a dry run isn't drawn as a changed note.
             if !changed || AppWidget.asksForDryRun(arguments) {
-                ToolCallContext.viewData?.set(AppWidget.hideCardKey, .bool(true))
+                ToolCallContext.viewData?.set(AppWidget.unchangedKey, .bool(true))
                 return result
             }
             // Best effort: the call already did its work.
-            if ToolCallContext.viewData != nil, AppWidget.showsCard(for: tool),
+            if ToolCallContext.viewData != nil, AppWidget.showsCard(for: tool, mode: mode()),
                 let id = arguments["id"]?.stringValue,
                 let page = await read(id, databaseTools.contains(tool.name))
             {

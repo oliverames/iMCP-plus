@@ -577,8 +577,8 @@ enum FilesTools {
                 )
             ) { arguments in
                 if let jobID = try string("jobID", in: arguments), !jobID.isEmpty, arguments["url"] == nil {
-                    // A status read changes nothing, so it draws no card.
-                    ToolCallContext.viewData?.set(AppWidget.hideCardKey, .bool(true))
+                    // A status read changes nothing, so its card doesn't say it did.
+                    ToolCallContext.viewData?.set(AppWidget.unchangedKey, .bool(true))
                     guard let job = await FilesDownload.Jobs.shared.job(jobID) else {
                         throw FilesError.invalidArgument(
                             "No download has the jobID \(jobID). Jobs are forgotten when iMCP+ restarts; call files_download again with the url and path to resume it."

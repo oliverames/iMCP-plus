@@ -177,7 +177,7 @@ enum FilesDownload {
             case nil: break
             }
         }
-        ToolCallContext.viewData?.set(AppWidget.hideCardKey, .bool(true))
+        ToolCallContext.viewData?.set(AppWidget.unchangedKey, .bool(true))
         var status = job.value().objectValue ?? [:]
         if !isNew { status["alreadyRunning"] = true }
         return .object(status)

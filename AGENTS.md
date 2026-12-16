@@ -77,12 +77,15 @@ in the sandbox.
 ## Result cards
 
 A card is for something the person can act on or check. Everything else comes back as data alone.
-Settings > General picks how many are drawn (`AppWidget.CardMode`): none, only a failed or partly failed
-change (the default), every change, or every result. The rules below are the "every change" set.
+Settings > General picks which tools get one (`AppWidget.CardMode`): none (the default), every tool that makes
+changes, or every result. A client opens a card's frame from the tool list, before the call runs, and can't take it
+back, so whether a tool has a card can't depend on how a call went. A tool listed with a card draws every result,
+reads, previews, status checks and failures included; it never hides one (#101).
+The rules below are for the "changes" set and say which tools are listed with a card.
 
 - **Card**: a change that was made (a note edited, a message sent, a file written), a change that failed,
   and a choice the person has to make.
-- **No card**: reads, lists and searches; previews and dry runs; status checks; and routine actions that
+- **No card**: tools that only read, list, search or check a status; and routine actions that
   leave nothing to check, such as opening or showing something on the Mac, controlling a device or
   playback, or starting a sync.
 - **One call, one card at most.** A batch tool reports the whole batch on one summary card, titled by how
@@ -92,8 +95,8 @@ change (the default), every change, or every result. The rules below are the "ev
   failed change is "<Tool title> Failed" with the reason.
 
 `AppWidget.showsCard(for:)` decides which tools ever get a card (a tool that changes something, with a kind
-of its own in `kind(forTool:)`), and `ServerController` drops the card for a call that changed nothing
-(a read action of a tool that also writes, or a dry run). A new tool takes a side in
+of its own in `kind(forTool:)`). A call that changed nothing (a read action of a tool that also writes, or a dry run)
+is drawn under a neutral title (`AppWidget.unchangedPrefix`). A new tool takes a side in
 `ListedToolsShapeTests.testReadsGetNoCardAndChangesGetOneUnlessRoutine`.
 
 ## What stays on the fork
