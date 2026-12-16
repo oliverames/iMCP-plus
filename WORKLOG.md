@@ -8,6 +8,16 @@
 
 ---
 
+## 2026-12-16 - Blank cards, catalog replacement and the dropped connector (build 77)
+
+**What changed**: A tool listed with a card draws every result, "Only when I need to act" is gone and No cards is the default (#101, e3af02a2). Replacing a track with a catalog song waits for the job that adds it (#102, 3f0c8bc8). A refreshed sign-in reaches the hub before the client gets it, and a Mac asks the hub before refusing an unknown token (#103, 56cc8be1). The PR branches for mattt/iMCP#419 and mattt/iMCP#440 have the matching changes.
+
+**Verified**: `imcp-serverTests` 2,458 of 2,459, with the remaining test fixed and its class rerun; 174 card kinds rendered in headless Chrome, none blank; build 77 on both Macs, both syncing with the hub.
+
+**Left off at**: #101, #102 and #103 each list one live check. The Macs run a locally signed build that shares the 2.0.0-beta.10 name with the published build 60.
+
+---
+
 ## 2026-12-12 - Music: library tools, folders, exact versions, and the GTA radio rebuild
 
 **What changed**: catalog songs go into a playlist through the Apple Music API's playlist endpoint by exact catalog ID, so a playlist add never adds a song to the library (the old route added every song to the library first, and matched by title, so live and compilation copies already in the library won). iTunesLibrary gives each track's exact catalog ID, date added, explicit flag, playlist-only state and playlist memberships, and lists playlists inside folders. New tools: `music_library_tracks`, `music_library_add`, `music_library_remove` (dry run, date selection, `onlyInPlaylists`, `expectedCount`, confirm), `music_folders_list`, `music_folder_create`, `music_playlist_move`, `music_playlist_update`, `music_playlist_reorder`, `music_playlist_replace_track`, `music_playlist_remove_duplicates`, `music_playlist_delete` (confirm). Every write returns per-item results and `trackCount`.
