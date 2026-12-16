@@ -8,13 +8,15 @@
 
 ---
 
-## 2026-12-16 - Blank cards, catalog replacement and the dropped connector (build 77)
+## 2026-12-16 - Blank cards, catalog replacement and the dropped connector (builds 77 and 78)
 
-**What changed**: A tool listed with a card draws every result, "Only when I need to act" is gone and No cards is the default (#101, e3af02a2). Replacing a track with a catalog song waits for the job that adds it (#102, 3f0c8bc8). A refreshed sign-in reaches the hub before the client gets it, and a Mac asks the hub before refusing an unknown token (#103, 56cc8be1). The PR branches for mattt/iMCP#419 and mattt/iMCP#440 have the matching changes.
+**What changed**: A tool listed with a card draws every result, and "Only when I need to act" became "Results I asked to see", the default (#101, e3af02a2 and e884a023). Replacing a track with a catalog song waits for the job that adds it (#102, 3f0c8bc8). A refreshed sign-in reaches the hub before the client gets it, and a Mac asks the hub before refusing an unknown token (#103, 56cc8be1). The PR branches for mattt/iMCP#419 and mattt/iMCP#440 have the matching changes.
 
-**Verified**: `imcp-serverTests` 2,458 of 2,459, with the remaining test fixed and its class rerun; 174 card kinds rendered in headless Chrome, none blank; build 77 on both Macs, both syncing with the hub.
+Cloud storage folders no longer get the Library warning (#105, 9f95d190), and a tool call without folder access no longer says the user declined (#106, cec8695d).
 
-**Left off at**: #101, #102 and #103 each list one live check. The Macs run a locally signed build that shares the 2.0.0-beta.10 name with the published build 60.
+**Verified**: `imcp-serverTests` 2,459 of 2,460, with the remaining test fixed and its class rerun; 174 card kinds rendered in headless Chrome, none blank; build 78 on both Macs, both syncing with the hub.
+
+**Left off at**: #101, #102 and #103 each list one live check. The MacBook Pro needs the Messages folder granted (#106). The connector's icon in Claude is still a letter tile (#104). The Macs run a locally signed build that shares the 2.0.0-beta.10 name with the published build 60.
 
 ---
 
