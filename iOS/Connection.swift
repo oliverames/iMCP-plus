@@ -186,6 +186,11 @@ final class PhoneConnection: ObservableObject {
     private let log = Logger(subsystem: "co.dododo.iMCP.iOS", category: "connection")
     private var loop: Task<Void, Never>?
     private var channel: (any MobileTransportChannel)?
+    /// Watches for the network changing under an open connection, while the app is open.
+    private var pathMonitor: NWPathMonitor?
+    /// The network in use when it was last seen working.
+    private var interface: String?
+    private var leftForeground: ContinuousClock.Instant?
 
     private init() {
         // The phone always connects automatically while the hub is the only way in (2026-12-07); a choice made
@@ -337,7 +342,52 @@ final class PhoneConnection: ObservableObject {
         }
     }
 
+    /// The app came to the front. A connection that iOS suspended may be dead without saying so, so after more than
+    /// a moment away it is made again instead of trusted.
+    func resume() {
+        let away = leftForeground.map { $0.duration(to: .now) } ?? .zero
+        leftForeground = nil
+        watchNetwork()
+        if channel != nil, away > .seconds(30) { redial() } else { start() }
+    }
+
+    func leaveForeground() {
+        leftForeground = .now
+    }
+
+    private func redial() {
+        stop()
+        start()
+        watchNetwork()
+    }
+
+    private func watchNetwork() {
+        guard pathMonitor == nil, credentials != nil else { return }
+        let monitor = NWPathMonitor()
+        pathMonitor = monitor
+        monitor.pathUpdateHandler = { [weak self] path in
+            let names = path.status == .satisfied ? path.availableInterfaces.map(\.name) : []
+            Task { @MainActor in self?.networkChanged(to: names) }
+        }
+        monitor.start(queue: .global(qos: .utility))
+    }
+
+    /// Dials again when the network that the connection was using is gone, and at once when a network comes back.
+    private func networkChanged(to names: [String]) {
+        guard pathMonitor != nil, let first = names.first else { return }
+        let lost = interface.map { !names.contains($0) } ?? false
+        if interface == nil || lost { interface = first }
+        if channel != nil {
+            if lost { redial() }
+        } else if dialTask == nil {
+            reconnectNow()
+        }
+    }
+
     func stop() {
+        pathMonitor?.cancel()
+        pathMonitor = nil
+        interface = nil
         loop?.cancel()
         loop = nil
         dialTask?.cancel()

@@ -28,11 +28,12 @@ struct MobileApp: App {
                 backgroundGraceTask?.cancel()
                 backgroundGraceTask = nil
                 activity.loadIfNeeded()
-                connection.start()
+                connection.resume()
                 Task { await PhoneBackend.shared.syncAll() }
                 // Keep Siri's copy of the Mac's notes and contacts current.
                 Task { try? await MacEntityIndex.refresh() }
             case .background:
+                connection.leaveForeground()
                 MobileAppDelegate.scheduleRefresh()
                 // Stay connected for iOS's short grace period, so the Mac can still reach
                 // an approval that arrives as the person leaves the app.
