@@ -787,6 +787,18 @@ final class ListedToolsShapeTests: XCTestCase {
         }
     }
 
+    /// A renamed tool would drop out of the default cards without a trace. Weather and Maps aren't built into this target.
+    func testEveryToolThePersonAsksToSeeGetsACard() async {
+        let tools = await offered(writesDefaults: writesOn, isToolAllowed: nil)
+        for name in AppWidget.askedToSee where !name.hasPrefix("weather_") && !name.hasPrefix("maps_") {
+            guard let tool = tools.first(where: { $0.name == name }) else {
+                XCTFail("No tool is named \(name)")
+                continue
+            }
+            XCTAssertTrue(AppWidget.showsCard(for: tool, mode: .asked), name)
+        }
+    }
+
     private static let localWritesOnNames: [String] = [
         "accessories_assign_room", "accessories_get", "accessories_identify", "accessories_list",
         "accessories_remove", "accessories_rename", "alarms_cancel", "alarms_create", "alarms_list",
@@ -960,9 +972,13 @@ final class CardModeTests: XCTestCase {
 
     /// A frame that opens is never left blank: any tool a client is told has a card gets a kind the view draws (#101).
     func testAToolHasAFrameOnlyWhenEveryResultIsDrawn() throws {
-        let tools = [tool("reminders_create", readOnly: false), tool("reminders_fetch", readOnly: true)]
+        let tools = [
+            tool("reminders_create", readOnly: false), tool("reminders_today", readOnly: true),
+            tool("notes_read", readOnly: true), tool("reminders_groups", readOnly: false),
+        ]
         let expected: [(AppWidget.CardMode, [Bool])] = [
-            (.none, [false, false]), (.changes, [true, false]), (.every, [true, true]),
+            (.none, [false, false, false, false]), (.asked, [false, true, false, true]),
+            (.changes, [true, false, false, true]), (.every, [true, true, true, true]),
         ]
         for (mode, values) in expected {
             for (tool, listed) in zip(tools, values) {
@@ -978,13 +994,13 @@ final class CardModeTests: XCTestCase {
         }
     }
 
-    func testNoCardsIsTheDefaultAndReplacesTheRemovedChoice() throws {
+    func testResultsThePersonAskedToSeeAreTheDefaultAndKeepTheEarlierChoice() throws {
         let suite = "CardModeTests-\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
-        XCTAssertEqual(AppWidget.cardMode(in: defaults), .none)
+        XCTAssertEqual(AppWidget.cardMode(in: defaults), .asked)
         defaults.set("actionNeeded", forKey: AppWidget.cardModeKey)
-        XCTAssertEqual(AppWidget.cardMode(in: defaults), .none)
+        XCTAssertEqual(AppWidget.cardMode(in: defaults), .asked)
         defaults.set("changes", forKey: AppWidget.cardModeKey)
         XCTAssertEqual(AppWidget.cardMode(in: defaults), .changes)
     }

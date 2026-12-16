@@ -313,6 +313,9 @@ enum AppWidget: String, CaseIterable, Sendable {
     enum CardMode: String, CaseIterable {
         /// No tool gets one.
         case none
+        /// Only the lookups in ``askedToSee``. Routine changes come back as text and don't fill the chat.
+        /// The stored value is from when this choice was called "Only when I need to act".
+        case asked = "actionNeeded"
         /// Every tool that makes changes the person might want to check.
         case changes
         /// Every tool whose result the view can draw, reads included.
@@ -323,8 +326,17 @@ enum AppWidget: String, CaseIterable, Sendable {
     static let cardModeKey = "resultCardsMode"
 
     static func cardMode(in defaults: UserDefaults = .standard) -> CardMode {
-        defaults.string(forKey: cardModeKey).flatMap(CardMode.init) ?? .none
+        defaults.string(forKey: cardModeKey).flatMap(CardMode.init) ?? .asked
     }
+
+    /// Lookups whose result is the answer the person asked for, such as what is due today. Lookups that a model
+    /// mostly makes for itself on the way to something else (IDs, searches, reading notes or mail) stay out.
+    static let askedToSee: Set<String> = [
+        "reminders_today", "reminders_overdue", "reminders_upcoming", "reminders_flagged", "reminders_urgent",
+        "reminders_fetch", "reminders_smart_list_items", "reminders_groups", "events_fetch", "mail_inbox",
+        "weather_current", "weather_daily", "weather_hourly", "weather_minute", "music_now_playing",
+        "maps_search", "maps_directions", "maps_eta",
+    ]
 
     /// The `_meta` keys that point a client at the widget.
     private static let widgetKeys: Set<String> = ["ui", "ui/resourceUri", "openai/outputTemplate"]
@@ -336,7 +348,12 @@ enum AppWidget: String, CaseIterable, Sendable {
     /// and neither does one whose result the card could only list as fields (`auto`).
     static func showsCard(for tool: Tool, mode: CardMode = cardMode()) -> Bool {
         let reads = tool.annotations.readOnlyHint == true
-        guard mode != .none, !reads || mode == .every else { return false }
+        switch mode {
+        case .none: return false
+        case .asked: guard askedToSee.contains(tool.name) else { return false }
+        case .changes: guard !reads else { return false }
+        case .every: break
+        }
         if tool.meta?["ui"] != nil, tool.meta?[viewKey] == nil { return true }
         let kind = tool.meta?[viewKey]?.stringValue ?? kind(forTool: tool.name)
         // With every result, the generic field list counts as a card too.

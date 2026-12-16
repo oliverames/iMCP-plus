@@ -76,9 +76,9 @@ in the sandbox.
 
 ## Result cards
 
-A card is for something the person can act on or check. Everything else comes back as data alone.
-Settings > General picks which tools get one (`AppWidget.CardMode`): none (the default), every tool that makes
-changes, or every result. A client opens a card's frame from the tool list, before the call runs, and can't take it
+A card shows the person something they asked to see. Calls must not fill the chat with frames.
+Settings > General picks which tools get one (`AppWidget.CardMode`): none, results the person asked to see (the
+default: the lookups in `AppWidget.askedToSee`), every tool that makes changes, or every result. A client opens a card's frame from the tool list, before the call runs, and can't take it
 back, so whether a tool has a card can't depend on how a call went. A tool listed with a card draws every result,
 reads, previews, status checks and failures included; it never hides one (#101).
 The rules below are for the "changes" set and say which tools are listed with a card.

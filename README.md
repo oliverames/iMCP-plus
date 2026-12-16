@@ -63,7 +63,7 @@ So iMCP+ carries them. It follows iMCP closely, keeps every iMCP feature, and of
 | **Reaching your Mac** | AI apps on this Mac | Also from anywhere: sign in with Tailscale and Funnel gives your Mac a public address for cloud apps like Claude on the web, or use your own Cloudflare domain |
 | **iPhone and iPad** | In progress | An app that shares Health, Alarms and Device data, and when you turn them on there, Contacts, Location, Calendar, Reminders and Home as a serving source alongside your Macs; it shows every tool call and answers approvals from your phone |
 | **Approvals** | Allow tools that make changes, per service, and trust by code signature | Also single-use six-digit pairing codes for clients that can't be verified by their signature, and an Approve automatically switch for unattended use |
-| **Result cards** | Offered in [mattt/iMCP#419](https://github.com/mattt/iMCP/pull/419) | Changes drawn like the Apple apps they were made in, in clients that support MCP Apps. A card appears for a change or a failed change; reads, previews and dry runs come back as data alone |
+| **Result cards** | Offered in [mattt/iMCP#419](https://github.com/mattt/iMCP/pull/419) | Results drawn like the Apple apps they came from, in clients that support MCP Apps. By default a card appears for a result you asked to see, such as today's reminders, events or the weather, and routine changes come back as text. Settings can also show a card for every change, every result or nothing |
 | **Updates** | From imcp.app | From this repository's GitHub Releases |
 
 ## Quick start
