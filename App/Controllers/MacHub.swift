@@ -841,15 +841,16 @@ struct HubMacs: Codable, Equatable, Sendable {
         return known + nodes.filter { !known.contains($0) }
     }
 
-    /// What a remote client is told about the Mac that answered, when there are others: which Mac made a change, and
-    /// for any call, that this Mac stands in for the one that comes first.
-    func answerNote(from node: String, among others: [String], isWrite: Bool) -> String? {
+    /// What a remote client is told about the Mac that answered, when there are others: which Mac made a change
+    /// or couldn't do what was asked, and for any call, that this Mac stands in for the one that comes first.
+    func answerNote(from node: String, among others: [String], isWrite: Bool, failed: Bool = false) -> String? {
         let nodes = [node] + others.filter { $0 != node }
         guard nodes.count > 1, let first = arranged(nodes).first(where: { !isPaused($0) }) else { return nil }
         if !order.isEmpty, first != node {
             return
                 "Answered by \(name(for: node)), which is standing in because \(name(for: first)) couldn't be reached. Its files, permissions and recent changes can differ. Tell the user before you change anything on it."
         }
+        if failed { return "This came from \(name(for: node))." }
         return isWrite ? "Done on \(name(for: node))." : nil
     }
 
@@ -1082,9 +1083,9 @@ final class HubController: ObservableObject {
     static let syncInterval: Duration = .seconds(10)
 
     /// What to tell a remote client about this Mac's answer, or nil when there is nothing to tell.
-    func answerNote(isWrite: Bool) -> String? {
+    func answerNote(isWrite: Bool, failed: Bool) -> String? {
         guard let node = identity?.node else { return nil }
-        return macs.answerNote(from: node, among: peers.map(\.node), isWrite: isWrite)
+        return macs.answerNote(from: node, among: peers.map(\.node), isWrite: isWrite, failed: failed)
     }
 
     @Published private(set) var identity: HubIdentity?

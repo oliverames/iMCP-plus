@@ -1300,8 +1300,8 @@ final class ServerController: ObservableObject {
             // Register the approval handler before listening on the socket.
             // Otherwise the first connection after launch is rejected
             // immediately because the handler is still nil.
-            await networkManager.setAnswerNote { [weak self] isWrite in
-                await self?.hub.answerNote(isWrite: isWrite)
+            await networkManager.setAnswerNote { [weak self] isWrite, failed in
+                await self?.hub.answerNote(isWrite: isWrite, failed: failed)
             }
             await networkManager.setConnectionClosedHandler { [weak self] connectionID in
                 await self?.connectionClosed(connectionID)
@@ -1944,8 +1944,9 @@ actor ServerNetworkManager {
     typealias ConnectionClosedHandler = @Sendable (UUID) async -> Void
     private var connectionClosedHandler: ConnectionClosedHandler?
 
-    /// What to tell a remote client about the Mac that answered, given whether the call made a change.
-    private var answerNote: (@Sendable (Bool) async -> String?)?
+    /// What to tell a remote client about the Mac that answered, given whether the call made a change
+    /// and whether it failed.
+    private var answerNote: (@Sendable (Bool, Bool) async -> String?)?
 
     private let services = ServiceRegistry.services
     private var serviceBindings: [String: Binding<Bool>] = [:]
@@ -2045,7 +2046,7 @@ actor ServerNetworkManager {
         self.connectionClosedHandler = handler
     }
 
-    func setAnswerNote(_ note: @escaping @Sendable (Bool) async -> String?) {
+    func setAnswerNote(_ note: @escaping @Sendable (Bool, Bool) async -> String?) {
         answerNote = note
     }
 
@@ -2875,7 +2876,7 @@ actor ServerNetworkManager {
                             var content: [MCP.Tool.Content] = [.text(text: text, annotations: nil, _meta: nil)]
                             // After the result, which stays the first text for cards and scripts to read.
                             if isRemote, !client.isPairedPhone,
-                                let note = await self.answerNote?(effectiveIsWrite && changed)
+                                let note = await self.answerNote?(effectiveIsWrite && changed, false)
                             {
                                 content.append(.text(text: note, annotations: nil, _meta: nil))
                             }
@@ -2903,7 +2904,7 @@ actor ServerNetworkManager {
                             detail: error.localizedDescription
                         )
                         var message = "Error: \(ToolErrorText.message(for: error))"
-                        if isRemote, !client.isPairedPhone, let note = await self.answerNote?(false) {
+                        if isRemote, !client.isPairedPhone, let note = await self.answerNote?(false, true) {
                             message += "\n" + note
                         }
                         return CallTool.Result(

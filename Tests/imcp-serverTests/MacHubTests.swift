@@ -643,6 +643,10 @@ final class SyncedSettingsTests: XCTestCase {
             macs.answerNote(from: "macbook-pro", among: ["home-server"], isWrite: true),
             "Done on macbook-pro."
         )
+        XCTAssertTrue(
+            macs.answerNote(from: "macbook-pro", among: ["home-server"], isWrite: false, failed: true)?
+                .hasPrefix("This came from ") == true
+        )
         let standIn = macs.answerNote(from: "home-server", among: ["macbook-pro"], isWrite: false)
         XCTAssertEqual(standIn?.hasPrefix("Answered by Home Server, which is standing in because macbook-pro"), true)
         macs.paused = ["macbook-pro"]
