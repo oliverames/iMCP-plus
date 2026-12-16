@@ -8,6 +8,18 @@
 
 ---
 
+## 2026-12-16 - Music folders and refusals, lost folder access, Check Permissions (builds 79 and 80)
+
+**What changed**: Folders and playlists are made through Apple Music, a playlist aimed at a folder goes into it, songs already in a playlist are reported, and a refused change gives Apple Music's reason (#107 to #110, 0cee3dd0). mattt/iMCP#440 has the same changes (4dfddc47). Settings > General has Check Permissions, which lists services that are on without the access they need and asks for it, and the menu shows "Fix Missing Access…" (#112, dfd0f1ac). Phone and Safari now ask for access when switched on. The private Notes tools use Full Disk Access when no folder grant is saved (6930a187).
+
+**Cause of #106**: the MacBook Pro's app container was recreated on 2026-12-14 at 6:59 PM, so the saved grants for Messages, Mail, Voice Memos and Voicemail were gone. It was already missing at 6:38 PM. What deleted it isn't known.
+
+**Verified**: 42 targeted tests. Live on throwaway items, since deleted: a folder, a playlist made in it, catalog adds, a duplicate add, a reorder, a catalog replacement right after it (pending, then finished in place), and a move into a folder; no song entered the library. After the folders were allowed, Messages, Mail, Notes, Phone, Voice Memos and Voicemail answered, and the access held through the build 80 install. Build 80 is on both Macs.
+
+**Left off at**: #104 (connector icon) and #111 (iPhone pairing) are open. Remaining live checks are in #13.
+
+---
+
 ## 2026-12-16 - Blank cards, catalog replacement and the dropped connector (builds 77 and 78)
 
 **What changed**: A tool listed with a card draws every result, and "Only when I need to act" became "Results I asked to see", the default (#101, e3af02a2 and e884a023). Replacing a track with a catalog song waits for the job that adds it (#102, 3f0c8bc8). A refreshed sign-in reaches the hub before the client gets it, and a Mac asks the hub before refusing an unknown token (#103, 56cc8be1). The PR branches for mattt/iMCP#419 and mattt/iMCP#440 have the matching changes.
