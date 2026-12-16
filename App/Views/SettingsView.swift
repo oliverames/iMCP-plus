@@ -242,6 +242,8 @@ struct GeneralSettingsView: View {
                 if latest != mutedApps { mutedApps = latest }
             }
 
+            PermissionCheckSection(model: serverController.permissionCheck)
+
             Section {
                 LabeledContent {
                     Button("Open…") {

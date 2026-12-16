@@ -63,7 +63,8 @@ struct ContentView: View {
                     isOn: $0.binding.wrappedValue
                 )
             },
-            status: statusLines
+            status: statusLines,
+            isAccessMissing: serverController.permissionCheck.missing?.isEmpty == false
         )
     }
 
@@ -163,6 +164,9 @@ struct ContentView: View {
 
     private func run(_ action: MenuAction) {
         switch action {
+        case .fixAccess:
+            UserDefaults.standard.set(SettingsPane.general.rawValue, forKey: "settingsPane")
+            SettingsWindowController.shared.show()
         case .settings:
             SettingsWindowController.shared.show()
         case .checkForUpdates:

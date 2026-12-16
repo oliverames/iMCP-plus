@@ -75,6 +75,7 @@ final class MenuBarController: NSObject {
 
     private func show() {
         guard let root, let button = statusItem?.button, let buttonWindow = button.window else { return }
+        Task { await root.serverController.permissionCheck.check() }
         let panel = self.panel ?? makePanel(root: root)
         self.panel = panel
 

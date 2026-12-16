@@ -434,6 +434,11 @@ final class ServerController: ObservableObject {
     private var remoteAccessConfigurationTask: Task<Void, Never>?
 
     // MARK: - Computed Properties for Service Configurations and Bindings
+    /// Which services are on without the access they need, for Settings and the menu.
+    private(set) lazy var permissionCheck = PermissionCheckModel { [weak self] in
+        PermissionRequirement.all(for: self?.computedServiceConfigs ?? [])
+    }
+
     var computedServiceConfigs: [ServiceConfig] {
         ServiceRegistry.configureServices(
             alarmsEnabled: $alarmsEnabled,
@@ -627,6 +632,7 @@ final class ServerController: ObservableObject {
             await MobileService.shared.servicesChanged()
         }
         await networkManager.updateServiceBindings(self.currentServiceBindings)
+        await permissionCheck.check()
         if enabled, config.service is TerminalService, HomeService.shared.state() != .notBundled {
             TerminalService.shared.scanInBackground()
         }

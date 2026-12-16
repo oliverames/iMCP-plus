@@ -2,6 +2,7 @@ import Foundation
 
 /// The commands in the menu bar menu that run an action.
 enum MenuAction: String, CaseIterable, Equatable {
+    case fixAccess
     case settings
     case checkForUpdates
     case about
@@ -9,6 +10,7 @@ enum MenuAction: String, CaseIterable, Equatable {
 
     var title: String {
         switch self {
+        case .fixAccess: "Fix Missing Access…"
         case .settings: "Settings…"
         case .checkForUpdates: "Check for Updates…"
         case .about: "About iMCP+"
@@ -43,7 +45,8 @@ enum MenuStructure {
     static func make(
         isServerEnabled: Bool,
         services: [MenuServiceItem],
-        status: [String]
+        status: [String],
+        isAccessMissing: Bool = false
     ) -> [MenuSection] {
         var sections: [MenuSection] = [
             .server(isOn: isServerEnabled, status: isServerEnabled ? status : [])
@@ -51,7 +54,7 @@ enum MenuStructure {
         if isServerEnabled { sections.append(.services(items: services)) }
         return sections + [
             .activity,
-            .actions([.settings, .checkForUpdates, .about]),
+            .actions((isAccessMissing ? [.fixAccess] : []) + [.settings, .checkForUpdates, .about]),
             .actions([.quit]),
         ]
     }

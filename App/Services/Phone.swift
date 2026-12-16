@@ -178,6 +178,25 @@ final class PhoneService: NSObject, Service, NSOpenSavePanelDelegate {
 
     // MARK: - Database Access
 
+    var isActivated: Bool {
+        get async {
+            if canAccessDatabaseAtDefaultPath { return true }
+            guard case .directory = try? resolveBookmarkedGrant() else { return false }
+            return canAccessDatabaseUsingBookmark
+        }
+    }
+
+    /// Asks for the call history folder when the service is turned on.
+    ///
+    /// `phone_call` needs no folder, so a canceled choice leaves the service on.
+    func activate() async throws {
+        do {
+            try await requestDatabaseAccess()
+        } catch {
+            log.notice("Call history isn't available: \(error.localizedDescription)")
+        }
+    }
+
     /// Ensures the call history database is readable, asking the user to grant access if needed.
     ///
     /// The grant has to cover the `CallHistoryDB` folder, not just the store file.

@@ -56,6 +56,14 @@ final class SafariService: NSObject, Service {
     /// The write tools start off until the person turns on "Allow tools that make changes".
     var writesEnabledByDefault: Bool { false }
 
+    /// Whether the bookmarks can be read, from Safari's own file or an exported one.
+    var isActivated: Bool {
+        get async {
+            if (try? await Self.readLibrary()) != nil { return true }
+            return (try? resolveExportURL()) != nil
+        }
+    }
+
     /// Asks for an exported bookmarks file when iMCP can't read Safari's own and none is chosen yet.
     ///
     /// The other tools need no file, so a canceled or unreadable choice leaves the service on.

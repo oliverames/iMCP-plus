@@ -123,7 +123,7 @@ final class MessageService: NSObject, Service, NSOpenSavePanelDelegate {
             throw DatabaseAccessError.fileNotReadable
         }
 
-        storeBookmark(for: selectedURL)
+        try storeBookmark(for: selectedURL)
 
         // The Attachments subfolder needs a grant of its own (see
         // withAttachmentsGrantScope). Offer it in the same user-initiated
@@ -1708,18 +1708,14 @@ final class MessageService: NSObject, Service, NSOpenSavePanelDelegate {
         }
     }
 
-    private func storeBookmark(for url: URL) {
-        do {
-            let bookmarkData = try url.bookmarkData(
-                options: [.withSecurityScope, .securityScopeAllowOnlyReadAccess],
-                includingResourceValuesForKeys: nil,
-                relativeTo: nil
-            )
-            UserDefaults.standard.set(bookmarkData, forKey: messagesDatabaseBookmarkKey)
-            log.debug("Successfully created and stored bookmark")
-        } catch {
-            log.error("Failed to create bookmark: \(error.localizedDescription)")
-        }
+    private func storeBookmark(for url: URL) throws {
+        let bookmarkData = try url.bookmarkData(
+            options: [.withSecurityScope, .securityScopeAllowOnlyReadAccess],
+            includingResourceValuesForKeys: nil,
+            relativeTo: nil
+        )
+        UserDefaults.standard.set(bookmarkData, forKey: messagesDatabaseBookmarkKey)
+        log.debug("Successfully created and stored bookmark")
     }
 
     private func isMessagesDirectory(_ url: URL) -> Bool {

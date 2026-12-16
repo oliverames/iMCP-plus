@@ -38,8 +38,23 @@ final class MenuStructureTests: XCTestCase {
         XCTAssertEqual(sections[0], .server(isOn: true, status: ["Remote access: Tailscale Funnel"]))
     }
 
+    func testMissingAccessAddsARowAboveSettings() {
+        let sections = MenuStructure.make(
+            isServerEnabled: true,
+            services: services,
+            status: [],
+            isAccessMissing: true
+        )
+        XCTAssertEqual(sections[3], .actions([.fixAccess, .settings, .checkForUpdates, .about]))
+    }
+
     func testEveryActionAppearsOnceAndHasATitle() {
-        let sections = MenuStructure.make(isServerEnabled: true, services: services, status: [])
+        let sections = MenuStructure.make(
+            isServerEnabled: true,
+            services: services,
+            status: [],
+            isAccessMissing: true
+        )
         let actions = sections.flatMap { section -> [MenuAction] in
             if case .actions(let actions) = section { return actions }
             return []
