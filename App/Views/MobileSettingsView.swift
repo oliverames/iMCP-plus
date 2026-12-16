@@ -208,7 +208,18 @@ struct MobileSettingsView: View {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(device.name)
                     HStack(spacing: 6) {
-                        StatusBadge(text: isConnected ? "Connected" : "Away", kind: isConnected ? .good : .neutral)
+                        let seen = MobileService.lastSeen(device.id)
+                        // iOS wakes the app now and then to sync, so a phone seen today is asleep, not lost.
+                        let sleeps = seen.map { $0.timeIntervalSinceNow > -24 * 3600 } ?? false
+                        StatusBadge(
+                            text: isConnected ? "Connected" : sleeps ? "Asleep" : "Away",
+                            kind: isConnected ? .good : .neutral
+                        )
+                        if !isConnected, let seen {
+                            Text("Last synced \(seen.formatted(.relative(presentation: .named)))")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
                         if isConnected, let connectedTransport {
                             Text("via \(connectedTransport.shortLabel)")
                                 .font(.caption)

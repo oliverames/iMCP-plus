@@ -1381,15 +1381,30 @@ actor MobileService: MobileBackend {
         }
         let previous = self.link
         self.link = link
+        noteSeen(link.device.id)
         if let previous, previous !== link { Task { await previous.close() } }
         syncTask?.cancel()
         syncTask = Task { [weak self] in await self?.syncLoop(link) }
         return true
     }
 
+    /// When a phone was last connected, also when the connection was only a background sync.
+    static let lastSeenKey = "mobileLastSeen"
+    static func lastSeen(_ device: String? = nil, in defaults: UserDefaults = .standard) -> Date? {
+        let seen = defaults.dictionary(forKey: lastSeenKey) as? [String: Date] ?? [:]
+        return device.map { seen[$0] } ?? seen.values.max()
+    }
+
+    private func noteSeen(_ device: String) {
+        var seen = defaults.dictionary(forKey: Self.lastSeenKey) as? [String: Date] ?? [:]
+        seen[device] = Date()
+        defaults.set(seen, forKey: Self.lastSeenKey)
+    }
+
     func detach(_ link: any MobilePeerLink) {
         guard self.link === link else { return }
         self.link = nil
+        noteSeen(link.device.id)
         syncTask?.cancel()
         syncTask = nil
         log.notice("The iPhone or iPad disconnected")
@@ -2071,6 +2086,7 @@ actor MobileService: MobileBackend {
         var object: [String: Value] = [
             "paired_devices": .array(pairings.devices().map { .string($0.name) }),
             "connected": .bool(link != nil),
+            "last_seen": Self.lastSeen(in: defaults).map { .string(MobileArguments.format($0)) } ?? .null,
             "services": .object(services),
         ]
         if let link {
@@ -2079,6 +2095,9 @@ actor MobileService: MobileBackend {
             if let phone = await refreshPhoneStatus(link) {
                 object["phone"] = phone
             }
+        } else if let seen = Self.lastSeen(in: defaults), seen.timeIntervalSinceNow > -24 * 3600 {
+            object["note"] =
+                "The app isn't open on the phone, which is normal: iOS wakes it now and then to send changes, then it disconnects. Answers come from the data it sent. Opening iMCP+ on the phone connects it."
         }
         return .object(object)
     }

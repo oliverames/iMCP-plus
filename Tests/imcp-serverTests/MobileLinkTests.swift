@@ -732,6 +732,19 @@ final class MobileRetryTests: XCTestCase {
         XCTAssertEqual(fresh.calls.filter { $0.tool == "alarms_list" }.count, 1)
     }
 
+    /// A phone that iOS put to sleep is told apart from one that was never here.
+    func testAPhoneThatDisconnectsIsRememberedAsSeen() async throws {
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: "mobile-seen-\(UUID().uuidString)"))
+        let service = MobileService(cache: cache, pairings: pairings, defaults: defaults, advertise: false)
+        XCTAssertNil(MobileService.lastSeen(in: defaults))
+        let link = FakeLink(device: "iphone") { _, _ in "{}" }
+        await attach(link, to: service)
+        await service.disconnect()
+        XCTAssertNotNil(MobileService.lastSeen("iphone", in: defaults))
+        XCTAssertNil(MobileService.lastSeen("ipad", in: defaults))
+        await service.stop()
+    }
+
     func testHungLinkIsReplacedAfterTheLivenessTimeout() async throws {
         let service = MobileService(
             cache: cache,
