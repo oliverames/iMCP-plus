@@ -10,11 +10,11 @@ final class MacToolIntentDescriptionsTests: XCTestCase {
     // Pinned at prep HEAD and re-verified at apply time: every IntentDescription
     // and every @Parameter/@Property description in iOS/ and App/Intents/ is extracted below.
     // A new intent or parameter must update these counts deliberately.
-    private static let expectedIntentDescriptionCount = 23
-    private static let expectedParameterDescriptionCount = 22
+    private static let expectedIntentDescriptionCount = 25
+    private static let expectedParameterDescriptionCount = 34
     private static let expectedPropertyDescriptionCount = 7
-    private static let expectedMacIntentDescriptionCount = 23
-    private static let expectedMacParameterDescriptionCount = 22
+    private static let expectedMacIntentDescriptionCount = 25
+    private static let expectedMacParameterDescriptionCount = 34
     private static let expectedMacPropertyDescriptionCount = 7
 
     func testIntentAndParameterDescriptionsAvoidForbiddenWords() throws {
