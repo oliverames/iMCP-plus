@@ -121,7 +121,8 @@ struct CallMacToolIntent {
         if annotations.readOnlyHint != true {
             try await requestConfirmation(
                 actionName: .run,
-                dialog: "Run \(toolName) on your Mac with \(MacToolArguments.summary(arguments))?"
+                dialog:
+                    "\(annotations.title ?? "Run \(toolName)") on your Mac with \(MacToolArguments.summary(arguments))?"
             )
             return .result(
                 value: try await runConfirmedMacTool(toolName, arguments, timeout: MacToolCallBudget.long)

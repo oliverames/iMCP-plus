@@ -2627,6 +2627,9 @@ actor ServerNetworkManager {
             }
 
             log.notice("Tool call received from \(connectionID): \(params.name)")
+            // People read the title; a model may also need the name to call or turn on.
+            let toolTitle = services.lazy.flatMap(\.tools).first { $0.name == params.name }?.annotations.title
+            let toolLabel = toolTitle.map { "\"\($0)\" (\(params.name))" } ?? params.name
 
             guard RunningCalls.shared.begin() else {
                 log.notice("Tool call rejected: iMCP is quitting")
@@ -2677,7 +2680,7 @@ actor ServerNetworkManager {
                 return CallTool.Result(
                     content: [
                         .text(
-                            text: "Tool \(params.name) is currently disabled in iMCP+ settings.",
+                            text: "\(toolLabel) is turned off in iMCP+ settings.",
                             annotations: nil,
                             _meta: nil
                         )
@@ -2708,8 +2711,8 @@ actor ServerNetworkManager {
                     return CallTool.Result(
                         content: [
                             .text(
-                                text: notAllowedMessage?(params.name)
-                                    ?? "The iMCP+ access token for this client doesn't allow the tool \(params.name).",
+                                text: notAllowedMessage?(toolTitle ?? params.name)
+                                    ?? "The iMCP+ access token for this client doesn't allow \(toolLabel).",
                                 annotations: nil,
                                 _meta: nil
                             )
@@ -2728,8 +2731,8 @@ actor ServerNetworkManager {
                     let detail = client.isPairedPhone ? "No confirmation from the iPhone" : "No confirmation from Siri"
                     let message =
                         client.isPairedPhone
-                        ? "The Mac didn't get a confirmation for this change from the iPhone, so it didn't run \(params.name). Ask Siri again and confirm it."
-                        : "iMCP+ didn't get a confirmation for this change, so it didn't run \(params.name). Ask Siri again and confirm it."
+                        ? "The Mac didn't get a confirmation for this change from the iPhone, so it didn't run \(toolTitle ?? params.name). Ask Siri again and confirm it."
+                        : "iMCP+ didn't get a confirmation for this change, so it didn't run \(toolTitle ?? params.name). Ask Siri again and confirm it."
                     await record(.denied, detail: detail)
                     return CallTool.Result(
                         content: [

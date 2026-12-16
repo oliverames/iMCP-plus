@@ -72,7 +72,7 @@ struct CallLocalToolIntent {
         if annotations.readOnlyHint != true {
             try await requestConfirmation(
                 actionName: .run,
-                dialog: "Run \(toolName) with \(MacToolArguments.summary(arguments))?"
+                dialog: "\(annotations.title ?? "Run \(toolName)") with \(MacToolArguments.summary(arguments))?"
             )
             return .result(
                 value: try await LocalSiriBridge.runToolJSON(
