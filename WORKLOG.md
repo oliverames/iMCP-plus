@@ -8,6 +8,16 @@
 
 ---
 
+## 2026-12-16 - 2.0.0-beta.11, and Music changes lost on the way to iCloud (builds 81 to 83)
+
+**What changed**: Published `2.0.0-beta.11` (build 81, 4df28e38). A folder that Apple Music doesn't have is refused instead of reported as a successful move (#107, a634045c). Music loses the first change it sends over a connection that died while idle (store error 7518, "The network connection was lost"), which brought deleted playlists back and left "For Kaya" on this Mac only. A change that is taken back now goes first after 45 idle seconds, and iMCP+'s own Apple Music changes send a GET first (#113, 6a17a470). A creation that wasn't confirmed isn't repeated. An empty description no longer reads "missing value" (c6045663). mattt/iMCP#440 has the same changes (f5bd2b1b).
+
+**Verified**: beta.11's download, checksum, notarization and live appcast. For #113, the delete of an idle playlist was seen lost on build 81; on build 82 the log shows the first change lost and the delete accepted. The Mac was on a phone's hotspot. 24 playlist tests. Build 83 is on both Macs.
+
+**Left off at**: beta.11 doesn't have the #113 fix. "iMCP Del in3", a test playlist whose delete was lost, may still be in iCloud.
+
+---
+
 ## 2026-12-16 - Music folders and refusals, lost folder access, Check Permissions (builds 79 and 80)
 
 **What changed**: Folders and playlists are made through Apple Music, a playlist aimed at a folder goes into it, songs already in a playlist are reported, and a refused change gives Apple Music's reason (#107 to #110, 0cee3dd0). mattt/iMCP#440 has the same changes (4dfddc47). Settings > General has Check Permissions, which lists services that are on without the access they need and asks for it, and the menu shows "Fix Missing Access…" (#112, dfd0f1ac). Phone and Safari now ask for access when switched on. The private Notes tools use Full Disk Access when no folder grant is saved (6930a187).
