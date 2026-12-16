@@ -161,7 +161,7 @@ final class MusicPlaylistWritesTests: XCTestCase {
             }
         }
         let maker = Maker()
-        let creations = MusicCreations(patience: .milliseconds(100))
+        let creations = MusicCreations(patience: .milliseconds(100), defaults: defaults) { _, _ in nil }
         let request = MusicCreations.Request(kind: "playlist", name: "Mix", folderID: nil)
 
         // Music is slow to show it: the answer is pending, and the work goes on.
@@ -186,8 +186,32 @@ final class MusicPlaylistWritesTests: XCTestCase {
         XCTAssertEqual(count, 4)
     }
 
+    /// iMCP restarted after a create whose answer was lost, and the client asks again.
+    func testARepeatedCreateAfterARestartFindsTheFirstPlaylist() async throws {
+        let request = MusicCreations.Request(kind: "playlist", name: "Mix", folderID: "F")
+        let before = MusicCreations(patience: .milliseconds(20), defaults: defaults) { _, _ in nil }
+        _ = try await before.create(request) {
+            try await Task.sleep(for: .seconds(60))
+            return [:]
+        }
+        let made: @Sendable () async throws -> Value = {
+            XCTFail("A second playlist was made.")
+            return [:]
+        }
+        let unseen = MusicCreations(defaults: defaults) { _, _ in nil }
+        let waiting = try await unseen.create(request, make: made)
+        XCTAssertEqual(waiting.objectValue?["status"], "pending")
+        let seen = MusicCreations(defaults: defaults) { _, _ in "ID1" }
+        let found = try await seen.create(request, make: made)
+        XCTAssertEqual(found.objectValue?["id"], "ID1")
+        XCTAssertEqual(found.objectValue?["alreadyCreated"], true)
+        // It never showed up, so it can be made after all.
+        let later = try await unseen.create(request, now: Date() + 200) { ["id": "ID2"] }
+        XCTAssertEqual(later.objectValue?["id"], "ID2")
+    }
+
     func testAFailedCreateCanBeTriedAgain() async throws {
-        let creations = MusicCreations(patience: .seconds(5))
+        let creations = MusicCreations(patience: .seconds(5), defaults: defaults) { _, _ in nil }
         let request = MusicCreations.Request(kind: "folder", name: "Mix", folderID: nil)
         do {
             _ = try await creations.create(request) { throw MusicPlaylistWriteError.failed("no") }

@@ -150,7 +150,7 @@ enum MusicLibraryIndex {
 /// answer was lost sees nothing new in the library and asks again. So an answer doesn't wait for Music for long, the
 /// work goes on without its caller, and asking again returns the first one instead of making a second.
 actor MusicCreations {
-    struct Request: Hashable, Sendable {
+    struct Request: Hashable, Codable, Sendable {
         var kind: String
         var name: String
         var folderID: String?
@@ -167,10 +167,64 @@ actor MusicCreations {
         var id: String?
     }
 
+    /// A creation as it is kept across a restart, without its work.
+    private struct Record: Codable {
+        var request: Request
+        var started: Date
+        var id: String?
+    }
+
+    private static let defaultsKey = "musicRecentCreations"
+
     private let patience: Duration
+    private let defaults: UserDefaults
+    private let find: @Sendable (Request, Date) async throws -> String?
     private var entries: [Request: Entry] = [:]
 
-    init(patience: Duration = .seconds(20)) { self.patience = patience }
+    init(
+        patience: Duration = .seconds(20),
+        defaults: UserDefaults = .standard,
+        find: @escaping @Sendable (Request, Date) async throws -> String? = MusicCreations.findInLibrary
+    ) {
+        self.patience = patience
+        self.defaults = defaults
+        self.find = find
+    }
+
+    /// The newest playlist or folder with the request's name and place that Music got since `started`.
+    private static func findInLibrary(_ request: Request, since started: Date) async throws -> String? {
+        try await MusicLibraryIndex.read().playlists
+            .filter {
+                $0.kind == (request.kind == "folder" ? "folder" : "user") && $0.name == request.name
+                    && $0.parentID == request.folderID
+                    && $0.dateAdded.map { $0 >= started.addingTimeInterval(-5) } ?? false
+            }
+            .max { ($0.dateAdded ?? .distantPast) < ($1.dateAdded ?? .distantPast) }?.id
+    }
+
+    private func records(now: Date) -> [Record] {
+        guard let data = defaults.data(forKey: Self.defaultsKey),
+            let records = try? JSONDecoder().decode([Record].self, from: data)
+        else { return [] }
+        return records.filter { now.timeIntervalSince($0.started) < Self.lifetime }
+    }
+
+    private func save(_ records: [Record]) {
+        defaults.set(try? JSONEncoder().encode(records), forKey: Self.defaultsKey)
+    }
+
+    private static func note(_ request: Request) -> String {
+        "This \(request.kind) was made by an earlier call with the same name and place, so no other was made."
+    }
+
+    private static func pending(_ request: Request) -> Value {
+        [
+            "name": .string(request.name), "kind": .string(request.kind), "status": "pending",
+            "note": .string(
+                "Music hasn't shown the new \(request.kind) yet. It will arrive by itself. Make the same call again in a minute for its ID; that won't make a second one."
+            ),
+        ]
+    }
 
     func create(
         _ request: Request,
@@ -180,10 +234,26 @@ actor MusicCreations {
     ) async throws -> Value {
         entries = entries.filter { now.timeIntervalSince($0.value.started) < Self.lifetime }
         let earlier = again ? nil : entries[request]
+        // Made before iMCP restarted: the work is gone, but what it made may be there.
+        if earlier == nil, !again, let record = records(now: now).first(where: { $0.request == request }) {
+            if let id = try await find(request, record.started) {
+                return [
+                    "id": .string(id), "name": .string(request.name), "kind": .string(request.kind),
+                    "parentID": request.folderID.map(Value.string) ?? .null, "alreadyCreated": true,
+                    "note": .string(Self.note(request)),
+                ] as Value
+            }
+            // Music takes up to a minute or two to show it. After that, it was never made or is gone.
+            if record.id == nil, now.timeIntervalSince(record.started) < 120 { return Self.pending(request) }
+        }
         let work: Task<Value, any Error>
         if let earlier {
             work = earlier.work
         } else {
+            save(
+                records(now: now).filter { $0.request != request }
+                    + [Record(request: request, started: now, id: nil)]
+            )
             work = Task.detached(priority: .userInitiated) {
                 // Quitting waits for it, as it does for a call.
                 let isCounted = RunningCalls.shared.begin()
@@ -194,18 +264,13 @@ actor MusicCreations {
             Task { await self.settle(request, work) }
         }
         guard var object = try await Self.value(of: work, within: patience)?.objectValue else {
-            return [
-                "name": .string(request.name), "kind": .string(request.kind), "status": "pending",
-                "note": .string(
-                    "Music hasn't shown the new \(request.kind) yet. It will arrive by itself. Make the same call again in a minute for its ID; that won't make a second one."
-                ),
-            ] as Value
+            return Self.pending(request)
         }
         if earlier != nil {
             object["alreadyCreated"] = true
-            let note =
-                "This \(request.kind) was made by an earlier call with the same name and place, so no other was made."
-            object["note"] = .string([object["note"]?.stringValue, note].compactMap { $0 }.joined(separator: " "))
+            object["note"] = .string(
+                [object["note"]?.stringValue, Self.note(request)].compactMap { $0 }.joined(separator: " ")
+            )
         }
         return .object(object)
     }
@@ -213,6 +278,7 @@ actor MusicCreations {
     /// Forgets a playlist or folder that was deleted, so the same name can be made again.
     func forget(_ id: String) {
         entries = entries.filter { $0.value.id != id }
+        save(records(now: Date()).filter { $0.id != id })
     }
 
     /// Keeps the new ID, or drops a creation that failed so that it can be tried again.
@@ -220,8 +286,15 @@ actor MusicCreations {
         let result = await work.result
         guard entries[request]?.work == work else { return }
         switch result {
-        case .success(let value): entries[request]?.id = value.objectValue?["id"]?.stringValue
-        case .failure: entries[request] = nil
+        case .success(let value):
+            let id = value.objectValue?["id"]?.stringValue
+            entries[request]?.id = id
+            var records = records(now: Date())
+            for index in records.indices where records[index].request == request { records[index].id = id }
+            save(records)
+        case .failure:
+            entries[request] = nil
+            save(records(now: Date()).filter { $0.request != request })
         }
     }
 
