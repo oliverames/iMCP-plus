@@ -2455,7 +2455,7 @@ body {
       tag ? el("div", "mctag" + (tagClass ? " " + tagClass : ""), tag) : null);
   }
   const SONG_STATUS = { added: ["Added", ""], pending: ["Adding…", "pending"], failed: ["Failed", "failed"], removed: ["Removed", ""],
-    notInLibrary: ["Not in library", "failed"], alreadyInLibrary: ["Already there", ""], moved: ["Moved", ""], alreadyThere: ["Already there", ""] };
+    notInLibrary: ["Not in library", "failed"], alreadyInLibrary: ["Already there", ""], alreadyInPlaylist: ["Already in the playlist", ""], moved: ["Moved", ""], alreadyThere: ["Already there", ""] };
   function renderMusicChange(title, raw) {
     const data = unwrap(raw);
     if (!data || typeof data !== "object" || Array.isArray(data) || data.__error || data.error || data.success === false) return renderDone(title, raw);
