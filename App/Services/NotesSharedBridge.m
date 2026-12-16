@@ -26,10 +26,13 @@
 #import <CommonCrypto/CommonDigest.h>
 #import <Foundation/Foundation.h>
 #import <dlfcn.h>
+#import <fcntl.h>
 #import <objc/message.h>
 #import <objc/runtime.h>
 #import <sqlite3.h>
+#import <pwd.h>
 #import <sys/stat.h>
+#import <unistd.h>
 
 #import "NotesPrivateRules.h"
 
@@ -185,10 +188,22 @@ static Class cls(NSString *name) {
 
 static NSString *const kBookmarkKey = @"me.mattt.iMCP.notesContainerBookmark";
 
-/// Starts the security scope the Notes service's folder grant carries. Without it the sandbox and
-/// TCC both refuse the Notes group container.
+/// Whether the app can open the Notes database with no folder grant, which Full Disk Access allows.
+static BOOL canOpenStoreDirectly(void) {
+    // NSHomeDirectory() is the app's container in a sandboxed app.
+    struct passwd *user = getpwuid(getuid());
+    if (!user || !user->pw_dir) return NO;
+    NSString *path = [@(user->pw_dir) stringByAppendingPathComponent:@"Library/Group Containers/group.com.apple.notes/NoteStore.sqlite"];
+    int descriptor = open(path.fileSystemRepresentation, O_RDWR | O_CLOEXEC);
+    if (descriptor < 0) return NO;
+    close(descriptor);
+    return YES;
+}
+
+/// Starts the security scope the Notes service's folder grant carries. Without it, or Full Disk Access,
+/// the sandbox and TCC both refuse the Notes group container.
 static void startScope(void) {
-    if (gScopedURL) return;
+    if (gScopedURL || canOpenStoreDirectly()) return;
     NSData *data = [[NSUserDefaults standardUserDefaults] dataForKey:kBookmarkKey];
     if (!data) {
         if (getenv("APP_SANDBOX_CONTAINER_ID")) {
