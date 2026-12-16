@@ -181,7 +181,13 @@ enum NotesPrivateTools {
             inputSchema: .object(properties: [:], additionalProperties: false),
             annotations: .init(title: "Notes Status", readOnlyHint: true, openWorldHint: false)
         ) { _ in
-            let bridge = try await NotesPrivate.perform(NotesPrivate.Request(action: "status", args: [:]))
+            let bridge: [String: Any]
+            do {
+                bridge = try await NotesPrivate.perform(NotesPrivate.Request(action: "status", args: [:]))
+            } catch let failure as NotesPrivate.Failure {
+                // Notes being out of reach is what this tool is asked to report.
+                bridge = ["storeOpen": false, "storeError": failure.message]
+            }
             return try Value(
                 jsonObject: NotesPrivate.statusReport(
                     bridge,

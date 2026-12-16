@@ -401,6 +401,32 @@ final class ToolDefinitionTests: XCTestCase {
         )
         struct Plain: Error {}
         XCTAssertEqual(ToolErrorText.message(for: Plain()), "Plain()")
+        let system = NSError(
+            domain: "MusicServiceError",
+            code: 1,
+            userInfo: [
+                NSLocalizedDescriptionKey: "Apple Music access not authorized.",
+                NSLocalizedRecoverySuggestionErrorKey: "Allow it in System Settings.",
+            ]
+        )
+        XCTAssertEqual(
+            ToolErrorText.message(for: system),
+            "Apple Music access not authorized. Allow it in System Settings."
+        )
+        struct Music: Error, CustomStringConvertible {
+            let description = """
+                MusicDataRequest.Error(
+                  status: 400,
+                  title: "Invalid Parameter Value",
+                  detailText: "Value must be an integer less than or equal to 25",
+                  originalResponse: MusicDataResponse(data: 300 bytes)
+                )
+                """
+        }
+        XCTAssertEqual(
+            ToolErrorText.message(for: Music()),
+            "Apple Music refused the request: Invalid Parameter Value. Value must be an integer less than or equal to 25"
+        )
     }
 }
 

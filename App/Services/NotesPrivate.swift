@@ -1549,9 +1549,13 @@ enum NotesPrivate {
             return entry
         }
         let privateReason = privateEnabled ? nil : "Private Notes features are off."
-        let bridgeReason = ready ? nil : "Some private selectors are missing on this macOS version."
+        let storeError = bridge["storeError"] as? String
+        let bridgeReason =
+            ready ? nil : storeError ?? "Some private selectors are missing on this macOS version."
+        var store: [String: Any] = ["readable": storeOpen, "schemaOk": storeError == nil && missing.isEmpty]
+        if let storeError { store["reason"] = storeError }
         return [
-            "store": ["readable": storeOpen, "schemaOk": missing.isEmpty],
+            "store": store,
             "helpers": [
                 "bridge": ["ready": storeOpen],
                 "private": ["ready": privateEnabled && ready],

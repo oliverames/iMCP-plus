@@ -340,6 +340,26 @@ enum ToolErrorText {
         if let localized = error as? LocalizedError, let text = localized.errorDescription, !text.isEmpty {
             return text
         }
-        return String(describing: error)
+        let described = String(describing: error)
+        // A system error prints as its domain, code and whole userInfo. Its own sentences say more.
+        if described.hasPrefix("Error Domain=") {
+            let system = error as NSError
+            return [system.localizedDescription, system.localizedRecoverySuggestion]
+                .compactMap { $0 }.joined(separator: " ")
+        }
+        // MusicKit prints the whole response over many lines; its title and detailText are the message.
+        if described.hasPrefix("MusicDataRequest.Error(") {
+            let parts = ["title", "detailText"].compactMap { field -> String? in
+                guard
+                    let line = described.split(separator: "\n").first(where: {
+                        $0.trimmingCharacters(in: .whitespaces).hasPrefix("\(field): ")
+                    })
+                else { return nil }
+                return line.trimmingCharacters(in: .whitespaces).dropFirst(field.count + 2)
+                    .trimmingCharacters(in: CharacterSet(charactersIn: "\","))
+            }
+            if !parts.isEmpty { return "Apple Music refused the request: " + parts.joined(separator: ". ") }
+        }
+        return described
     }
 }

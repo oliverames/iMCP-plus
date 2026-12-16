@@ -3863,6 +3863,14 @@ final class NotesParagraphLinkTests: XCTestCase {
         let missingFeatures = missing["features"] as? [String: [String: Any]]
         XCTAssertEqual(missingFeatures?["coreDeepWrites"]?["available"] as? Bool, false)
 
+        let closed = NotesPrivate.statusReport(
+            ["storeOpen": false, "storeError": "No access to the Notes folder."],
+            privateEnabled: true
+        )
+        XCTAssertEqual((closed["store"] as? [String: Any])?["reason"] as? String, "No access to the Notes folder.")
+        let closedFeatures = closed["features"] as? [String: [String: Any]]
+        XCTAssertEqual(closedFeatures?["nativeTags"]?["reason"] as? String, "No access to the Notes folder.")
+
         let off = NotesPrivate.statusReport(bridge, privateEnabled: false)
         let offFeatures = off["features"] as? [String: [String: Any]]
         XCTAssertEqual(offFeatures?["nativeTags"]?["available"] as? Bool, false)
