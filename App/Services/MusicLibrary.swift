@@ -553,7 +553,7 @@ enum MusicCloudLibrary {
             if let found = match(playlist, in: candidates) {
                 guard found.canEdit else {
                     throw MusicPlaylistWriteError.notEditable(
-                        "Apple Music doesn't let that playlist be changed. Only playlists that you made can take catalog songs."
+                        "Apple Music doesn't take catalog songs for that playlist: it's someone else's, or it's shared for collaboration. If it's a shared one of yours, add the songs to another of your playlists first, then pass their trackIDs from there, which Music adds itself."
                     )
                 }
                 await IDs.shared.set(found.id, for: playlist.id)

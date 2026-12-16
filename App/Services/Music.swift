@@ -345,6 +345,11 @@ private struct MusicCatalogResult: Encodable {
     let artistName: String?
     let url: URL?
     let artworkURL: URL?
+    /// For a song: what tells one recording from another with the same title.
+    var album: String? = nil
+    var durationSeconds: Int? = nil
+    /// explicit or clean, when Apple Music marks the song.
+    var contentRating: String? = nil
 }
 
 extension MusicService {
@@ -585,7 +590,10 @@ extension MusicService {
                     title: $0.title,
                     artistName: $0.artistName,
                     url: $0.url,
-                    artworkURL: $0.artwork?.url(width: artworkSize, height: artworkSize)
+                    artworkURL: $0.artwork?.url(width: artworkSize, height: artworkSize),
+                    album: $0.albumTitle,
+                    durationSeconds: $0.duration.map { seconds in Int(seconds.rounded()) },
+                    contentRating: $0.contentRating.map { rating in rating == .explicit ? "explicit" : "clean" }
                 )
             }
         )
