@@ -1300,6 +1300,9 @@ final class ServerController: ObservableObject {
             // Register the approval handler before listening on the socket.
             // Otherwise the first connection after launch is rejected
             // immediately because the handler is still nil.
+            await networkManager.setAnswerNote { [weak self] isWrite in
+                await self?.hub.answerNote(isWrite: isWrite)
+            }
             await networkManager.setConnectionClosedHandler { [weak self] connectionID in
                 await self?.connectionClosed(connectionID)
             }
@@ -1941,6 +1944,9 @@ actor ServerNetworkManager {
     typealias ConnectionClosedHandler = @Sendable (UUID) async -> Void
     private var connectionClosedHandler: ConnectionClosedHandler?
 
+    /// What to tell a remote client about the Mac that answered, given whether the call made a change.
+    private var answerNote: (@Sendable (Bool) async -> String?)?
+
     private let services = ServiceRegistry.services
     private var serviceBindings: [String: Binding<Bool>] = [:]
     private var disabledTools: Set<String> = []
@@ -2037,6 +2043,10 @@ actor ServerNetworkManager {
 
     func setConnectionClosedHandler(_ handler: @escaping ConnectionClosedHandler) {
         self.connectionClosedHandler = handler
+    }
+
+    func setAnswerNote(_ note: @escaping @Sendable (Bool) async -> String?) {
+        answerNote = note
     }
 
     func setConnectionApprovalHandler(_ handler: @escaping ConnectionApprovalHandler) {
@@ -2862,7 +2872,7 @@ actor ServerNetworkManager {
                             var content: [MCP.Tool.Content] = [.text(text: text, annotations: nil, _meta: nil)]
                             // After the result, which stays the first text for cards and scripts to read.
                             if isRemote, !client.isPairedPhone,
-                                let note = await self.hub.answerNote(isWrite: effectiveIsWrite && changed)
+                                let note = await self.answerNote?(effectiveIsWrite && changed)
                             {
                                 content.append(.text(text: note, annotations: nil, _meta: nil))
                             }
@@ -2890,7 +2900,7 @@ actor ServerNetworkManager {
                             detail: error.localizedDescription
                         )
                         var message = "Error: \(ToolErrorText.message(for: error))"
-                        if isRemote, !client.isPairedPhone, let note = await self.hub.answerNote(isWrite: false) {
+                        if isRemote, !client.isPairedPhone, let note = await self.answerNote?(false) {
                             message += "\n" + note
                         }
                         return CallTool.Result(
