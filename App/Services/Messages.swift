@@ -268,6 +268,8 @@ final class MessageService: NSObject, Service, NSOpenSavePanelDelegate {
                 service (iMessage, SMS, or RCS), text, createdAt, isRead, and dateRead. \
                 When available, messages whose sender is me include isDelivered, \
                 deliveredAt if recorded, and error if nonzero. \
+                Messages records no delivery for group conversations or text messages, so those have no isDelivered: \
+                that means unknown, not undelivered. \
                 When present, a message also has: reaction (tapbacks, including emoji and sticker tapbacks, with who reacted), \
                 replyTo and replyCount (threaded replies), dateModified and editHistory (edits), unsent, \
                 effect (such as Loud), mention, url and linkPreview, isAudioMessage, transcript and playedAt, \
@@ -664,14 +666,15 @@ final class MessageService: NSObject, Service, NSOpenSavePanelDelegate {
                 When iMCP finds the sent message in the Messages database, \
                 the result's object has its @id, createdAt, and conversation (isPartOf), \
                 the service it went out on (also instrument.name, with instrument.requested when another was asked for), \
-                and isDelivered and error as they stood about a second after sending. \
+                and error and, for a one-to-one iMessage, isDelivered as they stood about a second after sending. \
                 The @id is the best match found in the Messages database, not a guarantee: \
                 an identical message sent elsewhere at the same moment can make it wrong or missing. \
                 To check delivery, call messages_fetch with that chatId and start set to createdAt, \
                 then read isDelivered and error on the message with that @id. \
-                Missing status doesn't confirm delivery. \
-                iMCP never sends again on its own: if a message isn't delivered (error set, or isDelivered still false), \
-                send it again with service SMS or RCS, which the user confirms again.
+                A group conversation or text message has no isDelivered, because Messages records none: \
+                without an error, treat it as sent and don't send it again. \
+                iMCP never sends again on its own. If error is set, or a one-to-one iMessage's isDelivered stays false, \
+                tell the user and ask before sending it again with service SMS or RCS.
                 """,
             inputSchema: .object(
                 properties: [
@@ -1022,13 +1025,16 @@ final class MessageService: NSObject, Service, NSOpenSavePanelDelegate {
                 "sender": person(row.senderHandle, isFromMe: row.isFromMe, names: names),
                 "isFromMe": .bool(row.isFromMe),
                 "text": .string(MessagesDecoding.displayText(body.text, attachmentGUIDs: attachmentGUIDs)),
-                "isRead": .bool(row.dateRead != nil || (!row.isFromMe && row.isRead)),
             ]
+            let reportsReceipts = Self.reportsReceipts(service: row.serviceName, chatID: row.chatGUID)
+            if !row.isFromMe || row.dateRead != nil || reportsReceipts {
+                object["isRead"] = .bool(row.dateRead != nil || (!row.isFromMe && row.isRead))
+            }
             object["createdAt"] = date(row.date)
             object["dateRead"] = date(row.dateRead)
             if let service = row.serviceName { object["service"] = .string(service) }
             if row.isFromMe {
-                object["isDelivered"] = .bool(row.isDelivered)
+                if row.isDelivered || reportsReceipts { object["isDelivered"] = .bool(row.isDelivered) }
                 object["deliveredAt"] = date(row.dateDelivered)
                 if row.error != 0 { object["error"] = .int(row.error) }
             }
@@ -1867,7 +1873,7 @@ private let messagesBundleIdentifier = "com.apple.MobileSMS"
 
 extension MessageService {
     /// The service for a phone number or email address.
-    enum SendService: String, CaseIterable, Sendable {
+    enum SendService: String, CaseIterable, Codable, Sendable {
         case iMessage
         case SMS
         case RCS
@@ -1938,8 +1944,8 @@ extension MessageService {
     }
 
     /// A validated `messages_send` call: where the message goes and what it says.
-    struct SendRequest: Equatable, Sendable {
-        enum Destination: Equatable, Sendable {
+    struct SendRequest: Equatable, Codable, Sendable {
+        enum Destination: Equatable, Codable, Sendable {
             /// A phone number or email address, on the given service.
             case recipient(String, SendService)
             /// An existing conversation, by its chat.db guid.
@@ -2102,7 +2108,9 @@ extension MessageService {
                 // The message's own row, as messages_fetch reports it: the service it went out on
                 // and how far it got, at the moment this result was made.
                 if let service = sentMessage.service { object["service"] = .string(service) }
-                object["isDelivered"] = .bool(sentMessage.isDelivered)
+                if sentMessage.isDelivered || sentMessage.expectsReceipt {
+                    object["isDelivered"] = .bool(sentMessage.isDelivered)
+                }
                 if sentMessage.error != 0 { object["error"] = .int(sentMessage.error) }
             }
             var result: [String: Value] = [
@@ -2348,15 +2356,21 @@ extension MessageService {
         let text: String
         let date: Date
         let isFromMe: Bool
-        /// Whether Messages has a delivery receipt for it. A text message (SMS) never gets one.
+        /// Whether Messages has a delivery receipt for it. See `reportsReceipts(service:chatID:)`.
         var isDelivered = false
         /// Messages' error code for it, or 0 when it has none.
         var error = 0
 
-        /// Whether nothing more is expected soon: it failed, it was delivered, or its service sends no receipt.
-        var isSettled: Bool {
-            error != 0 || isDelivered || service?.caseInsensitiveCompare("iMessage") != .orderedSame
-        }
+        var expectsReceipt: Bool { MessageService.reportsReceipts(service: service, chatID: chatID) }
+
+        /// Whether nothing more is expected soon: it failed, it was delivered, or it gets no receipt.
+        var isSettled: Bool { error != 0 || isDelivered || !expectsReceipt }
+    }
+
+    /// Whether Messages records a delivery receipt for a message sent there: only for a one-to-one iMessage.
+    /// Without one, "not delivered" would be a guess, and could get a message sent twice.
+    static func reportsReceipts(service: String?, chatID: String?) -> Bool {
+        service?.caseInsensitiveCompare("iMessage") == .orderedSame && chatID?.contains(";+;") != true
     }
 
     /// How a send's message was found among chat.db rows.
@@ -2541,7 +2555,7 @@ extension MessageService {
     }
 
     /// Who and what the confirmation shows, and the service the message goes out on.
-    struct SendTarget: Equatable, Sendable {
+    struct SendTarget: Equatable, Codable, Sendable {
         /// The phone number or email address,
         /// or the name and participants of a conversation.
         let recipient: String

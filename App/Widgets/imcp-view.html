@@ -204,7 +204,6 @@ body {
 .thread .sendrow { display: flex; justify-content: flex-end; margin-top: 8px; }
 .thread button.send { font: inherit; font-size: 13px; font-weight: 600; color: #fff; background: #0a84ff; border: 0; border-radius: 14px; padding: 6px 18px; cursor: pointer; }
 .thread button.send:focus-visible { outline: 2px solid #0a84ff; outline-offset: 2px; }
-.thread button.send:disabled { opacity: 0.5; cursor: progress; }
 .thread .stamp { text-align: center; font-size: 11px; color: var(--text2); margin: 10px 0 6px; }
 .thread .stamp b { font-weight: 600; }
 .thread .filter { text-align: center; font-size: 11px; color: var(--text2); margin: -4px 0 4px; }
@@ -626,6 +625,8 @@ body {
   // Set when the host takes word from a view for the model, and the draft a message card can send.
   let tellModel = () => {};
   let viewDraft = null;
+  // The draft whose Send was pressed, until it fails. Drawing it again would bring back a live Send button.
+  let pressedDraft = null;
   // A note that only the view gets, drawn from Notes' own HTML: a new note, or one the model read as plain text.
   let viewNote = null;
   // The title of the tool behind a card that says a change failed.
@@ -1224,20 +1225,20 @@ body {
     const draft = viewDraft;
     if (!callTool || !draft || typeof draft.id !== "string" || typeof draft.key !== "string") return card;
     const button = el("button", "send", "Send");
+    const row = el("div", "sendrow", button);
     button.type = "button";
     button.setAttribute("aria-label", "Send to " + (name || "recipient"));
     button.addEventListener("click", async () => {
-      if (button.disabled) return;
-      button.disabled = true;
-      button.textContent = "Sending…";
+      if (pressedDraft === draft.id) return;
+      pressedDraft = draft.id;
+      row.remove();
       status.className = "status";
-      status.textContent = "Not sent";
+      status.textContent = "Sending…";
       reportSize();
       let result = null;
       try {
         result = await callTool("messages_send_draft", { draft: draft.id, key: draft.key });
       } catch (error) {
-        button.remove();
         status.className = "status missed";
         status.textContent = "No answer from iMCP+. Check Messages before sending this again.";
         reportSize();
@@ -1251,12 +1252,12 @@ body {
         const reason = ((result && result.content || []).find((c) => c && c.type === "text") || {}).text;
         status.className = "status missed";
         status.textContent = oneLine(str(reason, 300).replace(/^Error: /, ""), 300) || "Not sent.";
-        button.disabled = false;
-        button.textContent = "Send";
+        pressedDraft = null;
+        card.append(row);
       }
       reportSize();
     });
-    card.append(el("div", "sendrow", button));
+    card.append(row);
     return card;
   }
 
@@ -3130,6 +3131,7 @@ body {
         calendarColors = viewData.calendarColors && typeof viewData.calendarColors === "object" ? viewData.calendarColors : {};
         viewNote = viewData.note && typeof viewData.note === "object" ? viewData.note : null;
         viewDraft = viewData.draft && typeof viewData.draft === "object" ? viewData.draft : null;
+        if (pressedDraft && viewDraft && viewDraft.id === pressedDraft) break;
         viewTitle = typeof viewData.title === "string" ? viewData.title : "";
         shown = { kind: meta[VIEW_KEY], data: dataFrom(result) };
         show(shown.kind, shown.data);
@@ -3140,7 +3142,7 @@ body {
         const args = message.params && message.params.arguments;
         toolArgs = args && typeof args === "object" ? args : {};
         // The input usually comes first; if the result is already drawn, draw it again with the input.
-        if (shown) { show(shown.kind, shown.data); reportSize(); }
+        if (shown && !pressedDraft) { show(shown.kind, shown.data); reportSize(); }
         break;
       }
       case "ui/notifications/host-context-changed": applyContext(message.params); break;

@@ -333,7 +333,7 @@ final class MessagesTests: XCTestCase {
             .result(sentMessage: sent("SMS"), names: nil)
         XCTAssertEqual(downgraded["instrument"], ["name": "SMS", "requested": "iMessage"])
         XCTAssertEqual(downgraded["object"]?.objectValue?["service"], "SMS")
-        XCTAssertEqual(downgraded["object"]?.objectValue?["isDelivered"], false)
+        XCTAssertNil(downgraded["object"]?.objectValue?["isDelivered"])
         XCTAssertNil(downgraded["object"]?.objectValue?["error"])
 
         // A conversation names no service, so it comes from the message.
@@ -345,6 +345,23 @@ final class MessagesTests: XCTestCase {
         XCTAssertEqual(delivered["object"]?.objectValue?["isDelivered"], true)
         let failed = chat.result(sentMessage: sent("iMessage", error: 22), names: nil)
         XCTAssertEqual(failed["object"]?.objectValue?["error"], 22)
+    }
+
+    /// Messages records no delivery for a group, so a delivered group message must not read as undelivered.
+    func testAGroupMessageSaysNothingAboutDelivery() {
+        let sent = OutgoingMessage(
+            rowID: 7,
+            id: "A",
+            chatID: "any;+;chat100",
+            service: "iMessage",
+            text: "Hi",
+            date: Date(),
+            isFromMe: true
+        )
+        let result = SendRequest(destination: .chat("any;+;chat100"), text: "Hi").result(sentMessage: sent, names: nil)
+        XCTAssertNil(result["object"]?.objectValue?["isDelivered"])
+        XCTAssertTrue(sent.isSettled)
+        XCTAssertTrue(MessageService.reportsReceipts(service: "iMessage", chatID: "any;-;+15551234567"))
     }
 
     func testASendWaitsBrieflyForAnIMessageReceiptAndNotAtAllForATextMessage() async {
@@ -1025,6 +1042,30 @@ final class MessagesTests: XCTestCase {
             _ = try await drafts.take(old, key: oldKey)
             XCTFail("expected the draft to have expired")
         } catch { XCTAssertEqual(error as? MessageDrafts.Failure, .unknown) }
+    }
+
+    /// A card outlives a restart of iMCP+, but a draft that may have gone out doesn't become sendable again.
+    func testDraftsSurviveARestartWithoutSendingTwice() async throws {
+        let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        let file = folder.appending(path: "drafts.json")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let request = try MessageService.SendRequest(arguments: ["recipient": "+15551234567", "text": "Hi"])
+        let target = MessageService.SendTarget(recipient: "+15551234567", conversationID: nil, service: "iMessage")
+        let (id, key) = await MessageDrafts(file: file).add(request, target: target)
+        let mode = try FileManager.default.attributesOfItem(atPath: file.path)[.posixPermissions] as? Int
+        XCTAssertEqual(mode, 0o600)
+        XCTAssertFalse(try String(contentsOf: file, encoding: .utf8).contains(key))
+
+        let pressed = try await MessageDrafts(file: file).take(id, key: key)
+        XCTAssertTrue(pressed.fromCard)
+        XCTAssertEqual(pressed.draft.request, request)
+        do {
+            _ = try await MessageDrafts(file: file).take(id, key: key)
+            XCTFail("expected a draft interrupted while sending to be refused")
+        } catch { XCTAssertEqual(error as? MessageDrafts.Failure, .sent) }
+
+        _ = MessageDrafts(file: file, now: Date(timeIntervalSinceNow: 7200))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: file.path))
     }
 
     func testADraftCardsSendAsksOnTheMacUntilThePersonTurnsThatOff() async throws {
