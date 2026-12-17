@@ -1089,12 +1089,40 @@ final class MessagesTests: XCTestCase {
         // The key is the card's alone.
         let key = try XCTUnwrap(draft["key"]?.stringValue)
         XCTAssertFalse(String(describing: shown).contains(key))
+        XCTAssertEqual(shown.objectValue?["draftId"], draft["id"])
         XCTAssertTrue(confirmer.requests.isEmpty)
         do {
             _ = try await service.call(
                 tool: "messages_send_draft",
                 with: ["draft": try XCTUnwrap(draft["id"]), "key": .string(key)],
                 defaults: try writesDefaults(enabled: true)
+            )
+            XCTFail("expected a decline")
+        } catch { XCTAssertEqual(error as? OutboundConfirmationError, .declined(action: "Send Message")) }
+        XCTAssertEqual(confirmer.requests.map(\.body), ["Hi"])
+    }
+
+    /// A card that never got its key can still send, but the person is asked even with Send from message cards on.
+    func testADraftSentWithoutItsKeyAlwaysAsks() async throws {
+        let confirmer = Answering(.declined)
+        let defaults = try writesDefaults(enabled: true)
+        defaults.set(true, forKey: MessageDrafts.sendsFromCardKey)
+        let service = MessageService(
+            confirmer: confirmer,
+            drafts: MessageDrafts(),
+            defaults: defaults,
+            automationCheck: {}
+        )
+        let shown = try await service.call(
+            tool: "messages_draft",
+            with: ["recipient": "+15551234567", "text": "Hi"],
+            defaults: defaults
+        )
+        do {
+            _ = try await service.call(
+                tool: "messages_send_draft",
+                with: ["draft": try XCTUnwrap(shown.objectValue?["draftId"])],
+                defaults: defaults
             )
             XCTFail("expected a decline")
         } catch { XCTAssertEqual(error as? OutboundConfirmationError, .declined(action: "Send Message")) }

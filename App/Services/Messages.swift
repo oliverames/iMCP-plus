@@ -578,6 +578,7 @@ final class MessageService: NSObject, Service, NSOpenSavePanelDelegate {
             }
             var result: [String: Value] = [
                 "status": "Not sent. The user can send it with the card's Send button.",
+                "draftId": .string(id),
                 "recipient": .object(recipient),
                 "service": .string(target.service),
                 "text": .string(request.text),
@@ -722,9 +723,11 @@ final class MessageService: NSObject, Service, NSOpenSavePanelDelegate {
             inputSchema: .object(
                 properties: [
                     "draft": .string(description: "The draft's identifier"),
-                    "key": .string(description: "The key that the draft's card was given"),
+                    "key": .string(
+                        description: "The key that the draft's card was given. Without it, the user is asked on the Mac"
+                    ),
                 ],
-                required: ["draft", "key"],
+                required: ["draft"],
                 additionalProperties: false
             ),
             annotations: .init(
