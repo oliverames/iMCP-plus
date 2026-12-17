@@ -467,12 +467,16 @@ NSDictionary *rkActionAttachmentData(NSDictionary *args) {
     NSDictionary *pair = items[index];
     NSDictionary *info = pair[@"info"];
     NSURL *url = [pair[@"url"] isKindOfClass:[NSURL class]] ? pair[@"url"] : nil;
-    if (!url || ![[NSFileManager defaultManager] isReadableFileAtPath:url.path]) rkFail(@"attachment_unavailable", @"That attachment's file isn't on this Mac yet.");
+    if (!url) rkFail(@"attachment_unavailable", @"That attachment's file isn't on this Mac yet.");
+    BOOL scoped = [url startAccessingSecurityScopedResource];
     NSNumber *fileSize = nil;
-    if ([url getResourceValue:&fileSize forKey:NSURLFileSizeKey error:nil] && fileSize != nil && fileSize.unsignedLongLongValue > 8ULL * 1024ULL * 1024ULL) {
-        rkFail(@"attachment_too_large", @"That attachment is larger than 8 MB.");
-    }
-    NSData *data = [NSData dataWithContentsOfURL:url];
+    [url getResourceValue:&fileSize forKey:NSURLFileSizeKey error:nil];
+    BOOL tooLarge = fileSize.unsignedLongLongValue > 8ULL * 1024ULL * 1024ULL;
+    NSError *readError = nil;
+    NSData *data = tooLarge ? nil : [NSData dataWithContentsOfURL:url options:0 error:&readError];
+    if (scoped) [url stopAccessingSecurityScopedResource];
+    if (tooLarge) rkFail(@"attachment_too_large", @"That attachment is larger than 8 MB.");
+    if (!data && readError.code == NSFileReadNoPermissionError) rkFail(@"attachment_blocked", @"macOS doesn't let iMCP read that attachment's file. Open it in Reminders instead.");
     if (!data) rkFail(@"attachment_unavailable", @"That attachment's file isn't on this Mac yet.");
     if (data.length > 8 * 1024 * 1024) rkFail(@"attachment_too_large", @"That attachment is larger than 8 MB.");
     NSString *filename = [info[@"filename"] isKindOfClass:[NSString class]] ? info[@"filename"] : url.lastPathComponent;
