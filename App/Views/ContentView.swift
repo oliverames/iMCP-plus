@@ -446,7 +446,6 @@ final class ActivityFlyout {
 
     private let model = ActivityFlyoutModel()
     private var panel: NSPanel?
-    private var hosting: NSHostingView<ActivityFlyoutView>?
     private var lastRowFrame: CGRect = .zero
     private weak var lastMenuWindow: NSWindow?
     private var showTask: Task<Void, Never>?
@@ -515,10 +514,16 @@ final class ActivityFlyout {
         panel.orderFrontRegardless()
     }
 
+    /// How tall the list is now. The panel's own hosting view has no size of its own, so that the panel sets it,
+    /// and a separate one measures.
+    private func measuredHeight() -> CGFloat {
+        let controller = NSHostingController(rootView: ActivityFlyoutView(model: model, hover: { _ in }))
+        return controller.sizeThatFits(in: CGSize(width: Self.width, height: .greatestFiniteMagnitude)).height
+    }
+
     private func updatePanelFrame() {
         guard let panel, let menuWindow = lastMenuWindow else { return }
-        let measuredHeight = hosting?.fittingSize.height ?? panel.contentView?.fittingSize.height ?? 120
-        let height = max(measuredHeight, 60)
+        let height = measuredHeight()
         // The row's top edge on screen: the panel's content fills its window, and SwiftUI measures from the top.
         let rowTop = menuWindow.frame.maxY - lastRowFrame.minY
         var frame = NSRect(x: menuWindow.frame.maxX + 2, y: rowTop - height + 4, width: Self.width, height: height)
@@ -559,7 +564,6 @@ final class ActivityFlyout {
         )
         hosting.sizingOptions = []
         hosting.translatesAutoresizingMaskIntoConstraints = false
-        self.hosting = hosting
         effect.addSubview(hosting)
         NSLayoutConstraint.activate([
             hosting.leadingAnchor.constraint(equalTo: effect.leadingAnchor),

@@ -1047,7 +1047,7 @@ extension MusicService {
             guard let playlist = snapshot.playlist(playlistID) else {
                 throw MusicPlaylistWriteError.noSuchPlaylist(playlistID)
             }
-            let cloudID = try await MusicCloudLibrary.playlistID(for: playlist)
+            let (cloudID, canEdit) = try await MusicCloudLibrary.cloudPlaylist(for: playlist)
             progress.timing["lookupSeconds"] = mark.seconds
 
             mark = clock.now
@@ -1063,7 +1063,14 @@ extension MusicService {
 
             mark = clock.now
             let sending = progress.songs.filter { $0.error == nil }.map(\.catalogID)
-            try await MusicCloudLibrary.appendToPlaylist(sending, cloudPlaylistID: cloudID)
+            do {
+                try await MusicCloudLibrary.appendToPlaylist(sending, cloudPlaylistID: cloudID)
+            } catch  where !canEdit {
+                // Apple Music marks a shared playlist as not editable, so its own answer settles it.
+                throw MusicPlaylistWriteError.notEditable(
+                    "\(MusicCloudLibrary.notEditableMessage(playlist.name)) Apple Music's answer: \(ToolErrorText.message(for: error))"
+                )
+            }
             progress.timing["sendSeconds"] = mark.seconds
             await progress.save(nil)
 
