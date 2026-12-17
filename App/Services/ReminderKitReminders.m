@@ -454,13 +454,8 @@ NSDictionary *rkActionAttachmentAdd(NSDictionary *args) {
         [[NSFileManager defaultManager] removeItemAtPath:tempDir error:nil];
     }
     NSArray *attachments = rkAttachmentsOf(rkFetchReminder(args[@"id"]));
-    // ReminderKit may store the image under the temporary file's name, so a new attachment is the proof.
-    BOOL verified = NO;
-    for (NSDictionary *a in attachments) {
-        id name = a[@"filename"];
-        if ([name isKindOfClass:[NSString class]] && [name caseInsensitiveCompare:filename] == NSOrderedSame) verified = YES;
-    }
-    verified = verified || attachments.count > beforeCount;
+    // ReminderKit names the stored file itself, so a new attachment is the proof.
+    BOOL verified = (NSInteger)attachments.count > beforeCount;
     return @{ @"id" : args[@"id"], @"filename" : filename, @"attachments" : attachments, @"verified" : @(verified) };
 }
 

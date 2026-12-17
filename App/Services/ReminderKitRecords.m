@@ -2,6 +2,7 @@
 // the flagged and urgent reminders, and the tags in use across the account.
 // Part of the ReminderKit bridge (see ReminderKitBridge.m). Everything here only reads.
 #import "ReminderKitBridgeInternal.h"
+#import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 
 static NSArray *subtaskIDsOf(id reminder) {
     id store = rkTheStore();
@@ -179,7 +180,7 @@ NSArray *rkEarlyRemindersOf(id reminder) {
     NSArray *alerts = arrayOrValues(raw);
     NSMutableArray *out = [NSMutableArray array];
     for (id item in alerts) {
-        id interval = rkSafeValue(item, @"dueDateDeltaInterval") ?: rkSafeValue(item, @"interval") ?: item;
+        id interval = rkSafeValue(item, @"dueDateDelta") ?: rkSafeValue(item, @"dueDateDeltaInterval") ?: rkSafeValue(item, @"interval") ?: item;
         id unit = rkSafeValue(interval, @"unit") ?: rkSafeValue(item, @"dueDateDeltaUnit") ?: rkSafeValue(item, @"unitCode");
         id count = rkSafeValue(interval, @"count") ?: rkSafeValue(item, @"dueDateDeltaCount") ?: rkSafeValue(item, @"count");
         NSMutableDictionary *entry = [NSMutableDictionary dictionary];
@@ -208,22 +209,6 @@ NSDictionary *rkMessagingContactOf(id reminder) {
     return @{ @"phones" : phones, @"emails" : emails };
 }
 
-static NSString *attachmentFilename(id item) {
-    for (NSString *key in @[ @"name", @"filename", @"fileName" ]) {
-        id v = rkSafeValue(item, key);
-        if ([v isKindOfClass:[NSString class]] && [v length]) return v;
-    }
-    if ([item isKindOfClass:[NSURL class]]) {
-        NSString *last = [(NSURL *)item lastPathComponent];
-        return [last length] ? last : nil;
-    }
-    if ([item isKindOfClass:[NSString class]] && [item length]) {
-        NSString *last = [(NSString *)item lastPathComponent];
-        return [last length] ? last : (NSString *)item;
-    }
-    return nil;
-}
-
 static NSURL *attachmentURL(id item) {
     id v = rkSafeValue(item, @"url") ?: rkSafeValue(item, @"fileURL");
     if ([v isKindOfClass:[NSURL class]]) return v;
@@ -231,6 +216,20 @@ static NSURL *attachmentURL(id item) {
     if ([item isKindOfClass:[NSURL class]]) return item;
     if ([item isKindOfClass:[NSString class]] && [(NSString *)item length]) return [NSURL fileURLWithPath:item];
     return nil;
+}
+
+static NSString *attachmentFilename(id item) {
+    for (NSString *key in @[ @"name", @"filename", @"fileName" ]) {
+        id v = rkSafeValue(item, key);
+        if ([v isKindOfClass:[NSString class]] && [v length]) return v;
+    }
+    // ReminderKit's attachments have a file, not a name, and the file may not be on this Mac yet.
+    NSString *last = attachmentURL(item).lastPathComponent;
+    if (last.length) return last;
+    id uti = rkSafeValue(item, @"uti");
+    if (![uti isKindOfClass:[NSString class]]) return nil;
+    NSString *ext = [UTType typeWithIdentifier:uti].preferredFilenameExtension;
+    return ext.length ? [@"attachment." stringByAppendingString:ext] : @"attachment";
 }
 
 static NSNumber *positiveNumber(id item, NSString *key) {
