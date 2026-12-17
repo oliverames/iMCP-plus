@@ -639,6 +639,47 @@ final class RemoteAccessBindingTests: XCTestCase {
         await server.closeSessions(forToken: token.id)
     }
 
+    /// claude.ai's tool reload fails on a session that iMCP+ lost to a restart instead of starting a new one.
+    func testASessionIsRestoredAfterARestartOnlyForTheTokenThatStartedIt() async throws {
+        let store = try makeStore()
+        let (token, secret) = AccessToken.make(name: "Laptop", permissions: .readOnly)
+        let (otherToken, otherSecret) = AccessToken.make(name: "Other", permissions: .readOnly)
+        try store.add(token)
+        try store.add(otherToken)
+        let suite = "RemoteAccessTests.sessions.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(TestDefaults.suite(named: suite))
+        addTeardownBlock { defaults.removePersistentDomain(forName: suite) }
+        func launch() -> RemoteAccessServer {
+            RemoteAccessServer.forTesting(
+                tokenStore: store,
+                sessionRecords: RemoteSessionRecords(defaults: defaults)
+            ) { _ in MCP.Server(name: "test", version: "1") }
+        }
+        let started = await launch().respond(to: request(secret: secret), from: first)
+        let sessionID = try XCTUnwrap(started.headers[HTTPHeaderName.sessionID])
+
+        let restarted = launch()
+        let stolen = await restarted.respond(
+            to: rpc("ping", secret: otherSecret, sessionID: sessionID),
+            from: first
+        )
+        XCTAssertEqual(stolen.statusCode, 404)
+        async let one = restarted.respond(to: rpc("ping", secret: secret, sessionID: sessionID), from: first)
+        async let two = restarted.respond(
+            to: request(secret: secret, method: "GET", sessionID: sessionID),
+            from: first
+        )
+        let (ping, stream) = await (one, two)
+        XCTAssertEqual(ping.statusCode, 200)
+        XCTAssertEqual(ping.headers[HTTPHeaderName.sessionID], sessionID)
+        XCTAssertEqual(stream.statusCode, 200)
+
+        // A deleted or re-rolled token takes its sessions with it.
+        await restarted.closeSessions(forToken: token.id)
+        let gone = await launch().respond(to: rpc("ping", secret: secret, sessionID: sessionID), from: first)
+        XCTAssertEqual(gone.statusCode, 404)
+    }
+
     func testOtherNodeIsRejectedForNewAndExistingSessions() async throws {
         let store = try makeStore()
         let (token, secret) = AccessToken.make(name: "Laptop", permissions: .readOnly)
@@ -3076,6 +3117,7 @@ extension RemoteAccessServer {
         idleSessionTimeout: TimeInterval = RemoteAccessServer.sessionIdleTimeout,
         toolListDigest: (@Sendable (UUID) async -> String?)? = nil,
         toolListDefaults: UserDefaults = .standard,
+        sessionRecords: RemoteSessionRecords? = nil,
         makeSessionServer: @escaping @Sendable (UUID) async -> MCP.Server?
     ) -> RemoteAccessServer {
         RemoteAccessServer(
@@ -3085,6 +3127,7 @@ extension RemoteAccessServer {
             makeSessionServer: makeSessionServer,
             toolListDigest: toolListDigest,
             toolListDefaults: toolListDefaults,
+            sessionRecords: sessionRecords,
             idleSessionTimeout: idleSessionTimeout
         )
     }

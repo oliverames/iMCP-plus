@@ -193,6 +193,53 @@ struct TailnetStatus: Equatable, Sendable {
 /// Funnel forwards each request to a listener on 127.0.0.1,
 /// which can't tell who sent it, so those requests get none of the tailnet's trust.
 /// See `FunnelPolicy`.
+/// What it takes to start a client's session again. The ID alone opens nothing: every request also needs its token.
+struct RemoteSessionRecords: @unchecked Sendable {
+    struct Record: Codable {
+        let tokenID: UUID
+        let deviceID: String?
+        /// The client's own initialize request.
+        let initialize: Data
+        let startedAt: Date
+    }
+
+    static let key = "remoteSessions"
+    static let maximumCount = 256
+    static let maximumInitializeSize = 16_384
+    var defaults: UserDefaults = .standard
+
+    private var all: [String: Record] {
+        defaults.data(forKey: Self.key).flatMap { try? JSONDecoder().decode([String: Record].self, from: $0) } ?? [:]
+    }
+
+    private func save(_ records: [String: Record]) {
+        defaults.set(try? JSONEncoder().encode(records), forKey: Self.key)
+    }
+
+    func record(_ id: String) -> Record? { all[id] }
+
+    func remember(_ record: Record, as id: String) {
+        guard record.initialize.count <= Self.maximumInitializeSize else { return }
+        var records = all
+        records[id] = record
+        for (old, _) in records.sorted(by: { $0.value.startedAt > $1.value.startedAt }).dropFirst(Self.maximumCount) {
+            records[old] = nil
+        }
+        save(records)
+    }
+
+    func forget(where predicate: (String, Record) -> Bool) {
+        let records = all
+        let kept = records.filter { !predicate($0.key, $0.value) }
+        if kept.count != records.count { save(kept) }
+    }
+}
+
+private struct FixedSessionID: SessionIDGenerator {
+    let id: String
+    func generateSessionID() -> String { id }
+}
+
 actor RemoteAccessServer {
     enum State: Equatable, Sendable {
         case off
@@ -299,6 +346,10 @@ actor RemoteAccessServer {
     private let toolListDigest: (@Sendable (UUID) async -> String?)?
     /// Where the digest of the list each token or grant last fetched is kept.
     private let toolListDefaults: UserDefaults
+    /// The sessions clients may still hold, kept across restarts so that an update doesn't cut them off.
+    private let sessionRecords: RemoteSessionRecords?
+    /// Sessions being restored, so that requests arriving together restore one only once.
+    private var restoringSessions: [String: Task<Void, Never>] = [:]
     static let fetchedToolListsKey = "remoteToolListsFetched"
     /// How long iMCP trusts a whois answer before it asks again.
     private let peerLifetime: TimeInterval
@@ -370,6 +421,7 @@ actor RemoteAccessServer {
         makeSessionServer: @escaping @Sendable (UUID) async -> MCP.Server?,
         toolListDigest: (@Sendable (UUID) async -> String?)? = nil,
         toolListDefaults: UserDefaults = .standard,
+        sessionRecords: RemoteSessionRecords? = RemoteSessionRecords(),
         peerLifetime: TimeInterval = 60,
         idleSessionTimeout: TimeInterval = RemoteAccessServer.sessionIdleTimeout,
         makeLocalListener: @escaping @Sendable () async throws -> any LocalForwardListener = {
@@ -384,6 +436,7 @@ actor RemoteAccessServer {
         self.makeSessionServer = makeSessionServer
         self.toolListDigest = toolListDigest
         self.toolListDefaults = toolListDefaults
+        self.sessionRecords = sessionRecords
         self.peerLifetime = peerLifetime
         self.idleSessionTimeout = idleSessionTimeout
         self.makeLocalListener = makeLocalListener
@@ -1131,6 +1184,8 @@ actor RemoteAccessServer {
         // Don't keep a failed lookup, so that the next request asks again.
         peers[address] = identified ? (authorized, Date().addingTimeInterval(peerLifetime)) : nil
         if let previous = cached?.peer, previous.stableID != authorized?.stableID {
+            // A device that lost access can't take its sessions up again if it gets access back.
+            sessionRecords?.forget { _, record in record.deviceID == previous.stableID }
             await closeSessions { $0.deviceID == previous.stableID }
         }
         return authorized
@@ -1443,6 +1498,9 @@ actor RemoteAccessServer {
         validator: OriginValidator
     ) async -> MCP.HTTPResponse {
         if let sessionID = request.header(HTTPHeaderName.sessionID) {
+            if sessions[sessionID] == nil {
+                await restoreSession(sessionID, for: message, request, caller: caller, peer: peer, validator: validator)
+            }
             // A session belongs to the token that started it.
             guard var session = sessions[sessionID], session.tokenID == caller.id else {
                 log.notice("\(caller.name, privacy: .public) used a session this Mac doesn't have")
@@ -1472,6 +1530,7 @@ actor RemoteAccessServer {
                 log.notice("Told \(caller.name, privacy: .public) that its tool list changed")
             }
             if message.method == "DELETE", response.statusCode == 200 {
+                sessionRecords?.forget { id, _ in id == sessionID }
                 await closeSessions { $0.transport === session.transport }
             }
             return response
@@ -1483,11 +1542,60 @@ actor RemoteAccessServer {
         return await startSession(with: request, caller: caller, peer: peer, validator: validator)
     }
 
+    /// Starts a session again under the ID the client holds, when iMCP+ restarted or closed it since.
+    /// Some clients, such as claude.ai's tool reload, show an error rather than start a new session.
+    private func restoreSession(
+        _ sessionID: String,
+        for message: HTTPRequestMessage,
+        _ request: MCP.HTTPRequest,
+        caller: Caller,
+        peer: TailnetPeer?,
+        validator: OriginValidator
+    ) async {
+        guard let record = sessionRecords?.record(sessionID), record.tokenID == caller.id,
+            record.deviceID == peer?.stableID
+        else { return }
+        guard message.method != "DELETE" else {
+            sessionRecords?.forget { id, _ in id == sessionID }
+            return
+        }
+        if let running = restoringSessions[sessionID] { return await running.value }
+        let replaced = [HTTPHeaderName.sessionID, HTTPHeaderName.accept, HTTPHeaderName.contentType]
+            .map { $0.lowercased() }
+        var headers = request.headers.filter { !replaced.contains($0.key.lowercased()) }
+        headers[HTTPHeaderName.accept] = "application/json, text/event-stream"
+        headers[HTTPHeaderName.contentType] = "application/json"
+        let initialize = MCP.HTTPRequest(
+            method: "POST",
+            headers: headers,
+            body: record.initialize,
+            path: request.path
+        )
+        let restoring = Task {
+            let response = await startSession(
+                with: initialize,
+                caller: caller,
+                peer: peer,
+                validator: validator,
+                restoring: sessionID
+            )
+            // The server is ready once it has answered.
+            if case .stream(let stream, _) = response {
+                do { for try await _ in stream {} } catch {}
+                streamEnded(sessionID: sessionID)
+            }
+        }
+        restoringSessions[sessionID] = restoring
+        await restoring.value
+        restoringSessions[sessionID] = nil
+    }
+
     private func startSession(
         with request: MCP.HTTPRequest,
         caller: Caller,
         peer: TailnetPeer?,
-        validator: OriginValidator
+        validator: OriginValidator,
+        restoring restoredID: String? = nil
     ) async -> MCP.HTTPResponse {
         // Each wait below can outlast a shutdown or a change of node,
         // so check the epoch after each one.
@@ -1525,6 +1633,8 @@ actor RemoteAccessServer {
         }
 
         let transport = StatefulHTTPServerTransport(
+            sessionIDGenerator: restoredID.map { FixedSessionID(id: $0) as any SessionIDGenerator }
+                ?? UUIDSessionIDGenerator(),
             validationPipeline: StandardValidationPipeline(validators: [
                 validator,
                 AcceptHeaderValidator(mode: .sseRequired),
@@ -1601,6 +1711,16 @@ actor RemoteAccessServer {
             sessions[sessionID]?.announcesToolList = true
         }
         tokenUsageHandler?()
+        if restoredID != nil {
+            log.notice("Restored a remote session of \(caller.name, privacy: .public)")
+            return response
+        }
+        if let body = request.body {
+            sessionRecords?.remember(
+                .init(tokenID: tokenID, deviceID: peer?.stableID, initialize: body, startedAt: Date()),
+                as: sessionID
+            )
+        }
         sessionStartedHandler?(
             ConnectionNotificationInfo(
                 clientName: ClientName.sanitized(caller.name),
@@ -1698,6 +1818,7 @@ actor RemoteAccessServer {
 
     /// Ends the sessions that use a token, after the token is deleted or re-rolled.
     func closeSessions(forToken id: UUID) async {
+        sessionRecords?.forget { _, record in record.tokenID == id }
         await closeSessions { $0.tokenID == id }
     }
 
