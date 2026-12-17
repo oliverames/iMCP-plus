@@ -309,7 +309,10 @@ NSDictionary *rkActionRecords(NSDictionary *args) {
         }
         if (oids.count > 0) {
             NSError *batchErr = nil;
-            id fetched = [store fetchRemindersWithObjectIDs:oids error:&batchErr];
+            id options = rkReminderFetchOptions();
+            id fetched = options && [store respondsToSelector:@selector(fetchRemindersWithObjectIDs:fetchOptions:error:)]
+                ? [store fetchRemindersWithObjectIDs:oids fetchOptions:options error:&batchErr]
+                : [store fetchRemindersWithObjectIDs:oids error:&batchErr];
             if (fetched) {
                 batchedReminders = [NSMutableDictionary dictionary];
                 NSArray *items = [fetched isKindOfClass:[NSDictionary class]]

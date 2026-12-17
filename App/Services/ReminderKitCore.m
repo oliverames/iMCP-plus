@@ -128,11 +128,21 @@ id rkObjectIDFor(NSString *className, NSString *uuidText) {
     return [c objectIDWithUUID:u];
 }
 
+/// Fetch options that load early reminders, which a plain fetch leaves out. Nil when ReminderKit has none.
+id rkReminderFetchOptions(void) {
+    Class cls = NSClassFromString(@"REMReminderFetchOptions");
+    return [cls respondsToSelector:@selector(fetchOptionsIncludingDueDateDeltaAlerts)] ? [cls fetchOptionsIncludingDueDateDeltaAlerts] : nil;
+}
+
 id rkFetchReminder(NSString *uuidText) {
     id store = rkTheStore();
     NEED(store, fetchReminderWithObjectID:error:);
     NSError *e = nil;
-    id r = [store fetchReminderWithObjectID:rkObjectIDFor(@"REMReminder", uuidText) error:&e];
+    id oid = rkObjectIDFor(@"REMReminder", uuidText);
+    id options = rkReminderFetchOptions();
+    id r = options && [store respondsToSelector:@selector(fetchReminderWithObjectID:fetchOptions:error:)]
+        ? [store fetchReminderWithObjectID:oid fetchOptions:options error:&e]
+        : [store fetchReminderWithObjectID:oid error:&e];
     if (!r) rkFail(@"not_found", [NSString stringWithFormat:@"No reminder with id %@ (%@).", uuidText, e ? rkErrText(e) : @"not found"]);
     return r;
 }

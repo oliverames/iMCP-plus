@@ -11,6 +11,9 @@
 - (NSArray *)fetchAccountsWithError:(NSError **)error;
 - (id)fetchReminderWithObjectID:(id)objectID error:(NSError **)error;
 - (id)fetchRemindersWithObjectIDs:(NSArray *)objectIDs error:(NSError **)error;
+- (id)fetchReminderWithObjectID:(id)objectID fetchOptions:(id)options error:(NSError **)error;
+- (id)fetchRemindersWithObjectIDs:(NSArray *)objectIDs fetchOptions:(id)options error:(NSError **)error;
++ (id)fetchOptionsIncludingDueDateDeltaAlerts;
 - (id)fetchListWithObjectID:(id)objectID error:(NSError **)error;
 - (id)fetchTemplateWithObjectID:(id)objectID error:(NSError **)error;
 - (id)fetchCustomSmartListWithObjectID:(id)objectID error:(NSError **)error;
@@ -225,6 +228,7 @@ NSString *rkErrText(NSError *e);
 __attribute__((noreturn)) void rkFail(NSString *code, NSString *message);
 NSArray *rkFetchChildListObjects(id group);
 id rkFetchReminder(NSString *uuidText);
+id rkReminderFetchOptions(void);
 id rkFindContainer(NSDictionary *args, NSString *idKey, NSString *nameKey, BOOL wantGroup, NSString *noun);
 id rkFindList(NSDictionary *args);
 id rkFindSection(id list, NSDictionary *args, NSString *label);

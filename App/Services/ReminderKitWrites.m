@@ -537,7 +537,8 @@ NSDictionary *rkActionReminderClone(NSDictionary *args) {
         id previousCopy = nil;
         for (id child in children) {
             NSString *sourceID = rkIdOf(child);
-            id copiedChild = [save _copyReminder:child toReminderSubtaskContextChangeItem:subtaskContext];
+            // Fetched again by id, which also loads its early reminder.
+            id copiedChild = [save _copyReminder:rkFetchReminder(sourceID) toReminderSubtaskContextChangeItem:subtaskContext];
             if (!copiedChild) rkFail(@"reminderkit_changed", [NSString stringWithFormat:@"Could not clone child reminder: %@", sourceID ?: @""]);
             if (previousCopy && canOrderCopies) [subtaskContext insertReminderChangeItem:copiedChild afterReminderChangeItem:previousCopy];
             previousCopy = copiedChild;
