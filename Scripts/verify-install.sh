@@ -4,10 +4,17 @@
 #   - any Mach-O in it has get-task-allow, which lets any process of the user attach a debugger and use
 #     the app's or iMCP Helper's permissions,
 #   - the app, imcp-server, iMCP Helper, an XPC service or a bundled helper tool lacks the hardened runtime.
+#   - it was built without the dev bootstrap, which Oliver's own installs need (--public skips this).
 # A bundle that carries the dev bootstrap and that other users can read gets a one-line notice, not a failure.
 #
-# Usage: Scripts/verify-install.sh <path to iMCP.app>
+# Usage: Scripts/verify-install.sh [--public] <path to iMCP.app>
 set -euo pipefail
+
+public=0
+if [[ "${1:-}" == --public ]]; then
+    public=1
+    shift
+fi
 
 app="${1:?Pass the app to check.}"
 app="${app%/}"
@@ -63,13 +70,16 @@ done
 
 # The dev bootstrap holds the hub key and device secrets. Only Oliver's own installs carry it.
 values="$scratch/values"
+executable="$app/Contents/MacOS/$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$app/Contents/Info.plist")"
 if "$repo/Scripts/bootstrap-values.sh" "$repo/Shared/Mobile/GeneratedBootstrapSecrets.swift" "$values" 2>/dev/null \
-    && [[ -s "$values" ]]; then
-    executable="$app/Contents/MacOS/$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$app/Contents/Info.plist")"
+    && [[ -s "$values" ]] && grep -qF -f "$values" "$executable"; then
     mode="$(stat -f '%Lp' "$executable")"
-    if ((8#$mode & 8#044)) && grep -qF -f "$values" "$executable"; then
+    if ((8#$mode & 8#044)); then
         echo "notice: $app carries the dev bootstrap secrets, and its executable is readable by others (mode $mode)."
     fi
+elif ! ((public)); then
+    echo "error: $app was built without the dev bootstrap. Run Scripts/generate-bootstrap-secrets.sh with 1Password unlocked and build again, or pass --public." >&2
+    failed=1
 fi
 
 if ((failed)); then
