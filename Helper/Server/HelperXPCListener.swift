@@ -37,17 +37,28 @@ final class HelperPublishedStatus: @unchecked Sendable {
 /// A helper that has no team identifier, such as an unsigned build, refuses every client.
 final class HelperXPCListener: NSObject, NSXPCListenerDelegate, @unchecked Sendable {
     private let listener: NSXPCListener
-    private let exported: HelperXPCService
+    private let exported: NSObject
     private let helperIdentifier: String
     private let requirementLock = NSLock()
     private var resolvedRequirement: String??
     private let log = Logger.service("helper.xpc")
 
-    init(
+    convenience init(
         backend: any HomeBackend,
         status: HelperPublishedStatus,
         requestHomeAccess: @escaping @Sendable () async -> Void
     ) throws {
+        try self.init(
+            exported: HelperXPCService(
+                dispatcher: HomeToolDispatcher(backend: backend),
+                status: status,
+                requestHomeAccess: requestHomeAccess
+            )
+        )
+    }
+
+    /// Serves `exported` to iMCP, such as the agent's service that hands Home calls to the HomeKit host.
+    init(exported: NSObject & HomeHelperXPC) throws {
         guard let helperIdentifier = Bundle.main.bundleIdentifier else {
             throw HomeError("iMCP+ Helper has no bundle identifier.")
         }
@@ -56,11 +67,7 @@ final class HelperXPCListener: NSObject, NSXPCListenerDelegate, @unchecked Senda
         listener = Self.makeListener(
             machServiceName: HomeHelperIdentity.machServiceName(appBundleIdentifier: appIdentifier)
         )
-        exported = HelperXPCService(
-            dispatcher: HomeToolDispatcher(backend: backend),
-            status: status,
-            requestHomeAccess: requestHomeAccess
-        )
+        self.exported = exported
         super.init()
         listener.delegate = self
         // Security code-signature calls warn when invoked on the main thread, so warm up off-main.
@@ -100,7 +107,7 @@ final class HelperXPCListener: NSObject, NSXPCListenerDelegate, @unchecked Senda
     // `NSXPCConnection.setCodeSigningRequirement(_:)` unavailable,
     // although Foundation provides both in the same process at runtime,
     // so the helper calls them through the Objective-C runtime.
-    private static func makeListener(machServiceName: String) -> NSXPCListener {
+    static func makeListener(machServiceName: String) -> NSXPCListener {
         let allocated = NSXPCListener.perform(NSSelectorFromString("alloc")).takeUnretainedValue()
         let initializer = NSSelectorFromString("initWithMachServiceName:")
         typealias Initializer = @convention(c) (AnyObject, Selector, NSString) -> AnyObject
@@ -108,14 +115,14 @@ final class HelperXPCListener: NSObject, NSXPCListenerDelegate, @unchecked Senda
         return implementation(allocated, initializer, machServiceName as NSString) as! NSXPCListener
     }
 
-    private static func setCodeSigningRequirement(_ requirement: String, on connection: NSXPCConnection) {
+    static func setCodeSigningRequirement(_ requirement: String, on connection: NSXPCConnection) {
         let setter = NSSelectorFromString("setCodeSigningRequirement:")
         precondition(connection.responds(to: setter), "NSXPCConnection can't set a code signing requirement.")
         _ = connection.perform(setter, with: requirement as NSString)
     }
 
     /// Whether Security accepts the requirement, which NSXPCConnection raises an exception for if not.
-    private static func isParseable(_ requirement: String) -> Bool {
+    static func isParseable(_ requirement: String) -> Bool {
         var compiled: SecRequirement?
         return SecRequirementCreateWithString(requirement as CFString, [], &compiled) == errSecSuccess
     }

@@ -25,6 +25,9 @@
 	<dict>
 		<key>__APP_BUNDLE_IDENTIFIER__.home-xpc</key>
 		<true/>
+		<!-- Where the HomeKit host, a copy of the helper that LaunchServices starts as an app, checks in. -->
+		<key>__APP_BUNDLE_IDENTIFIER__.home-host</key>
+		<true/>
 	</dict>
 
 	<key>RunAtLoad</key>

@@ -6,10 +6,19 @@ import UIKit
 enum HelperMain {
     @MainActor
     static func main() {
-        // Before UIKit starts, so that status and the Terminal tools
-        // don't wait for a window scene.
-        HelperRuntime.shared.start()
-        HelperApp.main()
+        switch HelperRole.current {
+        case .agent:
+            // launchd's agent serves iMCP and runs the privileged work without UIKit.
+            // macOS gives a process that launchd starts no window scene, and HomeKit needs one,
+            // so Home goes to the HomeKit host (see `HelperRole`). Without UIKit this copy never
+            // checks in with LaunchServices, which then starts the host as a new app.
+            HelperRuntime.shared.startAgent()
+            dispatchMain()
+        case .homeKitHost:
+            // Before UIKit starts, so that the agent can reach the host while the window opens.
+            HelperRuntime.shared.startHomeKitHost()
+            HelperApp.main()
+        }
     }
 }
 
@@ -53,27 +62,53 @@ final class HelperAppDelegate: NSObject, UIApplicationDelegate {
 final class HelperRuntime {
     static let shared = HelperRuntime()
 
-    private let homeKit = HomeKitBackend()
+    /// Made only in the HomeKit host, so that the agent never touches HomeKit.
+    private lazy var homeKit = HomeKitBackend()
     /// What `status()` over XPC reports.
     private let published = HelperPublishedStatus()
     private var listener: HelperXPCListener?
+    private var hostLink: HomeKitHostLink?
+    private var hostConnection: HomeKitHostConnection?
     private let log = Logger.service("helper")
 
-    func start() {
-        let gate = makeHomeAccessGate()
-        homeKit.store.onAccessChange = { [weak gate] in gate?.accessChanged() }
-        // Before the listener, so that the first status that iMCP reads is right.
-        gate.start()
-        // Home calls reach HomeKit after the helper's window is on screen.
-        let backend = WindowEnsuringBackend(base: homeKit) { await HelperWindow.ensureOnScreen() }
+    /// launchd's agent: serves iMCP over XPC, runs the privileged work itself,
+    /// and hands the Home calls to the HomeKit host, which it starts when they need it.
+    func startAgent() {
+        let link = HomeKitHostLink()
+        link.resume()
+        hostLink = link
         do {
-            // The listener keeps the gate, which asks for Home access when iMCP says that the person did.
-            let listener = try HelperXPCListener(backend: backend, status: published) { await gate.request() }
+            let listener = try HelperXPCListener(exported: AgentXPCService(link: link))
             listener.resume()
             self.listener = listener
         } catch {
             // Without a listener iMCP can't ask, and says that the helper didn't answer.
             log.error("iMCP Helper failed: \(homeErrorMessage(error), privacy: .public)")
+        }
+        // Once Home access was asked for, start the host now, so that the first Home call doesn't wait for it.
+        if HomeAccessGate.isRequested(in: .standard) { link.prepareHost() }
+    }
+
+    /// The HomeKit host: this app started by LaunchServices, which gives it a window scene, so HomeKit serves it.
+    /// It checks in with the agent and serves the Home calls that the agent hands it.
+    func startHomeKitHost() {
+        let gate = makeHomeAccessGate()
+        homeKit.store.onAccessChange = { [weak gate] in gate?.accessChanged() }
+        // Before the agent can ask, so that the first status that iMCP reads is right.
+        gate.start()
+        // Home calls reach HomeKit after the helper's window is on screen.
+        let backend = WindowEnsuringBackend(base: homeKit) { await HelperWindow.ensureOnScreen() }
+        // The service keeps the gate, which asks for Home access when iMCP says that the person did.
+        let service = HelperXPCService(
+            dispatcher: HomeToolDispatcher(backend: backend),
+            status: published
+        ) { await gate.request() }
+        do {
+            let connection = try HomeKitHostConnection(exported: service)
+            connection.start()
+            hostConnection = connection
+        } catch {
+            log.error("iMCP Helper's HomeKit host failed: \(homeErrorMessage(error), privacy: .public)")
         }
     }
 
