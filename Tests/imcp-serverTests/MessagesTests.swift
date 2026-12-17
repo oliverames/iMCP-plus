@@ -1089,7 +1089,7 @@ final class MessagesTests: XCTestCase {
         // The key is the card's alone.
         let key = try XCTUnwrap(draft["key"]?.stringValue)
         XCTAssertFalse(String(describing: shown).contains(key))
-        XCTAssertEqual(shown.objectValue?["draftId"], draft["id"])
+        XCTAssertEqual(shown?.objectValue?["draftId"], draft["id"])
         XCTAssertTrue(confirmer.requests.isEmpty)
         do {
             _ = try await service.call(
@@ -1121,7 +1121,7 @@ final class MessagesTests: XCTestCase {
         do {
             _ = try await service.call(
                 tool: "messages_send_draft",
-                with: ["draft": try XCTUnwrap(shown.objectValue?["draftId"])],
+                with: ["draft": try XCTUnwrap(shown?.objectValue?["draftId"])],
                 defaults: defaults
             )
             XCTFail("expected a decline")
