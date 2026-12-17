@@ -267,6 +267,8 @@ NSArray *rkAttachmentItems(id reminder) {
             if (pair) [out addObject:pair];
         }
         for (id item in arrayOrValues(fileRaw)) {
+            // ReminderKit counts images as files too.
+            if ([arrayOrValues(imageRaw) containsObject:item] || positiveNumber(item, @"width")) continue;
             NSDictionary *pair = attachmentPair(item, @"file");
             if (pair) [out addObject:pair];
         }
