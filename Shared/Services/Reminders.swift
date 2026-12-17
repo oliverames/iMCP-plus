@@ -1033,8 +1033,8 @@ final class RemindersService: Service {
             }
 
             // A move to another list clones instead when the reminder has subtasks or the
-            // destination is shared: an EventKit move would lose them. The move must be the
-            // call's only change, apart from a section or grocery ask applied to the copy.
+            // destination is shared: an EventKit move would lose them. The call's other changes
+            // are made on the copy, once the move is done.
             let isMove = targetList != nil && targetList!.calendarIdentifier != reminder.calendar?.calendarIdentifier
             var needsClone = false
             if isMove, RemindersPrivate.isEnabled() {
@@ -1050,12 +1050,11 @@ final class RemindersService: Service {
                 let hasOtherChanges = arguments.keys.contains {
                     changeKeys.contains($0)
                 }
-                guard !hasOtherChanges, privateFields.onlySectionOrGrocery else {
-                    throw RemindersInputError(
-                        code: "list_move_requires_separate_edit",
-                        message:
-                            "Moving this reminder to another list must be its own change, with no other changes in the same call. Move it first, then make the other changes."
-                    )
+                if hasOtherChanges {
+                    // Try the changes on the original without saving, so that a bad value is
+                    // refused before anything moves.
+                    defer { reminder.rollback() }
+                    try await self.apply(arguments, to: reminder)
                 }
                 if let replay = try self.reserveJournal(journal) { return replay }
                 let before = await self.snapshotLines(reminder)
@@ -1101,8 +1100,28 @@ final class RemindersService: Service {
                     return kept
                 }
                 try self.deleteReminder(identifier: identifier)
+                var editError: Error?
+                if hasOtherChanges {
+                    do {
+                        try await self.apply(arguments, to: copy)
+                        try self.eventStore.save(copy, commit: true)
+                    } catch {
+                        copy.rollback()
+                        editError = error
+                    }
+                }
                 var result = try self.payload(for: copy)
-                result = await self.finishPrivateFields(privateFields, reminder: copy, into: result)
+                if let editError {
+                    result = Self.withPartial(
+                        result,
+                        failed: "fields",
+                        error:
+                            "The reminder was moved, but the other changes weren't made: \(editError.localizedDescription)",
+                        completed: ["move"]
+                    )
+                } else {
+                    result = await self.finishPrivateFields(privateFields, reminder: copy, into: result)
+                }
                 if case .object(var fields) = result {
                     fields["oldId"] = .string(identifier)
                     fields["method"] = .string("clone-delete")
@@ -2424,12 +2443,6 @@ final class RemindersService: Service {
             tagsSet != nil || linksSet != nil || linksAdd != nil || flagged != nil || urgent != nil
                 || sectionMode != nil || assignSpec != nil || unassign || early != nil || messaging != nil
                 || grocery || !subtasks.isEmpty
-        }
-
-        /// Whether only a section change and grocery categorization ride along (they may follow a clone move).
-        var onlySectionOrGrocery: Bool {
-            tagsSet == nil && linksSet == nil && linksAdd == nil && flagged == nil && urgent == nil
-                && assignSpec == nil && !unassign && early == nil && messaging == nil && subtasks.isEmpty
         }
     }
 

@@ -37,6 +37,13 @@ static NSArray *remindersInScope(NSDictionary *args) {
     return out;
 }
 
+static NSArray *arrayOrValues(id value) {
+    if ([value isKindOfClass:[NSArray class]]) return value;
+    if ([value isKindOfClass:[NSDictionary class]]) return [(NSDictionary *)value allValues];
+    if ([value isKindOfClass:[NSSet class]]) return [(NSSet *)value allObjects];
+    return @[];
+}
+
 static NSString *safeIDString(id value) {
     if (!value || value == [NSNull null]) return nil;
     if ([value isKindOfClass:[NSString class]]) return [value length] ? value : nil;
@@ -147,10 +154,9 @@ static NSDictionary *rkAssignmentOfCached(id reminder, NSMutableDictionary *shar
     if (!reminder) return nil;
     id ctx = [reminder respondsToSelector:@selector(assignmentContext)] ? [reminder assignmentContext] : nil;
     if (!ctx) return nil;
-    id raw = rkSafeValue(ctx, @"assignments");
-    NSArray *assignments = [raw isKindOfClass:[NSArray class]] ? raw : ([raw isKindOfClass:[NSDictionary class]] ? [raw allValues] : nil);
-    if (!assignments.count) return nil;
-    id a = assignments.firstObject;
+    // `assignments` is a set. `currentAssignment` is the one Reminders shows.
+    id a = rkSafeValue(ctx, @"currentAssignment") ?: arrayOrValues(rkSafeValue(ctx, @"assignments")).firstObject;
+    if (!a || a == [NSNull null]) return nil;
     NSDictionary *assignee = assignmentPersonDict(a, @[ @"assignee", @"assignedTo", @"sharee" ], @"assigneeID", reminder, shareeCache);
     if (!assignee) return nil;
     NSMutableDictionary *d = [NSMutableDictionary dictionary];
@@ -170,7 +176,7 @@ NSArray *rkEarlyRemindersOf(id reminder) {
     id ctx = [reminder respondsToSelector:@selector(dueDateDeltaAlertContext)] ? [reminder dueDateDeltaAlertContext] : nil;
     if (!ctx) return @[];
     id raw = rkSafeValue(ctx, @"dueDateDeltaAlerts") ?: rkSafeValue(ctx, @"fetchedDueDateDeltaAlerts") ?: rkSafeValue(ctx, @"alerts");
-    NSArray *alerts = [raw isKindOfClass:[NSArray class]] ? raw : ([raw isKindOfClass:[NSDictionary class]] ? [raw allValues] : @[]);
+    NSArray *alerts = arrayOrValues(raw);
     NSMutableArray *out = [NSMutableArray array];
     for (id item in alerts) {
         id interval = rkSafeValue(item, @"dueDateDeltaInterval") ?: rkSafeValue(item, @"interval") ?: item;
@@ -200,13 +206,6 @@ NSDictionary *rkMessagingContactOf(id reminder) {
     NSArray *emails = stringArrayValue(rkSafeValue(handles, @"emails"));
     if (!phones.count && !emails.count) return nil;
     return @{ @"phones" : phones, @"emails" : emails };
-}
-
-static NSArray *arrayOrValues(id value) {
-    if ([value isKindOfClass:[NSArray class]]) return value;
-    if ([value isKindOfClass:[NSDictionary class]]) return [(NSDictionary *)value allValues];
-    if ([value isKindOfClass:[NSSet class]]) return [(NSSet *)value allObjects];
-    return @[];
 }
 
 static NSString *attachmentFilename(id item) {
