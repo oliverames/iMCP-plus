@@ -576,7 +576,7 @@ extension MusicService {
             return try await executeAppleScript(MusicPlaylistScripts.source, calling: call)
         }
         // Waking iCloud edits the playlist's description, which makes Music fetch a shared playlist again and
-        // drop a song edit that follows (#119).
+        // can undo a song edit made meanwhile (#119).
         if await MusicCloudEdits.shared.mayHaveLostConnection(), await !MusicCloudLibrary.isShared(target) {
             // The change itself reports what is wrong with the playlist, if anything is.
             _ = try? await executeAppleScript(
