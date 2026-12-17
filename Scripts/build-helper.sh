@@ -123,8 +123,8 @@ done
 cloudflared_dst="$TARGET_BUILD_DIR/$WRAPPER_NAME/Contents/Helpers/cloudflared"
 # The bundled cloudflared is pinned by version and SHA-256 (engines#14): a Homebrew update must not
 # silently change what ships. Bump both values together when updating cloudflared.
-CLOUDFLARED_VERSION="2026.12.0"
-CLOUDFLARED_SHA256="2a2a24098e316b181272f3e4fa818671afb798c3861da3d27c01381934cdae5a"
+CLOUDFLARED_VERSION="2026.12.1"
+CLOUDFLARED_SHA256="edc830c042f1f5b1aa0e5ec1593429503e5cc496712adffa4ea04d521a5cac63"
 if [[ -n "$cloudflared_src" ]]; then
     actual_version="$("$cloudflared_src" --version 2>/dev/null | sed -n 's/.*version \([0-9][0-9.]*\).*/\1/p' | head -n 1)"
     actual_sha256="$(shasum -a 256 "$cloudflared_src" | awk '{print $1}')"
