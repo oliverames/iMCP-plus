@@ -39,6 +39,30 @@ protocol HomeHelperXPC {
     /// Takes a JSON-encoded `TagColorsRequest` and replies with a JSON-encoded `TagColorsResponse`.
     /// The colors that the person gave Finder tags live in iCloud key-value storage, which the sandboxed app can't read.
     func tagColors(_ request: Data, reply: @escaping @Sendable (Data) -> Void)
+    /// Takes a JSON-encoded `MusicPlaybackRequest` and replies with a JSON-encoded `MusicPlaybackResponse`.
+    /// The helper controls the Music app through MediaPlayer, whose system player native macOS apps can't use.
+    func musicPlayback(_ request: Data, reply: @escaping @Sendable (Data) -> Void)
+}
+
+/// One playback command for the Music app.
+struct MusicPlaybackRequest: Codable, Equatable, Sendable {
+    enum Command: String, Codable, Sendable {
+        case play
+        case pause
+        case next
+        case previous
+        case seek
+    }
+
+    var command: Command
+    /// In seconds, for `seek`.
+    var position: Double?
+}
+
+struct MusicPlaybackResponse: Codable, Equatable, Sendable {
+    /// False when nothing was done, or when Music didn't follow a play or pause.
+    var performed: Bool
+    var reason: String?
 }
 
 /// Tag names whose Finder colors the app wants.

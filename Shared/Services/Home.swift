@@ -636,6 +636,27 @@ actor HomeService: Service, HomeBackend {
         return response.colors ?? [:]
     }
 
+    /// Asks the helper to control playback in Music through MediaPlayer. It returns nil when the request can't have
+    /// reached the helper, and throws when the connection was lost after the request was sent.
+    func musicPlayback(_ request: MusicPlaybackRequest) async throws -> MusicPlaybackResponse? {
+        let data = try JSONEncoder().encode(request)
+        guard let link = try? await openLink() else { return nil }
+        let reply: Data
+        do {
+            reply = try await Self.ask(link, timeout: .seconds(10)) { proxy, reply in
+                proxy.musicPlayback(data, reply: reply)
+            }
+        } catch is ConnectionLost {
+            drop(link)
+            throw EngineError(
+                "The iMCP+ Helper connection was lost. Music may have made the change. Check music_now_playing before trying again."
+            )
+        }
+        do { return try JSONDecoder().decode(MusicPlaybackResponse.self, from: reply) } catch {
+            throw EngineError("iMCP+ Helper returned an unreadable response.")
+        }
+    }
+
     /// Reads the helper's status until HomeKit is ready, for at most 30 seconds.
     /// It doesn't wait for access that nobody asked for, or that was refused.
     private func waitUntilReady(over connection: NSXPCConnection) async throws {

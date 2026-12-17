@@ -11,6 +11,8 @@
     <!-- Keeps the helper out of the Dock and the app switcher. Its one window is concealed. -->
     <key>LSUIElement</key>
     <true/>
+    <key>NSAppleMusicUsageDescription</key>
+    <string>iMCP+ controls playback in Music when you ask an AI app to.</string>
     <key>NSAppleEventsUsageDescription</key>
     <string>iMCP+ Helper runs the Terminal and Voice Memos tools that you allow in iMCP+.</string>
 </dict>

@@ -481,6 +481,42 @@ extension MusicService {
         ]
     }
 
+    /// Controls Music through MediaPlayer in iMCP+ Helper. It returns false when that wasn't possible,
+    /// and Apple events do it instead. They also handle `stop`.
+    private func controlWithMediaPlayer(_ action: ControlAction, position: Double?) async throws -> Bool {
+        let command: MusicPlaybackRequest.Command
+        switch action {
+        case .play: command = .play
+        case .pause: command = .pause
+        case .playpause: command = await Self.isPlaying() ? .pause : .play
+        case .next: command = .next
+        case .previous: command = .previous
+        case .seek: command = .seek
+        case .stop: return false
+        }
+        let request = MusicPlaybackRequest(
+            command: command,
+            position: try position.map { try Self.seekPosition($0, duration: nil) }
+        )
+        await AppLauncher.shared.setBusyCheck(Self.isPlaying, for: Self.bundleID)
+        let response: MusicPlaybackResponse?
+        do {
+            response = try await AppLauncher.shared.withApp(Self.bundleID) {
+                try await HomeService.shared.musicPlayback(request)
+            }
+        } catch {
+            // Doing these again does no harm, but a second skip would pass over a song.
+            guard command != .next, command != .previous else { throw error }
+            response = nil
+        }
+        if response?.performed == true { return true }
+        log.info("Controlling Music with Apple events: \(response?.reason ?? "no helper", privacy: .public)")
+        // Apple events would toggle what the first try may already have changed.
+        guard action == .playpause else { return false }
+        _ = try await executeAppleScript("tell application \"Music\" to \(command.rawValue)")
+        return true
+    }
+
     private func performControlAction(_ action: ControlAction, position: Double?) async throws {
         let script: String
         switch action {
@@ -507,6 +543,7 @@ extension MusicService {
             script = try Self.seekScript(position: position)
         }
 
+        if try await controlWithMediaPlayer(action, position: position) { return }
         log.debug("Executing Music control action: \(action.rawValue)")
         _ = try await executeAppleScript(script)
     }

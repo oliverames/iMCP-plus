@@ -13,8 +13,6 @@
 		158948D22D0E610E83A4433C /* Sparkle in Frameworks */ = {isa = PBXBuildFile; productRef = B75D49165A453E912E36DBFE /* Sparkle */; };
 		1A4EBB7CECB525CCC26EE438 /* ../../App/Services/MobileCache.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7BC3F2481A2BC3DA6FCD135F /* ../../App/Services/MobileCache.swift */; };
 		2338670AAB836453A859F214 /* MobileToolsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 273A40A00FB6B45F6E05FAC1 /* MobileToolsTests.swift */; };
-		857E21AF5D874849B79B16FE /* DeviceToolsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0464137F8442446DB6D78B72 /* DeviceToolsTests.swift */; };
-		98B8E6B299354F8A9D665364 /* ../../Shared/Mobile/DeviceTools.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC0059CF7FC74B428A9FF1D5 /* ../../Shared/Mobile/DeviceTools.swift */; };
 		485454500000000000000020 /* RemoteAccessTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 485454500000000000000010 /* RemoteAccessTests.swift */; };
 		485454500000000000000021 /* ../../App/Shared/HTTPMessage.swift in Sources */ = {isa = PBXBuildFile; fileRef = 485454500000000000000011 /* ../../App/Shared/HTTPMessage.swift */; };
 		485454500000000000000022 /* ../../App/Models/AccessToken.swift in Sources */ = {isa = PBXBuildFile; fileRef = 485454500000000000000012 /* ../../App/Models/AccessToken.swift */; };
@@ -28,13 +26,15 @@
 		485454500000000000000055 /* ../../App/Controllers/CloudflareTunnel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 485454500000000000000035 /* ../../App/Controllers/CloudflareTunnel.swift */; };
 		4D5347000000000000000020 /* MessagesTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4D5347000000000000000010 /* MessagesTests.swift */; };
 		4D5347000000000000000021 /* ../../App/Services/Messages.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4D5347000000000000000011 /* ../../App/Services/Messages.swift */; };
-		4D5347000000000000000D21 /* ../../App/Services/MessageDrafts.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4D5347000000000000000D11 /* ../../App/Services/MessageDrafts.swift */; };
 		4D5347000000000000000022 /* ../../App/Services/MessagesStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4D5347000000000000000012 /* ../../App/Services/MessagesStore.swift */; };
 		4D5347000000000000000023 /* MessagesStoreTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4D5347000000000000000013 /* MessagesStoreTests.swift */; };
 		4D5347000000000000000024 /* ../../App/Services/MessagesMore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4D5347000000000000000014 /* ../../App/Services/MessagesMore.swift */; };
 		4D5347000000000000000030 /* iMessage in Frameworks */ = {isa = PBXBuildFile; productRef = 4D5347000000000000000040 /* iMessage */; };
 		4D5347000000000000000050 /* TypedStream in Frameworks */ = {isa = PBXBuildFile; productRef = 4D5347000000000000000051 /* TypedStream */; };
+		4D5347000000000000000093 /* ContactsNotedSave.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4D5347000000000000000094 /* ContactsNotedSave.swift */; };
+		4D5347000000000000000D21 /* ../../App/Services/MessageDrafts.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4D5347000000000000000D11 /* ../../App/Services/MessageDrafts.swift */; };
 		50F7ED0000000000000000A2 /* LocalizedNameOrderTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 50F7ED0000000000000000A1 /* LocalizedNameOrderTests.swift */; };
+		544F4F000000000000000025 /* ContactsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 544F4F000000000000000015 /* ContactsTests.swift */; };
 		5A1F00000000000000000040 /* ToolArgumentsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A1F00000000000000000010 /* ToolArgumentsTests.swift */; };
 		5A1F00000000000000000041 /* ISO8601DateTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A1F00000000000000000011 /* ISO8601DateTests.swift */; };
 		5A1F00000000000000000042 /* PhoneTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A1F00000000000000000012 /* PhoneTests.swift */; };
@@ -44,8 +44,6 @@
 		5A1F00000000000000000046 /* ../../Shared/Services/Calendar.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A1F00000000000000000016 /* ../../Shared/Services/Calendar.swift */; };
 		5A1F00000000000000000047 /* ../../Shared/Services/Contacts.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A1F00000000000000000017 /* ../../Shared/Services/Contacts.swift */; };
 		5A1F00000000000000000048 /* ../../Shared/Services/ContactsExtensions.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A1F00000000000000000018 /* ../../Shared/Services/ContactsExtensions.swift */; };
-		4D5347000000000000000093 /* ../../Shared/Services/ContactsNotedSave.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4D5347000000000000000094 /* ../../Shared/Services/ContactsNotedSave.swift */; };
-		544F4F000000000000000025 /* ContactsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 544F4F000000000000000015 /* ContactsTests.swift */; };
 		5B00000000000000000B0201 /* ../../Shared/VoiceMemos/VoiceMemoWriter.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5B00000000000000000B0101 /* ../../Shared/VoiceMemos/VoiceMemoWriter.swift */; };
 		5B00000000000000000B0203 /* VoiceMemoWriterTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5B00000000000000000B0103 /* VoiceMemoWriterTests.swift */; };
 		5EC5A1E70000000000000002 /* LocalSocket.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5EC5A1E70000000000000001 /* LocalSocket.swift */; };
@@ -72,20 +70,16 @@
 		7E2A0000000000000000A011 /* ../../App/Services/TerminalDiscovery.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7E2A0000000000000000A010 /* ../../App/Services/TerminalDiscovery.swift */; };
 		8172E39E4AC809B22EE49411 /* ../../Shared/Mobile/MobileOutbox.swift in Sources */ = {isa = PBXBuildFile; fileRef = 30DCD03A1950234EBB61EFEE /* ../../Shared/Mobile/MobileOutbox.swift */; };
 		826C0834A5B647F8A918E54D /* ServiceLifecycle in Frameworks */ = {isa = PBXBuildFile; productRef = DCE061F8A68D0CD546D919E2 /* ServiceLifecycle */; };
+		857E21AF5D874849B79B16FE /* DeviceToolsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0464137F8442446DB6D78B72 /* DeviceToolsTests.swift */; };
 		8DFCE9E4CBCBEB93A32E8560 /* ServiceLifecycleTestKit in Frameworks */ = {isa = PBXBuildFile; productRef = 1CD6B9E157EEC273F178543D /* ServiceLifecycleTestKit */; };
+		906260000000000000000011 /* MacToolIntentDescriptionsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 906260000000000000000010 /* MacToolIntentDescriptionsTests.swift */; };
+		906260000000000000000021 /* ../../Shared/Siri/SiriCatalog.swift in Sources */ = {isa = PBXBuildFile; fileRef = 906260000000000000000020 /* ../../Shared/Siri/SiriCatalog.swift */; };
 		930214FCD680D7D74158F215 /* ServiceGroupConfigurationTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 75E148EAC5AC8B3263C5AA13 /* ServiceGroupConfigurationTests.swift */; };
+		98B8E6B299354F8A9D665364 /* ../../Shared/Mobile/DeviceTools.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC0059CF7FC74B428A9FF1D5 /* ../../Shared/Mobile/DeviceTools.swift */; };
 		9E0700000000000000000020 /* PhotosTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9E0700000000000000000010 /* PhotosTests.swift */; };
 		9E0700000000000000000021 /* ../../App/Services/Photos.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9E0700000000000000000011 /* ../../App/Services/Photos.swift */; };
 		A1A700000000000000000011 /* AppLauncherTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1A700000000000000000010 /* AppLauncherTests.swift */; };
 		A1A700000000000000000021 /* ../../App/Services/AppLauncher.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1A700000000000000000020 /* ../../App/Services/AppLauncher.swift */; };
-		906260000000000000000011 /* MacToolIntentDescriptionsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 906260000000000000000010 /* MacToolIntentDescriptionsTests.swift */; };
-		906260000000000000000021 /* ../../Shared/Siri/SiriCatalog.swift in Sources */ = {isa = PBXBuildFile; fileRef = 906260000000000000000020 /* ../../Shared/Siri/SiriCatalog.swift */; };
-		NSP000000000000000000011 /* NotesSharedSelectorProbeTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = NSP000000000000000000010 /* NotesSharedSelectorProbeTests.swift */; };
-		F1A700000000000000000011 /* NotesFixtureTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F1A700000000000000000010 /* NotesFixtureTests.swift */; };
-		F1A800000000000000000011 /* MailFixtureTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F1A800000000000000000010 /* MailFixtureTests.swift */; };
-		ECF000000000000000000021 /* ../../App/Services/Notes.swift in Sources */ = {isa = PBXBuildFile; fileRef = ECF000000000000000000020 /* ../../App/Services/Notes.swift */; };
-		ECF000000000000000000031 /* ../../App/Services/NotesWrite.swift in Sources */ = {isa = PBXBuildFile; fileRef = ECF000000000000000000030 /* ../../App/Services/NotesWrite.swift */; };
-		ECF000000000000000000041 /* ../../App/Services/NotesWorkspaceTools.swift in Sources */ = {isa = PBXBuildFile; fileRef = ECF000000000000000000040 /* ../../App/Services/NotesWorkspaceTools.swift */; };
 		A1BA6CCAD87FD4F9DABADE3F /* ../../App/Services/Mobile.swift in Sources */ = {isa = PBXBuildFile; fileRef = DE3608360482D8D430F9A6FD /* ../../App/Services/Mobile.swift */; };
 		A20000000000000000000020 /* MCP in Frameworks */ = {isa = PBXBuildFile; productRef = A20000000000000000000010 /* MCP */; };
 		A20000000000000000000021 /* JSONSchema in Frameworks */ = {isa = PBXBuildFile; productRef = A20000000000000000000011 /* JSONSchema */; };
@@ -113,6 +107,8 @@
 		A40000000000000000000024 /* ../../Shared/Services/Service.swift in Sources */ = {isa = PBXBuildFile; fileRef = A40000000000000000000014 /* ../../Shared/Services/Service.swift */; };
 		A40000000000000000000029 /* ../../Shared/Services/HomeHelperLocator.swift in Sources */ = {isa = PBXBuildFile; fileRef = A40000000000000000000019 /* ../../Shared/Services/HomeHelperLocator.swift */; };
 		A50000000000000000000020 /* MailTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A50000000000000000000010 /* MailTests.swift */; };
+		A50000000000000000000022 /* ../../Shared/Services/FoundationExtensions.swift in Sources */ = {isa = PBXBuildFile; fileRef = A50000000000000000000012 /* ../../Shared/Services/FoundationExtensions.swift */; };
+		A50000000000000000000030 /* Envelope in Frameworks */ = {isa = PBXBuildFile; productRef = A50000000000000000000040 /* Envelope */; };
 		A50000000000000000000201 /* ../../App/Services/Mail/MailService.swift in Sources */ = {isa = PBXBuildFile; fileRef = A50000000000000000000101 /* ../../App/Services/Mail/MailService.swift */; };
 		A50000000000000000000202 /* ../../App/Services/Mail/MailAccounts.swift in Sources */ = {isa = PBXBuildFile; fileRef = A50000000000000000000102 /* ../../App/Services/Mail/MailAccounts.swift */; };
 		A50000000000000000000203 /* ../../App/Services/Mail/MailPlists.swift in Sources */ = {isa = PBXBuildFile; fileRef = A50000000000000000000103 /* ../../App/Services/Mail/MailPlists.swift */; };
@@ -122,8 +118,6 @@
 		A50000000000000000000207 /* ../../App/Services/Mail/MailScript.swift in Sources */ = {isa = PBXBuildFile; fileRef = A50000000000000000000107 /* ../../App/Services/Mail/MailScript.swift */; };
 		A50000000000000000000208 /* ../../App/Services/Mail/MailWrites.swift in Sources */ = {isa = PBXBuildFile; fileRef = A50000000000000000000108 /* ../../App/Services/Mail/MailWrites.swift */; };
 		A50000000000000000000209 /* ../../App/Services/Mail/MailDrafts.swift in Sources */ = {isa = PBXBuildFile; fileRef = A50000000000000000000109 /* ../../App/Services/Mail/MailDrafts.swift */; };
-		A50000000000000000000022 /* ../../Shared/Services/FoundationExtensions.swift in Sources */ = {isa = PBXBuildFile; fileRef = A50000000000000000000012 /* ../../Shared/Services/FoundationExtensions.swift */; };
-		A50000000000000000000030 /* Envelope in Frameworks */ = {isa = PBXBuildFile; productRef = A50000000000000000000040 /* Envelope */; };
 		A60000000000000000000021 /* ../../Shared/Home/HomeHelperXPC.swift in Sources */ = {isa = PBXBuildFile; fileRef = A60000000000000000000011 /* ../../Shared/Home/HomeHelperXPC.swift */; };
 		A7000000000000000000000C /* iMCP iOS Widgets.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = A70000000000000000000001 /* iMCP iOS Widgets.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 		A70000000000000000000040 /* AlarmMetadata.swift in Sources */ = {isa = PBXBuildFile; fileRef = A70000000000000000000020 /* AlarmMetadata.swift */; };
@@ -155,17 +149,18 @@
 		B13600000000000000000041 /* ../../Shared/Services/OutboundConfirmation.swift in Sources */ = {isa = PBXBuildFile; fileRef = B13600000000000000000040 /* ../../Shared/Services/OutboundConfirmation.swift */; };
 		B13600000000000000000051 /* ../../App/Views/OutboundConfirmationView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B13600000000000000000050 /* ../../App/Views/OutboundConfirmationView.swift */; };
 		B13700000000000000000020 /* FilesTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B13700000000000000000010 /* FilesTests.swift */; };
-		B13700000000000000000028 /* FilesDownloadTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B13700000000000000000018 /* FilesDownloadTests.swift */; };
 		B13700000000000000000021 /* ../../App/Services/FilesAccess.swift in Sources */ = {isa = PBXBuildFile; fileRef = B13700000000000000000011 /* ../../App/Services/FilesAccess.swift */; };
 		B13700000000000000000022 /* ../../App/Services/FilesOperations.swift in Sources */ = {isa = PBXBuildFile; fileRef = B13700000000000000000012 /* ../../App/Services/FilesOperations.swift */; };
 		B13700000000000000000023 /* ../../App/Services/FilesTools.swift in Sources */ = {isa = PBXBuildFile; fileRef = B13700000000000000000013 /* ../../App/Services/FilesTools.swift */; };
-		B137000000000000000000F1 /* ../../App/Services/FilesTags.swift in Sources */ = {isa = PBXBuildFile; fileRef = B137000000000000000000F2 /* ../../App/Services/FilesTags.swift */; };
-		B13700000000000000000026 /* ../../App/Services/FilesDownloadCore.swift in Sources */ = {isa = PBXBuildFile; fileRef = B13700000000000000000016 /* ../../App/Services/FilesDownloadCore.swift */; };
-		B13700000000000000000027 /* ../../App/Services/FilesDownload.swift in Sources */ = {isa = PBXBuildFile; fileRef = B13700000000000000000017 /* ../../App/Services/FilesDownload.swift */; };
 		B13700000000000000000024 /* ../../App/Services/FilesRootStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = B13700000000000000000014 /* ../../App/Services/FilesRootStore.swift */; };
 		B13700000000000000000025 /* ../../App/Services/Files.swift in Sources */ = {isa = PBXBuildFile; fileRef = B13700000000000000000015 /* ../../App/Services/Files.swift */; };
+		B13700000000000000000026 /* ../../App/Services/FilesDownloadCore.swift in Sources */ = {isa = PBXBuildFile; fileRef = B13700000000000000000016 /* ../../App/Services/FilesDownloadCore.swift */; };
+		B13700000000000000000027 /* ../../App/Services/FilesDownload.swift in Sources */ = {isa = PBXBuildFile; fileRef = B13700000000000000000017 /* ../../App/Services/FilesDownload.swift */; };
+		B13700000000000000000028 /* FilesDownloadTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B13700000000000000000018 /* FilesDownloadTests.swift */; };
 		B13700000000000000000031 /* ClaudeDesktopSettingsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B13700000000000000000030 /* ClaudeDesktopSettingsTests.swift */; };
 		B13700000000000000000041 /* ../../App/Integrations/ClaudeDesktopSettings.swift in Sources */ = {isa = PBXBuildFile; fileRef = B13700000000000000000040 /* ../../App/Integrations/ClaudeDesktopSettings.swift */; };
+		B137000000000000000000F1 /* ../../App/Services/FilesTags.swift in Sources */ = {isa = PBXBuildFile; fileRef = B137000000000000000000F2 /* ../../App/Services/FilesTags.swift */; };
+		B137000000000000000000F3 /* ../../Helper/Services/TagColors.swift in Sources */ = {isa = PBXBuildFile; fileRef = B137000000000000000000F4 /* ../../Helper/Services/TagColors.swift */; };
 		B13800000000000000000011 /* UnattendedTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B13800000000000000000010 /* UnattendedTests.swift */; };
 		B13800000000000000000021 /* ../../Shared/Services/Unattended.swift in Sources */ = {isa = PBXBuildFile; fileRef = B13800000000000000000020 /* ../../Shared/Services/Unattended.swift */; };
 		B13900000000000000000011 /* SafariTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B13900000000000000000010 /* SafariTests.swift */; };
@@ -175,9 +170,9 @@
 		B13900000000000000000051 /* ../../App/Services/SafariLibrary.swift in Sources */ = {isa = PBXBuildFile; fileRef = B13900000000000000000050 /* ../../App/Services/SafariLibrary.swift */; };
 		B13900000000000000000061 /* ../../App/Services/SafariTabs.swift in Sources */ = {isa = PBXBuildFile; fileRef = B13900000000000000000060 /* ../../App/Services/SafariTabs.swift */; };
 		B13A00000000000000000011 /* MusicPlaylistWritesTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B13A00000000000000000010 /* MusicPlaylistWritesTests.swift */; };
+		B13A00000000000000000021 /* ../../App/Services/MusicPlaylistWrites.swift in Sources */ = {isa = PBXBuildFile; fileRef = B13A00000000000000000020 /* ../../App/Services/MusicPlaylistWrites.swift */; };
 		B13A00000000000000000031 /* ../../App/Services/MusicLibrary.swift in Sources */ = {isa = PBXBuildFile; fileRef = B13A00000000000000000030 /* ../../App/Services/MusicLibrary.swift */; };
 		B13A00000000000000000041 /* ../../App/Services/MusicLibraryTools.swift in Sources */ = {isa = PBXBuildFile; fileRef = B13A00000000000000000040 /* ../../App/Services/MusicLibraryTools.swift */; };
-		B13A00000000000000000021 /* ../../App/Services/MusicPlaylistWrites.swift in Sources */ = {isa = PBXBuildFile; fileRef = B13A00000000000000000020 /* ../../App/Services/MusicPlaylistWrites.swift */; };
 		B13B00000000000000000020 /* NotesInlineTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B13B00000000000000000010 /* NotesInlineTests.swift */; };
 		B14000000000000000000020 /* CalendarSelectionTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B14000000000000000000010 /* CalendarSelectionTests.swift */; };
 		B14000000000000000000021 /* ../../Shared/Services/CalendarSelection.swift in Sources */ = {isa = PBXBuildFile; fileRef = B14000000000000000000011 /* ../../Shared/Services/CalendarSelection.swift */; };
@@ -217,8 +212,6 @@
 		D17900000000000000000021 /* ../../App/Services/NotesUploadNudge.swift in Sources */ = {isa = PBXBuildFile; fileRef = D17900000000000000000020 /* ../../App/Services/NotesUploadNudge.swift */; };
 		D17900000000000000000031 /* NotesRecoverTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = D17900000000000000000030 /* NotesRecoverTests.swift */; };
 		D17900000000000000000051 /* ../../App/Services/NotesRecover.swift in Sources */ = {isa = PBXBuildFile; fileRef = D17900000000000000000050 /* ../../App/Services/NotesRecover.swift */; };
-		F29A00000000000000000011 /* NotesTranscriptionTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F29A00000000000000000010 /* NotesTranscriptionTests.swift */; };
-		F29A00000000000000000021 /* ../../App/Services/NotesTranscription.swift in Sources */ = {isa = PBXBuildFile; fileRef = F29A00000000000000000020 /* ../../App/Services/NotesTranscription.swift */; };
 		D17E00000000000000000A02 /* ../../App/Controllers/ConnectionNotifications.swift in Sources */ = {isa = PBXBuildFile; fileRef = D17E00000000000000000A01 /* ../../App/Controllers/ConnectionNotifications.swift */; };
 		D17E00000000000000000B02 /* ConnectionNotificationTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = D17E00000000000000000B01 /* ConnectionNotificationTests.swift */; };
 		D1A5E00000000000000000A2 /* ClientPairing.swift in Sources */ = {isa = PBXBuildFile; fileRef = D1A5E00000000000000000A1 /* ClientPairing.swift */; };
@@ -228,9 +221,6 @@
 		D1E000000000000000000021 /* ../../App/Services/NotesQuery.swift in Sources */ = {isa = PBXBuildFile; fileRef = D1E000000000000000000011 /* ../../App/Services/NotesQuery.swift */; };
 		D1E000000000000000000030 /* TopoText in Frameworks */ = {isa = PBXBuildFile; productRef = D1E000000000000000000040 /* TopoText */; };
 		D2E000000000000000000021 /* ../../App/Services/NotesInline.swift in Sources */ = {isa = PBXBuildFile; fileRef = D2E000000000000000000011 /* ../../App/Services/NotesInline.swift */; };
-		E91000000000000000000002 /* ../../App/Services/NotesWorkspace.swift in Sources */ = {isa = PBXBuildFile; fileRef = E91000000000000000000001 /* ../../App/Services/NotesWorkspace.swift */; };
-		E91000000000000000000004 /* ../../App/Services/NotesWorkspaceMutate.swift in Sources */ = {isa = PBXBuildFile; fileRef = E91000000000000000000003 /* ../../App/Services/NotesWorkspaceMutate.swift */; };
-		E91000000000000000000006 /* NotesWorkspaceTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = E91000000000000000000005 /* NotesWorkspaceTests.swift */; };
 		D2E000000000000000000030 /* TopoText in Frameworks */ = {isa = PBXBuildFile; productRef = D2E000000000000000000040 /* TopoText */; };
 		D2E1A00000000000000000A2 /* RemindersQueryTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = D2E1A00000000000000000A1 /* RemindersQueryTests.swift */; };
 		D2E1A00000000000000000A4 /* ../../Shared/Services/RemindersQuery.swift in Sources */ = {isa = PBXBuildFile; fileRef = D2E1A00000000000000000A3 /* ../../Shared/Services/RemindersQuery.swift */; };
@@ -242,6 +232,8 @@
 		D2E1A00000000000000000F4 /* ../../App/Services/RemindersPrivateTools.swift in Sources */ = {isa = PBXBuildFile; fileRef = D2E1A00000000000000000F3 /* ../../App/Services/RemindersPrivateTools.swift */; };
 		D2E1A0000000000000000102 /* ../../Shared/Services/RemindersLists.swift in Sources */ = {isa = PBXBuildFile; fileRef = D2E1A0000000000000000101 /* ../../Shared/Services/RemindersLists.swift */; };
 		D2E1A0000000000000000104 /* RemindersListsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = D2E1A0000000000000000103 /* RemindersListsTests.swift */; };
+		D2E1A0000000000000000106 /* ../../Shared/Services/RemindersMigration.swift in Sources */ = {isa = PBXBuildFile; fileRef = D2E1A0000000000000000105 /* ../../Shared/Services/RemindersMigration.swift */; };
+		D2E1A0000000000000000108 /* RemindersMigrationTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = D2E1A0000000000000000107 /* RemindersMigrationTests.swift */; };
 		D2E1A0000000000000000111 /* ../../Shared/Services/RemindersDeepLink.swift in Sources */ = {isa = PBXBuildFile; fileRef = D2E1A0000000000000000110 /* ../../Shared/Services/RemindersDeepLink.swift */; };
 		D2E1A0000000000000000113 /* ../../App/Services/RemindersShow.swift in Sources */ = {isa = PBXBuildFile; fileRef = D2E1A0000000000000000112 /* ../../App/Services/RemindersShow.swift */; };
 		D2E1A0000000000000000115 /* RemindersEngineRetirementTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = D2E1A0000000000000000114 /* RemindersEngineRetirementTests.swift */; };
@@ -255,8 +247,6 @@
 		D2E1A0000000000000000151 /* ../../App/Services/NotesOffers.swift in Sources */ = {isa = PBXBuildFile; fileRef = D2E1A0000000000000000150 /* ../../App/Services/NotesOffers.swift */; };
 		D2E1A0000000000000000153 /* ../../App/Services/MailOffers.swift in Sources */ = {isa = PBXBuildFile; fileRef = D2E1A0000000000000000152 /* ../../App/Services/MailOffers.swift */; };
 		D2E1A0000000000000000155 /* NativeOffersTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = D2E1A0000000000000000154 /* NativeOffersTests.swift */; };
-		D2E1A0000000000000000106 /* ../../Shared/Services/RemindersMigration.swift in Sources */ = {isa = PBXBuildFile; fileRef = D2E1A0000000000000000105 /* ../../Shared/Services/RemindersMigration.swift */; };
-		D2E1A0000000000000000108 /* RemindersMigrationTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = D2E1A0000000000000000107 /* RemindersMigrationTests.swift */; };
 		E16A5C000000000000000002 /* ../../App/Services/NotesPrivateTools.swift in Sources */ = {isa = PBXBuildFile; fileRef = E16A5C000000000000000001 /* ../../App/Services/NotesPrivateTools.swift */; };
 		E16A5C000000000000000004 /* ../../App/Services/NotesPrivateRules.m in Sources */ = {isa = PBXBuildFile; fileRef = E16A5C000000000000000003 /* ../../App/Services/NotesPrivateRules.m */; };
 		E1A000000000000000000011 /* ../../Shared/Mobile/MobileApprovals.swift in Sources */ = {isa = PBXBuildFile; fileRef = E1A000000000000000000010 /* ../../Shared/Mobile/MobileApprovals.swift */; };
@@ -271,8 +261,6 @@
 		E7C200000000000000000050 /* ../../App/Services/EngineCatalog.swift in Sources */ = {isa = PBXBuildFile; fileRef = E7C100000000000000000050 /* ../../App/Services/EngineCatalog.swift */; };
 		E7C200000000000000000060 /* ../../App/Views/HelperAccessModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = E7C100000000000000000060 /* ../../App/Views/HelperAccessModel.swift */; };
 		E7C200000000000000000070 /* HelperAccessModelTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = E7C100000000000000000070 /* HelperAccessModelTests.swift */; };
-		E7C200000000000000112070 /* PermissionCheckTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = E7C100000000000000112070 /* PermissionCheckTests.swift */; };
-		E7C200000000000000112060 /* ../../App/Views/PermissionCheck.swift in Sources */ = {isa = PBXBuildFile; fileRef = E7C100000000000000112060 /* ../../App/Views/PermissionCheck.swift */; };
 		E7C200000000000000000090 /* HomeAccessGateTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = E7C100000000000000000090 /* HomeAccessGateTests.swift */; };
 		E7C2000000000000000000C0 /* ../../App/Services/EngineCompanions.swift in Sources */ = {isa = PBXBuildFile; fileRef = E7C1000000000000000000C0 /* ../../App/Services/EngineCompanions.swift */; };
 		E7C2000000000000000000D0 /* ../../Helper/Services/WindowConcealment.swift in Sources */ = {isa = PBXBuildFile; fileRef = E7C1000000000000000000D0 /* ../../Helper/Services/WindowConcealment.swift */; };
@@ -280,20 +268,31 @@
 		E7C2000000000000000000F0 /* ../../App/Views/HelperOverview.swift in Sources */ = {isa = PBXBuildFile; fileRef = E7C1000000000000000000F0 /* ../../App/Views/HelperOverview.swift */; };
 		E7C2000000000000000000F1 /* HelperOverviewTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = E7C1000000000000000000F1 /* HelperOverviewTests.swift */; };
 		E7C2000000000000000004B0 /* ../../App/Services/NotesParagraphLinks.swift in Sources */ = {isa = PBXBuildFile; fileRef = E7C1000000000000000004B0 /* ../../App/Services/NotesParagraphLinks.swift */; };
+		E7C200000000000000112060 /* ../../App/Views/PermissionCheck.swift in Sources */ = {isa = PBXBuildFile; fileRef = E7C100000000000000112060 /* ../../App/Views/PermissionCheck.swift */; };
+		E7C200000000000000112070 /* PermissionCheckTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = E7C100000000000000112070 /* PermissionCheckTests.swift */; };
+		E91000000000000000000002 /* ../../App/Services/NotesWorkspace.swift in Sources */ = {isa = PBXBuildFile; fileRef = E91000000000000000000001 /* ../../App/Services/NotesWorkspace.swift */; };
+		E91000000000000000000004 /* ../../App/Services/NotesWorkspaceMutate.swift in Sources */ = {isa = PBXBuildFile; fileRef = E91000000000000000000003 /* ../../App/Services/NotesWorkspaceMutate.swift */; };
+		E91000000000000000000006 /* NotesWorkspaceTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = E91000000000000000000005 /* NotesWorkspaceTests.swift */; };
+		ECF000000000000000000021 /* ../../App/Services/Notes.swift in Sources */ = {isa = PBXBuildFile; fileRef = ECF000000000000000000020 /* ../../App/Services/Notes.swift */; };
+		ECF000000000000000000031 /* ../../App/Services/NotesWrite.swift in Sources */ = {isa = PBXBuildFile; fileRef = ECF000000000000000000030 /* ../../App/Services/NotesWrite.swift */; };
+		ECF000000000000000000041 /* ../../App/Services/NotesWorkspaceTools.swift in Sources */ = {isa = PBXBuildFile; fileRef = ECF000000000000000000040 /* ../../App/Services/NotesWorkspaceTools.swift */; };
 		F01D00000000000000000002 /* ../../App/Services/NotesFolderResolver.swift in Sources */ = {isa = PBXBuildFile; fileRef = F01D00000000000000000001 /* ../../App/Services/NotesFolderResolver.swift */; };
 		F01D00000000000000000004 /* ../../App/Services/ImageDownscale.swift in Sources */ = {isa = PBXBuildFile; fileRef = F01D00000000000000000003 /* ../../App/Services/ImageDownscale.swift */; };
 		F01D00000000000000000006 /* NotesFolderResolverTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F01D00000000000000000005 /* NotesFolderResolverTests.swift */; };
 		F01D00000000000000000008 /* ImageDownscaleTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F01D00000000000000000007 /* ImageDownscaleTests.swift */; };
 		F1A000000000000000000011 /* ../../Shared/Mobile/MobileActivity.swift in Sources */ = {isa = PBXBuildFile; fileRef = F1A000000000000000000010 /* ../../Shared/Mobile/MobileActivity.swift */; };
 		F1A000000000000000000021 /* MobileActivityAndTransportTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F1A000000000000000000020 /* MobileActivityAndTransportTests.swift */; };
+		F1A700000000000000000011 /* NotesFixtureTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F1A700000000000000000010 /* NotesFixtureTests.swift */; };
+		F1A800000000000000000011 /* MailFixtureTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F1A800000000000000000010 /* MailFixtureTests.swift */; };
 		F1B000000000000000000011 /* ../../Shared/Mobile/DevBootstrap.swift in Sources */ = {isa = PBXBuildFile; fileRef = F1B000000000000000000010 /* ../../Shared/Mobile/DevBootstrap.swift */; };
 		F1B000000000000000000021 /* ../../Shared/Mobile/GeneratedBootstrapSecrets.swift in Sources */ = {isa = PBXBuildFile; fileRef = F1B000000000000000000020 /* ../../Shared/Mobile/GeneratedBootstrapSecrets.swift */; };
 		F26A5BE8BADF564840BB4AE9 /* ../../Shared/Mobile/MobileAlarmRequest.swift in Sources */ = {isa = PBXBuildFile; fileRef = 59DE6C73F45F5069A5C32229 /* ../../Shared/Mobile/MobileAlarmRequest.swift */; };
+		F29A00000000000000000011 /* NotesTranscriptionTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F29A00000000000000000010 /* NotesTranscriptionTests.swift */; };
+		F29A00000000000000000021 /* ../../App/Services/NotesTranscription.swift in Sources */ = {isa = PBXBuildFile; fileRef = F29A00000000000000000020 /* ../../App/Services/NotesTranscription.swift */; };
 		F5C100000000000000000011 /* ShortcutsCreateTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F5C100000000000000000010 /* ShortcutsCreateTests.swift */; };
 		F5C100000000000000000021 /* ../../App/Services/ShortcutsCreate.swift in Sources */ = {isa = PBXBuildFile; fileRef = F5C100000000000000000020 /* ../../App/Services/ShortcutsCreate.swift */; };
 		F5C100000000000000000031 /* ../../App/Services/Shortcuts.swift in Sources */ = {isa = PBXBuildFile; fileRef = F5C100000000000000000030 /* ../../App/Services/Shortcuts.swift */; };
 		F5C100000000000000000041 /* ../../Helper/Services/ShortcutSigning.swift in Sources */ = {isa = PBXBuildFile; fileRef = F5C100000000000000000040 /* ../../Helper/Services/ShortcutSigning.swift */; };
-		B137000000000000000000F3 /* ../../Helper/Services/TagColors.swift in Sources */ = {isa = PBXBuildFile; fileRef = B137000000000000000000F4 /* ../../Helper/Services/TagColors.swift */; };
 		F5C100000000000000000051 /* ../../Shared/Shortcuts/ShortcutSigningModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = F5C100000000000000000050 /* ../../Shared/Shortcuts/ShortcutSigningModels.swift */; };
 		F809556E2D7888920055B911 /* TypedStream in Frameworks */ = {isa = PBXBuildFile; productRef = F809556D2D7888920055B911 /* TypedStream */; };
 		F80955702D7888920055B911 /* iMessage in Frameworks */ = {isa = PBXBuildFile; productRef = F809556F2D7888920055B911 /* iMessage */; };
@@ -312,6 +311,7 @@
 		FA1100000000000000000011 /* ../../App/Controllers/MacHub.swift in Sources */ = {isa = PBXBuildFile; fileRef = FA1100000000000000000001 /* ../../App/Controllers/MacHub.swift */; };
 		FA1100000000000000000012 /* ../../App/Controllers/PublicSite.swift in Sources */ = {isa = PBXBuildFile; fileRef = FA1100000000000000000002 /* ../../App/Controllers/PublicSite.swift */; };
 		FA1100000000000000000F12 /* MacHubTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = FA1100000000000000000F02 /* MacHubTests.swift */; };
+		NSP000000000000000000011 /* NotesSharedSelectorProbeTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = NSP000000000000000000010 /* NotesSharedSelectorProbeTests.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -384,10 +384,9 @@
 /* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXFileReference section */
+		0464137F8442446DB6D78B72 /* DeviceToolsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DeviceToolsTests.swift; sourceTree = "<group>"; };
 		09284CEAE710F67F75A9D584 /* ../../Shared/Mobile/MobileSync.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../Shared/Mobile/MobileSync.swift; sourceTree = "<group>"; };
 		273A40A00FB6B45F6E05FAC1 /* MobileToolsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MobileToolsTests.swift; sourceTree = "<group>"; };
-		0464137F8442446DB6D78B72 /* DeviceToolsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DeviceToolsTests.swift; sourceTree = "<group>"; };
-		AC0059CF7FC74B428A9FF1D5 /* ../../Shared/Mobile/DeviceTools.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../Shared/Mobile/DeviceTools.swift; sourceTree = "<group>"; };
 		30DCD03A1950234EBB61EFEE /* ../../Shared/Mobile/MobileOutbox.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../Shared/Mobile/MobileOutbox.swift; sourceTree = "<group>"; };
 		485454500000000000000010 /* RemoteAccessTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RemoteAccessTests.swift; sourceTree = "<group>"; };
 		485454500000000000000011 /* ../../App/Shared/HTTPMessage.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../App/Shared/HTTPMessage.swift; sourceTree = "<group>"; };
@@ -402,12 +401,14 @@
 		485454500000000000000035 /* ../../App/Controllers/CloudflareTunnel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../App/Controllers/CloudflareTunnel.swift; sourceTree = "<group>"; };
 		4D5347000000000000000010 /* MessagesTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MessagesTests.swift; sourceTree = "<group>"; };
 		4D5347000000000000000011 /* ../../App/Services/Messages.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../App/Services/Messages.swift; sourceTree = "<group>"; };
-		4D5347000000000000000D11 /* ../../App/Services/MessageDrafts.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../App/Services/MessageDrafts.swift; sourceTree = "<group>"; };
 		4D5347000000000000000012 /* ../../App/Services/MessagesStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../App/Services/MessagesStore.swift; sourceTree = "<group>"; };
 		4D5347000000000000000013 /* MessagesStoreTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MessagesStoreTests.swift; sourceTree = "<group>"; };
 		4D5347000000000000000014 /* ../../App/Services/MessagesMore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../App/Services/MessagesMore.swift; sourceTree = "<group>"; };
+		4D5347000000000000000094 /* ContactsNotedSave.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = ContactsNotedSave.swift; path = ../../Shared/Services/ContactsNotedSave.swift; sourceTree = "<group>"; };
+		4D5347000000000000000D11 /* ../../App/Services/MessageDrafts.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../App/Services/MessageDrafts.swift; sourceTree = "<group>"; };
 		50F7ED0000000000000000A1 /* LocalizedNameOrderTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LocalizedNameOrderTests.swift; sourceTree = "<group>"; };
 		528763F26319BDDB15541474 /* ../../Shared/Mobile/MobileDatabase.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../Shared/Mobile/MobileDatabase.swift; sourceTree = "<group>"; };
+		544F4F000000000000000015 /* ContactsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ContactsTests.swift; sourceTree = "<group>"; };
 		59DE6C73F45F5069A5C32229 /* ../../Shared/Mobile/MobileAlarmRequest.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../Shared/Mobile/MobileAlarmRequest.swift; sourceTree = "<group>"; };
 		5A1F00000000000000000010 /* ToolArgumentsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ToolArgumentsTests.swift; sourceTree = "<group>"; };
 		5A1F00000000000000000011 /* ISO8601DateTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ISO8601DateTests.swift; sourceTree = "<group>"; };
@@ -418,8 +419,6 @@
 		5A1F00000000000000000016 /* ../../Shared/Services/Calendar.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../Shared/Services/Calendar.swift; sourceTree = "<group>"; };
 		5A1F00000000000000000017 /* ../../Shared/Services/Contacts.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../Shared/Services/Contacts.swift; sourceTree = "<group>"; };
 		5A1F00000000000000000018 /* ../../Shared/Services/ContactsExtensions.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../Shared/Services/ContactsExtensions.swift; sourceTree = "<group>"; };
-		4D5347000000000000000094 /* ../../Shared/Services/ContactsNotedSave.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = ContactsNotedSave.swift; path = ../../Shared/Services/ContactsNotedSave.swift; sourceTree = "<group>"; };
-		544F4F000000000000000015 /* ContactsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ContactsTests.swift; sourceTree = "<group>"; };
 		5B00000000000000000B0101 /* ../../Shared/VoiceMemos/VoiceMemoWriter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../Shared/VoiceMemos/VoiceMemoWriter.swift; sourceTree = "<group>"; };
 		5B00000000000000000B0103 /* VoiceMemoWriterTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VoiceMemoWriterTests.swift; sourceTree = "<group>"; };
 		5EC5A1E70000000000000001 /* LocalSocket.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = LocalSocket.swift; path = ../../CLI/LocalSocket.swift; sourceTree = "<group>"; };
@@ -442,20 +441,14 @@
 		7E2A0000000000000000A000 /* ../../App/Services/TerminalCatalog.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../App/Services/TerminalCatalog.swift; sourceTree = "<group>"; };
 		7E2A0000000000000000A010 /* ../../App/Services/TerminalDiscovery.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../App/Services/TerminalDiscovery.swift; sourceTree = "<group>"; };
 		81EAD9D130C381C3002FD415 /* iMCP iOS UITests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = "iMCP iOS UITests.xctest"; sourceTree = BUILT_PRODUCTS_DIR; };
+		906260000000000000000010 /* MacToolIntentDescriptionsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacToolIntentDescriptionsTests.swift; sourceTree = "<group>"; };
+		906260000000000000000020 /* ../../Shared/Siri/SiriCatalog.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../Shared/Siri/SiriCatalog.swift; sourceTree = "<group>"; };
 		98166DE39243B5BB0D2EA812 /* ../../Shared/Mobile/MobileTools.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../Shared/Mobile/MobileTools.swift; sourceTree = "<group>"; };
 		9E0700000000000000000010 /* PhotosTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhotosTests.swift; sourceTree = "<group>"; };
 		9E0700000000000000000011 /* ../../App/Services/Photos.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../App/Services/Photos.swift; sourceTree = "<group>"; };
 		A10000000000000000000001 /* iMCP Helper.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; path = "iMCP Helper.app"; sourceTree = BUILT_PRODUCTS_DIR; };
 		A1A700000000000000000010 /* AppLauncherTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppLauncherTests.swift; sourceTree = "<group>"; };
 		A1A700000000000000000020 /* ../../App/Services/AppLauncher.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../App/Services/AppLauncher.swift; sourceTree = "<group>"; };
-		906260000000000000000010 /* MacToolIntentDescriptionsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacToolIntentDescriptionsTests.swift; sourceTree = "<group>"; };
-		906260000000000000000020 /* ../../Shared/Siri/SiriCatalog.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../Shared/Siri/SiriCatalog.swift; sourceTree = "<group>"; };
-		NSP000000000000000000010 /* NotesSharedSelectorProbeTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NotesSharedSelectorProbeTests.swift; sourceTree = "<group>"; };
-		F1A700000000000000000010 /* NotesFixtureTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NotesFixtureTests.swift; sourceTree = "<group>"; };
-		F1A800000000000000000010 /* MailFixtureTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MailFixtureTests.swift; sourceTree = "<group>"; };
-		ECF000000000000000000020 /* ../../App/Services/Notes.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../App/Services/Notes.swift; sourceTree = "<group>"; };
-		ECF000000000000000000030 /* ../../App/Services/NotesWrite.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../App/Services/NotesWrite.swift; sourceTree = "<group>"; };
-		ECF000000000000000000040 /* ../../App/Services/NotesWorkspaceTools.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../App/Services/NotesWorkspaceTools.swift; sourceTree = "<group>"; };
 		A30000000000000000000010 /* HomeToolsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HomeToolsTests.swift; sourceTree = "<group>"; };
 		A30000000000000000000011 /* ../../Shared/Home/HomeBackend.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../Shared/Home/HomeBackend.swift; sourceTree = "<group>"; };
 		A30000000000000000000012 /* ../../Shared/Home/HomeError.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../Shared/Home/HomeError.swift; sourceTree = "<group>"; };
@@ -474,6 +467,7 @@
 		A40000000000000000000014 /* ../../Shared/Services/Service.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../Shared/Services/Service.swift; sourceTree = "<group>"; };
 		A40000000000000000000019 /* ../../Shared/Services/HomeHelperLocator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../Shared/Services/HomeHelperLocator.swift; sourceTree = "<group>"; };
 		A50000000000000000000010 /* MailTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MailTests.swift; sourceTree = "<group>"; };
+		A50000000000000000000012 /* ../../Shared/Services/FoundationExtensions.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../Shared/Services/FoundationExtensions.swift; sourceTree = "<group>"; };
 		A50000000000000000000101 /* ../../App/Services/Mail/MailService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../App/Services/Mail/MailService.swift; sourceTree = "<group>"; };
 		A50000000000000000000102 /* ../../App/Services/Mail/MailAccounts.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../App/Services/Mail/MailAccounts.swift; sourceTree = "<group>"; };
 		A50000000000000000000103 /* ../../App/Services/Mail/MailPlists.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../App/Services/Mail/MailPlists.swift; sourceTree = "<group>"; };
@@ -483,10 +477,10 @@
 		A50000000000000000000107 /* ../../App/Services/Mail/MailScript.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../App/Services/Mail/MailScript.swift; sourceTree = "<group>"; };
 		A50000000000000000000108 /* ../../App/Services/Mail/MailWrites.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../App/Services/Mail/MailWrites.swift; sourceTree = "<group>"; };
 		A50000000000000000000109 /* ../../App/Services/Mail/MailDrafts.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../App/Services/Mail/MailDrafts.swift; sourceTree = "<group>"; };
-		A50000000000000000000012 /* ../../Shared/Services/FoundationExtensions.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../Shared/Services/FoundationExtensions.swift; sourceTree = "<group>"; };
 		A60000000000000000000011 /* ../../Shared/Home/HomeHelperXPC.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../Shared/Home/HomeHelperXPC.swift; sourceTree = "<group>"; };
 		A70000000000000000000001 /* iMCP iOS Widgets.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = "iMCP iOS Widgets.appex"; sourceTree = BUILT_PRODUCTS_DIR; };
 		A70000000000000000000020 /* AlarmMetadata.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = AlarmMetadata.swift; path = iOS/AlarmMetadata.swift; sourceTree = SOURCE_ROOT; };
+		AC0059CF7FC74B428A9FF1D5 /* ../../Shared/Mobile/DeviceTools.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../Shared/Mobile/DeviceTools.swift; sourceTree = "<group>"; };
 		AEA9566F574C683C4FB198FB /* ../../Shared/Mobile/MobileTransport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../Shared/Mobile/MobileTransport.swift; sourceTree = "<group>"; };
 		B0D1DEADBEEF000000000001 /* BonjourDiscovery.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = BonjourDiscovery.swift; path = ../../CLI/BonjourDiscovery.swift; sourceTree = "<group>"; };
 		B0D1DEADBEEF000000000005 /* MCPServiceLoop.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = MCPServiceLoop.swift; path = ../../CLI/MCPServiceLoop.swift; sourceTree = "<group>"; };
@@ -514,17 +508,18 @@
 		B13600000000000000000040 /* ../../Shared/Services/OutboundConfirmation.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../Shared/Services/OutboundConfirmation.swift; sourceTree = "<group>"; };
 		B13600000000000000000050 /* ../../App/Views/OutboundConfirmationView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../App/Views/OutboundConfirmationView.swift; sourceTree = "<group>"; };
 		B13700000000000000000010 /* FilesTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FilesTests.swift; sourceTree = "<group>"; };
-		B13700000000000000000018 /* FilesDownloadTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FilesDownloadTests.swift; sourceTree = "<group>"; };
 		B13700000000000000000011 /* ../../App/Services/FilesAccess.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../App/Services/FilesAccess.swift; sourceTree = "<group>"; };
 		B13700000000000000000012 /* ../../App/Services/FilesOperations.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../App/Services/FilesOperations.swift; sourceTree = "<group>"; };
 		B13700000000000000000013 /* ../../App/Services/FilesTools.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../App/Services/FilesTools.swift; sourceTree = "<group>"; };
-		B137000000000000000000F2 /* ../../App/Services/FilesTags.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../App/Services/FilesTags.swift; sourceTree = "<group>"; };
-		B13700000000000000000016 /* ../../App/Services/FilesDownloadCore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../App/Services/FilesDownloadCore.swift; sourceTree = "<group>"; };
-		B13700000000000000000017 /* ../../App/Services/FilesDownload.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../App/Services/FilesDownload.swift; sourceTree = "<group>"; };
 		B13700000000000000000014 /* ../../App/Services/FilesRootStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../App/Services/FilesRootStore.swift; sourceTree = "<group>"; };
 		B13700000000000000000015 /* ../../App/Services/Files.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../App/Services/Files.swift; sourceTree = "<group>"; };
+		B13700000000000000000016 /* ../../App/Services/FilesDownloadCore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../App/Services/FilesDownloadCore.swift; sourceTree = "<group>"; };
+		B13700000000000000000017 /* ../../App/Services/FilesDownload.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../App/Services/FilesDownload.swift; sourceTree = "<group>"; };
+		B13700000000000000000018 /* FilesDownloadTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FilesDownloadTests.swift; sourceTree = "<group>"; };
 		B13700000000000000000030 /* ClaudeDesktopSettingsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ClaudeDesktopSettingsTests.swift; sourceTree = "<group>"; };
 		B13700000000000000000040 /* ../../App/Integrations/ClaudeDesktopSettings.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../App/Integrations/ClaudeDesktopSettings.swift; sourceTree = "<group>"; };
+		B137000000000000000000F2 /* ../../App/Services/FilesTags.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../App/Services/FilesTags.swift; sourceTree = "<group>"; };
+		B137000000000000000000F4 /* ../../Helper/Services/TagColors.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../Helper/Services/TagColors.swift; sourceTree = "<group>"; };
 		B13800000000000000000010 /* UnattendedTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UnattendedTests.swift; sourceTree = "<group>"; };
 		B13800000000000000000020 /* ../../Shared/Services/Unattended.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../Shared/Services/Unattended.swift; sourceTree = "<group>"; };
 		B13900000000000000000010 /* SafariTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SafariTests.swift; sourceTree = "<group>"; };
@@ -534,9 +529,9 @@
 		B13900000000000000000050 /* ../../App/Services/SafariLibrary.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../App/Services/SafariLibrary.swift; sourceTree = "<group>"; };
 		B13900000000000000000060 /* ../../App/Services/SafariTabs.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../App/Services/SafariTabs.swift; sourceTree = "<group>"; };
 		B13A00000000000000000010 /* MusicPlaylistWritesTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MusicPlaylistWritesTests.swift; sourceTree = "<group>"; };
+		B13A00000000000000000020 /* ../../App/Services/MusicPlaylistWrites.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../App/Services/MusicPlaylistWrites.swift; sourceTree = "<group>"; };
 		B13A00000000000000000030 /* ../../App/Services/MusicLibrary.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../App/Services/MusicLibrary.swift; sourceTree = "<group>"; };
 		B13A00000000000000000040 /* ../../App/Services/MusicLibraryTools.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../App/Services/MusicLibraryTools.swift; sourceTree = "<group>"; };
-		B13A00000000000000000020 /* ../../App/Services/MusicPlaylistWrites.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../App/Services/MusicPlaylistWrites.swift; sourceTree = "<group>"; };
 		B13B00000000000000000010 /* NotesInlineTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NotesInlineTests.swift; sourceTree = "<group>"; };
 		B14000000000000000000010 /* CalendarSelectionTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CalendarSelectionTests.swift; sourceTree = "<group>"; };
 		B14000000000000000000011 /* ../../Shared/Services/CalendarSelection.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../Shared/Services/CalendarSelection.swift; sourceTree = "<group>"; };
@@ -568,17 +563,12 @@
 		D17900000000000000000020 /* ../../App/Services/NotesUploadNudge.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../App/Services/NotesUploadNudge.swift; sourceTree = "<group>"; };
 		D17900000000000000000030 /* NotesRecoverTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NotesRecoverTests.swift; sourceTree = "<group>"; };
 		D17900000000000000000050 /* ../../App/Services/NotesRecover.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../App/Services/NotesRecover.swift; sourceTree = "<group>"; };
-		F29A00000000000000000010 /* NotesTranscriptionTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NotesTranscriptionTests.swift; sourceTree = "<group>"; };
-		F29A00000000000000000020 /* ../../App/Services/NotesTranscription.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../App/Services/NotesTranscription.swift; sourceTree = "<group>"; };
 		D17E00000000000000000A01 /* ../../App/Controllers/ConnectionNotifications.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../App/Controllers/ConnectionNotifications.swift; sourceTree = "<group>"; };
 		D17E00000000000000000B01 /* ConnectionNotificationTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ConnectionNotificationTests.swift; sourceTree = "<group>"; };
 		D1A5E00000000000000000A1 /* ClientPairing.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = ClientPairing.swift; path = ../../CLI/ClientPairing.swift; sourceTree = "<group>"; };
 		D1E000000000000000000010 /* NotesTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NotesTests.swift; sourceTree = "<group>"; };
 		D1E000000000000000000011 /* ../../App/Services/NotesQuery.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../App/Services/NotesQuery.swift; sourceTree = "<group>"; };
 		D2E000000000000000000011 /* ../../App/Services/NotesInline.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../App/Services/NotesInline.swift; sourceTree = "<group>"; };
-		E91000000000000000000001 /* ../../App/Services/NotesWorkspace.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../App/Services/NotesWorkspace.swift; sourceTree = "<group>"; };
-		E91000000000000000000003 /* ../../App/Services/NotesWorkspaceMutate.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../App/Services/NotesWorkspaceMutate.swift; sourceTree = "<group>"; };
-		E91000000000000000000005 /* NotesWorkspaceTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NotesWorkspaceTests.swift; sourceTree = "<group>"; };
 		D2E1A00000000000000000A1 /* RemindersQueryTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RemindersQueryTests.swift; sourceTree = "<group>"; };
 		D2E1A00000000000000000A3 /* ../../Shared/Services/RemindersQuery.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../Shared/Services/RemindersQuery.swift; sourceTree = "<group>"; };
 		D2E1A00000000000000000B1 /* RemindersPrivateTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RemindersPrivateTests.swift; sourceTree = "<group>"; };
@@ -589,6 +579,8 @@
 		D2E1A00000000000000000F3 /* ../../App/Services/RemindersPrivateTools.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../App/Services/RemindersPrivateTools.swift; sourceTree = "<group>"; };
 		D2E1A0000000000000000101 /* ../../Shared/Services/RemindersLists.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../Shared/Services/RemindersLists.swift; sourceTree = "<group>"; };
 		D2E1A0000000000000000103 /* RemindersListsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RemindersListsTests.swift; sourceTree = "<group>"; };
+		D2E1A0000000000000000105 /* ../../Shared/Services/RemindersMigration.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../Shared/Services/RemindersMigration.swift; sourceTree = "<group>"; };
+		D2E1A0000000000000000107 /* RemindersMigrationTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RemindersMigrationTests.swift; sourceTree = "<group>"; };
 		D2E1A0000000000000000110 /* ../../Shared/Services/RemindersDeepLink.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../Shared/Services/RemindersDeepLink.swift; sourceTree = "<group>"; };
 		D2E1A0000000000000000112 /* ../../App/Services/RemindersShow.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../App/Services/RemindersShow.swift; sourceTree = "<group>"; };
 		D2E1A0000000000000000114 /* RemindersEngineRetirementTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RemindersEngineRetirementTests.swift; sourceTree = "<group>"; };
@@ -602,8 +594,6 @@
 		D2E1A0000000000000000150 /* ../../App/Services/NotesOffers.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../App/Services/NotesOffers.swift; sourceTree = "<group>"; };
 		D2E1A0000000000000000152 /* ../../App/Services/MailOffers.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../App/Services/MailOffers.swift; sourceTree = "<group>"; };
 		D2E1A0000000000000000154 /* NativeOffersTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeOffersTests.swift; sourceTree = "<group>"; };
-		D2E1A0000000000000000105 /* ../../Shared/Services/RemindersMigration.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../Shared/Services/RemindersMigration.swift; sourceTree = "<group>"; };
-		D2E1A0000000000000000107 /* RemindersMigrationTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RemindersMigrationTests.swift; sourceTree = "<group>"; };
 		D623AA705C646B58688D52F0 /* MobileLinkTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MobileLinkTests.swift; sourceTree = "<group>"; };
 		DE3608360482D8D430F9A6FD /* ../../App/Services/Mobile.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../App/Services/Mobile.swift; sourceTree = "<group>"; };
 		E0E66768348853754D32208C /* Cocoa.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = Cocoa.framework; path = Platforms/MacOSX.platform/Developer/SDKs/MacOSX15.0.sdk/System/Library/Frameworks/Cocoa.framework; sourceTree = DEVELOPER_DIR; };
@@ -622,8 +612,6 @@
 		E7C100000000000000000050 /* ../../App/Services/EngineCatalog.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../App/Services/EngineCatalog.swift; sourceTree = "<group>"; };
 		E7C100000000000000000060 /* ../../App/Views/HelperAccessModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../App/Views/HelperAccessModel.swift; sourceTree = "<group>"; };
 		E7C100000000000000000070 /* HelperAccessModelTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HelperAccessModelTests.swift; sourceTree = "<group>"; };
-		E7C100000000000000112070 /* PermissionCheckTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PermissionCheckTests.swift; sourceTree = "<group>"; };
-		E7C100000000000000112060 /* ../../App/Views/PermissionCheck.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../App/Views/PermissionCheck.swift; sourceTree = "<group>"; };
 		E7C100000000000000000090 /* HomeAccessGateTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HomeAccessGateTests.swift; sourceTree = "<group>"; };
 		E7C1000000000000000000C0 /* ../../App/Services/EngineCompanions.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../App/Services/EngineCompanions.swift; sourceTree = "<group>"; };
 		E7C1000000000000000000D0 /* ../../Helper/Services/WindowConcealment.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../Helper/Services/WindowConcealment.swift; sourceTree = "<group>"; };
@@ -631,25 +619,37 @@
 		E7C1000000000000000000F0 /* ../../App/Views/HelperOverview.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../App/Views/HelperOverview.swift; sourceTree = "<group>"; };
 		E7C1000000000000000000F1 /* HelperOverviewTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HelperOverviewTests.swift; sourceTree = "<group>"; };
 		E7C1000000000000000004B0 /* ../../App/Services/NotesParagraphLinks.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../App/Services/NotesParagraphLinks.swift; sourceTree = "<group>"; };
+		E7C100000000000000112060 /* ../../App/Views/PermissionCheck.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../App/Views/PermissionCheck.swift; sourceTree = "<group>"; };
+		E7C100000000000000112070 /* PermissionCheckTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PermissionCheckTests.swift; sourceTree = "<group>"; };
+		E91000000000000000000001 /* ../../App/Services/NotesWorkspace.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../App/Services/NotesWorkspace.swift; sourceTree = "<group>"; };
+		E91000000000000000000003 /* ../../App/Services/NotesWorkspaceMutate.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../App/Services/NotesWorkspaceMutate.swift; sourceTree = "<group>"; };
+		E91000000000000000000005 /* NotesWorkspaceTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NotesWorkspaceTests.swift; sourceTree = "<group>"; };
+		ECF000000000000000000020 /* ../../App/Services/Notes.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../App/Services/Notes.swift; sourceTree = "<group>"; };
+		ECF000000000000000000030 /* ../../App/Services/NotesWrite.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../App/Services/NotesWrite.swift; sourceTree = "<group>"; };
+		ECF000000000000000000040 /* ../../App/Services/NotesWorkspaceTools.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../App/Services/NotesWorkspaceTools.swift; sourceTree = "<group>"; };
 		F01D00000000000000000001 /* ../../App/Services/NotesFolderResolver.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../App/Services/NotesFolderResolver.swift; sourceTree = "<group>"; };
 		F01D00000000000000000003 /* ../../App/Services/ImageDownscale.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../App/Services/ImageDownscale.swift; sourceTree = "<group>"; };
 		F01D00000000000000000005 /* NotesFolderResolverTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NotesFolderResolverTests.swift; sourceTree = "<group>"; };
 		F01D00000000000000000007 /* ImageDownscaleTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ImageDownscaleTests.swift; sourceTree = "<group>"; };
 		F1A000000000000000000010 /* ../../Shared/Mobile/MobileActivity.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../Shared/Mobile/MobileActivity.swift; sourceTree = "<group>"; };
 		F1A000000000000000000020 /* MobileActivityAndTransportTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MobileActivityAndTransportTests.swift; sourceTree = "<group>"; };
+		F1A700000000000000000010 /* NotesFixtureTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NotesFixtureTests.swift; sourceTree = "<group>"; };
+		F1A800000000000000000010 /* MailFixtureTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MailFixtureTests.swift; sourceTree = "<group>"; };
 		F1B000000000000000000010 /* ../../Shared/Mobile/DevBootstrap.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../Shared/Mobile/DevBootstrap.swift; sourceTree = "<group>"; };
 		F1B000000000000000000020 /* ../../Shared/Mobile/GeneratedBootstrapSecrets.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../Shared/Mobile/GeneratedBootstrapSecrets.swift; sourceTree = "<group>"; };
+		F29A00000000000000000010 /* NotesTranscriptionTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NotesTranscriptionTests.swift; sourceTree = "<group>"; };
+		F29A00000000000000000020 /* ../../App/Services/NotesTranscription.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../App/Services/NotesTranscription.swift; sourceTree = "<group>"; };
 		F5C100000000000000000010 /* ShortcutsCreateTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShortcutsCreateTests.swift; sourceTree = "<group>"; };
 		F5C100000000000000000020 /* ../../App/Services/ShortcutsCreate.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../App/Services/ShortcutsCreate.swift; sourceTree = "<group>"; };
 		F5C100000000000000000030 /* ../../App/Services/Shortcuts.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../App/Services/Shortcuts.swift; sourceTree = "<group>"; };
 		F5C100000000000000000040 /* ../../Helper/Services/ShortcutSigning.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../Helper/Services/ShortcutSigning.swift; sourceTree = "<group>"; };
-		B137000000000000000000F4 /* ../../Helper/Services/TagColors.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../Helper/Services/TagColors.swift; sourceTree = "<group>"; };
 		F5C100000000000000000050 /* ../../Shared/Shortcuts/ShortcutSigningModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../Shared/Shortcuts/ShortcutSigningModels.swift; sourceTree = "<group>"; };
 		F8F44E6D2D59038D0075D79C /* iMCP.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = iMCP.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		F8F44EB62D5908D00075D79C /* imcp-server */ = {isa = PBXFileReference; explicitFileType = "compiled.mach-o.executable"; includeInIndex = 0; path = "imcp-server"; sourceTree = BUILT_PRODUCTS_DIR; };
 		FA1100000000000000000001 /* ../../App/Controllers/MacHub.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../App/Controllers/MacHub.swift; sourceTree = "<group>"; };
 		FA1100000000000000000002 /* ../../App/Controllers/PublicSite.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../App/Controllers/PublicSite.swift; sourceTree = "<group>"; };
 		FA1100000000000000000F02 /* MacHubTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacHubTests.swift; sourceTree = "<group>"; };
+		NSP000000000000000000010 /* NotesSharedSelectorProbeTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NotesSharedSelectorProbeTests.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFileSystemSynchronizedBuildFileExceptionSet section */
@@ -951,7 +951,7 @@
 				5A1F00000000000000000016 /* ../../Shared/Services/Calendar.swift */,
 				5A1F00000000000000000017 /* ../../Shared/Services/Contacts.swift */,
 				5A1F00000000000000000018 /* ../../Shared/Services/ContactsExtensions.swift */,
-				4D5347000000000000000094 /* ../../Shared/Services/ContactsNotedSave.swift */,
+				4D5347000000000000000094 /* ContactsNotedSave.swift */,
 				544F4F000000000000000015 /* ContactsTests.swift */,
 				A40000000000000000000010 /* HomeXPCTests.swift */,
 				59DE6C73F45F5069A5C32229 /* ../../Shared/Mobile/MobileAlarmRequest.swift */,
@@ -1650,7 +1650,7 @@
 				5A1F00000000000000000046 /* ../../Shared/Services/Calendar.swift in Sources */,
 				5A1F00000000000000000047 /* ../../Shared/Services/Contacts.swift in Sources */,
 				5A1F00000000000000000048 /* ../../Shared/Services/ContactsExtensions.swift in Sources */,
-				4D5347000000000000000093 /* ../../Shared/Services/ContactsNotedSave.swift in Sources */,
+				4D5347000000000000000093 /* ContactsNotedSave.swift in Sources */,
 				544F4F000000000000000025 /* ContactsTests.swift in Sources */,
 				A40000000000000000000020 /* HomeXPCTests.swift in Sources */,
 				F26A5BE8BADF564840BB4AE9 /* ../../Shared/Mobile/MobileAlarmRequest.swift in Sources */,
@@ -1976,9 +1976,9 @@
 		81EAD9D730C381C3002FD415 /* Debug */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
-				DEVELOPMENT_TEAM = 84M4ZF255G;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 93;
+				CURRENT_PROJECT_VERSION = 94;
+				DEVELOPMENT_TEAM = 84M4ZF255G;
 				GENERATE_INFOPLIST_FILE = YES;
 				IPHONEOS_DEPLOYMENT_TARGET = 27.3;
 				MARKETING_VERSION = 2.0.0;
@@ -1998,9 +1998,9 @@
 		81EAD9D830C381C3002FD415 /* Release */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
-				DEVELOPMENT_TEAM = 84M4ZF255G;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 93;
+				CURRENT_PROJECT_VERSION = 94;
+				DEVELOPMENT_TEAM = 84M4ZF255G;
 				GENERATE_INFOPLIST_FILE = YES;
 				IPHONEOS_DEPLOYMENT_TARGET = 27.3;
 				MARKETING_VERSION = 2.0.0;
@@ -2042,7 +2042,7 @@
 				CODE_SIGN_ENTITLEMENTS = Helper/Helper.entitlements;
 				CODE_SIGN_IDENTITY = "Apple Development";
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 93;
+				CURRENT_PROJECT_VERSION = 94;
 				DERIVE_MACCATALYST_PRODUCT_BUNDLE_IDENTIFIER = NO;
 				DEVELOPMENT_TEAM = 84M4ZF255G;
 				ENABLE_APP_SANDBOX = NO;
@@ -2059,7 +2059,7 @@
 					"@executable_path/Frameworks",
 					"@executable_path/../Frameworks",
 				);
-				MARKETING_VERSION = 2.0.0-beta.12;
+				MARKETING_VERSION = "2.0.0-beta.12";
 				PRODUCT_BUNDLE_IDENTIFIER = "$(HELPER_BUNDLE_IDENTIFIER)";
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SDKROOT = iphoneos;
@@ -2080,7 +2080,7 @@
 				CODE_SIGN_ENTITLEMENTS = Helper/Helper.entitlements;
 				CODE_SIGN_IDENTITY = "Apple Development";
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 93;
+				CURRENT_PROJECT_VERSION = 94;
 				DERIVE_MACCATALYST_PRODUCT_BUNDLE_IDENTIFIER = NO;
 				DEVELOPMENT_TEAM = 84M4ZF255G;
 				ENABLE_APP_SANDBOX = NO;
@@ -2097,7 +2097,7 @@
 					"@executable_path/Frameworks",
 					"@executable_path/../Frameworks",
 				);
-				MARKETING_VERSION = 2.0.0-beta.12;
+				MARKETING_VERSION = "2.0.0-beta.12";
 				PRODUCT_BUNDLE_IDENTIFIER = "$(HELPER_BUNDLE_IDENTIFIER)";
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				PROVISIONING_PROFILE_SPECIFIER = "";
@@ -2117,7 +2117,7 @@
 				CODE_SIGN_ENTITLEMENTS = iOSWidgets/iOSWidgets.entitlements;
 				CODE_SIGN_IDENTITY = "Apple Development";
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 93;
+				CURRENT_PROJECT_VERSION = 94;
 				DEVELOPMENT_TEAM = 84M4ZF255G;
 				ENABLE_USER_SCRIPT_SANDBOXING = YES;
 				GENERATE_INFOPLIST_FILE = YES;
@@ -2149,7 +2149,7 @@
 				CODE_SIGN_ENTITLEMENTS = iOSWidgets/iOSWidgets.entitlements;
 				CODE_SIGN_IDENTITY = "Apple Development";
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 93;
+				CURRENT_PROJECT_VERSION = 94;
 				DEVELOPMENT_TEAM = 84M4ZF255G;
 				ENABLE_USER_SCRIPT_SANDBOXING = YES;
 				GENERATE_INFOPLIST_FILE = YES;
@@ -2180,14 +2180,14 @@
 			buildSettings = {
 				"CODE_SIGN_IDENTITY[sdk=macosx*]" = "Apple Development";
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 93;
+				CURRENT_PROJECT_VERSION = 94;
 				DEAD_CODE_STRIPPING = YES;
 				DEVELOPMENT_TEAM = 84M4ZF255G;
 				ENABLE_HARDENED_RUNTIME = YES;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = SignatureService/Info.plist;
 				MACOSX_DEPLOYMENT_TARGET = 15.1;
-				MARKETING_VERSION = 2.0.0-beta.12;
+				MARKETING_VERSION = "2.0.0-beta.12";
 				PRODUCT_BUNDLE_IDENTIFIER = com.amesconsulting.imcp.mac.SignatureService;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SDKROOT = macosx;
@@ -2202,7 +2202,7 @@
 				"CODE_SIGN_IDENTITY[sdk=macosx*]" = "Developer ID Application";
 				CODE_SIGN_INJECT_BASE_ENTITLEMENTS = NO;
 				CODE_SIGN_STYLE = Manual;
-				CURRENT_PROJECT_VERSION = 93;
+				CURRENT_PROJECT_VERSION = 94;
 				DEAD_CODE_STRIPPING = YES;
 				DEVELOPMENT_TEAM = "";
 				"DEVELOPMENT_TEAM[sdk=macosx*]" = 84M4ZF255G;
@@ -2210,7 +2210,7 @@
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = SignatureService/Info.plist;
 				MACOSX_DEPLOYMENT_TARGET = 15.1;
-				MARKETING_VERSION = 2.0.0-beta.12;
+				MARKETING_VERSION = "2.0.0-beta.12";
 				PRODUCT_BUNDLE_IDENTIFIER = com.amesconsulting.imcp.mac.SignatureService;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				PROVISIONING_PROFILE_SPECIFIER = "";
@@ -2227,7 +2227,7 @@
 				CODE_SIGN_ENTITLEMENTS = iOS/iOS.entitlements;
 				CODE_SIGN_IDENTITY = "Apple Development";
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 93;
+				CURRENT_PROJECT_VERSION = 94;
 				DEVELOPMENT_TEAM = 84M4ZF255G;
 				ENABLE_USER_SCRIPT_SANDBOXING = YES;
 				GENERATE_INFOPLIST_FILE = YES;
@@ -2268,7 +2268,7 @@
 				CODE_SIGN_ENTITLEMENTS = iOS/iOS.entitlements;
 				CODE_SIGN_IDENTITY = "Apple Development";
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 93;
+				CURRENT_PROJECT_VERSION = 94;
 				DEVELOPMENT_TEAM = 84M4ZF255G;
 				ENABLE_USER_SCRIPT_SANDBOXING = YES;
 				GENERATE_INFOPLIST_FILE = YES;
@@ -2437,7 +2437,7 @@
 				CODE_SIGN_ENTITLEMENTS = App/App.Debug.entitlements;
 				CODE_SIGN_IDENTITY = "Apple Development";
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 93;
+				CURRENT_PROJECT_VERSION = 94;
 				DEAD_CODE_STRIPPING = YES;
 				DEVELOPMENT_TEAM = 84M4ZF255G;
 				EMBED_HOME_HELPER = YES;
@@ -2485,7 +2485,7 @@
 				LD_RUNPATH_SEARCH_PATHS = "@executable_path/Frameworks";
 				"LD_RUNPATH_SEARCH_PATHS[sdk=macosx*]" = "@executable_path/../Frameworks";
 				MACOSX_DEPLOYMENT_TARGET = 15.1;
-				MARKETING_VERSION = 2.0.0-beta.12;
+				MARKETING_VERSION = "2.0.0-beta.12";
 				PRODUCT_BUNDLE_IDENTIFIER = com.amesconsulting.imcp.mac;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				PROVISIONING_PROFILE_SPECIFIER = "";
@@ -2508,7 +2508,7 @@
 				CODE_SIGN_IDENTITY = "Apple Development";
 				CODE_SIGN_INJECT_BASE_ENTITLEMENTS = NO;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 93;
+				CURRENT_PROJECT_VERSION = 94;
 				DEAD_CODE_STRIPPING = YES;
 				DEVELOPMENT_TEAM = 84M4ZF255G;
 				EMBED_HOME_HELPER = NO;
@@ -2559,7 +2559,7 @@
 				LD_RUNPATH_SEARCH_PATHS = "@executable_path/Frameworks";
 				"LD_RUNPATH_SEARCH_PATHS[sdk=macosx*]" = "@executable_path/../Frameworks";
 				MACOSX_DEPLOYMENT_TARGET = 15.1;
-				MARKETING_VERSION = 2.0.0-beta.12;
+				MARKETING_VERSION = "2.0.0-beta.12";
 				PRODUCT_BUNDLE_IDENTIFIER = com.amesconsulting.imcp.mac;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				PROVISIONING_PROFILE_SPECIFIER = "";

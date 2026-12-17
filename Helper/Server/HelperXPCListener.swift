@@ -236,6 +236,18 @@ final class HelperXPCService: NSObject, HomeHelperXPC, @unchecked Sendable {
         )
     }
 
+    func musicPlayback(_ request: Data, reply: @escaping @Sendable (Data) -> Void) {
+        Task {
+            let response: MusicPlaybackResponse
+            if let decoded = try? JSONDecoder().decode(MusicPlaybackRequest.self, from: request) {
+                response = await MusicPlayback.perform(decoded)
+            } else {
+                response = .init(performed: false, reason: "iMCP+ Helper couldn't read the request")
+            }
+            reply((try? JSONEncoder().encode(response)) ?? Data(#"{"performed":false}"#.utf8))
+        }
+    }
+
     func status(reply: @escaping @Sendable (Data) -> Void) {
         reply((try? JSONEncoder().encode(status.current)) ?? Data())
     }
