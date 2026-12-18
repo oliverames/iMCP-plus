@@ -188,7 +188,7 @@ struct ClientsSettingsView: View {
     /// The approved cloud app that belongs to this client, if there is one.
     private func grant(for client: KnownClient) -> OAuthGrant? {
         oauthConnections.grants
-            .filter { KnownClient.match(name: $0.clientName) == client }
+            .filter { $0.knownClient == client }
             .max { ($0.lastUsedAt ?? $0.createdAt) < ($1.lastUsedAt ?? $1.createdAt) }
     }
 
@@ -218,7 +218,7 @@ struct ConnectedOAuthAppsSection: View {
                 LabeledContent {
                     HStack(spacing: 8) {
                         Picker(
-                            "Access for \(grant.clientName)",
+                            "Access for \(grant.displayName)",
                             selection: Binding(
                                 get: { grant.isReadOnly },
                                 set: { readOnly in
@@ -239,12 +239,16 @@ struct ConnectedOAuthAppsSection: View {
                     }
                 } label: {
                     RowLabel(
-                        title: grant.clientName,
+                        title: grant.displayName,
                         subtitle: grant.lastUsedAt.map { "Used \($0.formatted(.relative(presentation: .named)))" }
                             ?? "Not used yet"
                     ) {
-                        ClientIdentityIcon(name: grant.clientName) {
-                            SettingsIcon(symbol: "cloud.fill", color: .teal)
+                        if let known = grant.knownClient {
+                            ClientLogo(client: known)
+                        } else {
+                            ClientIdentityIcon(name: grant.displayName) {
+                                SettingsIcon(symbol: "cloud.fill", color: .teal)
+                            }
                         }
                     }
                 }
@@ -253,7 +257,7 @@ struct ConnectedOAuthAppsSection: View {
             Text("Connected cloud apps")
         }
         .confirmationDialog(
-            "Revoke “\(appToRevoke?.clientName ?? "")”?",
+            "Revoke “\(appToRevoke?.displayName ?? "")”?",
             isPresented: Binding(get: { appToRevoke != nil }, set: { if !$0 { appToRevoke = nil } }),
             presenting: appToRevoke
         ) { grant in

@@ -1424,7 +1424,7 @@ actor RemoteAccessServer {
                 permissions: allowed.permissions
             )
         case .allowedOAuth(let grant):
-            caller = Caller(id: grant.id, name: grant.clientName, token: nil, permissions: grant.permissions)
+            caller = Caller(id: grant.id, name: grant.displayName, token: nil, permissions: grant.permissions)
         case .unauthorized:
             return (
                 .mcp(

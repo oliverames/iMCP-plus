@@ -26,7 +26,7 @@ final class OAuthConnectionsModel: ObservableObject {
     func reload() {
         storageError = authority.storageError
         grants = authority.allGrants.sorted {
-            $0.clientName.localizedStandardCompare($1.clientName) == .orderedAscending
+            $0.displayName.localizedStandardCompare($1.displayName) == .orderedAscending
         }
     }
 

@@ -554,6 +554,7 @@ enum SyncedSettings {
         "remindersPrivateEnabled",
         "disabledTools",
         Unattended.defaultsKey,
+        MessageDrafts.sendsFromCardKey,
         ConnectionNotificationMode.defaultsKey,
         MutedConnectionApps.defaultsKey,
         RemoteApprovals.defaultsKey,
@@ -1357,6 +1358,21 @@ final class HubController: ObservableObject {
         next.order = order.filter { $0 != "ios" }
         next.sources = order
         await save(next)
+    }
+
+    /// Returns `sources` with `source` moved to `target`'s position, or `nil` if nothing changes.
+    nonisolated static func reorderedSources(
+        _ sources: [String],
+        moving source: String,
+        to target: String
+    ) -> [String]? {
+        guard source != target,
+            let from = sources.firstIndex(of: source),
+            let to = sources.firstIndex(of: target)
+        else { return nil }
+        var updated = sources
+        updated.move(fromOffsets: IndexSet(integer: from), toOffset: to > from ? to + 1 : to)
+        return updated
     }
 
     /// Moves a source (a Mac node, or "ios") up (negative) or down (positive) the server order.

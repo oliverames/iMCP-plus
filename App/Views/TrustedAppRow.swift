@@ -8,10 +8,16 @@ struct TrustedAppRow: View {
     @State private var appIcon: NSImage?
 
     private var subtitle: String {
+        let trust: String
         if let signature = client.signature {
-            return signature.publisher ?? "Team \(signature.team)"
+            trust = signature.publisher ?? "Team \(signature.team)"
+        } else {
+            trust = "Trusted by credential"
         }
-        return "Trusted by credential"
+        let used =
+            client.lastUsedAt.map { "Used \($0.formatted(.relative(presentation: .named)))" }
+            ?? "Not used yet"
+        return "\(trust) · \(used)"
     }
 
     var body: some View {

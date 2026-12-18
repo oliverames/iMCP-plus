@@ -241,6 +241,33 @@ final class OAuthTests: XCTestCase {
         XCTAssertNil(app("http://claude.ai/cb"))
         XCTAssertNil(app("https://claude.ai@evil.example/cb"))
         XCTAssertNil(app("claude://claude.ai/cb"))
+
+        // Approved grants resolve Gemini from its redirect host even when Google registers as "Google".
+        let geminiGrant = OAuthGrant(
+            id: UUID(),
+            clientID: "imcpc_google",
+            clientName: "Google",
+            redirectHost: "oauth-redirect.googleusercontent.com",
+            resource: resource,
+            permissions: .readOnly,
+            createdAt: Date(),
+            refreshHash: Data([1])
+        )
+        XCTAssertEqual(geminiGrant.displayName, "Gemini")
+        XCTAssertEqual(geminiGrant.knownClient, .gemini)
+
+        let customGrant = OAuthGrant(
+            id: UUID(),
+            clientID: "imcpc_custom",
+            clientName: "Custom App",
+            redirectHost: "custom.example",
+            resource: resource,
+            permissions: .readOnly,
+            createdAt: Date(),
+            refreshHash: Data([2])
+        )
+        XCTAssertEqual(customGrant.displayName, "Custom App")
+        XCTAssertNil(customGrant.knownClient)
     }
 
     func testApprovalWarningsDependOnTheHost() {

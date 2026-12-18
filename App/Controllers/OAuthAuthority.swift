@@ -235,14 +235,21 @@ struct KnownOAuthApp: Equatable, Sendable {
         "oauth-redirect-sandbox.googleusercontent.com",
         "oauth-redirect-test.googleusercontent.com",
         "vertexaisearch.cloud.google.com",
+        "gemini.google.com",
     ]
 
     static func match(redirectURI: String, clientName: String) -> KnownOAuthApp? {
         guard let components = URLComponents(string: redirectURI),
             components.scheme?.lowercased() == "https",
             components.user == nil, components.password == nil,
-            let host = components.host?.lowercased()
+            let host = components.host
         else { return nil }
+        return match(redirectHost: host, clientName: clientName)
+    }
+
+    /// Matches an approved grant's stored redirect host (already restricted to https for web hosts).
+    static func match(redirectHost: String, clientName: String) -> KnownOAuthApp? {
+        let host = redirectHost.lowercased()
         if claudeHosts.contains(host) {
             // Claude Duet connects through claude.ai too, and says so in its name.
             let client: KnownClient = KnownClient.match(name: clientName) == .claudeDuet ? .claudeDuet : .claudeAI
@@ -259,6 +266,24 @@ struct KnownOAuthApp: Equatable, Sendable {
             return KnownOAuthApp(name: "Gemini", client: .gemini, symbol: KnownClient.gemini.symbol)
         }
         return nil
+    }
+}
+
+extension OAuthGrant {
+    /// The product recognized from this grant's approved redirect host, if any.
+    var knownApp: KnownOAuthApp? {
+        KnownOAuthApp.match(redirectHost: redirectHost, clientName: clientName)
+    }
+
+    /// The name to show in Settings and activity: the recognized product name (such as "Gemini"
+    /// when Gemini registers as "Google"), or the name the app gave itself.
+    var displayName: String {
+        knownApp?.name ?? clientName
+    }
+
+    /// The Settings client entry this grant corresponds to, matched by redirect host first, then name.
+    var knownClient: KnownClient? {
+        knownApp?.client ?? KnownClient.match(name: clientName)
     }
 }
 

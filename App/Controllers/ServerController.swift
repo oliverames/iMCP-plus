@@ -1210,6 +1210,19 @@ final class ServerController: ObservableObject {
         resolution.promoted.forEach(presentApproval)
     }
 
+    /// Records that a trusted client connected or made a tool call.
+    private func recordTrustedClientUse(id: String) {
+        if credentials.recordUse(id: id) {
+            objectWillChange.send()
+        }
+    }
+
+    /// Records activity for the trusted client behind a local connection, if any.
+    private func recordTrustedClientUse(for connectionID: UUID) {
+        guard let credentialID = credentialSessions.credentialID(for: connectionID) else { return }
+        recordTrustedClientUse(id: credentialID)
+    }
+
     /// Releases what the app holds for a connection that closed.
     private func connectionClosed(_ connectionID: UUID) {
         if let client = notifiedClients.removeValue(forKey: connectionID) {
@@ -1305,6 +1318,9 @@ final class ServerController: ObservableObject {
             }
             await networkManager.setConnectionClosedHandler { [weak self] connectionID in
                 await self?.connectionClosed(connectionID)
+            }
+            await networkManager.setConnectionUsedHandler { [weak self] connectionID in
+                await self?.recordTrustedClientUse(for: connectionID)
             }
             await networkManager.setConnectionApprovalHandler {
                 [weak self] connectionID, clientInfo, credential, pairing, verification, clientApplicationURL in
@@ -1545,6 +1561,7 @@ final class ServerController: ObservableObject {
                 "Client \(record.displayName) presented a trusted \(record.signature == nil ? "credential" : "signature"), auto-approving"
             )
             credentialSessions.add(connectionID, credentialID: record.id)
+            recordTrustedClientUse(id: record.id)
             approve(record.admission)
 
             // Notify the user on auto-approved connections.
@@ -1672,7 +1689,7 @@ extension RemoteAccessServer {
             // Read current permissions so changes apply to open sessions.
             let initialClientName =
                 tokenStore.token(id: tokenID)?.name
-                ?? OAuthAuthority.shared.grant(id: tokenID)?.clientName
+                ?? OAuthAuthority.shared.grant(id: tokenID)?.displayName
                 ?? "Remote access"
             await networkManager.registerHandlers(
                 for: server,
@@ -1681,7 +1698,7 @@ extension RemoteAccessServer {
                 gate: gate,
                 clientNameProvider: {
                     tokenStore.token(id: tokenID)?.name
-                        ?? OAuthAuthority.shared.grant(id: tokenID)?.clientName
+                        ?? OAuthAuthority.shared.grant(id: tokenID)?.displayName
                         ?? initialClientName
                 },
                 isRemote: true,
@@ -1944,6 +1961,10 @@ actor ServerNetworkManager {
     typealias ConnectionClosedHandler = @Sendable (UUID) async -> Void
     private var connectionClosedHandler: ConnectionClosedHandler?
 
+    /// Called when a local connection invokes a tool, to update the client's last-used time.
+    typealias ConnectionUsedHandler = @Sendable (UUID) async -> Void
+    private var connectionUsedHandler: ConnectionUsedHandler?
+
     /// What to tell a remote client about the Mac that answered, given whether the call made a change
     /// and whether it failed.
     private var answerNote: (@Sendable (Bool, Bool) async -> String?)?
@@ -2044,6 +2065,10 @@ actor ServerNetworkManager {
 
     func setConnectionClosedHandler(_ handler: @escaping ConnectionClosedHandler) {
         self.connectionClosedHandler = handler
+    }
+
+    func setConnectionUsedHandler(_ handler: @escaping ConnectionUsedHandler) {
+        self.connectionUsedHandler = handler
     }
 
     func setAnswerNote(_ note: @escaping @Sendable (Bool, Bool) async -> String?) {
@@ -2575,6 +2600,10 @@ actor ServerNetworkManager {
                     content: [.text(text: "Server unavailable", annotations: nil, _meta: nil)],
                     isError: true
                 )
+            }
+
+            if !isRemote {
+                await self.connectionUsedHandler?(connectionID)
             }
 
             let start = ContinuousClock.now

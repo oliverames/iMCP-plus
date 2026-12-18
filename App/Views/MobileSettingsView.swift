@@ -39,14 +39,6 @@ struct MobileSettingsView: View {
                 }
                 ForEach(devices) { device in
                     deviceRow(device)
-                    Toggle(isOn: siriWritesBinding(device)) {
-                        RowLabel(
-                            title: "Siri can make changes",
-                            subtitle: "Asks on \(device.name) first. Terminal tools stay read-only."
-                        ) {
-                            SettingsIcon(symbol: "apple.intelligence", color: .purple)
-                        }
-                    }
                 }
                 Button("Pair a New Device…") { Task { await beginPairing() } }
                 if let error {
@@ -188,18 +180,7 @@ struct MobileSettingsView: View {
 
     private func deviceRow(_ device: MobileDevice) -> some View {
         let isConnected = connected?.id == device.id
-        return LabeledContent {
-            Menu {
-                Button("Send Settings Again") { applyTransportSettings() }
-                Button("Unpair…", role: .destructive) { removing = device }
-            } label: {
-                Image(systemName: "ellipsis.circle")
-            }
-            .menuStyle(.borderlessButton)
-            .menuIndicator(.hidden)
-            .fixedSize()
-            .accessibilityLabel("More")
-        } label: {
+        return VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 10) {
                 SettingsIcon(
                     symbol: device.name.localizedCaseInsensitiveContains("ipad") ? "ipad" : "iphone",
@@ -227,8 +208,37 @@ struct MobileSettingsView: View {
                         }
                     }
                 }
+                Spacer(minLength: 8)
+                Menu {
+                    Button("Send Settings Again") { applyTransportSettings() }
+                    Button("Unpair…", role: .destructive) { removing = device }
+                } label: {
+                    Image(systemName: "ellipsis.circle")
+                }
+                .menuStyle(.borderlessButton)
+                .menuIndicator(.hidden)
+                .fixedSize()
+                .accessibilityLabel("More")
             }
+
+            HStack(spacing: 10) {
+                SettingsIcon(symbol: "apple.intelligence", color: .purple, size: 22)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("Siri can make changes")
+                        .font(.subheadline)
+                    Text("Asks on \(device.name) first. Terminal tools stay read-only.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                Spacer(minLength: 8)
+                Toggle("Siri can make changes on \(device.name)", isOn: siriWritesBinding(device))
+                    .labelsHidden()
+                    .toggleStyle(.switch)
+                    .controlSize(.small)
+            }
+            .padding(.leading, 42)
         }
+        .padding(.vertical, 2)
     }
 
     /// The one line under a route, or nil when the route needs no explanation.

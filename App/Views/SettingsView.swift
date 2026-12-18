@@ -179,7 +179,6 @@ struct GeneralSettingsView: View {
                         SettingsIcon(symbol: "paperplane.fill", color: .green)
                     }
                 }
-                .disabled(approveAutomatically)
             } header: {
                 Text("Approvals")
             }
@@ -187,8 +186,8 @@ struct GeneralSettingsView: View {
             Section {
                 Picker(selection: $cardMode) {
                     Text("No cards").tag(AppWidget.CardMode.none)
-                    Text("Results I asked to see").tag(AppWidget.CardMode.asked)
-                    Text("Changes I might review").tag(AppWidget.CardMode.changes)
+                    Text("Key lookups").tag(AppWidget.CardMode.asked)
+                    Text("Changes only").tag(AppWidget.CardMode.changes)
                     Text("Every result").tag(AppWidget.CardMode.every)
                 } label: {
                     RowLabel(title: "Show cards", subtitle: "For tool results in AI apps") {
@@ -206,7 +205,7 @@ struct GeneralSettingsView: View {
                 case .none: Text("Everything comes back as text.")
                 case .asked:
                     Text(
-                        "Today's reminders, events, weather, directions and similar lookups get a card. Routine changes come back as text, and so does a change that fails."
+                        "Today's reminders, events, weather, directions, and message drafts get a card. Changes and other lookups come back as text."
                     )
                 case .changes: Text("New and changed items get a card. Lookups come back as text.")
                 case .every: Text("Everything iMCP+ can draw gets a card.")

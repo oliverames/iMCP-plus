@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+import UniformTypeIdentifiers
 
 /// The Remote Access tab: how AI apps and your devices reach this Mac from outside.
 /// It shares the Setup Assistant's choices and checklists.
@@ -353,6 +354,9 @@ private struct HubSettingsSection: View {
     @State private var isConfirmingLeaveHub = false
     /// The key shown when Trust was pressed, which is the only key that Trust pins.
     @State private var trustingKey: String?
+    /// The server being dragged and the live preview order while dragging.
+    @State private var draggingSource: String?
+    @State private var dragOrder: [String]?
 
     var body: some View {
         Section {
@@ -410,24 +414,66 @@ private struct HubSettingsSection: View {
             )
         }
         if let identity = hub.identity {
-            let sources = hub.sourceOrder
+            let sources = dragOrder ?? hub.sourceOrder
             Section {
                 ForEach(Array(sources.enumerated()), id: \.element) { index, source in
-                    if source == "ios" {
-                        iosRow(index: index, count: sources.count)
-                    } else {
-                        macRow(source, identity: identity, index: index, count: sources.count)
+                    Group {
+                        if source == "ios" {
+                            iosRow(index: index, count: sources.count)
+                        } else {
+                            macRow(source, identity: identity, index: index, count: sources.count)
+                        }
                     }
+                    .opacity(draggingSource == source ? 0.45 : 1)
+                    .onDrag {
+                        draggingSource = source
+                        dragOrder = hub.sourceOrder
+                        return NSItemProvider(object: source as NSString)
+                    }
+                    .onDrop(
+                        of: [.plainText],
+                        delegate: ServerReorderDropDelegate(
+                            target: source,
+                            dragging: $draggingSource,
+                            order: $dragOrder,
+                            commit: { newOrder in
+                                Task {
+                                    await hub.setSourceOrder(newOrder)
+                                    if draggingSource == nil { dragOrder = nil }
+                                }
+                            }
+                        )
+                    )
                 }
             } header: {
                 Text("Servers")
             } footer: {
                 Text(
-                    "The first server that answers serves AI apps, in this order. A paused server keeps sharing "
-                        + "settings but serves nothing while another can. The iOS app's tools are answered by your "
-                        + "paired iPhone or iPad through the Mac it is connected to, ahead of a Mac only while iOS "
-                        + "ranks above it. Names show on every Mac."
+                    "The first server that answers serves AI apps, in this order. Drag a server to reorder it. "
+                        + "A paused server keeps sharing settings but serves nothing while another can. The iOS app's "
+                        + "tools are answered by your paired iPhone or iPad through the Mac it is connected to, ahead "
+                        + "of a Mac only while iOS ranks above it. Names show on every Mac."
                 )
+            }
+            .task(id: draggingSource) {
+                guard draggingSource != nil else { return }
+                var sawMouseDown = false
+                while !Task.isCancelled, draggingSource != nil {
+                    if NSEvent.pressedMouseButtons != 0 {
+                        sawMouseDown = true
+                    } else if sawMouseDown {
+                        // Give performDrop time to commit before treating the drag as cancelled.
+                        try? await Task.sleep(for: .milliseconds(300))
+                        if !Task.isCancelled, draggingSource != nil, NSEvent.pressedMouseButtons == 0 {
+                            withAnimation(.easeInOut(duration: 0.15)) {
+                                draggingSource = nil
+                                dragOrder = nil
+                            }
+                        }
+                        return
+                    }
+                    try? await Task.sleep(for: .milliseconds(100))
+                }
             }
             .alert("Rename Mac", isPresented: isRenaming) {
                 TextField("Name", text: $nickname)
@@ -521,6 +567,9 @@ private struct HubSettingsSection: View {
                 .menuIndicator(.hidden)
                 .fixedSize()
                 .accessibilityLabel("Actions for \(hub.macs.name(for: node))")
+                if count > 1 {
+                    dragHandle
+                }
             }
         } label: {
             RowLabel(title: hub.macs.name(for: node), subtitle: macSubtitle(node, identity: identity, paused: paused)) {
@@ -539,22 +588,27 @@ private struct HubSettingsSection: View {
     private func iosRow(index: Int, count: Int) -> some View {
         let paused = hub.macs.isPaused("ios")
         LabeledContent {
-            Menu {
-                Button(paused ? "Resume Serving" : "Pause Serving") {
-                    Task { await hub.setPaused("ios", !paused) }
+            HStack(spacing: 8) {
+                Menu {
+                    Button(paused ? "Resume Serving" : "Pause Serving") {
+                        Task { await hub.setPaused("ios", !paused) }
+                    }
+                    Divider()
+                    Button("Move Up") { Task { await hub.moveSource("ios", by: -1) } }
+                        .disabled(index == 0)
+                    Button("Move Down") { Task { await hub.moveSource("ios", by: 1) } }
+                        .disabled(index == count - 1)
+                } label: {
+                    Image(systemName: "ellipsis.circle")
                 }
-                Divider()
-                Button("Move Up") { Task { await hub.moveSource("ios", by: -1) } }
-                    .disabled(index == 0)
-                Button("Move Down") { Task { await hub.moveSource("ios", by: 1) } }
-                    .disabled(index == count - 1)
-            } label: {
-                Image(systemName: "ellipsis.circle")
+                .menuStyle(.borderlessButton)
+                .menuIndicator(.hidden)
+                .fixedSize()
+                .accessibilityLabel("Actions for iOS App")
+                if count > 1 {
+                    dragHandle
+                }
             }
-            .menuStyle(.borderlessButton)
-            .menuIndicator(.hidden)
-            .fixedSize()
-            .accessibilityLabel("Actions for iOS App")
         } label: {
             RowLabel(
                 title: "iOS App",
@@ -565,6 +619,16 @@ private struct HubSettingsSection: View {
                 SettingsIcon(symbol: "iphone", color: paused ? .gray : .green)
             }
         }
+    }
+
+    private var dragHandle: some View {
+        Image(systemName: "line.3.horizontal")
+            .font(.system(size: 13, weight: .medium))
+            .foregroundStyle(.tertiary)
+            .frame(width: 20, height: 24)
+            .contentShape(Rectangle())
+            .help("Drag to reorder")
+            .accessibilityHidden(true)
     }
 
     private var isRenaming: Binding<Bool> {
@@ -681,6 +745,38 @@ private struct HubSettingsSection: View {
     private func seenText(_ date: Date?) -> String {
         guard let date else { return "Not seen" }
         return isRecent(date) ? "Up" : "Last seen \(date.formatted(.relative(presentation: .named)))"
+    }
+}
+
+/// Live drag-to-reorder delegate for the Hub `Servers` list.
+private struct ServerReorderDropDelegate: DropDelegate {
+    let target: String
+    @Binding var dragging: String?
+    @Binding var order: [String]?
+    let commit: ([String]) -> Void
+
+    func dropEntered(info: DropInfo) {
+        guard let dragging, let current = order,
+            let updated = HubController.reorderedSources(current, moving: dragging, to: target)
+        else { return }
+        withAnimation(.easeInOut(duration: 0.15)) {
+            order = updated
+        }
+    }
+
+    func dropUpdated(info: DropInfo) -> DropProposal? {
+        DropProposal(operation: .move)
+    }
+
+    func performDrop(info: DropInfo) -> Bool {
+        let finalOrder = order
+        dragging = nil
+        if let finalOrder {
+            commit(finalOrder)
+        } else {
+            order = nil
+        }
+        return true
     }
 }
 

@@ -683,7 +683,7 @@ final class SyncedSettingsTests: XCTestCase {
     func testSharedAndPerMacKeys() {
         for key in [
             "calendarEnabled", "disabledTools", "writesEnabled.NotesService", "unattendedAutoApprove",
-            "connectionNotificationMode", "mutedConnectionNotificationApps",
+            "sendFromDraftCards", "connectionNotificationMode", "mutedConnectionNotificationApps",
             "calendarSelection", "reminderListSelection", "approveOnIPhone", "iPhoneApprovalsGrantFullAccess",
             "mobileActivityHistoryEnabled",
         ] {
@@ -1892,5 +1892,23 @@ final class HubArrangementTests: XCTestCase {
         HubController.clearJoinDefaults(defaults: defaults)
         XCTAssertNil(defaults.string(forKey: HubIdentity.DefaultsKey.nodeDomain))
         XCTAssertNil(defaults.string(forKey: HubIdentity.DefaultsKey.ownNode))
+    }
+
+    func testReorderedSourcesMovesUpAndDown() {
+        let sources = ["macbook-pro", "home-server", "ios"]
+        XCTAssertEqual(
+            HubController.reorderedSources(sources, moving: "macbook-pro", to: "ios"),
+            ["home-server", "ios", "macbook-pro"]
+        )
+        XCTAssertEqual(
+            HubController.reorderedSources(sources, moving: "ios", to: "macbook-pro"),
+            ["ios", "macbook-pro", "home-server"]
+        )
+        XCTAssertEqual(
+            HubController.reorderedSources(sources, moving: "macbook-pro", to: "home-server"),
+            ["home-server", "macbook-pro", "ios"]
+        )
+        XCTAssertNil(HubController.reorderedSources(sources, moving: "ios", to: "ios"))
+        XCTAssertNil(HubController.reorderedSources(sources, moving: "missing", to: "ios"))
     }
 }

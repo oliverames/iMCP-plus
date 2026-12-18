@@ -1092,4 +1092,50 @@ final class ClientCredentialsTests: XCTestCase {
         }
         XCTAssertFalse(ToolCallContext.isClientCall)
     }
+
+    func testRecordUseUpdatesLastUsedAndThrottlesPersistence() throws {
+        let store = makeStore()
+        let (_, record) = try store.issue(name: "Claude Code", trusted: true)
+        XCTAssertNil(record.lastUsedAt)
+
+        XCTAssertTrue(store.recordUse(id: record.id))
+        XCTAssertEqual(store.records[record.id]?.lastUsedAt, Self.epoch)
+        XCTAssertEqual(storage.records[record.id]?.lastUsedAt, Self.epoch)
+
+        // Within the throttle interval, memory updates immediately without rewriting storage.
+        now = Self.epoch.addingTimeInterval(30)
+        XCTAssertTrue(store.recordUse(id: record.id))
+        XCTAssertEqual(store.records[record.id]?.lastUsedAt, Self.epoch.addingTimeInterval(30))
+        XCTAssertEqual(storage.records[record.id]?.lastUsedAt, Self.epoch)
+
+        // After the throttle interval, storage receives the new timestamp.
+        now = Self.epoch.addingTimeInterval(ClientCredentialStore.lastUsedSaveInterval)
+        XCTAssertTrue(store.recordUse(id: record.id))
+        XCTAssertEqual(store.records[record.id]?.lastUsedAt, now)
+        XCTAssertEqual(storage.records[record.id]?.lastUsedAt, now)
+
+        // Untrusted and unknown records are ignored.
+        let (_, untrusted) = try store.issue(name: "Pending", trusted: false)
+        XCTAssertFalse(store.recordUse(id: untrusted.id))
+        XCTAssertFalse(store.recordUse(id: "missing"))
+    }
+
+    func testOlderClientRecordWithoutLastUsedDecodesCleanly() throws {
+        let legacyJSON = Data(
+            #"{"id":"abc","issuedAt":1800000000,"isTrusted":true,"name":"Claude Code"}"#.utf8
+        )
+        let decoded = try XCTUnwrap(KeychainClientRecordStorage.record(from: legacyJSON))
+        XCTAssertEqual(decoded.id, "abc")
+        XCTAssertNil(decoded.lastUsedAt)
+    }
+
+    func testCredentialSessionsLooksUpCredentialForConnection() {
+        var sessions = CredentialSessions()
+        let connection = UUID()
+        XCTAssertNil(sessions.credentialID(for: connection))
+        sessions.add(connection, credentialID: "cred-1")
+        XCTAssertEqual(sessions.credentialID(for: connection), "cred-1")
+        sessions.remove(connection)
+        XCTAssertNil(sessions.credentialID(for: connection))
+    }
 }
