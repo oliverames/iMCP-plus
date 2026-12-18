@@ -221,11 +221,15 @@ struct MobileSettingsView: View {
                 .accessibilityLabel("More")
             }
 
-            HStack(spacing: 10) {
-                SettingsIcon(symbol: "apple.intelligence", color: .purple, size: 22)
+            HStack(spacing: 8) {
+                Image(systemName: "apple.intelligence")
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(.purple)
+                    .frame(width: 18)
+                    .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 1) {
                     Text("Siri can make changes")
-                        .font(.subheadline)
+                        .font(.callout)
                     Text("Asks on \(device.name) first. Terminal tools stay read-only.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
@@ -234,9 +238,14 @@ struct MobileSettingsView: View {
                 Toggle("Siri can make changes on \(device.name)", isOn: siriWritesBinding(device))
                     .labelsHidden()
                     .toggleStyle(.switch)
-                    .controlSize(.small)
+                    .controlSize(.mini)
             }
-            .padding(.leading, 42)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 8)
+            .background(
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .fill(.quaternary.opacity(0.45))
+            )
         }
         .padding(.vertical, 2)
     }
