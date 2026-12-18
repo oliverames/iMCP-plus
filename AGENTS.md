@@ -1,267 +1,64 @@
 # Fork notes
 
 This repository is Oliver Ames's fork of [mattt/iMCP](https://github.com/mattt/iMCP).
-`origin` is `oliverames/iMCP-plus` (formerly `oliverames/imcp_plus`, then `oliverames/iMCP`); `upstream` is `mattt/iMCP`.
+`origin` is `oliverames/iMCP-plus`; `upstream` is `mattt/iMCP`.
+Open work is tracked in GitHub issues on `oliverames/iMCP-plus`.
 
-## Where things live
+## Sibling folders outside this repo
 
 | Folder (beside this checkout) | What it is | Public |
 |---|---|---|
-| `iMCP` (this repository) | The Mac and iPhone apps, `imcp-server`, and the result-card view | yes |
-| `../imcp-hub` | The Cloudflare Worker behind imcp.dev | no |
+| `iMCP` (this repository) | Mac and iPhone apps, `imcp-server`, and result-card views | yes |
+| `../imcp-hub` | Cloudflare Worker behind `imcp.dev` (Mac hub routing, heartbeats, sealed pairings) | no |
 | `../research` | Dated research notes and finished plans | no |
 | `../iMCP-worktrees` | Worktrees for upstream PR branches | - |
-| `../iMCP-backups` | The app as it was before each install | - |
-| `../libtailscale` | The `oliverames/libtailscale` checkout behind the Funnel pin | yes |
-| `../iMCP-assets`, `../iMCP-screenshots` | Icon sources and screenshots | - |
+| `../iMCP-backups` | App backups captured before each local install | - |
+| `../libtailscale` | `oliverames/libtailscale` checkout behind the Funnel pin | yes |
+| `../iMCP-assets`, `../iMCP-screenshots` | Icon sources (`iMCP+ M.icon`) and screenshots | - |
 
-Session notes go in this repository's `WORKLOG.md`, newest first.
-Open work is tracked in GitHub issues on `oliverames/iMCP-plus`.
+## Fork vs upstream boundary
 
-## Private APIs stay on the fork
-
-Apple's private frameworks and private API use belong to this fork only:
-
-- **NotesShared** ("NotesKit"): `notes_structure`, `notes_native_tags`, `notes_pin`,
-  `notes_checklist`, `notes_table`, `notes_link`, `notes_append_rich`,
-  `notes_edit`, `notes_create_markdown`, `notes_recover`, `notes_status`,
-  `notes_stored_transcript`, `notes_list_drawings`, `notes_sync_nudge`,
-  `notes_sync_push`, `notes_create_smart_folder`, `notes_delete_smart_folder`,
-  `notes_paragraph_link`, `notes_paragraph_links`, `notes_paragraph_link_status`,
-  and the home-relative-path entitlement that goes with them.
-- **ReminderKit**: `reminders_tags`, `reminders_add_link`, `reminders_flag`,
-  `reminders_get_private`, `reminders_sections`, `reminders_subtasks`,
-  `reminders_list_appearance`, `reminders_groups`, `reminders_smart_lists`,
-  `reminders_templates`, `reminders_restore`, `reminders_list_sharing`, `reminders_list_pin`,
-  `reminders_sharees`, `reminders_recently_deleted`,
-  `reminders_flagged`, `reminders_urgent`, `reminders_assign`, `reminders_early_reminder`,
-  `reminders_messaging_contact`, `reminders_attachments`, `reminders_attachment_add`, `reminders_move`,
-  `reminders_smart_list_items`, `reminders_smart_filter_preview`, `reminders_export`, `reminders_import`,
-  `reminders_stats`.
-
-Pull requests to `mattt/iMCP` carry public frameworks (EventKit, Notes scripting,
-AppleScript, and the rest). When a branch has a private commit, that commit stays on an
-`oliverames` branch and the public commits go upstream alone.
-
-## One privileged helper
-
-One privileged iMCP helper holds the permissions iMCP needs outside the sandbox,
-bundled inside `iMCP.app`. New protected work goes into that helper. A build signed
-with a team that has the HomeKit capability carries Home in it; the public download's
-helper has no HomeKit entitlement, and its Home tools explain that and change nothing.
-
-Notes and Mail control is native in the app. The engines that used to be assembled
-outside the repository in `../engines` are retired: every tool they offered is covered by
-a native tool, and a call to an old name is refused with its replacements. No build
-bundles engines now. Reminders has no engine since M8: the app does that work itself,
-in the sandbox.
+- Follow upstream except for the fork-only features below. On merge, take upstream unless the difference is listed here.
+- **Private APIs stay on the fork only:** Apple private frameworks (`NotesShared` / NotesKit and `ReminderKit`, plus the home-relative-path entitlement) never go to `mattt/iMCP`. Upstream PRs carry public frameworks only; keep private commits on `oliverames` branches.
+- **Permanent on the fork:** NotesShared and ReminderKit private tools, custom menu bar status item/panel (declined upstream in #382), iOS app and dev bootstrap, `Approve automatically` (`Unattended`) switch, Cloudflare Tunnel / OAuth 2.1 / Mac hub (`../imcp-hub`), terminal tools in the unsandboxed helper, client pairing (per-client 0600 credentials in `~/Library/Application Support/imcp-server/clients/` with single-use 6-digit codes; drop upstream's `showNewCredential` window on merge), local dev helpers in `Scripts/`, and **iMCP+** branding/wording.
+  - Keep **iMCP+** in user-facing UI text and upright glass `M` icons (`m.svg`, blueprint Dev icon). Bundle IDs stay `com.amesconsulting.imcp.*`, while app/server/Bonjour names stay `iMCP` (`iMCP.app`, `iMCP Helper.app`, `iMCP on <Mac>`). Keep plain UI wording on merge ("AI Apps", "Let AI Apps Connect", "Turn On/Off", "Replace").
+- **Replaced by upstream when it ships:** Setup Assistant / Settings redesign / Activity row (#387, #388, #389), bundled XPC Home helper (#317), Safari service, Music playlist writes (#327), Tailnet HTTP (#308), and TopoText write support (if it adds writes).
+- **Left out on merge:** upstream's `--screenshots` mode (#415; fork uses `App/Debug`) and `mattt/pairing-xwing`. Keep fork `messages_fetch` (`threadRootId` + `chatId` on the fork's store).
+- **One privileged helper, no engines:** All unsandboxed work belongs in the single bundled `iMCP Helper.app` (public downloads omit the HomeKit entitlement and report that gracefully). The old external `../engines` binaries are retired; calls to legacy engine tool names refuse with native replacements.
+- **Third-party attribution:** Files ported from `viticci/remctl` (MIT) require a file header and an entry in bundled `App/THIRD-PARTY-NOTICES.md`.
 
 ## Invariants
 
-- Follow upstream except for the tweaks listed under "What stays on the fork".
-  When merging, take upstream's side unless the difference is on that list.
-- Notes ids: `NotesIDMapper`'s exact lookup stays; upstream matches by title.
-- Every tool's input schema needs `"type": "object"` at its root. One without it
-  makes strict clients drop the whole tool list (#14).
-- Upstream's Photos service is off by default, and the dev bootstrap leaves it off.
-- Upstream work goes through PRs from `oliverames` branches to `mattt/iMCP`.
-- Coordination: `mattt/iMCP#364` (upstream review order and findings) and
-  `oliverames/iMCP-plus#12` (fork tracking).
-- `TopoText` is pinned to Mattt's 0.4.1 upstream release.
-- Approvals are Mattt's per-service **Allow tools that make changes** plus the single
-  **Approve automatically** switch (`Unattended`). There are no global approval modes.
-- `libtailscale` stays pinned to `oliverames/libtailscale` (Funnel).
-- Bridge replies (`NotesPrivate.perform`, `RemindersPrivate.perform`): the Swift `perform:` wrapper autoreleases the alloc-init NSString into the queue's pool. Borrow it and copy the bytes (`String(cString:)` on its `utf8String`) inside the queue block, before the pool drains; a bridged Swift string can share the NSString buffer, so using it after the drain is a use-after-free, and `takeRetainedValue` double-releases at drain. Caught live 2026-12-10.
-- AppleScript list returns across the subroutine boundary: append dereferenced values (`(field as text)`), never repeat-loop variables. A loop variable marshals as an `obj` object-specifier descriptor, `stringValue` reads nil, and the Swift side sees empty strings (broke every Mail write resolution; caught live 2026-12-10).
+- **Notes IDs:** Keep `NotesIDMapper` exact lookup (upstream matches by title).
+- **Tool schemas:** Every tool's root input schema needs `"type": "object"`, because strict clients drop the entire tool list otherwise (#14).
+- **Photos service:** Off by default, and dev bootstrap leaves it off.
+- **Pinned dependencies:** `TopoText` stays pinned to upstream `0.4.1`; `libtailscale` stays pinned to `oliverames/libtailscale`.
+- **Approvals:** Only per-service "Allow tools that make changes" plus the single `Approve automatically` (`Unattended`, default off) switch. No global approval modes.
+- **Music playlist writes:** Follow Music's "Allow tools that make changes" switch (off on new installs, preserved on upgrades via `ServiceWrites.keepEarlierDefault`). Add catalog songs by exact catalog ID via the Apple Music API playlist endpoint, never through library membership; refuse order changes on playlists not yet in the cloud library.
+- **Home helper:** Keep one concealed window in `HomeHelperXPC` (HomeKit refuses reads/writes without one) and ask for Home access only on Allow (`HomeAccessGate`).
+- **Private bridge memory safety (`NotesPrivate.perform`, `RemindersPrivate.perform`):** The Swift wrapper autoreleases the alloc-init `NSString` into the queue's pool. Copy bytes (`String(cString:)` on `utf8String`) inside the queue block before the pool drains; bridging directly shares the buffer (use-after-free) and `takeRetainedValue` double-releases.
+- **AppleScript list returns:** Append dereferenced values (`(field as text)`), never repeat-loop variables, because loop variables marshal as `obj` object-specifier descriptors whose `stringValue` reads `nil` in Swift.
+- **Coordination:** `mattt/iMCP#364` (upstream review order) and `oliverames/iMCP-plus#12` (fork tracking).
 
 ## Result cards
 
-A card shows the person something they asked to see. Calls must not fill the chat with frames.
-Settings > General picks which tools get one (`AppWidget.CardMode`): none, results the person asked to see (the
-default: the lookups in `AppWidget.askedToSee`), every tool that makes changes, or every result. A client opens a card's frame from the tool list, before the call runs, and can't take it
-back, so whether a tool has a card can't depend on how a call went. A tool listed with a card draws every result,
-reads, previews, status checks and failures included; it never hides one (#101).
-The rules below are for the "changes" set and say which tools are listed with a card.
+A client allocates a card frame from the tool list before a call runs and cannot retract it, so card eligibility cannot depend on runtime outcome (#101). `AppWidget.CardMode` picks which tools show cards (`AppWidget.showsCard(for:)` and `kind(forTool:)`). For the "changes" set:
 
-- **Card**: a change that was made (a note edited, a message sent, a file written), a change that failed,
-  and a choice the person has to make.
-- **No card**: tools that only read, list, search or check a status; and routine actions that
-  leave nothing to check, such as opening or showing something on the Mac, controlling a device or
-  playback, or starting a sync.
-- **One call, one card at most.** A batch tool reports the whole batch on one summary card, titled by how
-  it went ("Notes Moved", "Some notes not moved", "Notes not moved"). Bulk work goes through the batch
-  tools in one guarded call, not a preview and an apply, and not one call per item.
-- A card's title says what happened. A dry run that reaches the view is "Preview" with no check mark; a
-  failed change is "<Tool title> Failed" with the reason.
+- **Card:** a change made, a failed change (`<Tool title> Failed` + reason), or a user choice. Unchanged/dry-run calls render under `AppWidget.unchangedPrefix` ("Preview", no check mark).
+- **No card:** read/list/search/status tools and routine side-effect actions with nothing to inspect (opening apps, playback/device control, starting sync).
+- **One call, one card at most:** Batch tools emit one summary card; bulk work uses guarded batch tools in one call.
+- Every new tool must take a side in `ListedToolsShapeTests.testReadsGetNoCardAndChangesGetOneUnlessRoutine`.
 
-`AppWidget.showsCard(for:)` decides which tools ever get a card (a tool that changes something, with a kind
-of its own in `kind(forTool:)`). A call that changed nothing (a read action of a tool that also writes, or a dry run)
-is drawn under a neutral title (`AppWidget.unchangedPrefix`). A new tool takes a side in
-`ListedToolsShapeTests.testReadsGetNoCardAndChangesGetOneUnlessRoutine`.
+## Build, verify, install, release, and upstream PRs
 
-## What stays on the fork
-
-The fork carries work that is not going upstream:
-
-- **Private APIs**: NotesShared (`NotesPrivate`, `NotesPrivateTools`,
-  `NotesSharedBridge.m`, the home-relative-path read-write entitlement) and
-  ReminderKit (`RemindersPrivate`, `RemindersPrivateTools`, `RemindersLists`,
-  `RemindersMigration`, `RemindersRecord`, `RemindersDeepLink`, `RemindersShow`, and the bridge in `ReminderKitBridge.m`,
-  `ReminderKitBridgeInternal.h`, `ReminderKitCore.m`, `ReminderKitReading.m`,
-  `ReminderKitReminders.m`, `ReminderKitRecords.m`, `ReminderKitWrites.m`, `ReminderKitSections.m`, `ReminderKitLists.m`,
-  `ReminderKitGroups.m`, `ReminderKitSmartLists.m`, `ReminderKitProbe.m`, and
-  `ReminderKitDebug.m`). The list options on `reminders_lists_create` and
-  `reminders_lists_update` in `Reminders.swift` stay on the fork too; EventKit-only
-  fixes to that file can go upstream as separate pull requests.
-- **RemCTL material**: files with code, tables, or tests ported from
-  `viticci/remctl` (MIT) say so in a header, and `App/THIRD-PARTY-NOTICES.md`
-  (bundled in the app) carries its license. Add a header to any new file that
-  ports from it, and keep the notice in the bundle.
-- **Notes editing through scripting**: `NotesWriting`, `NotesWriteTools`,
-  `NotesOrganize`, `NotesOrganizeTools`, `NotesExport`, `NotesWrite`. Mattt
-  declined the edit layer and is building a TopoText edit engine instead.
-- **Safari**: `Safari`, `SafariBookmarksFile`, `SafariLibrary`, `SafariScripting`,
-  `SafariTabs`. Mattt has his own Safari service in progress.
-- **Music playlist writes**: `MusicPlaylistWrites`, `MusicLibrary` and `MusicLibraryTools`. Mattt gave another
-  contributor the first shot at the write side. The tools follow the Music
-  service's "Allow tools that make changes" switch, with no setting of their own. The switch starts off for new
-  installs; installs that used Music before keep it on (`ServiceWrites.keepEarlierDefault`).
-  Playlist and library membership stay independent: catalog songs reach a playlist through the Apple Music
-  API's playlist endpoint by exact catalog ID, never through the library. Music resets a playlist the cloud
-  library doesn't have yet, so playlists are created through the API and order changes refuse one the cloud
-  doesn't list. Playlist artwork has no scripting or API route (#75).
-- **Connectivity**: Cloudflare Tunnel (`CloudflareTunnel`,
-  `CloudflareTokenCheck`), Tailscale Funnel (`FunnelAccess`, with the
-  `oliverames/libtailscale` pin), OAuth 2.1 (`OAuthAuthority`, `OAuthEndpoints`,
-  `OAuthGrant`, `ClientMetadataFetcher`, `AccessToken`), and Tailscale remote
-  access (`TailscalePolicyAccess`, the HTTP transport, `RemoteAccessChecklist`).
-- **iOS**: the whole app (`iOS/`, `iOSWidgets/`), mobile sync (Health, Alarms, and
-  Device) and Approve on iPhone (`Mobile`, `MobileCache`, `MobileApprovals`,
-  `RemoteApprovals`, `MobileActivity`), and the dev bootstrap (`DevBootstrap`,
-  `GeneratedBootstrapSecrets`).
-- **Menu bar**: the custom status item and panel (`MenuStructure`,
-  `MenuBarController`, whose `MenuPanel` is the panel). Mattt declined it in
-  #382 because it collides with #316.
-- **DEV app icon**: `App/AppIconDev.icon`, the blueprint version. The release icon,
-  `App/AppIcon.icon`, is offered upstream in #392 and replaces upstream's
-  `AppIcon.appiconset`.
-- **Home helper**: the bundled XPC helper (`HomeHelperXPC`), with one concealed
-  window (HomeKit refuses reads and writes from a helper without one), and
-  `HomeAccessGate` (`Shared/Home/HomeAccess.swift`), which asks for Home access only on Allow. The helper app itself, `HomeBackend` and
-  `HomeHelperLocator` are upstream.
-- **Privileged helper and engines**: the unsandboxed helper entitlements,
-  `Shared/Engines/`, `EngineCatalog`, `HelperAccessModel`, `SystemPermissions`,
-  the retired Notes and Mail engine maps, and `Scripts/embed-engines.sh`.
-- **Terminal tools**: `Shared/Terminal/`, `Terminal`, `TerminalCommand` and
-  `TerminalSettingsView`. They run in the unsandboxed helper and use a private
-  call to keep iMCP's permissions away from a program.
-- **Approvals**: the **Approve automatically** switch (`Unattended`) is the one approval
-  pattern that is fork-only. Allow tools that make changes and the shared confirmation window
-  are Mattt's design and are upstream (#377).
-- **Client pairing**: replaces upstream 1.9.0's "Always allow this
-  client" credential flow, where iMCP showed an `IMCP_CLIENT_CREDENTIAL` value to copy into
-  the client's settings. `imcp-server` now keeps its own credential per client in
-  `~/Library/Application Support/imcp-server/clients/` (0600) and sends it with a
-  single-use six-digit pairing code (`CLI/ClientPairing.swift`: `ConfirmationCode`,
-  `PairingOffer`, `PairingLedger`, `PairingCredentialFile`). `PairingClientKey` names the
-  credential: a team-signed client by its signing identifier; an unsigned or ad hoc client
-  (often a shared interpreter) by its identifier without the `-<cdhash>` suffix plus a hash
-  of its script argument, and not at all if its command line can't be read. The approval
-  window shows the code, `imcp-server` writes it to the client's MCP log only when iMCP
-  hasn't answered within 0.75 s (`DelayedNotice` in `StdioProxy`; the window keeps Allow
-  off for 1 s), and "Always allow" trusts that credential. A missing, mismatched, replayed or expired offer fails closed (allow once
-  only). Signed clients keep upstream's signature path, and credentials already in a
-  client's settings keep working. The OAuth consent page shows a six-digit code that the owner
-  types in the Mac window or on the iPhone; neither of those shows it. The approval window is restyled as a macOS 26+ alert panel. When merging upstream
-  changes to `ClientCredentials.swift`, `ConnectionApprovalView.swift` or the hello, keep
-  these and drop upstream's `showNewCredential` window.
-- **Setup/onboarding**: `OnboardingFlow` and `RemoteAccessChecklist` stay here only
-  until Mattt merges his own Setup Assistant (he is building on #387); then the
-  fork takes his.
-- **Upstream pieces left out on merge**: upstream's `--screenshots` mode
-  (`App/Screenshots`, `Scripts/screenshots.sh`, #415) drives upstream's Settings views and
-  `SettingsModel`, which the fork's Settings window doesn't use; the fork's Debug captures are
-  in `App/Debug`. `mattt/pairing-xwing` seals a network pairing key the fork's XPC helper
-  doesn't have. The fork's `messages_fetch` follows #411: `threadRootId` with `chatId`, upstream's rules, on the fork's store.
-- **The iMCP+ name and icon**: the fork is called iMCP+ in everything people
-  read (display names, Settings, alerts, permission prompts, About, README) and its icons use its own glyph, an upright M drawn
-  as one continuous line in glass (`m.svg` in each `.icon`, the menu bar icons, `App/PublicIcons`, and the hub's
-  `public/` favicons). The Dev icon has a blueprint background with no badge. Its source is
-  `../iMCP-assets/iMCP+ M.icon`. Bundle IDs are `com.amesconsulting.imcp.*` (the Mac app is
-  `com.amesconsulting.imcp.mac`, the helper `com.amesconsulting.imcp.mac.helper`, iOS
-  `com.amesconsulting.imcp`). File names stay `iMCP`: `iMCP.app` and `iMCP Helper.app`, the
-  `iMCP` key in client settings, the MCP server name, and the `iMCP on <Mac>` Bonjour name
-  the iPhone looks for. On merge, keep iMCP+ in UI text over upstream's iMCP.
-- **Plain wording in the Mac app**: "AI Apps" for the Clients tab, "Let AI Apps Connect"
-  for the server switch, "Turn On/Off" for iMCP Helper, and "Replace" for re-rolling a token. On merge,
-  keep these words over upstream's.
-- **Local dev tooling**: the fork's `Scripts/` helpers (`generate-bootstrap-secrets.sh`,
-  `install-ios.sh`, `check-home.py`, `check-ios.py`).
-
-## Long-term plan for each fork-only feature
-
-Permanent on the fork:
-- NotesShared and ReminderKit private API tools.
-- The custom menu bar status item and panel. Resolve conflicts with #316 here, and once #316 merges, rework the panel around Mattt's wizard and offer it again.
-- The iOS app's own design. Keep sending small fixes against `mattt/ios-app`
-  (like #391) and rebase when #281 ships.
-- The dev bootstrap stays in every build configuration (these builds only reach
-  Oliver's own devices).
-
-Replaced by Mattt's version when upstream ships it:
-- Setup Assistant, Settings redesign and Activity row (#387, #388, #389).
-- Bundled XPC Home helper: until upstream bundles the helper (#317).
-- Safari: until Mattt's Safari service ships.
-- Music playlist writes: until #327 merges.
-- Tailnet HTTP: adopt #308 once it merges. Funnel, Cloudflare Tunnel and OAuth
-  stay fork-only until Mattt decides how OAuth is hosted.
-- Notes edits through scripting: with Private Notes features off, `notes_append` and
-  `notes_update` refuse notes with links, checklists, tags, tables or attachments; with
-  it on, they go through `notes_edit`'s native path (TopoText's `NoteEditor` plans the
-  edit and Notes' own editor applies it). Switch to TopoText's edit engine itself if it
-  ever writes.
-
-The Approve automatically switch (`Unattended`) stays fork-only and defaults to off for new installs.
-
-The Mac hub stays fork-only, like Cloudflare Tunnel. A Cloudflare Worker at the shared
-address routes each request to whichever Mac answers, and the Macs share heartbeats, settings, OAuth grants
-and phone pairings (sealed from one Mac to another, so the hub can't read them) through it (`MacHub.swift`, `PublicSite.swift`). The Worker and its deploy setup are Oliver's personal
-configuration: they live in `../imcp-hub` (a local git repository), and
-the hub's domain and key reach a Mac through the dev bootstrap or a join code copied from a
-joined Mac. The hub is always on; a bootstrap Mac needs no setup in Settings, and a second
-Mac can join with that join code in Settings > Remote Access. An account flow for other
-people may come later (oliverames/iMCP-plus#43). Settings > Remote Access shows the hub
-on a Mac that joined one. Everywhere else Tailscale is the default: a sign-in sheet turns on
-Tailscale and Funnel, and "Use your own Cloudflare domain" is under Advanced.
-
-## Build, install, and upstream pull requests
-
-- The gitignored `Shared/Mobile/GeneratedBootstrapSecrets.swift` must exist (`Scripts/generate-bootstrap-secrets.sh`
-  makes it).
-- Tests: scheme `imcp-serverTests`.
-- Signed app: `xcodebuild -scheme iMCP -configuration Release -destination platform=macOS EMBED_HOME_HELPER=YES
-  -derivedDataPath <scratch> build`, then `Scripts/verify-install.sh <app>`, which runs `codesign --verify --deep
-  --strict` and fails on `get-task-allow` in any Mach-O or a main executable without the hardened runtime. Copy the app
-  only after both pass. Release builds carry no `get-task-allow` (`CODE_SIGN_INJECT_BASE_ENTITLEMENTS = NO` on the Mac
-  targets; `Scripts/build-helper.sh` strips it from the Catalyst helper), so no process can attach a debugger and use
-  iMCP Helper's permissions.
-- Where shell `xcodebuild` is blocked, build with the Xcode MCP from a throwaway worktree: copy the secrets file, set the
-  `iMCP` scheme to Release and `EMBED_HOME_HELPER = YES`, then open (or reopen) the workspace. Without that setting the
-  app ships without iMCP Helper, so check `Contents/Helpers/iMCP Helper.app` before installing.
-- Install on the MacBook Pro first, then on home-server: copy the current app to `../iMCP-backups/iMCP-before-<change>-<date>.app`
-  (`~/iMCP-backups` on home-server), quit iMCP and wait until its process is gone (it finishes running calls first, up to 30 s), replace `/Applications/iMCP.app`, restart iMCP Helper, wait 2 s (macOS drops an open sent as it quits), open iMCP and check that it runs. Batch changes into few installs: other sessions may be using it.
-- iMCP+ releases (Sparkle through GitHub): `VERSION=<x.y.z> Scripts/release.sh local` builds without the dev
-  bootstrap and with no engines (Reminders is native since M8; the Helper ships in public builds), and
-  refuses an app that carries the bootstrap or any engine: every archive sets the developer's secrets file aside, builds with the empty one, and puts it
-  back, even after a failure. It notarizes (keychain profile, or the Ames Consulting
-  App Store Connect key in 1Password), pushes the version commit and tag, signs the appcast with "imcp_plus Sparkle EdDSA"
-  from 1Password, and leaves a draft release on `oliverames/iMCP-plus`. Publish it with `VERSION=<x.y.z>
-  Scripts/release.sh publish` only after Oliver says so. Apps check
-  `https://github.com/oliverames/iMCP-plus/releases/latest/download/appcast.xml`; Debug builds and builds with the dev
-  bootstrap (Oliver's Macs) never check.
-- iOS TestFlight: archive the `iMCP iOS` scheme Release for generic iOS with the dev bootstrap in place (never `Scripts/release.sh`, which strips it), export with an `app-store-connect` ExportOptions plist (automatic signing, team `84M4ZF255G`), and upload the IPA with `xcrun altool --upload-app --type ios --apiKey ... --apiIssuer ...` using the App Store Connect key and issuer from 1Password (vault Development). `altool` only finds the key as `~/.private_keys/AuthKey_<KEY_ID>.p8` (mode 600); delete it after uploading. App Intent descriptions and parameter descriptions must not contain "iphone", "ipad", "mac", "apple" or "siri" (ITMS-90626, rejected in processing under build 41); say "this device" and "the user's computer". Poll `buildUploads` for processing errors (a failed upload never appears in `/v1/builds`), then confirm the build is `VALID` with `usesNonExemptEncryption=false` and check `internalBuildState` instead of assigning it to the internal group (which auto-distributes all builds). In the Development vault's "Ames Consulting App Store Connect API Key" item, the `credential` field holds the Key ID (the `username` field holds the key name) and the "Issuer ID" field holds the issuer. An ExportOptions plist with `destination=upload` makes `-exportArchive` upload directly (build 43 did this and landed VALID); to confirm via the API, list `/v1/builds` sorted by `-uploadedDate` (the build number is the `version` attribute there) and read distribution from the internal group's builds, as the `betaBuilds` endpoints 404 for this key. Build numbers can diverge per platform after a rejected iOS upload (2026-12-10: Mac and its embedded targets 41, iOS 43); `Scripts/release.sh bump` takes the maximum and normalizes. iMCP Helper is embedded in the Mac app and keeps the Mac build number even though its Catalyst `SDKROOT = iphoneos` makes it look like an iOS target: a manual iOS-only bump touches `iMCP iOS`, `iMCP iOS Widgets` and `iMCP iOS UITests` only, never Helper or SignatureService.
-- An upstream pull request starts from `upstream/main` (`git switch -c pr/<name> upstream/main`), never from fork main.
-  Before pushing, this prints nothing:
+- **Bootstrap secrets:** Gitignored `Shared/Mobile/GeneratedBootstrapSecrets.swift` is required (`Scripts/generate-bootstrap-secrets.sh` creates it).
+- **Verify a change:** Build the app, run scheme `imcp-serverTests`, and run `swift format lint --strict` on changed files.
+- **Signed Mac build:** `xcodebuild -scheme iMCP -configuration Release -destination platform=macOS EMBED_HOME_HELPER=YES -derivedDataPath <scratch> build`, then `Scripts/verify-install.sh <app>` (checks deep strict codesign, hardened runtime, and no `get-task-allow` so nothing can attach a debugger to inherit Helper permissions). If shell `xcodebuild` is blocked, use Xcode MCP in a throwaway worktree with secrets copied, Release + `EMBED_HOME_HELPER=YES`, and verify `Contents/Helpers/iMCP Helper.app` is bundled.
+- **Local install (MacBook Pro first, then home-server):** Back up the existing app to `../iMCP-backups/iMCP-before-<change>-<date>.app` (`~/iMCP-backups` on home-server), quit iMCP and wait up to 30 s for exit, replace `/Applications/iMCP.app`, restart `iMCP Helper`, wait 2 s before reopening (macOS drops an open sent during quit), and verify launch. Batch changes to avoid disrupting other sessions.
+- **Mac Sparkle release:** `VERSION=<x.y.z> Scripts/release.sh local` strips dev bootstrap and engines, notarizes, signs the appcast with "imcp_plus Sparkle EdDSA" from 1Password, and leaves a draft GitHub release. Run `VERSION=<x.y.z> Scripts/release.sh publish` only when Oliver asks. Debug and dev-bootstrap builds never check `appcast.xml`.
+- **iOS TestFlight:** Archive `iMCP iOS` Release for generic iOS with dev bootstrap intact (never `Scripts/release.sh`), export with automatic signing (team `84M4ZF255G`; `destination=upload` uploads directly), or upload via `xcrun altool` using "Ames Consulting App Store Connect API Key" from 1Password Development vault (`credential` = Key ID, `Issuer ID` = issuer; stage key at `~/.private_keys/AuthKey_<KEY_ID>.p8` mode 600 and delete after upload).
+  - App Intent descriptions/parameters must avoid "iphone", "ipad", "mac", "apple", and "siri" (ITMS-90626); use "this device" and "the user's computer".
+  - Poll `buildUploads` for processing errors, confirm `VALID` on `/v1/builds` (sorted by `-uploadedDate`) with `usesNonExemptEncryption=false`, and check `internalBuildState` rather than assigning the internal group (`betaBuilds` 404s for this key).
+  - If platform build numbers diverge, `Scripts/release.sh bump` normalizes to max. Manual iOS-only bumps touch `iMCP iOS`, `iMCP iOS Widgets`, and `iMCP iOS UITests` only (never Helper or SignatureService).
+- **Upstream PRs:** Branch from `upstream/main` (`git switch -c pr/<name> upstream/main`), never fork `main`. Before pushing, confirm this returns nothing:
   `git diff upstream/main --name-only | xargs grep -n -E 'amesconsulting|84M4ZF255G|DevBootstrap|GeneratedBootstrapSecrets|oliverames|cloudflared|AppIconDev|iMCP\+|Assets/m\.svg|blueprint-grid'`
-- Verify a change by building the app, running `imcp-serverTests`, and running `swift format lint --strict` on the
-  changed files.
