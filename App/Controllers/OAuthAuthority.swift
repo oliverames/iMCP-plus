@@ -290,9 +290,9 @@ extension OAuthGrant {
 /// iMCP's own OAuth 2.1 authorization server for public access,
 /// following the MCP authorization spec, version 2025-11-25.
 ///
-/// Authorization codes and access tokens live in memory only:
-/// codes last a minute, access tokens an hour, and a restart ends both.
-/// Grants and their refresh tokens' hashes are saved in the Keychain, so access lasts until revoked.
+/// Authorization codes live in memory only for a minute.
+/// Grants, their refresh tokens' hashes, and unexpired access tokens' hashes are saved in the Keychain,
+/// so a restart neither ends access nor sends active clients a 401 mid-session.
 /// Every secret is random and stored as a SHA-256 digest.
 final class OAuthAuthority: @unchecked Sendable {
     static let shared = OAuthAuthority()
@@ -419,6 +419,8 @@ final class OAuthAuthority: @unchecked Sendable {
     private var codes: [Data: Code] = [:]
     private var usedCodes: [Data: (grantID: UUID, expires: Date)] = [:]
     private var accessTokens: [Data: AccessEntry] = [:]
+    /// Whether the saved access token hashes couldn't be read. Saving waits for a read to work so it can't drop them.
+    private var accessTokensUnreadable = false
     private var changeHandler: (@Sendable () -> Void)?
     private var tokenFailures = FailedAuthLimiter()
     /// Registrations from each known sender.
@@ -1212,10 +1214,7 @@ final class OAuthAuthority: @unchecked Sendable {
             var ended = tombstones
             for id in suspended where ended[id] == nil { ended[id] = time }
             let live = grants.filter { !suspended.contains($0.id) }
-            let liveIDs = Set(live.map(\.id))
-            let tokens = accessTokens.filter { $0.value.expires > time && liveIDs.contains($0.value.grantID) }
-                .map { OAuthPeerAccessToken(hash: $0.key, grantID: $0.value.grantID, expires: $0.value.expires) }
-                .sorted { $0.hash.base64EncodedString() < $1.hash.base64EncodedString() }
+            let tokens = liveAccessTokenRecords(for: live, at: time)
             return OAuthPeerSnapshot(
                 grants: live,
                 tombstones: ended,
@@ -1251,20 +1250,29 @@ final class OAuthAuthority: @unchecked Sendable {
                 mergedTombstones[id] = time
             }
             let clientsAdded = mergeClients(snapshot.clients ?? [])
-            adoptPeerAccessTokens(snapshot.accessTokens ?? [], grants: result.grants, at: time)
+            let tokensAdded = adoptPeerAccessTokens(
+                snapshot.accessTokens ?? [],
+                grants: result.grants,
+                at: time,
+                persist: false
+            )
             let tombstonesChanged = mergedTombstones != tombstones
             let grantsChanged = result.grants != grants
             if tombstonesChanged {
                 tombstones = mergedTombstones
                 saveTombstones()
             }
-            guard grantsChanged else { return clientsAdded }
+            guard grantsChanged else {
+                if tokensAdded { saveAccessTokens(at: time) }
+                return clientsAdded
+            }
             let ended = Set(grants.map(\.id)).subtracting(result.grants.map(\.id))
             // Like a revocation: the ended grants stop working now, even if the save fails.
             suspended.formUnion(ended)
-            for id in ended { dropAccessTokens(for: id) }
+            for id in ended { dropAccessTokens(for: id, persist: false) }
             try save(result.grants)
             suspended.subtract(ended)
+            if tokensAdded || !ended.isEmpty { saveAccessTokens(at: time) }
             return true
         }
         if changed { notifyChange() }
@@ -1366,28 +1374,67 @@ final class OAuthAuthority: @unchecked Sendable {
             resource: grant.resource,
             expires: time.addingTimeInterval(Self.accessTokenLifetime)
         )
+        saveAccessTokens(at: time)
         return token
     }
 
     /// The most access tokens taken from one peer snapshot.
     static let maximumPeerAccessTokens = 2000
 
-    /// Accepts the peer's live access tokens for grants this Mac holds, so that a client the other Mac served
-    /// isn't sent to refresh after a failover. The caller holds the lock.
-    private func adoptPeerAccessTokens(_ tokens: [OAuthPeerAccessToken], grants: [OAuthGrant], at time: Date) {
+    /// Accepts the peer's (or storage's) live access tokens for grants this Mac holds, so that a client
+    /// isn't sent a 401 after a failover or restart. The caller holds the lock.
+    @discardableResult
+    private func adoptPeerAccessTokens(
+        _ tokens: [OAuthPeerAccessToken],
+        grants: [OAuthGrant],
+        at time: Date,
+        persist: Bool = true
+    ) -> Bool {
         let byID = Dictionary(grants.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        var added = false
         for token in tokens.prefix(Self.maximumPeerAccessTokens) where token.expires > time {
             guard accessTokens[token.hash] == nil, token.hash.count == 32, let grant = byID[token.grantID],
-                !suspended.contains(grant.id)
+                !suspended.contains(grant.id), tombstones[grant.id] == nil
             else { continue }
             // Never longer than a token this Mac would issue now.
             let expires = min(token.expires, time.addingTimeInterval(Self.accessTokenLifetime))
             accessTokens[token.hash] = AccessEntry(grantID: grant.id, resource: grant.resource, expires: expires)
+            added = true
+        }
+        if added && persist {
+            saveAccessTokens(at: time)
+        }
+        return added
+    }
+
+    private func dropAccessTokens(for id: UUID, persist: Bool = true) {
+        let before = accessTokens.count
+        accessTokens = accessTokens.filter { $0.value.grantID != id }
+        if persist && accessTokens.count != before {
+            saveAccessTokens(at: now())
         }
     }
 
-    private func dropAccessTokens(for id: UUID) {
-        accessTokens = accessTokens.filter { $0.value.grantID != id }
+    private func liveAccessTokenRecords(for liveGrants: [OAuthGrant], at time: Date) -> [OAuthPeerAccessToken] {
+        let liveIDs = Set(liveGrants.map(\.id))
+        return accessTokens.filter { $0.value.expires > time && liveIDs.contains($0.value.grantID) }
+            .map { OAuthPeerAccessToken(hash: $0.key, grantID: $0.value.grantID, expires: $0.value.expires) }
+            .sorted { $0.hash.base64EncodedString() < $1.hash.base64EncodedString() }
+    }
+
+    /// Keeps unexpired access token hashes in storage so a restart doesn't invalidate active tokens.
+    private func saveAccessTokens(at time: Date) {
+        let live = grants.filter { !suspended.contains($0.id) }
+        if accessTokensUnreadable {
+            guard let stored = try? storage.loadAccessTokens() else { return }
+            adoptPeerAccessTokens(stored, grants: live, at: time, persist: false)
+            accessTokensUnreadable = false
+        }
+        do {
+            try storage.saveAccessTokens(liveAccessTokenRecords(for: live, at: time))
+        } catch {
+            log.error("Failed to save OAuth access tokens: \(String(describing: error), privacy: .public)")
+        }
     }
 
     private func revokeLocked(_ id: UUID) throws {
@@ -1532,6 +1579,13 @@ final class OAuthAuthority: @unchecked Sendable {
             } catch {
                 log.error("Failed to load OAuth clients: \(String(describing: error), privacy: .public)")
                 clientsUnreadable = true
+            }
+            do {
+                adoptPeerAccessTokens(try storage.loadAccessTokens(), grants: grants, at: loadedAt, persist: false)
+                accessTokensUnreadable = false
+            } catch {
+                log.error("Failed to load OAuth access tokens: \(String(describing: error), privacy: .public)")
+                accessTokensUnreadable = true
             }
             loadError = nil
         } catch {

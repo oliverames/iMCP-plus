@@ -616,17 +616,51 @@ final class OAuthTests: XCTestCase {
         )
     }
 
-    func testGrantsSurviveARestartButAccessTokensDoNot() throws {
+    func testGrantsAndLiveAccessTokensSurviveARestart() throws {
+        let clock = Clock()
+        let storage = InMemoryOAuthGrantStorage()
+        let first = makeAuthority(storage: storage, clock: clock)
+        let client = try register(first)
+        let tokens = try exchange(first, code: try issueCode(first, client: client), client: client)
+
+        // While unexpired, the access token still authenticates after a restart.
+        let restarted = makeAuthority(storage: storage, clock: clock)
+        XCTAssertNotNil(restarted.authenticate(accessToken: tokens.accessToken, resource: resource))
+        XCTAssertNoThrow(
+            try restarted.refresh(refreshToken: tokens.refreshToken, clientID: client.id, resource: nil, host: host)
+        )
+
+        // After the access token expires, a restart does not accept it.
+        clock.advance(OAuthAuthority.accessTokenLifetime + 1)
+        let afterExpiry = makeAuthority(storage: storage, clock: clock)
+        XCTAssertNil(afterExpiry.authenticate(accessToken: tokens.accessToken, resource: resource))
+    }
+
+    func testRevokedGrantAccessTokenDoesNotSurviveRestart() throws {
         let storage = InMemoryOAuthGrantStorage()
         let first = makeAuthority(storage: storage)
         let client = try register(first)
         let tokens = try exchange(first, code: try issueCode(first, client: client), client: client)
+        let grant = try XCTUnwrap(first.allGrants.first)
 
+        try first.revoke(id: grant.id)
         let restarted = makeAuthority(storage: storage)
         XCTAssertNil(restarted.authenticate(accessToken: tokens.accessToken, resource: resource))
-        XCTAssertNoThrow(
-            try restarted.refresh(refreshToken: tokens.refreshToken, clientID: client.id, resource: nil, host: host)
-        )
+        XCTAssertTrue(storage.accessTokens.isEmpty)
+    }
+
+    func testPeerAdoptedAccessTokenSurvivesRestart() throws {
+        let clock = Clock()
+        let storageA = InMemoryOAuthGrantStorage()
+        let storageB = InMemoryOAuthGrantStorage()
+        let macA = makeAuthority(storage: storageA, clock: clock)
+        let macB = makeAuthority(storage: storageB, clock: clock)
+        let client = try register(macA)
+        let tokens = try exchange(macA, code: try issueCode(macA, client: client), client: client)
+
+        _ = try macB.mergePeerSnapshot(macA.peerSnapshot(), publicResources: [resource])
+        let restartedB = makeAuthority(storage: storageB, clock: clock)
+        XCTAssertNotNil(restartedB.authenticate(accessToken: tokens.accessToken, resource: resource))
     }
 
     func testConnectingAgainReplacesTheEarlierGrant() throws {

@@ -85,6 +85,9 @@ protocol OAuthGrantStorage {
     /// Clients that registered themselves, so that a restart doesn't make every app register again.
     func loadClients() throws -> [OAuthClientRecord]
     func saveClients(_ clients: [OAuthClientRecord]) throws
+    /// Live access token hashes, so that a restart doesn't force clients with unexpired tokens into a 401.
+    func loadAccessTokens() throws -> [OAuthPeerAccessToken]
+    func saveAccessTokens(_ tokens: [OAuthPeerAccessToken]) throws
 }
 
 extension OAuthGrantStorage {
@@ -92,6 +95,8 @@ extension OAuthGrantStorage {
     func saveTombstones(_ tombstones: [UUID: Date]) throws {}
     func loadClients() throws -> [OAuthClientRecord] { [] }
     func saveClients(_ clients: [OAuthClientRecord]) throws {}
+    func loadAccessTokens() throws -> [OAuthPeerAccessToken] { [] }
+    func saveAccessTokens(_ tokens: [OAuthPeerAccessToken]) throws {}
 }
 
 /// Stores grants in memory, for tests.
@@ -126,6 +131,18 @@ final class InMemoryOAuthGrantStorage: OAuthGrantStorage {
     func saveClients(_ clients: [OAuthClientRecord]) throws {
         if failsToSaveClients { throw KeychainClientRecordStorage.Error.status(errSecIO) }
         self.clients = clients
+    }
+
+    var accessTokens: [OAuthPeerAccessToken] = []
+    var failsToLoadAccessTokens = false
+    var failsToSaveAccessTokens = false
+    func loadAccessTokens() throws -> [OAuthPeerAccessToken] {
+        if failsToLoadAccessTokens { throw KeychainClientRecordStorage.Error.status(errSecIO) }
+        return accessTokens
+    }
+    func saveAccessTokens(_ tokens: [OAuthPeerAccessToken]) throws {
+        if failsToSaveAccessTokens { throw KeychainClientRecordStorage.Error.status(errSecIO) }
+        self.accessTokens = tokens
     }
 }
 
@@ -220,6 +237,34 @@ struct KeychainOAuthGrantStorage: OAuthGrantStorage {
         let data = try JSONEncoder().encode(clients)
         let attributes: [CFString: Any] = [kSecValueData: data]
         var item = query(account: "remote-access-oauth-clients")
+        var status = SecItemUpdate(item as CFDictionary, attributes as CFDictionary)
+        if status == errSecItemNotFound {
+            item.merge(attributes) { $1 }
+            if KeychainClientRecordStorage.usesDataProtectionKeychain {
+                item[kSecAttrAccessible] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+            }
+            status = SecItemAdd(item as CFDictionary, nil)
+        }
+        guard status == errSecSuccess else { throw KeychainClientRecordStorage.Error.status(status) }
+    }
+
+    func loadAccessTokens() throws -> [OAuthPeerAccessToken] {
+        var request = query(account: "remote-access-oauth-access-tokens")
+        request[kSecMatchLimit] = kSecMatchLimitOne
+        request[kSecReturnData] = true
+        var result: CFTypeRef?
+        let status = SecItemCopyMatching(request as CFDictionary, &result)
+        if status == errSecItemNotFound { return [] }
+        guard status == errSecSuccess, let data = result as? Data else {
+            throw KeychainClientRecordStorage.Error.status(status == errSecSuccess ? errSecDecode : status)
+        }
+        return try JSONDecoder().decode([OAuthPeerAccessToken].self, from: data)
+    }
+
+    func saveAccessTokens(_ tokens: [OAuthPeerAccessToken]) throws {
+        let data = try JSONEncoder().encode(tokens)
+        let attributes: [CFString: Any] = [kSecValueData: data]
+        var item = query(account: "remote-access-oauth-access-tokens")
         var status = SecItemUpdate(item as CFDictionary, attributes as CFDictionary)
         if status == errSecItemNotFound {
             item.merge(attributes) { $1 }
