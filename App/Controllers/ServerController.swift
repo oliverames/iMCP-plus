@@ -378,7 +378,7 @@ final class ServerController: ObservableObject {
     @AppStorage("captureEnabled") private var captureEnabled = false
     @AppStorage("contactsEnabled") private var contactsEnabled = false
     @AppStorage("deviceEnabled") private var deviceEnabled = false
-    @AppStorage("filesEnabled") private var filesEnabled = false
+    @AppStorage(FilesService.enabledKey) private var filesEnabled = false
     @AppStorage("healthEnabled") private var healthEnabled = false
     @AppStorage("homeEnabled") private var homeEnabled = false
     @AppStorage("locationEnabled") private var locationEnabled = false
@@ -1791,7 +1791,7 @@ actor MCPConnectionManager {
                         await self.parentManager.removeConnection(self.connectionID)
                         return nil
                     }
-                    return admission.toolCallClient(reportedName: clientInfo.reportedName)
+                    return admission.toolCallClient(for: clientInfo)
                 },
                 registerHandlers: { [weak self] client in
                     await self?.registerHandlers(client: client)
@@ -2438,6 +2438,10 @@ actor ServerNetworkManager {
         isToolAllowed: (@Sendable (Tool) async -> Bool)? = nil,
         notAllowedMessage: (@Sendable (String) -> String)? = nil
     ) async {
+        let clientLabel = client.logLabel
+        let clientName = client.privateLogName
+        let loggableToolNames = LoggableToolNames(services: services)
+
         // The engines' prompts, resources, and completions go to a client
         // only while it may call the engine's tools, under the same settings and token permissions.
         // Reminders, Notes, and Mail prompts, resources, and completions follow each client's offered native tools.
@@ -2656,7 +2660,10 @@ actor ServerNetworkManager {
                 await MobileService.shared.recordActivity(event)
             }
 
-            log.notice("Tool call received from \(connectionID): \(params.name)")
+            let toolName = loggableToolNames.label(for: params.name)
+            log.notice(
+                "Tool call received from \(connectionID), client \(clientLabel, privacy: .public) \(clientName, privacy: .private(mask: .hash)): \(toolName, privacy: .public)"
+            )
             // People read the title; a model may also need the name to call or turn on.
             let toolTitle = services.lazy.flatMap(\.tools).first { $0.name == params.name }?.annotations.title
             let toolLabel = toolTitle.map { "\"\($0)\" (\(params.name))" } ?? params.name
@@ -2672,7 +2679,9 @@ actor ServerNetworkManager {
             defer { RunningCalls.shared.end() }
 
             guard await self.isEnabledState else {
-                log.notice("Tool call rejected: iMCP is disabled")
+                log.notice(
+                    "Tool call rejected: \(toolName, privacy: .public) for client \(clientLabel, privacy: .public) \(clientName, privacy: .private(mask: .hash)), iMCP is disabled"
+                )
                 await record(.denied, detail: "iMCP+ is disabled")
                 return CallTool.Result(
                     content: [
@@ -2705,7 +2714,9 @@ actor ServerNetworkManager {
             }
 
             if await self.disabledTools.contains(params.name) {
-                log.notice("Tool call rejected: \(params.name) is disabled")
+                log.notice(
+                    "Tool call rejected: \(toolName, privacy: .public) for client \(clientLabel, privacy: .public) \(clientName, privacy: .private(mask: .hash)), the tool is disabled"
+                )
                 await record(.denied, detail: "Tool disabled in settings")
                 return CallTool.Result(
                     content: [
@@ -2844,7 +2855,9 @@ actor ServerNetworkManager {
                                 connectionID: connectionID,
                                 client: ToolCallClient(
                                     name: resolvedClient,
-                                    isVerified: clientNameProvider == nil && client.isVerified
+                                    isVerified: clientNameProvider == nil && client.isVerified,
+                                    team: client.team,
+                                    claimedName: client.claimedName
                                 ),
                                 siriConfirmed: siriConfirmed,
                                 operation: {
@@ -2861,7 +2874,9 @@ actor ServerNetworkManager {
                                 }
                             )
                         }
-                        log.notice("Tool \(params.name) executed successfully for \(connectionID)")
+                        log.notice(
+                            "Tool \(toolName, privacy: .public) executed successfully for \(connectionID), client \(clientLabel, privacy: .public) \(clientName, privacy: .private(mask: .hash))"
+                        )
                         await record(
                             .succeeded,
                             serviceName: serviceName,
@@ -2920,8 +2935,14 @@ actor ServerNetworkManager {
                             )
                         }
                     } catch {
+                        if error is CancellationError, Task.isCancelled {
+                            log.notice(
+                                "Tool \(toolName, privacy: .public) was cancelled for \(connectionID), client \(clientLabel, privacy: .public) \(clientName, privacy: .private(mask: .hash))"
+                            )
+                            throw error
+                        }
                         log.error(
-                            "Error executing tool \(params.name, privacy: .public): \(error.localizedDescription)"
+                            "Error executing tool \(toolName, privacy: .public) for \(connectionID), client \(clientLabel, privacy: .public) \(clientName, privacy: .private(mask: .hash)): \(error.localizedDescription, privacy: .private)"
                         )
                         let outcome: MobileActivityEvent.Outcome =
                             (error is WritesDisabledError || error is OutboundConfirmationError
@@ -2957,7 +2978,9 @@ actor ServerNetworkManager {
             } else {
                 await record(.failed, detail: "Tool not found")
             }
-            log.error("Tool not found or service not enabled: \(params.name)")
+            log.error(
+                "Tool not found or service not enabled: \(toolName, privacy: .public) for client \(clientLabel, privacy: .public) \(clientName, privacy: .private(mask: .hash))"
+            )
             return CallTool.Result(
                 content: [
                     .text(text: "Tool not found or service not enabled: \(params.name)", annotations: nil, _meta: nil)

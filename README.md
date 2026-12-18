@@ -172,7 +172,7 @@ Choose your team under Signing & Capabilities, then run the **iMCP** scheme. On 
       <img src="Assets/music.svg" width="48" height="48" alt="" role="presentation"/>
     </th>
     <td><strong>Music</strong></td>
-    <td>See what's playing in the Music app, control playback, list your playlists and their tracks, and search the Apple Music catalog. With "Allow tools that make changes" on in the service's settings, create playlists and add or remove their tracks, including Apple Music catalog songs that aren't in your library yet (they are added to the library first). There is no tool to delete a playlist, and Music may undo a change a few seconds later when iCloud Music Library is on. Playback and playlist tools need Automation permission for Music; catalog search needs Apple Music access.</td>
+    <td>See what's playing in the Music app, control playback, list your playlists and their tracks, search the Apple Music catalog, and add songs, albums, playlists, and music videos from the catalog to your library. With "Allow tools that make changes" on in the service's settings, create playlists and folders and add, reorder, replace, or remove tracks in your playlists. There is no tool to delete a playlist. Playback and playlist tools need Automation permission for Music; catalog tools need Apple Music access, and adding to your library or playlists needs an Apple Music subscription with Sync Library on.</td>
   </tr>
   <tr>
     <th width="48">
@@ -193,7 +193,7 @@ Choose your team under Signing & Capabilities, then run the **iMCP** scheme. On 
       <img src="Assets/photos.svg" width="48" height="48" alt="" role="presentation"/>
     </th>
     <td><strong>Photos</strong></td>
-    <td>Give photos and their details to the connected client: list albums, find photos and videos by album, date, type, favorite status, or place, view a photo or a contact sheet of several photos as images, and open the system photo picker with a search so that you choose which photos to share. Hidden photos are left out.</td>
+    <td>Give photos and their details to the connected client: list albums, find photos and videos by album, date, type, favorite status, or place, view a photo or a contact sheet of several photos as images, and open the system photo picker with a search so that you choose which photos to share. Hidden photos are left out. With "Allow tools that make changes" on, save an image or a video to the library.</td>
   </tr>
   <tr>
     <th width="48">
@@ -1342,6 +1342,20 @@ is refused and not written through.
   and a copy that fails partway removes what it created.
 - `files_trash` moves a file or folder to the Trash.
   iMCP+ never deletes anything for good.
+
+The Photos tool `photos_save` saves an image or a video
+that a client sends as base64 `data`,
+or that it reads from a shared folder as `path`,
+with the same rules for paths.
+`data` can be up to 7 MiB after decoding,
+because `imcp-server` takes messages of up to 10 MiB
+and base64 makes data about a third larger,
+so a larger file must come from a shared folder.
+Both need the Photos service's **Allow tools that make changes** setting,
+which is off by default.
+Only `path` needs the Files service on,
+and it doesn't need the Files service's **Allow tools that make changes** setting,
+because it doesn't change the file.
 
 ### Notes Database Access
 

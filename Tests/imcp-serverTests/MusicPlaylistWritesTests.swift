@@ -25,7 +25,10 @@ final class MusicPlaylistWritesTests: XCTestCase {
         let tools = MusicService.shared.tools
         let names = Set(tools.map(\.name))
         XCTAssertTrue(MusicPlaylistWrites.toolNames.isSubset(of: names))
-        XCTAssertEqual(MusicPlaylistWrites.toolNames, MusicService.shared.writeToolNames.subtracting(["music_control"]))
+        XCTAssertEqual(
+            MusicPlaylistWrites.toolNames,
+            MusicService.shared.writeToolNames.subtracting(["music_control", "music_library_add"])
+        )
         // Playlist writes follow the Music service's normal write switch.
         defaults.set(false, forKey: ServiceWrites.settingKey(forService: MusicService.shared.serviceID))
         let listed = Set(MusicService.shared.listedTools(defaults: defaults).map(\.name))
@@ -50,6 +53,16 @@ final class MusicPlaylistWritesTests: XCTestCase {
         )
         XCTAssertNoThrow(
             try MusicPlaylistWrites.validatedName(String(repeating: "n", count: MusicPlaylistWrites.maximumNameLength))
+        )
+        XCTAssertNoThrow(
+            try MusicPlaylistWrites.validatedDescription(
+                String(repeating: "d", count: MusicPlaylistWrites.maximumDescriptionLength)
+            )
+        )
+        XCTAssertThrowsError(
+            try MusicPlaylistWrites.validatedDescription(
+                String(repeating: "d", count: MusicPlaylistWrites.maximumDescriptionLength + 1)
+            )
         )
     }
 

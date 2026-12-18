@@ -16,7 +16,7 @@ struct ConnectionApprovalView: View {
 
     /// How long the Allow buttons stay off after the dialog appears.
     ///
-    /// The dialog can appear under a click meant for another window.
+    /// The panel can appear under a click meant for another window.
     static let allowDelay: Duration = .seconds(1)
 
     /// The width of an alert's content, as in a system alert.
@@ -209,12 +209,10 @@ class ConnectionApprovalWindowController: NSObject, NSWindowDelegate {
             request: request,
             enabledServiceNames: enabledServiceNames,
             onApprove: { [weak self] alwaysTrust in
-                self?.denyHandlers.removeValue(forKey: id)
                 onApprove(alwaysTrust)
                 self?.closeWindow(for: id)
             },
             onDeny: { [weak self] in
-                self?.denyHandlers.removeValue(forKey: id)
                 onDeny()
                 self?.closeWindow(for: id)
             }
@@ -392,6 +390,10 @@ class ConnectionApprovalWindowController: NSObject, NSWindowDelegate {
         window.delegate = nil
         approvalEnded(id)
         denyHandlers.removeValue(forKey: id)?()
+        if windows.isEmpty, let notificationID {
+            removeNotification(notificationID)
+            self.notificationID = nil
+        }
     }
 }
 

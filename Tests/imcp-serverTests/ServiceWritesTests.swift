@@ -74,7 +74,7 @@ final class ServiceWritesTests: XCTestCase {
     func testShippedServicesClassifyTheirWriteTools() {
         XCTAssertEqual(
             MusicService.shared.writeToolNames,
-            MusicPlaylistWrites.toolNames.union(["music_control"])
+            MusicPlaylistWrites.toolNames.union(["music_control", "music_library_add"])
         )
         XCTAssertEqual(
             MailService.shared.writeToolNames,
@@ -131,6 +131,19 @@ final class ServiceWritesTests: XCTestCase {
         let on = FakeService(writesEnabledByDefault: false)
         ServiceWrites.setEnabled(true, serviceID: on.serviceID, defaults: defaults)
         XCTAssertTrue(on.areWritesEnabled(defaults: defaults))
+    }
+
+    // MARK: - Names in the log
+
+    /// A tool that is off keeps its name in the log, and text that a client makes up doesn't appear.
+    func testLogNamesOnlyTheToolsThatServicesHave() {
+        let service = FakeService(writesEnabledByDefault: false)
+        XCTAssertFalse(service.isToolListed("fake_write", defaults: defaults))
+
+        let names = LoggableToolNames(services: [service])
+        XCTAssertEqual(names.label(for: "fake_read"), "fake_read")
+        XCTAssertEqual(names.label(for: "fake_write"), "fake_write")
+        XCTAssertEqual(names.label(for: "alice@example.com"), "unknown tool")
     }
 
     // MARK: - Listing and refusing
@@ -884,7 +897,7 @@ final class ListedToolsShapeTests: XCTestCase {
         "notes_sync_push", "notes_table", "notes_tags", "notes_template", "notes_transcribe_audio",
         "notes_update", "notes_validate_template", "phone_call", "phone_calls_fetch",
         "photo_image_fetch", "photos_albums_list", "photos_contact_sheet", "photos_fetch",
-        "photos_pick", "reminders_add_link", "reminders_assign", "reminders_attachment_add",
+        "photos_pick", "photos_save", "reminders_add_link", "reminders_assign", "reminders_attachment_add",
         "reminders_attachments", "reminders_complete", "reminders_create", "reminders_delete",
         "reminders_delete_batch", "reminders_early_reminder", "reminders_export", "reminders_fetch",
         "reminders_flag", "reminders_flagged", "reminders_get", "reminders_get_private",

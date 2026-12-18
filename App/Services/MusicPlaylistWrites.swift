@@ -49,13 +49,14 @@ enum MusicPlaylistWrites {
         "music_playlist_create", "music_playlist_add_tracks", "music_playlist_remove_tracks",
         "music_playlist_replace_track", "music_playlist_update", "music_playlist_reorder",
         "music_playlist_remove_duplicates", "music_playlist_delete", "music_playlist_move",
-        "music_folder_create", "music_library_add", "music_library_remove",
+        "music_folder_create", "music_library_remove",
     ]
 
     /// The most tracks or songs that one call changes.
     static let maximumTracks = 500
     static let maximumNameLength = 255
-    static let maximumDescriptionLength = 4000
+    /// Music silently truncates descriptions set by AppleScript at 255 characters.
+    static let maximumDescriptionLength = 255
 
     /// Checks the name of a playlist or folder.
     static func validatedName(_ name: String) throws -> String {
