@@ -7,6 +7,8 @@ description: Targeted verification for iMCP changes (Mac app, imcp-server, iOS a
 
 Run only the checks that cover what changed, and show the exact commands and their output in the report.
 
+`Scripts/check.sh` is the pre-PR gate: run it before opening a PR (cloud sessions run it from the Stop hook).
+
 `SLOT` below is the `apple-development:apple-dev` skill's build-slot wrapper. Wrap every `xcodebuild` in it so parallel sessions share the Mac's build slots:
 
 ```bash
