@@ -3,6 +3,7 @@
 This repository is Oliver Ames's fork of [mattt/iMCP](https://github.com/mattt/iMCP).
 `origin` is `oliverames/iMCP-plus`; `upstream` is `mattt/iMCP`.
 Open work is tracked in GitHub issues on `oliverames/iMCP-plus`.
+Session notes go in this repository's `WORKLOG.md`, newest first.
 
 ## Sibling folders outside this repo
 
@@ -52,13 +53,13 @@ A client allocates a card frame from the tool list before a call runs and cannot
 ## Build, verify, install, release, and upstream PRs
 
 - **Bootstrap secrets:** Gitignored `Shared/Mobile/GeneratedBootstrapSecrets.swift` is required (`Scripts/generate-bootstrap-secrets.sh` creates it).
-- **Verify a change:** Build the app, run scheme `imcp-serverTests`, and run `swift format lint --strict` on changed files.
+- **Verify a change:** Follow `.claude/skills/verify/SKILL.md` (scoped `imcp-serverTests` classes, app build, `swift format lint --strict` on changed files).
 - **Signed Mac build:** `xcodebuild -scheme iMCP -configuration Release -destination platform=macOS EMBED_HOME_HELPER=YES -derivedDataPath <scratch> build`, then `Scripts/verify-install.sh <app>` (checks deep strict codesign, hardened runtime, and no `get-task-allow` so nothing can attach a debugger to inherit Helper permissions). If shell `xcodebuild` is blocked, use Xcode MCP in a throwaway worktree with secrets copied, Release + `EMBED_HOME_HELPER=YES`, and verify `Contents/Helpers/iMCP Helper.app` is bundled.
 - **Local install (MacBook Pro first, then home-server):** Back up the existing app to `../iMCP-backups/iMCP-before-<change>-<date>.app` (`~/iMCP-backups` on home-server), quit iMCP and wait up to 30 s for exit, replace `/Applications/iMCP.app`, restart `iMCP Helper`, wait 2 s before reopening (macOS drops an open sent during quit), and verify launch. Batch changes to avoid disrupting other sessions.
-- **Mac Sparkle release:** `VERSION=<x.y.z> Scripts/release.sh local` strips dev bootstrap and engines, notarizes, signs the appcast with "imcp_plus Sparkle EdDSA" from 1Password, and leaves a draft GitHub release. Run `VERSION=<x.y.z> Scripts/release.sh publish` only when Oliver asks. Debug and dev-bootstrap builds never check `appcast.xml`.
+- **Mac Sparkle release:** `VERSION=<x.y.z> Scripts/release.sh local` strips dev bootstrap and engines, notarizes, signs the appcast with "imcp_plus Sparkle EdDSA" from 1Password, and leaves a draft GitHub release. Run `VERSION=<x.y.z> Scripts/release.sh publish` only when Oliver asks. Bare `Scripts/release.sh` defaults to `all` and pushes the tag. Debug and dev-bootstrap builds never check `appcast.xml`.
 - **iOS TestFlight:** Archive `iMCP iOS` Release for generic iOS with dev bootstrap intact (never `Scripts/release.sh`), export with automatic signing (team `84M4ZF255G`; `destination=upload` uploads directly), or upload via `xcrun altool` using "Ames Consulting App Store Connect API Key" from 1Password Development vault (`credential` = Key ID, `Issuer ID` = issuer; stage key at `~/.private_keys/AuthKey_<KEY_ID>.p8` mode 600 and delete after upload).
   - App Intent descriptions/parameters must avoid "iphone", "ipad", "mac", "apple", and "siri" (ITMS-90626); use "this device" and "the user's computer".
-  - Poll `buildUploads` for processing errors, confirm `VALID` on `/v1/builds` (sorted by `-uploadedDate`) with `usesNonExemptEncryption=false`, and check `internalBuildState` rather than assigning the internal group (`betaBuilds` 404s for this key).
+  - Poll `buildUploads` for processing errors, confirm `VALID` on `/v1/builds` (sorted by `-uploadedDate`) with `usesNonExemptEncryption=false`, and check `internalBuildState` instead of assigning the internal group (it auto-distributes all builds); read distribution from the group's builds, since `betaBuilds` 404s for this key.
   - If platform build numbers diverge, `Scripts/release.sh bump` normalizes to max. Manual iOS-only bumps touch `iMCP iOS`, `iMCP iOS Widgets`, and `iMCP iOS UITests` only (never Helper or SignatureService).
 - **Upstream PRs:** Branch from `upstream/main` (`git switch -c pr/<name> upstream/main`), never fork `main`. Before pushing, confirm this returns nothing:
-  `git diff upstream/main --name-only | xargs grep -n -E 'amesconsulting|84M4ZF255G|DevBootstrap|GeneratedBootstrapSecrets|oliverames|cloudflared|AppIconDev|iMCP\+|Assets/m\.svg|blueprint-grid'`
+  `git diff upstream/main --name-only | xargs grep -n -E 'amesconsulting|84M4ZF255G|DevBootstrap|GeneratedBootstrapSecrets|oliverames|cloudflared|AppIconDev|iMCP\+|Assets/m\.svg|blueprint-grid|NotesShared|NotesPrivate|ReminderKit|RemindersPrivate|NotesSharedBridge|Shared/Terminal'`
