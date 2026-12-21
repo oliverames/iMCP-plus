@@ -2969,9 +2969,12 @@ final class NotesEditObjectTests: XCTestCase {
         return try NotesEdit.parse(args)
     }
 
+    /// The code a drawing edit refuses with, or for a dry run, the code its
+    /// preview is blocked with: a preview returns the receipt instead of throwing.
     private func drawingCode(_ edit: [String: Any], dryRun: Bool = true) -> String? {
         do {
-            _ = try parseDrawing(edit, dryRun: dryRun)
+            let parsed = try parseDrawing(edit, dryRun: dryRun)
+            if case .insertDrawing(_, _, _, let analysis?) = parsed.objectEdit { return analysis.blockedCode }
             return nil
         } catch { return (error as? NotesPrivate.Failure)?.code }
     }
@@ -3191,6 +3194,14 @@ final class NotesEditObjectTests: XCTestCase {
             ]),
             "svg_lossy_import_refused"
         )
+        // A write that leaves a loss unaccepted still refuses before anything changes.
+        XCTAssertEqual(
+            drawingCode(
+                ["op": "insert_drawing", "svg": filled, "svg_analysis_digest": analyzed.analysis.digest],
+                dryRun: false
+            ),
+            "svg_lossy_import_refused"
+        )
         let accepted = try parseDrawing(
             [
                 "op": "insert_drawing", "svg": filled, "allow_svg_loss": ["paint-approximation"],
@@ -3239,6 +3250,120 @@ final class NotesEditObjectTests: XCTestCase {
             XCTAssertThrowsError(try NotesEdit.analyzeSVG(svg)) { error in
                 XCTAssertEqual((error as? NotesPrivate.Failure)?.code, expected, svg)
             }
+        }
+    }
+
+    func testSVGNamedColorsAreTheCSSListWithTheRightValues() {
+        XCTAssertEqual(NotesEdit.svgNamedColors.count, 148)
+        for (name, hex) in [
+            ("darkslateblue", "483d8b"), ("darkslategray", "2f4f4f"), ("darkslategrey", "2f4f4f"),
+            ("lightsteelblue", "b0c4de"), ("rebeccapurple", "663399"), ("yellowgreen", "9acd32"),
+        ] {
+            XCTAssertEqual(NotesEdit.svgNamedColors[name], hex, name)
+        }
+    }
+
+    func testSVGUseTakesTheLegacyXlinkHref() throws {
+        func svg(_ use: String) -> String {
+            "<svg xmlns=\"http://www.w3.org/2000/svg\" xmlns:xlink=\"http://www.w3.org/1999/xlink\" "
+                + "width=\"100\" height=\"50\"><defs><path id=\"p\" d=\"M10 10 L90 40\" stroke=\"#000\" "
+                + "stroke-linecap=\"round\" stroke-linejoin=\"round\" fill=\"none\"/></defs>\(use)</svg>"
+        }
+        let analyzed = try NotesEdit.analyzeSVG(svg("<use xlink:href=\"#p\"/>"))
+        XCTAssertEqual(analyzed.strokes.count, 1)
+        XCTAssertEqual(try NotesEdit.analyzeSVG(svg("<use href=\"#p\" xlink:href=\"#p\"/>")).strokes.count, 1)
+        for (use, expected) in [
+            ("<use href=\"#p\" xlink:href=\"#q\"/>", "svg_reference_error"),
+            ("<use xlink:href=\"javascript:x()\"/>", "unsafe_svg"),
+            ("<image xlink:href=\"data:image/png;base64,AA\"/>", "unsafe_svg"),
+        ] {
+            XCTAssertThrowsError(try NotesEdit.analyzeSVG(svg(use))) { error in
+                XCTAssertEqual((error as? NotesPrivate.Failure)?.code, expected, use)
+            }
+        }
+    }
+
+    func testARegularPolygonTakesItsSides() throws {
+        func shape(_ extra: [String: Any]) -> [String: Any] {
+            ["op": "insert_drawing", "drawing": ["shapes": [["frame": [0, 0, 40, 40]].merging(extra) { $1 }]]]
+        }
+        let parsed = try parseDrawing(shape(["shape": "regularPolygon", "sides": 3]), dryRun: true)
+        guard case .insertDrawing(let strokes, 1, _, _) = try XCTUnwrap(parsed.objectEdit) else {
+            return XCTFail("expected one shape")
+        }
+        XCTAssertEqual(strokes.count, 1)
+        XCTAssertEqual(
+            drawingCode(shape(["shape": "regularPolygon", "sides": 3, "cornerRadius": 2])),
+            "invalid_drawing"
+        )
+        XCTAssertEqual(drawingCode(shape(["shape": "chatBubble", "sides": 3])), "invalid_drawing")
+    }
+
+    func testALongSVGPathParsesInLinearTime() throws {
+        // 10,000 numbers: matching each one against a copy of the rest of the path took minutes.
+        let segments = (1 ... 5_000).map { " L\($0 % 400) \($0 % 300)" }.joined()
+        let svg =
+            "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"400\" height=\"300\">"
+            + "<path d=\"M0 0\(segments)\" stroke=\"#000\" stroke-linecap=\"round\" stroke-linejoin=\"round\" "
+            + "fill=\"none\" stroke-dasharray=\"\((1 ... 2_000).map { _ in "4 2" }.joined(separator: " "))\"/></svg>"
+        let start = Date()
+        _ = try? NotesEdit.analyzeSVG(svg)
+        XCTAssertLessThan(Date().timeIntervalSince(start), 10)
+    }
+
+    func testExpandedSVGAttributesHaveALimit() {
+        let long = String(repeating: "a", count: 200_000)
+        let svg =
+            "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"10\" height=\"10\">"
+            + "<defs><g id=\"g\" data-x=\"\(long)\"/></defs>"
+            + String(repeating: "<use href=\"#g\"/>", count: 200) + "</svg>"
+        XCTAssertThrowsError(try NotesEdit.analyzeSVG(svg)) { error in
+            XCTAssertEqual((error as? NotesPrivate.Failure)?.code, "svg_complexity_limit")
+        }
+    }
+
+    func testABlockedSVGPreviewReturnsTheReceiptAndAnSVGCanBeAnalyzedAlone() async throws {
+        let filled =
+            "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"40\" height=\"40\">"
+            + "<rect x=\"0\" y=\"0\" width=\"40\" height=\"40\" fill=\"#f00\" stroke=\"none\"/></svg>"
+        let defaults = try XCTUnwrap(TestDefaults.suite(named: "NotesEditObjectTests.\(UUID().uuidString)"))
+        defaults.set(true, forKey: NotesPrivate.settingKey)
+        let calls = Calls()
+        let preview = try await NotesPrivate.run(
+            tool: "notes_edit",
+            arguments: ["id": id, "dryRun": true, "edits": [["op": "insert_drawing", "svg": filled]]],
+            defaults: defaults,
+            bridge: { request in
+                calls.requests.append(request)
+                return [:]
+            }
+        )
+        XCTAssertTrue(calls.requests.isEmpty)
+        XCTAssertEqual((preview["blocked"] as? [String: Any])?["code"] as? String, "svg_lossy_import_refused")
+        let receipt = try XCTUnwrap(preview["svgAnalysis"] as? [String: Any])
+        XCTAssertEqual(receipt["status"] as? String, "blocked")
+        XCTAssertEqual((receipt["analysis"] as? [String: Any])?["requiredLosses"] as? [String], ["paint-approximation"])
+
+        // With no note, the SVG is analyzed alone, even while private features are off.
+        defaults.set(false, forKey: NotesPrivate.settingKey)
+        let alone = try await NotesPrivate.run(
+            tool: "notes_edit",
+            arguments: ["dryRun": true, "edits": [["op": "insert_drawing", "svg": safeLineSVG]]],
+            defaults: defaults,
+            bridge: { _ in throw NotesPrivate.Failure(code: "unexpected", message: "no bridge") }
+        )
+        XCTAssertEqual(alone["analysisOnly"] as? Bool, true)
+        XCTAssertNil(alone["blocked"])
+        XCTAssertEqual((alone["svgAnalysis"] as? [String: Any])?["status"] as? String, "ready")
+        do {
+            _ = try await NotesPrivate.run(
+                tool: "notes_edit",
+                arguments: ["edits": [["op": "insert_drawing", "svg": safeLineSVG]]],
+                defaults: defaults
+            )
+            XCTFail("analyzed without a dry run")
+        } catch {
+            XCTAssertEqual((error as? NotesPrivate.Failure)?.code, "missing_id")
         }
     }
 
