@@ -495,7 +495,6 @@ static void requireScope(id note, id scope) {
     if (![scope isKindOfClass:[NSDictionary class]]) fail(@"invalid_request", @"The scope guard is malformed.");
     NSArray *notes = [scope[@"notes"] isKindOfClass:[NSArray class]] ? scope[@"notes"] : @[];
     NSArray *folders = [scope[@"folders"] isKindOfClass:[NSArray class]] ? scope[@"folders"] : @[];
-    NSArray *forbidden = [scope[@"forbiddenFolderIdentifiers"] isKindOfClass:[NSArray class]] ? scope[@"forbiddenFolderIdentifiers"] : @[];
     if ([note managedObjectContext] == gMOC) {
         holdForSave(note, NO);
         NSMutableArray *chains = [NSMutableArray array];
