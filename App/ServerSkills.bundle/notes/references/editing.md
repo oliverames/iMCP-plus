@@ -34,7 +34,7 @@ An attachment's id is `objects[].identifier` in `notes_structure`.
 
 - **Fix a typo:** `replace_text` with enough words around it to match once.
 - **Turn bold lines into real headings:** `set_style` with `heading` and `clear_bold: true`.
-- **Remove blank lines:** `delete_paragraph` for each, last first.
+- **Remove blank lines:** `delete_paragraph` for each, last first. For a long run above one paragraph, pass `operations` instead of `edits`, with `trim_line_breaks_before`. It needs the `revisionBefore` of a dry run.
 - **Add a section in the middle:** `insert_paragraphs` after the paragraph before it. At the end, `notes_append_rich` is simpler.
 - **Make plain lines a checklist:** `set_style` with `checklist`.
 - **Add a table row:** `notes_table` with `append_rows`. Give one cell for each column. Never build the note again to add a row.
@@ -55,5 +55,7 @@ An attachment's id is `objects[].identifier` in `notes_structure`.
 - An edit reaches the user's other devices when `notes_structure` shows `uploadPending: false`. That can take a minute, and it needs Notes to be open.
 
 ## What is refused
+
+A dry run with an old `expectedContentHash` is refused too, so leave the hash out of a dry run. So is a text edit in a paragraph that starts with a picture, when it would move the picture: change the text after it in smaller pieces.
 
 Locked and deleted notes, shared notes that the user can only view, and notes that haven't finished downloading from iCloud. An edit that would touch an attachment is also refused when the attachment isn't on this Mac. Tell the user which one it is.
