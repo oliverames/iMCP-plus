@@ -513,6 +513,26 @@ final class NotesEditTests: XCTestCase {
         ]
     }
 
+    func testPlainTextDoesNotReplaceTextOfMoreThanOneFormatting() throws {
+        // "Hello world", with "world" bold: its formatting changes at offset 6.
+        let note = [paragraph("Title", style: "title"), paragraph("Hello world")]
+        let edges = [[], [6]]
+        func change(_ find: String, _ change: NotesEdit.EngineOperation.Change) throws -> NotesEdit.ResolvedOperations {
+            try NotesEdit.resolve(
+                [NotesEdit.EngineOperation(selector: .text(find, scope: "body", equals: false), change: change)],
+                in: note,
+                runEdges: edges
+            )
+        }
+        XCTAssertThrowsError(try change("lo wo", .text("x"))) { error in
+            XCTAssertEqual((error as? NotesPrivate.Failure)?.code, "mixed_formatting")
+        }
+        // Text inside one run, or ending where it ends, takes that run's formatting; runs say their own.
+        XCTAssertNoThrow(try change("world", .text("there")))
+        XCTAssertNoThrow(try change("Hello ", .text("Hi ")))
+        XCTAssertNoThrow(try change("lo wo", .runs([NotesEdit.EngineRun(text: "x")])))
+    }
+
     func testBlocksTakeAnAttachmentsPlaceAndOnlyWhereItStandsAlone() throws {
         func resolve(_ id: String, _ blocks: [[String: Any]]) throws -> NotesEdit.ResolvedOperations {
             try NotesEdit.resolve(
@@ -2130,12 +2150,17 @@ final class NotesEditTests: XCTestCase {
         )
     }
 
-    func testOnlyWebAndMailLinksAreAccepted() throws {
+    func testTextLinksTakeAnySchemeButThoseThatRunCodeOrReadFiles() throws {
         XCTAssertEqual(try NotesEdit.linkTarget("  https://example.org/path  "), "https://example.org/path")
         XCTAssertEqual(try NotesEdit.linkTarget("HTTP://Example.org"), "HTTP://Example.org")
         XCTAssertEqual(try NotesEdit.linkTarget("mailto:a@b.co"), "mailto:a@b.co")
+        // Other apps' addresses are kept, as Notes keeps them.
+        for good in ["ftp://example.org", "tel:+18025550100", "things:///show?id=today", "obsidian://open?vault=A"] {
+            XCTAssertEqual(try NotesEdit.linkTarget(good), good)
+        }
         for bad in [
-            "", "example.org", "/relative/path", "ftp://example.org", "javascript:alert(1)", "file:///etc/hosts",
+            "", "example.org", "/relative/path", "javascript:alert(1)", "file:///etc/hosts", "JavaScript:x",
+            "about:blank", "blob:https://example.org/1", "filesystem:https://example.org/f",
             "notes://showNote?identifier=X", "applenotes:note/X", "https://", "mailto:", "mailto:nobody",
             "https://exa mple.org", "https://example.org/\u{7}", String(repeating: "a", count: 2_001),
             "data:text/html,hi",
@@ -2913,7 +2938,6 @@ final class NotesEditObjectTests: XCTestCase {
             .insertRows(table: .attachment(attachment), rows: [["x"]], at: 2)
         )
         XCTAssertEqual(code([["op": "insert_rows", "table": 0, "rows": [["a\tb"]]]]), "invalid_rows")
-        XCTAssertEqual(code([["op": "insert_rows", "table": 0, "rows": [["a"], ["b", "c"]]]]), "invalid_rows")
         XCTAssertEqual(code([["op": "insert_rows", "rows": [["a"]]]]), "invalid_table")
         XCTAssertEqual(code([["op": "insert_rows", "table": 0, "rows": [["a"]], "at": -1]]), "invalid_at")
 

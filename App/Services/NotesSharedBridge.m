@@ -610,6 +610,17 @@ static void requireNonSystemPaper(id note) {
     }
 }
 
+/// Whether a link on text may carry `url`: any address with a scheme, except the schemes that run code or read this
+/// Mac's own data, and an http or https address only with a host. The Swift side holds links to the same rule
+/// (`NotesEdit.linkTarget`), and a link card takes only http and https.
+static BOOL isTextLinkURL(NSURL *url) {
+    NSString *scheme = url.scheme.lowercaseString;
+    if (!url || !scheme.length) return NO;
+    if ([@[ @"about", @"blob", @"data", @"file", @"filesystem", @"javascript" ] containsObject:scheme]) return NO;
+    if (([scheme isEqualToString:@"http"] || [scheme isEqualToString:@"https"]) && !url.host.length) return NO;
+    return YES;
+}
+
 static NSString *folderPath(id folder) {
     NSMutableArray *parts = [NSMutableArray array];
     id f = folder;
@@ -1025,11 +1036,17 @@ static id readFresh(id note, id (^block)(id freshNote, NSManagedObjectContext *f
 
 #pragma mark - Revisions
 
+static NSString *attachmentSnapshotDigest(id note, NSSet<NSString *> *excluding, NSString **errorOut);
+
+/// The note's revision: its text, modification date and paragraph blocks, and whether it is shared, locked or a
+/// Quick Note, none of which a modification date always follows.
 static NSString *revisionOf(id note) {
     id modified = safeValue(note, @"modificationDate");
+    BOOL shared = [note respondsToSelector:SEL_(isSharedViaICloud)] && sendB0(note, SEL_(isSharedViaICloud));
     return [IMCPNotesRules revisionOfText:bodyOf(note).string
                                  modified:[modified isKindOfClass:[NSDate class]] ? modified : nil
-                                   blocks:blocksOf(note, NSUIntegerMax)];
+                                   blocks:blocksOf(note, NSUIntegerMax)
+                                    state:@{ @"shared" : @(shared), @"locked" : @(isLocked(note)), @"systemPaper" : @(boolVal(note, @"isSystemPaper")) }];
 }
 
 /// The revision of the note as it is saved now, read through a new context that takes nothing from
@@ -1106,11 +1123,20 @@ static NSDictionary *actionRevision(NSDictionary *args) {
         f.stalenessInterval = 0;
         id note = findNoteIn(f, args[@"id"]);
         requireReadable(note);
+        // A preview holds the note to the guards its write will hold it to.
+        requireScope(note, args[@"scopeGuard"]);
+        if ([args[@"requireNonSystemPaper"] boolValue]) requireNonSystemPaper(note);
         NSMutableDictionary *out = [NSMutableDictionary dictionaryWithDictionary:@{
             @"id" : nn(noteURI(note)),
             @"revision" : revisionOf(note),
             @"pinned" : YN(boolVal(note, @"isPinned")),
         }];
+        if ([args[@"attachmentDigest"] boolValue]) {
+            NSString *problem = nil;
+            NSString *digest = attachmentSnapshotDigest(note, nil, &problem);
+            if (!digest) fail(@"unsupported_note", problem ?: @"The note's attachments could not be read.");
+            out[@"attachmentDigest"] = digest;
+        }
         id folder = safeValue(note, @"folder");
         if (folder) {
             out[@"folderIdentifier"] = nn(strVal(folder, @"identifier"));
@@ -2215,6 +2241,7 @@ static NSDictionary *actionTagsChange(NSDictionary *args) {
             if (!isUnchanged(candidate, ident, args, m)) fail(@"stale", kStaleMessage);
             requireEditable(candidate);
             requireFolder(candidate, args[@"folderIdentifier"]);
+            requireScope(candidate, args[@"scopeGuard"]);
             [notes addObject:candidate];
             [idents addObject:ident];
         }
@@ -2352,6 +2379,7 @@ static NSDictionary *actionPin(NSDictionary *args) {
         requireUnchanged(note, args, m);
         requireEditable(note);
         requireFolder(note, args[@"folderIdentifier"]);
+        requireScope(note, args[@"scopeGuard"]);
         BOOL want = [args[@"pinned"] boolValue];
         BOOL was = boolVal(note, @"isPinned");
         if (args[@"expectedPinned"] && [args[@"expectedPinned"] boolValue] != was) fail(@"stale", [NSString stringWithFormat:@"The note is %@ now, not %@ as expected. Nothing was changed.", was ? @"pinned" : @"not pinned", [args[@"expectedPinned"] boolValue] ? @"pinned" : @"unpinned"]);
@@ -4179,6 +4207,7 @@ static NSDictionary *actionChecklistAdd(NSDictionary *args) {
         requireUnchanged(note, args, m);
         requireEditable(note);
         requireFolder(note, args[@"folderIdentifier"]);
+        requireScope(note, args[@"scopeGuard"]);
         NSArray *items = args[@"items"];
         NSString *key = paragraphStyleKey();
         NSAttributedString *body = bodyOf(note);
@@ -4291,6 +4320,7 @@ static NSDictionary *actionChecklistSet(NSDictionary *args) {
         requireUnchanged(note, args, m);
         requireEditable(note);
         requireFolder(note, args[@"folderIdentifier"]);
+        requireScope(note, args[@"scopeGuard"]);
         BOOL done = [args[@"done"] boolValue];
         NSAttributedString *body = bodyOf(note);
         NSString *s = body.string;
@@ -4347,6 +4377,7 @@ static NSDictionary *actionTableCreate(NSDictionary *args) {
         requireUnchanged(note, args, m);
         requireEditable(note);
         requireFolder(note, args[@"folderIdentifier"]);
+        requireScope(note, args[@"scopeGuard"]);
         NSArray *rows = args[@"rows"];
         NSMutableArray *lines = [NSMutableArray array];
         for (NSArray *r in rows) [lines addObject:[r componentsJoinedByString:@"\t"]];
@@ -4501,9 +4532,10 @@ static NSDictionary<NSString *, id> *noteLinkTargets(NSDictionary *args, id note
     return targets;
 }
 
-/// Turns each noteLink run in `note`'s text within `range` into a link chip. The block renderer writes such a run as a
-/// link whose text is the target's UUID. Returns how many it made.
-static NSUInteger placeNoteLinkChips(id note, NSDictionary<NSString *, id> *targets, NSRange range) {
+/// Turns each noteLink run in `note`'s text within `range` into a link chip. A compose block's noteLink run is put in as
+/// a link to the note whose text is the target's UUID. Returns how many it made; `added`, when given, gets each chip's
+/// identifier.
+static NSUInteger placeNoteLinkChips(id note, NSDictionary<NSString *, id> *targets, NSRange range, NSMutableSet<NSString *> *added) {
     if (!targets.count) return 0;
     NSArray<NSDictionary *> *spots = [IMCPNotesRules noteLinkRangesInText:bodyOf(note) range:range targets:targets.allKeys];
     // From the end, so that the earlier ranges stay right.
@@ -4515,10 +4547,11 @@ static NSUInteger placeNoteLinkChips(id note, NSDictionary<NSString *, id> *targ
         if (style) [chip addAttribute:paragraphStyleKey() value:style range:NSMakeRange(0, chip.length)];
         replaceInNote(note, NSMakeRange([spot[@"location"] unsignedIntegerValue], [spot[@"length"] unsignedIntegerValue]), chip);
         markChanged(inlineAtt, @"Inserted note link");
+        if (strVal(inlineAtt, @"identifier").length) [added addObject:strVal(inlineAtt, @"identifier")];
     }
     for (NSString *uuid in targets) {
         if (![[spots valueForKey:@"target"] containsObject:uuid]) {
-            fail(@"link_failed", @"Notes' Markdown importer did not keep a note link, so nothing was saved.");
+            fail(@"link_failed", @"A note link was not found in the new text, so nothing was saved.");
         }
     }
     return spots.count;
@@ -4533,6 +4566,7 @@ static NSDictionary *actionLinkInsert(NSDictionary *args) {
         reloadNoteInContext(target, m);
         requireEditable(note);
         requireFolder(note, args[@"folderIdentifier"]);
+        requireScope(note, args[@"scopeGuard"]);
         if (isLocked(target)) fail(@"note_locked", @"A password protected note cannot be linked.");
         if ([note objectID] == [target objectID] || [noteURI(note) isEqualToString:noteURI(target)]) fail(@"invalid_target", @"A note cannot link to itself.");
         if ([args[@"dryRun"] boolValue]) {
@@ -4626,9 +4660,11 @@ static NSDictionary *actionLinkURL(NSDictionary *args) {
         requireUnchanged(note, args, m);
         requireEditable(note);
         requireFolder(note, args[@"folderIdentifier"]);
+        requireScope(note, args[@"scopeGuard"]);
         NSURL *url = [args[@"url"] isKindOfClass:[NSString class]] ? [NSURL URLWithString:args[@"url"]] : nil;
         NSString *scheme = url.scheme.lowercaseString;
-        if (!url || url.host.length == 0 || !([scheme isEqualToString:@"http"] || [scheme isEqualToString:@"https"])) fail(@"invalid_url", @"A link needs an http or https address.");
+        BOOL web = url.host.length && ([scheme isEqualToString:@"http"] || [scheme isEqualToString:@"https"]);
+        if ([args[@"card"] boolValue] ? !web : !isTextLinkURL(url)) fail(@"invalid_url", [args[@"card"] boolValue] ? @"A link card needs an http or https address." : @"A link must be an address with a scheme, and not one that runs code or reads files.");
         NSData *metadata = dataFromBase64(args[@"cardMetadata"]);
         BOOL card = [args[@"card"] boolValue] && metadata.length > 0;
         NSString *afterMatch = [args[@"afterMatch"] isKindOfClass:[NSString class]] ? args[@"afterMatch"] : nil;
@@ -4913,6 +4949,7 @@ static NSDictionary *actionLinkSection(NSDictionary *args) {
         requireUnchanged(source, args, m);
         requireEditable(source);
         requireFolder(source, args[@"folderIdentifier"]);
+        requireScope(source, args[@"scopeGuard"]);
         NSString *targetIdent = [args[@"target"] isKindOfClass:[NSString class]] && [args[@"target"] length] ? args[@"target"] : args[@"id"];
         id target = findNote(targetIdent);
         BOOL sameNote = [[source objectID] isEqual:[target objectID]];
@@ -5028,18 +5065,13 @@ static NSDictionary *actionLinkSection(NSDictionary *args) {
 /// Markdown as the styled text Notes stores (headings, checklists, bold), ready to append.
 /// The importer's own intermediate form only works as input to creating a note.
 /// Notes' reader for pasted text returns it unread when it finds little Markdown in it: a link alone doesn't count.
-/// `certain` is for text that is known to be Markdown: a bold paragraph goes ahead of it, and comes off again.
-static NSAttributedString *styledFromMarkdown(NSString *content, BOOL certain) {
+static NSAttributedString *styledFromMarkdown(NSString *content) {
     Class rep = cls(@"ICMarkdownRepresentation");
     SEL s = SEL_(attributedStringFromPossibleMarkdown:fallback:);
     need(rep, s);
-    NSString *lead = @"iMCP\n\n";
-    NSString *text = certain ? [@"**iMCP**\n\n" stringByAppendingString:content] : content;
-    id a = ((F2)objc_msgSend)(rep, s, text, [[NSAttributedString alloc] initWithString:text]);
+    id a = ((F2)objc_msgSend)(rep, s, content, [[NSAttributedString alloc] initWithString:content]);
     if (![a isKindOfClass:[NSAttributedString class]]) fail(@"markdown_failed", @"Notes could not read that Markdown.");
-    if (!certain) return a;
-    if (![[a string] hasPrefix:lead]) return styledFromMarkdown(content, NO);
-    return [a attributedSubstringFromRange:NSMakeRange(lead.length, [a length] - lead.length)];
+    return a;
 }
 
 static NSAttributedString *attributedFrom(NSString *content, NSString *format) {
@@ -5055,28 +5087,69 @@ static NSAttributedString *attributedFrom(NSString *content, NSString *format) {
     return [[NSAttributedString alloc] initWithString:content];
 }
 
+static NSAttributedString *composedText(id note, NSArray *paragraphs, NSDictionary *args, NSMutableArray *made, NSUInteger *linksAdded);
+
+/// The identifiers of `objects`, the attachments a change made.
+static NSMutableSet<NSString *> *identifiersOf(NSArray *objects) {
+    NSMutableSet *out = [NSMutableSet set];
+    for (id att in objects) if (strVal(att, @"identifier").length) [out addObject:strVal(att, @"identifier")];
+    return out;
+}
+
+/// Whether every object a change made reads back in `f`, not marked for deletion.
+static BOOL madeObjectsReadBack(NSArray *made, NSManagedObjectContext *f) {
+    for (id att in made) {
+        id fa = [f existingObjectWithID:[att objectID] error:nil];
+        if (!fa || boolVal(fa, @"markedForDeletion")) return NO;
+    }
+    return YES;
+}
+
 static NSDictionary *actionAppend(NSDictionary *args) {
     NSManagedObjectContext *m = store();
     return onContext(m, ^id {
         id note = findNote(args[@"id"]);
         requireUnchanged(note, args, m);
         requireFolder(note, args[@"folderIdentifier"]);
+        requireScope(note, args[@"scopeGuard"]);
+        if ([args[@"requireNonSystemPaper"] boolValue]) requireNonSystemPaper(note);
         requireEditable(note);
+        // The note's attachments as they are saved, before anything changes: held to the digest the dry run bound,
+        // and compared after the save, so an append that touched one of them is reported.
+        BOOL preserve = [args[@"preserveAttachments"] boolValue];
+        NSString *attachmentsBefore = readFresh(note, ^id(id fn, NSManagedObjectContext *f) {
+            NSString *problem = nil;
+            NSString *digest = attachmentSnapshotDigest(fn, nil, &problem);
+            if (!digest && (preserve || args[@"expectedAttachmentDigest"])) fail(@"unsupported_note", problem ?: @"The note's attachments could not be read, so nothing was written.");
+            return digest ?: (id)[NSNull null];
+        });
+        if (![attachmentsBefore isKindOfClass:[NSString class]]) attachmentsBefore = nil;
+        id bound = args[@"expectedAttachmentDigest"];
+        if ([bound isKindOfClass:[NSString class]] && ![bound isEqualToString:attachmentsBefore]) fail(@"stale", @"The note's attachments changed since the dry run that issued revisionBefore, so nothing was written. Run the append with dryRun again.");
+        NSArray *paragraphs = [args[@"paragraphs"] isKindOfClass:[NSArray class]] ? args[@"paragraphs"] : nil;
+        NSMutableArray *made = [NSMutableArray array];
+        NSUInteger linksAdded = 0, objectLinks = 0;
         NSString *content = args[@"content"];
-        NSUInteger linksAdded = 0;
-        NSAttributedString *add = linkedFor(args, [args[@"format"] isEqualToString:@"markdown"] ? styledFromMarkdown(content, [args[@"blocks"] boolValue]) : [[NSAttributedString alloc] initWithString:content], &linksAdded);
+        NSAttributedString *source = paragraphs ? composedText(note, paragraphs, args, made, &objectLinks)
+            : [args[@"format"] isEqualToString:@"markdown"] ? styledFromMarkdown(content) : [[NSAttributedString alloc] initWithString:content];
+        NSAttributedString *add = linkedFor(args, source, &linksAdded);
+        linksAdded += objectLinks;
         NSAttributedString *before = bodyOf(note);
         NSString *beforeText = [before.string copy];
         NSUInteger objectsBefore = bodyObjects(note, m, NO).count;
         BOOL prepend = [args[@"position"] isEqualToString:@"start"];
-        NSString *needle = cleanText(add.string);
+        // Composed text keeps the marks of the objects it holds, which read back where they were put.
+        NSString *needle = paragraphs ? cleanLines(add.string) : cleanText(add.string);
         NSDictionary<NSString *, id> *linkTargets = noteLinkTargets(args, note);
+        NSMutableSet<NSString *> *added = identifiersOf(made);
         NSUInteger noteLinksAdded = 0;
         // With chips in it, the new text is what the note holds between the old text's two parts once they are placed.
         NSString *(^placeChips)(NSUInteger, NSUInteger) = ^NSString *(NSUInteger start, NSUInteger tail) {
             NSString *now = bodyOf(note).string;
             return cleanLines([now substringWithRange:NSMakeRange(start, now.length - start - tail)]);
         };
+        // Whether the attachments the note had are as they were, leaving out the ones this append made.
+        NSString *(^attachmentsNow)(id) = ^NSString *(id fn) { return attachmentSnapshotDigest(fn, added, nil); };
         NSDictionary *res;
         if (!prepend) {
             NSMutableAttributedString *full = [NSMutableAttributedString new];
@@ -5085,7 +5158,7 @@ static NSDictionary *actionAppend(NSDictionary *args) {
             [full appendAttributedString:add];
             appendTo(note, full);
             if (linkTargets.count) {
-                noteLinksAdded = placeNoteLinkChips(note, linkTargets, NSMakeRange(beforeText.length, bodyOf(note).length - beforeText.length));
+                noteLinksAdded = placeNoteLinkChips(note, linkTargets, NSMakeRange(beforeText.length, bodyOf(note).length - beforeText.length), added);
                 needle = placeChips(beforeText.length, 0);
             }
             saveContext(m);
@@ -5093,8 +5166,8 @@ static NSDictionary *actionAppend(NSDictionary *args) {
                 NSString *now = bodyOf(fn).string;
                 BOOL kept = [now hasPrefix:beforeText];
                 BOOL appended = needle.length == 0 || [[now substringFromIndex:MIN(beforeText.length, now.length)] containsString:needle];
-                BOOL objects = bodyObjects(fn, f, NO).count >= objectsBefore;
-                return @{ @"ok" : @(kept && appended && objects), @"length" : @(now.length) };
+                BOOL objects = bodyObjects(fn, f, NO).count >= objectsBefore && madeObjectsReadBack(made, f);
+                return @{ @"ok" : @(kept && appended && objects), @"length" : @(now.length), @"attachments" : attachmentsNow(fn) ?: @"" };
             });
         } else {
             // Below the title, above the existing body, as the engine's compose prepend splices:
@@ -5123,7 +5196,7 @@ static NSDictionary *actionAppend(NSDictionary *args) {
             replaceInNote(note, NSMakeRange(insertIndex, 0), insertion);
             if (linkTargets.count) {
                 NSUInteger tail = beforeText.length - insertIndex;
-                noteLinksAdded = placeNoteLinkChips(note, linkTargets, NSMakeRange(insertIndex, bodyOf(note).length - insertIndex - tail));
+                noteLinksAdded = placeNoteLinkChips(note, linkTargets, NSMakeRange(insertIndex, bodyOf(note).length - insertIndex - tail), added);
                 needle = placeChips(insertIndex, tail);
             }
             saveContext(m);
@@ -5135,8 +5208,8 @@ static NSDictionary *actionAppend(NSDictionary *args) {
                 BOOL keptSuffix = suffix.length == 0 || [now hasSuffix:suffix];
                 NSString *middle = now.length > prefix.length + suffix.length ? [now substringWithRange:NSMakeRange(prefix.length, now.length - prefix.length - suffix.length)] : @"";
                 BOOL inserted = needle.length == 0 || [middle containsString:needle];
-                BOOL objects = bodyObjects(fn, f, NO).count >= objectsBefore;
-                return @{ @"ok" : @(keptPrefix && keptSuffix && inserted && objects), @"length" : @(now.length) };
+                BOOL objects = bodyObjects(fn, f, NO).count >= objectsBefore && madeObjectsReadBack(made, f);
+                return @{ @"ok" : @(keptPrefix && keptSuffix && inserted && objects), @"length" : @(now.length), @"attachments" : attachmentsNow(fn) ?: @"" };
             });
         }
         NSMutableDictionary *result = [@{
@@ -5145,14 +5218,21 @@ static NSDictionary *actionAppend(NSDictionary *args) {
             @"position" : prepend ? @"start" : @"end",
         } mutableCopy];
         if (linkTargets.count) result[@"noteLinksAdded"] = @(noteLinksAdded);
-        if ([args[@"preserveAttachments"] boolValue]) {
-            // The append above never rewrites the existing body, so its attachment objects stay in
-            // place and the read-back counted them. Their payloads were not snapshotted or
-            // digested before or after, so nothing here vouches for their bytes.
-            result[@"preserveAttachments"] = @YES;
-            result[@"attachmentPayloadsVerified"] = @NO;
+        if (made.count) {
+            NSMutableArray *ids = [NSMutableArray array];
+            for (id att in made) [ids addObject:nn(strVal(att, @"identifier"))];
+            result[@"objectIdentifiers"] = ids;
         }
-        return writeResult(result, [res[@"ok"] boolValue], @"The existing text and objects, or the new text, did not read back as expected.");
+        // The append never rewrites the existing body; the digest of every attachment the note had (its relationships,
+        // and each one's identity, type and payload digests) says whether they are all still as they were.
+        BOOL preserved = YES;
+        if (attachmentsBefore) {
+            preserved = [res[@"attachments"] isEqualToString:attachmentsBefore];
+            result[@"attachmentsPreserved"] = YN(preserved);
+        }
+        if (preserve) result[@"preserveAttachments"] = @YES;
+        NSString *detail = preserved ? @"The existing text and objects, or the new text, did not read back as expected." : @"The note's existing attachments did not read back as they were before the append.";
+        return writeResult(result, [res[@"ok"] boolValue] && preserved, detail);
     });
 }
 
@@ -5177,7 +5257,12 @@ static NSDictionary *actionCreateMarkdown(NSDictionary *args) {
         }
         requireDestination(folder);
         NSUInteger linksAdded = 0;
-        NSAttributedString *attr = linkedFor(args, attributedFrom(args[@"markdown"], @"markdown"), &linksAdded);
+        // Compose blocks make the note from its first paragraph, its title, so that the dividers, tables and link cards
+        // after it have a note to belong to; the rest goes in after it, all before the one save.
+        NSArray *paragraphs = [args[@"paragraphs"] isKindOfClass:[NSArray class]] ? args[@"paragraphs"] : nil;
+        if (paragraphs && (![paragraphs.firstObject isKindOfClass:[NSDictionary class]] || [paragraphs.firstObject[@"object"] isKindOfClass:[NSDictionary class]])) fail(@"invalid_request", @"A new note's first paragraph is its title, so it must be text.");
+        NSAttributedString *attr = paragraphs ? linkedFor(args, composedText(nil, @[ paragraphs.firstObject ], args, nil, nil), &linksAdded)
+            : linkedFor(args, attributedFrom(args[@"markdown"], @"markdown"), &linksAdded);
         NSDictionary<NSString *, id> *linkTargets = noteLinkTargets(args, nil);
         Class nc = cls(@"ICNote");
         SEL s = SEL_(newNoteWithAttributedString:inFolder:error:);
@@ -5186,17 +5271,40 @@ static NSDictionary *actionCreateMarkdown(NSDictionary *args) {
         editUnsaved(nil, ^{ NSError *inner = nil; note = sendRetained2E(nc, s, attr, folder, &inner); e = inner; });
         if (!note) fail(@"create_failed", [@"Notes would not create the note: " stringByAppendingString:errText(e)]);
         [gEditedNotes addObject:note];
-        NSUInteger noteLinksAdded = placeNoteLinkChips(note, linkTargets, NSMakeRange(0, bodyOf(note).length));
+        NSMutableArray *made = [NSMutableArray array];
+        NSString *planned = nil;
+        if (paragraphs.count > 1) {
+            NSUInteger restLinks = 0, objectLinks = 0;
+            NSArray *rest = [paragraphs subarrayWithRange:NSMakeRange(1, paragraphs.count - 1)];
+            NSMutableAttributedString *more = [NSMutableAttributedString new];
+            NSAttributedString *title = bodyOf(note);
+            NSAttributedString *sep = separatorFor(title);
+            if (sep) [more appendAttributedString:sep];
+            [more appendAttributedString:linkedFor(args, composedText(note, rest, args, made, &objectLinks), &restLinks)];
+            appendTo(note, more);
+            linksAdded += restLinks + objectLinks;
+        }
+        NSUInteger noteLinksAdded = placeNoteLinkChips(note, linkTargets, NSMakeRange(0, bodyOf(note).length), nil);
+        if (paragraphs) planned = [bodyOf(note).string copy];
         saveContext(m);
         NSDictionary *res = readFresh(note, ^id(id fn, NSManagedObjectContext *f) {
-            NSString *firstLine = [[bodyOf(fn).string componentsSeparatedByString:@"\n"] firstObject];
-            return @{ @"ok" : @(bodyOf(fn).length > 0 && !boolVal(fn, @"markedForDeletion")), @"summary" : noteSummary(fn), @"firstLine" : nn(firstLine), @"blocks" : blocksOf(fn, 200) };
+            NSString *now = bodyOf(fn).string;
+            NSString *firstLine = [[now componentsSeparatedByString:@"\n"] firstObject];
+            BOOL ok = now.length > 0 && !boolVal(fn, @"markedForDeletion");
+            // Composed text reads back as it was put in, apart from a line feed Notes may end a note with.
+            if (planned) ok = ok && ([now isEqualToString:planned] || [now isEqualToString:[planned stringByAppendingString:@"\n"]]) && madeObjectsReadBack(made, f);
+            return @{ @"ok" : @(ok), @"summary" : noteSummary(fn), @"firstLine" : nn(firstLine), @"blocks" : blocksOf(fn, 200) };
         });
         NSMutableDictionary *out = [res[@"summary"] mutableCopy];
         out[@"blocks"] = res[@"blocks"];
         out[@"linksAdded"] = @(linksAdded);
         if (linkTargets.count) out[@"noteLinksAdded"] = @(noteLinksAdded);
-        return writeResult(out, [res[@"ok"] boolValue], @"The new note did not read back.");
+        if (made.count) {
+            NSMutableArray *ids = [NSMutableArray array];
+            for (id att in made) [ids addObject:nn(strVal(att, @"identifier"))];
+            out[@"objectIdentifiers"] = ids;
+        }
+        return writeResult(out, [res[@"ok"] boolValue], paragraphs ? @"The new note did not read back with the text and objects it was given." : @"The new note did not read back.");
     });
 }
 
@@ -5264,6 +5372,8 @@ static NSData *savedNoteData(id note) {
 ///
 /// With `withComponents`, each entry also has `components`: what the keys are built from (style number, indent, block
 /// quote, done, the NSLink ranges with their URL descriptions, the attachment offsets with identifiers and UTIs).
+static NSString *runSignature(NSDictionary *attrs);
+
 static NSArray *editParagraphs(NSAttributedString *body, BOOL withComponents) {
     NSString *s = body.string;
     NSString *styleKey = paragraphStyleKey();
@@ -5292,7 +5402,15 @@ static NSArray *editParagraphs(NSAttributedString *body, BOOL withComponents) {
         }
         NSMutableString *fine = [key mutableCopy];
         __block NSUInteger links = 0;
+        // Where the formatting changes inside the paragraph, so that plain text never replaces two kinds at once.
+        NSMutableArray *edges = [NSMutableArray array];
         if (range.length) {
+            __block NSString *last = nil;
+            [body enumerateAttributesInRange:range options:0 usingBlock:^(NSDictionary *attrs, NSRange r, BOOL *stop) {
+                NSString *signature = runSignature(attrs);
+                if (last && ![last isEqualToString:signature]) [edges addObject:@(r.location - start)];
+                last = signature;
+            }];
             [body enumerateAttribute:NSLinkAttributeName inRange:range options:0 usingBlock:^(id v, NSRange r, BOOL *stop) {
                 if (!v) return;
                 links++;
@@ -5322,6 +5440,7 @@ static NSArray *editParagraphs(NSAttributedString *body, BOOL withComponents) {
         } mutableCopy];
         // Only for showing and for selectors by style: the keys above don't change with these.
         if (quote) entry[@"blockQuote"] = @YES;
+        if (edges.count) entry[@"edges"] = edges;
         id lineStyle = lf.location == NSNotFound ? nil : [body attribute:styleKey atIndex:lf.location effectiveRange:nil];
         if (lineStyle && [lineStyle respondsToSelector:SEL_(style)]) entry[@"lineStyle"] = styleName(((U0)objc_msgSend)(lineStyle, SEL_(style)));
         if (withComponents) {
@@ -5531,6 +5650,19 @@ static unsigned hintsOf(NSDictionary *attrs) {
     return font && [font respondsToSelector:SEL_(fontHints)] ? ((U0)objc_msgSend)(font, SEL_(fontHints)) : 0;
 }
 
+/// A switch attribute (underline, strikethrough) as on or off, whatever value Notes keeps for it.
+static long switchOf(id value) {
+    return [value respondsToSelector:@selector(integerValue)] ? [value integerValue] : value != nil;
+}
+
+/// What a run's formatting is, to tell where it changes: bold and italic, underline, strikethrough, highlight, color,
+/// link, and whether it is an attachment. Merge timestamps, fonts' other details and paragraph styles are left out.
+static NSString *runSignature(NSDictionary *attrs) {
+    return [NSString stringWithFormat:@"%u|%ld|%ld|%@|%@|%@|%d", hintsOf(attrs), switchOf(attrs[underlineKey()]), switchOf(attrs[strikeKey()]),
+        [attrs[emphasisKey()] description] ?: @"", hexFromColor(attrs[colorKey()]) ?: @"", [attrs[NSLinkAttributeName] description] ?: @"",
+        attrs[NSAttachmentAttributeName] != nil];
+}
+
 /// A paragraph style made from the one at a paragraph's start: its style number set, and its checklist item kept,
 /// made or cleared. `checked` is nil to keep the item's state.
 static id restyledStyle(id old, NSUInteger want, NSNumber *checked) {
@@ -5587,9 +5719,8 @@ static id formatLink(NSDictionary *f) {
     if ([v isKindOfClass:[NSNull class]]) return v;
     if (![v isKindOfClass:[NSString class]]) return nil;
     NSURL *url = [NSURL URLWithString:v];
-    NSString *scheme = url.scheme.lowercaseString;
     // The Swift side already checked the address; this is the same rule, so a malformed request writes nothing.
-    if (!url || !([scheme isEqualToString:@"http"] || [scheme isEqualToString:@"https"] || [scheme isEqualToString:@"mailto"])) fail(@"invalid_link", @"A link must be an http, https or mailto address.");
+    if (!isTextLinkURL(url)) fail(@"invalid_link", @"A link must be an address with a scheme, and not one that runs code or reads files.");
     return url;
 }
 
@@ -5855,6 +5986,40 @@ static id newEditObject(id note, NSDictionary *spec, NSUInteger *linksAdded) {
     }
     markChanged(att, @"Added attachment");
     return att;
+}
+
+/// Compose paragraphs (`NotesEdit.composeArguments` on the Swift side) as the styled text Notes stores: each paragraph in
+/// its own style, each run with the formatting it gives (the attributes a format sets), and each divider, table or link
+/// card made with Notes' own code and marked where it stands. A paragraph's line feed takes its style. The objects
+/// belong to `note` (nil when there are none) and go in `made`, in order; the text is not yet in the note, so a failure
+/// leaves nothing to save.
+static NSAttributedString *composedText(id note, NSArray *paragraphs, NSDictionary *args, NSMutableArray *made, NSUInteger *linksAdded) {
+    NSMutableAttributedString *out = [NSMutableAttributedString new];
+    NSString *mark = [NSString stringWithFormat:@"%C", (unichar)NSAttachmentCharacter];
+    for (NSUInteger i = 0; i < paragraphs.count; i++) {
+        NSDictionary *p = paragraphs[i];
+        if (![p isKindOfClass:[NSDictionary class]] || ![p[@"style"] isKindOfClass:[NSString class]]) fail(@"invalid_request", @"A composed paragraph is malformed.");
+        NSDictionary *styled = @{ paragraphStyleKey() : newParagraphStyle(p[@"style"], [p[@"checked"] boolValue]) };
+        if ([p[@"object"] isKindOfClass:[NSDictionary class]]) {
+            if (!note) fail(@"invalid_request", @"A composed object needs the note it goes in.");
+            NSMutableDictionary *spec = [p[@"object"] mutableCopy];
+            spec[@"linkify"] = args[@"linkify"];
+            NSUInteger cellLinks = 0;
+            id att = newEditObject(note, spec, &cellLinks);
+            if (linksAdded) *linksAdded += cellLinks;
+            [made addObject:att];
+            NSMutableDictionary *attrs = [styled mutableCopy];
+            attrs[NSAttachmentAttributeName] = markerFor(att, @"public.data");
+            [out appendAttributedString:[[NSAttributedString alloc] initWithString:mark attributes:attrs]];
+        } else {
+            for (NSDictionary *run in [p[@"runs"] isKindOfClass:[NSArray class]] ? p[@"runs"] : @[]) {
+                if (![run isKindOfClass:[NSDictionary class]] || ![run[@"text"] isKindOfClass:[NSString class]]) fail(@"invalid_request", @"A composed run is malformed.");
+                [out appendAttributedString:[[NSAttributedString alloc] initWithString:run[@"text"] attributes:formattedAttributes(styled, run, nil, YES, YES)]];
+            }
+        }
+        if (i + 1 < paragraphs.count) [out appendAttributedString:[[NSAttributedString alloc] initWithString:@"\n" attributes:styled]];
+    }
+    return out;
 }
 
 /// The attachments an edit takes out, checked: each is this note's, of the type planned, in the text in one place, and
@@ -6885,6 +7050,16 @@ static NSDictionary *pruneSnapshotWithout(NSDictionary *snapshot, NSString *excl
         if (![fp[@"identifier"] isEqual:excluded]) [fingerprints addObject:fp];
     }
     return @{ @"relationships" : relationships, @"fingerprints" : fingerprints };
+}
+
+/// A digest of the note's attachments as they are stored: every relationship that holds them and each one's fingerprint
+/// (identity, type, parent, and digests of its payload), leaving out `excluding` (the ones a change made). The rich
+/// append binds it in its dry run, holds the write to it, and compares it after the save. Nil when Notes does not let
+/// every relationship be read, and `errorOut` then says why.
+static NSString *attachmentSnapshotDigest(id note, NSSet<NSString *> *excluding, NSString **errorOut) {
+    NSDictionary *snapshot = pruneFullSnapshot(note, errorOut);
+    for (NSString *ident in excluding) snapshot = snapshot ? pruneSnapshotWithout(snapshot, ident) : nil;
+    return pruneCanonicalDigest(snapshot);
 }
 
 /// The body digest for a prune: canonical JSON of the body text and its

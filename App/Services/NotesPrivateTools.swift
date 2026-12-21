@@ -22,6 +22,36 @@ enum NotesPrivateTools {
     private static let folderGuardHelp =
         "Refuse the change unless the note is still in this folder, by its @id or x-coredata:// id from notes_folders (the Notes engine's folder_identifier guard)"
 
+    /// The engine's scope guard, as notes_edit and the bridge-side writes take it.
+    private static let scopeGuardSchema: JSONSchema = .object(
+        description:
+            "Refuse the change unless the named notes and folders are where you expect, checked in a dry run and again in the call that writes. Name the note being changed in notes. Not with folderIdentifier",
+        properties: [
+            "notes": .array(
+                description: "Notes that must each be in the folder given",
+                items: .object(
+                    properties: [
+                        "identifier": .string(description: "The note's id or UUID"),
+                        "expectedFolderIdentifier": .string(
+                            description: "The identifier of the folder it must be in"
+                        ),
+                    ],
+                    required: ["identifier", "expectedFolderIdentifier"],
+                    additionalProperties: false
+                )
+            ),
+            "folders": .array(
+                description: "Folders that must still exist",
+                items: .string()
+            ),
+            "forbiddenFolderIdentifiers": .array(
+                description: "Folders that none of the notes and folders may be in, at any depth",
+                items: .string()
+            ),
+        ],
+        additionalProperties: false
+    )
+
     private static let smartFolderQuerySchema: JSONSchema =
         .anyOf([
             .object(
@@ -245,6 +275,7 @@ enum NotesPrivateTools {
                     additionalProperties: .schema(.string())
                 ),
                 "folderIdentifier": .string(description: folderGuardHelp),
+                "scopeGuard": scopeGuardSchema,
                 "folder_identifier": .string(
                     description: "The same folder as folderIdentifier, under the spelling the Notes engine took."
                 ),
@@ -284,6 +315,7 @@ enum NotesPrivateTools {
                 ),
                 "expectedContentHash": hashHelp,
                 "folderIdentifier": .string(description: folderGuardHelp),
+                "scopeGuard": scopeGuardSchema,
                 "folder_identifier": .string(
                     description: "The same folder as folderIdentifier, under the spelling the Notes engine took."
                 ),
@@ -332,6 +364,7 @@ enum NotesPrivateTools {
                 ),
                 "expectedContentHash": hashHelp,
                 "folderIdentifier": .string(description: folderGuardHelp),
+                "scopeGuard": scopeGuardSchema,
                 "folder_identifier": .string(
                     description: "The same folder as folderIdentifier, under the spelling the Notes engine took."
                 ),
@@ -368,7 +401,7 @@ enum NotesPrivateTools {
             name: "notes_table",
             title: "Note Table",
             description:
-                "Work with a note's native tables. Actions: get (every table with its cells), create (append a new native table from rectangular rows of one-line strings, 1 to 1000 rows of 1 to 100 cells), append_rows (add rows after the last row of an existing table), insert_rows (add rows before row at, from 0), and set_cell (change one cell's text; empty clears it). append_rows and insert_rows take rows with exactly as many cells as the table has columns. The three edits name the table by table (its number among the note's tables, from 0 in text order; default 0) or attachment (its identifier from notes_structure), need expectedContentHash from notes_get (or revisionBefore from a dry run, which also binds the table), go through Notes' own table code, back up the table's cells first (tableBackup), and read every cell and the note's text back (verified); they return the new contentHash. Pass dryRun: true to an edit to see the table before and after without saving, or to create to preview it (with its row and column counts, after the rows' shape is checked: at most 1000 rows of at most 100 equal-length cells) without writing: both results carry revisionBefore, binding the note and its folder and its text hash, and for create also a digest of the rows, and passing it back applies only if all still match. Addresses in cells become links unless linkify is false. Pass expectedContentHash to create to refuse the change if the note changed since it was read, and folderIdentifier to refuse it unless the note is still in that folder. Every change needs Allow tools that make changes; a dry run of create works while they are off.",
+                "Work with a note's native tables. Actions: get (every table with its cells), create (append a new native table from rows of one-line strings, 1 to 1000 rows of up to 1000 cells and 10,000 cells in all; a short row is filled out with empty cells), append_rows (add rows after the last row of an existing table), insert_rows (add rows before row at, from 0), and set_cell (change one cell's text; empty clears it). append_rows and insert_rows take rows with exactly as many cells as the table has columns. The three edits name the table by table (its number among the note's tables, from 0 in text order; default 0) or attachment (its identifier from notes_structure), need expectedContentHash from notes_get (or revisionBefore from a dry run, which also binds the table), go through Notes' own table code, back up the table's cells first (tableBackup), and read every cell and the note's text back (verified); they return the new contentHash. Pass dryRun: true to an edit to see the table before and after without saving, or to create to preview it (with its row and column counts, after the rows' shape is checked: at most 1000 rows, 1000 columns and 10,000 cells) without writing: both results carry revisionBefore, binding the note and its folder and its text hash, and for create also a digest of the rows, and passing it back applies only if all still match. Addresses in cells become links unless linkify is false. Pass expectedContentHash to create to refuse the change if the note changed since it was read, and folderIdentifier to refuse it unless the note is still in that folder. Every change needs Allow tools that make changes; a dry run of create works while they are off.",
             properties: [
                 "action": actions(["get", "create", "append_rows", "insert_rows", "set_cell"]),
                 "id": .string(description: idHelp),
@@ -391,6 +424,7 @@ enum NotesPrivateTools {
                 "column": .integer(description: "set_cell: the cell's column, from 0", minimum: 0),
                 "text": .string(description: "set_cell: the cell's new text, on one line (empty clears it)"),
                 "folderIdentifier": .string(description: folderGuardHelp),
+                "scopeGuard": scopeGuardSchema,
                 "folder_identifier": .string(
                     description: "The same folder as folderIdentifier, under the spelling the Notes engine took."
                 ),
@@ -428,7 +462,7 @@ enum NotesPrivateTools {
             name: "notes_link",
             title: "Note Links",
             description:
-                "Links between notes, and web links. Actions: get (the note's real notes://showNote link, which opens it in Notes on Mac and iPhone), list (the links to other notes inside a note), insert (add a native link chip to another note at the end of the note; label sets the visible text; afterMatch, a whole paragraph's text, puts it right after that paragraph instead), insert_section (add a section-link chip naming one heading or paragraph of a note: target defaults to this note, heading its text or paragraphId its UUID, neither its first heading; position end (default) or below_title puts it under any existing section chips; clearExistingSectionLinks first removes the note's section-link chips; a target other than this note needs targetFolderIdentifier), and insert_url (append a web address to the end of the note on its own line, or with card false and afterMatch right after that paragraph). insert_url makes a link card, with the page's title, summary, and picture, like the one Notes makes when a link is pasted. iMCP+ fetches the preview from the web (about 10 seconds at most) and, when it can't, or when card is false, adds the address as a text that is a tappable link, and says so in cardNote. The card goes at the end of the note, not inside a paragraph; to link words inside text, write the address in the text (the other Notes write tools link it). Pass expectedContentHash to a change to refuse it if the note (not the target) changed since it was read, folderIdentifier to refuse it unless the note is still in that folder, or dryRun: with it nothing is written and the result carries revisionBefore (binding the note, its folder, its text hash, and a digest of the change's own arguments; a section link into another note also binds that note's folder and text), and passing it back applies only if all still match and the arguments are the previewed ones. A dry run resolves its note-dependent targets before minting: the after-match paragraph, a section link's target note, its folder, and its heading or paragraph, refusing a missing or ambiguous one up front; a dry run works while Allow tools that make changes is off. Changes are verified by reading the result back and need Allow tools that make changes.",
+                "Links between notes, and web links. Actions: get (the note's real notes://showNote link, which opens it in Notes on Mac and iPhone), list (the links to other notes inside a note), insert (add a native link chip to another note at the end of the note; label sets the visible text; afterMatch, a whole paragraph's text, puts it right after that paragraph instead), insert_section (add a section-link chip naming one heading or paragraph of a note: target defaults to this note, heading its text or paragraphId its UUID, neither its first heading; position end (default) or below_title puts it under any existing section chips; clearExistingSectionLinks first removes the note's section-link chips; a target other than this note needs targetFolderIdentifier), and insert_url (append an address to the end of the note on its own line, or with card false and afterMatch right after that paragraph). A card takes an http or https address; with card false any address with a scheme works, except about, blob, data, file, filesystem and javascript. insert_url makes a link card, with the page's title, summary, and picture, like the one Notes makes when a link is pasted. iMCP+ fetches the preview from the web (about 10 seconds at most) and, when it can't, or when card is false, adds the address as a text that is a tappable link, and says so in cardNote. The card goes at the end of the note, not inside a paragraph; to link words inside text, write the address in the text (the other Notes write tools link it). Pass expectedContentHash to a change to refuse it if the note (not the target) changed since it was read, folderIdentifier to refuse it unless the note is still in that folder, or dryRun: with it nothing is written and the result carries revisionBefore (binding the note, its folder, its text hash, and a digest of the change's own arguments; a section link into another note also binds that note's folder and text), and passing it back applies only if all still match and the arguments are the previewed ones. A dry run resolves its note-dependent targets before minting: the after-match paragraph, a section link's target note, its folder, and its heading or paragraph, refusing a missing or ambiguous one up front; a dry run works while Allow tools that make changes is off. Changes are verified by reading the result back and need Allow tools that make changes.",
             properties: [
                 "action": actions(["get", "list", "insert", "insert_url", "insert_section"]),
                 "id": .string(description: idHelp),
@@ -440,7 +474,10 @@ enum NotesPrivateTools {
                     description:
                         "Visible text of the link, for insert (default: the target's title), or for insert_url's plain link (default: the address)"
                 ),
-                "url": .string(description: "The http or https address, for insert_url"),
+                "url": .string(
+                    description:
+                        "The address, for insert_url: http or https for a card, or with card false any scheme but about, blob, data, file, filesystem and javascript"
+                ),
                 "card": .boolean(
                     description:
                         "For insert_url: make a link card (default true). false adds a line of text that is a link",
@@ -476,6 +513,7 @@ enum NotesPrivateTools {
                 ),
                 "expectedContentHash": hashHelp,
                 "folderIdentifier": .string(description: folderGuardHelp),
+                "scopeGuard": scopeGuardSchema,
                 "folder_identifier": .string(
                     description: "The same folder as folderIdentifier, under the spelling the Notes engine took."
                 ),
@@ -608,7 +646,7 @@ enum NotesPrivateTools {
             name: "notes_append_rich",
             title: "Append to Note Without Rewriting It",
             description:
-                "Append text to a note through Notes' own editor, so existing checklists, tags, tables, links, and attachments are kept (notes_append rewrites the whole body). Pass content (plaintext by default, or format markdown for Notes' native Markdown importer: headings, lists, checklists, bold and italic) or blocks, ordered compose blocks rendered to Markdown first (format is then forced to markdown; attachment blocks and a title block are refused). position end (default) adds after the existing body; position start adds below the title, above the existing body. Web and mail addresses in the new text become tappable links unless linkify is false. The write is refused unless expectedContentHash is the contentHash of the note's current text, or revisionBefore from a dryRun of this tool still matches: with dryRun nothing is written and the result carries that token, binding the note, its folder, and its text hash. With unguarded: true the write skips that check instead (the Notes engine's --unguarded, for its append and prepend commands); it can't be combined with dryRun, revisionBefore, or expectedContentHash. folderIdentifier additionally refuses unless the note is still in that folder, checked in the same call that changes it. preserveAttachments says the note's existing attachments must be kept: the append goes through Notes' own editor, which keeps every existing attachment object in place and verifies the old text and objects read back, but it does not freeze or digest the attachments' payloads as the Notes engine's attachment snapshot did, and incoming blocks are then text and inline hyperlinks only. Verified by reading back that the old text is intact and the new text is present. This is iMCP+'s own answer to the Notes engine's notes_preview_add_content and notes_add_content tools, which it replaces. Needs Allow tools that make changes; a dry run writes nothing and works while they are off.",
+                "Append text to a note through Notes' own editor, so existing checklists, tags, tables, links, and attachments are kept (notes_append rewrites the whole body). Pass content (plaintext by default, or format markdown for Notes' native Markdown importer: headings, lists, checklists, bold and italic) or blocks, ordered compose blocks that are built directly, as notes_edit builds them, and saved in one change: text and runs stay literal, runs keep bold, italic, underline, strikethrough, highlight, color and links, dashed lists stay dashed, and a link block makes a link card by default (linkMode rich; raw or hyperlink for a text link). Attachment blocks and a title block are refused. position end (default) adds after the existing body; position start adds below the title, above the existing body. Web and mail addresses in the new text become tappable links unless linkify is false. The write is refused unless expectedContentHash is the contentHash of the note's current text, or revisionBefore from a dryRun of this tool still matches: with dryRun nothing is written and the result carries that token, binding the note, its folder, its text hash, its revision (styles, checklists, and whether it is shared, locked or a Quick Note), and a digest of its attachments. With unguarded: true the write skips that check instead (the Notes engine's --unguarded, for its append and prepend commands); it can't be combined with dryRun, revisionBefore, or expectedContentHash. folderIdentifier or scopeGuard additionally refuses unless the note is still where it was, and requireNonSystemPaper refuses a Quick Note; both are checked in a dry run and again in the call that changes it. The note's attachments are digested (each one's identity, type, and payload) before and after the save, and attachmentsPreserved says whether they all read back as they were; a change to one fails the call. preserveAttachments requires that digest, and incoming blocks are then text and inline hyperlinks only. Verified by reading back that the old text is intact and the new text is present. This is iMCP+'s own answer to the Notes engine's notes_preview_add_content and notes_add_content tools, which it replaces. Needs Allow tools that make changes; a dry run writes nothing and works while they are off.",
             properties: [
                 "id": .string(description: idHelp),
                 "note_id": .string(
@@ -620,11 +658,11 @@ enum NotesPrivateTools {
                 "content": .string(description: "The text to append. Pass content or blocks, not both"),
                 "blocks": .array(
                     description:
-                        "Ordered compose blocks instead of content: objects with a type (body, heading, subheading, quote, code, bulleted, dashed, numbered, checklist, divider, link, table) and text or runs, items, or rows as that type takes. A run {\"noteLink\": UUID} becomes a link chip that shows that note's title. Attachment blocks are refused, as are a title block",
+                        "Ordered compose blocks instead of content: objects with a type (body, heading, subheading, quote, code, bulleted, dashed, numbered, checklist, divider, link, table) and text or runs, items, or rows as that type takes, built as notes_edit builds blocks. A run {\"noteLink\": UUID} becomes a link chip that shows that note's title. Attachment blocks are refused, as are a title block",
                     items: .object(properties: [:], additionalProperties: true)
                 ),
                 "format": .string(
-                    description: "plaintext (default) or markdown. With blocks, markdown is forced",
+                    description: "plaintext (default) or markdown, for content. Leave it out with blocks",
                     default: .string("plaintext"),
                     enum: [.string("plaintext"), .string("markdown")]
                 ),
@@ -641,6 +679,7 @@ enum NotesPrivateTools {
                 ),
                 "expectedContentHash": hashHelp,
                 "folderIdentifier": .string(description: folderGuardHelp),
+                "scopeGuard": scopeGuardSchema,
                 "folder_identifier": .string(
                     description:
                         "The same folder as folderIdentifier, under the spelling the Notes engine took."
@@ -656,14 +695,14 @@ enum NotesPrivateTools {
                 ),
                 "revisionBefore": .string(
                     description:
-                        "The revisionBefore a dryRun of this append returned; the append is refused unless the note, its folder, and its text still match it"
+                        "The revisionBefore a dryRun of this append returned; the append is refused unless the note, its folder, its text, its revision, and its attachments still match it"
                 ),
                 "revision_before": .string(
                     description: "The same token, under the spelling the Notes engine took."
                 ),
                 "preserveAttachments": .boolean(
                     description:
-                        "Keep the note's existing attachments: they stay in place through Notes' own editor and read back afterwards, but their payloads are not snapshotted or digested. With blocks, only text and inline hyperlinks are accepted then",
+                        "Require the note's existing attachments to be digested before the append and to read back unchanged after it; the call is refused when they can't be read. With blocks, only text and inline hyperlinks are accepted then",
                     default: false
                 ),
                 "preserve_attachments": .boolean(
@@ -674,6 +713,15 @@ enum NotesPrivateTools {
                 "unguarded": .boolean(
                     description:
                         "Write without the expectedContentHash/revisionBefore check, as the Notes engine's --unguarded did. Can't be combined with dryRun, revisionBefore, or expectedContentHash",
+                    default: false
+                ),
+                "requireNonSystemPaper": .boolean(
+                    description:
+                        "Refuse the append when the note is a Quick Note (a system Paper note). Checked in a dry run and again in the call that writes. Default false",
+                    default: false
+                ),
+                "require_non_system_paper": .boolean(
+                    description: "The same switch as requireNonSystemPaper, under the spelling the Notes engine took.",
                     default: false
                 ),
             ],
@@ -846,7 +894,7 @@ enum NotesPrivateTools {
                 "link": .anyOf([
                     .string(
                         description:
-                            "format_text: the address to link the text to (http, https or mailto only; for a link to another note use notes_link). Pass null to remove the links on the text"
+                            "format_text: the address to link the text to (any address with a scheme, except about, blob, data, file, filesystem and javascript; http and https need a host; for a link to another note use notes_link). Pass null to remove the links on the text"
                     ),
                     .null,
                 ]),
@@ -894,7 +942,7 @@ enum NotesPrivateTools {
             name: NotesEdit.toolName,
             title: "Edit Note In Place",
             description:
-                "Change part of a note in place and keep everything else byte for byte: links, checklists, tables, drawings, scans, native tags, note-link chips, link cards, and attachments of every kind, in any paragraph (notes_update and notes_append send a note that has them here). Give 1 to \(NotesEdit.maxEdits) edits: replace_text, delete_text, insert_text, replace_paragraph, delete_paragraph, insert_paragraphs, set_checked, set_style, format_text and delete_range (paragraphs from to, inclusive; refused when the range holds an attachment or table unless keep_attachments is true, which deletes the rest and keeps those paragraphs). The text edits apply in order and all or nothing; index and occurrence count in the note as each edit leaves it, so prefer text anchors (find, containing). Text anchors must match exactly once, or the edit is refused. New text is one line (use insert_paragraphs for more) and takes the formatting of its neighbor; insert_paragraphs takes the styles body, heading, subheading, monospaced, bulleted, dashed, numbered, checklist and quote. Web and mail addresses in text that an edit adds become tappable links unless linkify is false (the result's linksAdded says how many). set_style (paragraph, style: title, heading, subheading, body, monospaced, bulleted, dashed, numbered or checklist; optional clear_bold) and format_text (paragraph, optional find and occurrence to narrow it to one match, then bold, italic, underline and strikethrough, each true to set or false to clear, link: an http, https or mailto address to link the text to, or null to remove its links (other schemes are refused, and a link to another note is made with notes_link), and highlight: Purple, Pink, Orange, Mint or Blue, or null to remove highlighting) change style and formatting only, keep all text, and work in any paragraph, the first and last included, in paragraphs that hold an inline image, a link chip or a tag, and in empty paragraphs. They can be combined with text edits in one call: they are applied after the text edits, to the note they leave, so their paragraph indexes count the edited note (a dry run shows them). A new paragraph can have the title style only where it becomes paragraph 0 (position before paragraph 0). A table's paragraph takes neither text nor a style, and the note's empty last paragraph (the one after a final line feed) has no character to carry a style. An attachment (shown as U+FFFC in a paragraph's text) is never deleted, added or moved by a text edit: change the text beside it, and when replace_paragraph or replace_text covers one, keep a U+FFFC in the new text for each one it covers. A text edit that would delete, add or move an attachment, or put text in a table's paragraph, is refused with a message that says what to do instead. Tables and attachments change through eight edits of their own, each alone in its call and made with Notes' own code: set_cell (table: its number among the note's tables from 0, or attachment: its id; row, column from 0; text) changes one cell; insert_rows (table or attachment; rows, each with one cell per column; at, the row they go before from 0, or the end without it) adds rows; delete_row (table or attachment, and row from 0, or key and value: the exact two cells of the row, which needs a two-column table that is the note's only attachment) deletes one row; delete_attachment (attachment) takes it out of the text and deletes it as Notes deletes one that is no longer used (Notes removes its file when it quits); move_attachment (attachment, paragraph, place before or after) makes it its own paragraph there; insert_attachment (path inside the attachments folder or a granted folder, or base64 with filename; paragraph and place, or the end of the note) adds a file; insert_drawing (svg text, or a drawing object with strokes and/or shapes; exactly one of them, at the end of the note; for svg, a dry run returns svgAnalysis with analysisDigest, requiredLosses and its issues, and with no id analyzes the SVG alone, a file that needs losses is refused until the call is repeated with allow_svg_loss and svg_analysis_digest, and applying an svg drawing needs that digest) adds a Paper drawing (Needs macOS 27 for a system Paper attachment; otherwise Notes' classic drawing attachment); prune_table (orphan_attachment, visible_table: the ids of the note's two tables, the orphan being one that no longer appears in the body) removes the hidden table, only while the digests its dry run returned still hold (bodyDigest, attachmentSnapshotDigest, visibleTableDigest, orphanTableDigest, and the revision inside revisionBefore). Attachment ids are objects[].identifier from notes_structure. These eight need Allow tools that make changes even for a dry run. A dry run describes the change (the table's cells, the attachment, where it lands). A write first saves the note's attachment details, the table's cells, and a deleted attachment's file to iMCP+'s backup folder (attachmentBackup, tableBackup, fileBackup), then reads the note back (verified) and its attachment rows again a few times, clearing a mark Notes puts on one it kept (attachmentsVerified, marksCleared); an error says if one is missing or still marked, and then Notes must not be quit. Notes makes a new attachment's preview when it shows the note. Pass expectedContentHash from notes_get, or use the two-step the Notes engine's notes_preview_edit and notes_apply_edit take: with dryRun: true the result carries revisionBefore (binding the note, its folder, and its text), and passing it back instead of the hash applies the edit only if all three still match; folderIdentifier (or folder_identifier) likewise refuses unless the note is still in that folder. The engine's operations shape is accepted instead of edits (see operations). Pass dryRun: true first to see the paragraphs as the edits would leave them (the diff, the paragraphs with their indexes, formats, and the result text when short); a dry run writes nothing and works while changes are off (a table or attachment edit's dry run still needs changes on, as above). A real edit is checked by reading the note back in a fresh context (verified; text, every attachment, and the style, formatting and links asked for), and returns the new contentHash. When the read-back fails, verifyDetail lists up to 5 differing paragraphs with the parts each side's comparison key is built from (style, indent, block quote, done, link ranges with URLs, attachment offsets with identifiers and types). The result's planner is \"native\" when iMCP+ planned the text edits on the paragraphs itself (needed beside inline attachments, for U+FFFC text, and for the extra new-paragraph styles). Results also carry replicasBefore (and replicasAfter after a write): how many sync identities (replica UUIDs) the note's merge state holds, or \"unknown\"; a count that keeps growing across edits is worth reporting. cloudSync is the note's upload state right after the save (notePending, attachmentsPending, everPushed, inICloudAccount, uploadPending), read only; poll notes_structure for it to see when the edit has uploaded. Nothing forces a sync, and \"unknown\" means it could not be read. If someone is typing in the note at that moment, iMCP+ can't see their unsaved keystrokes. Private Notes features must be on. Writing needs Allow tools that make changes.",
+                "Change part of a note in place and keep everything else byte for byte: links, checklists, tables, drawings, scans, native tags, note-link chips, link cards, and attachments of every kind, in any paragraph (notes_update and notes_append send a note that has them here). Give 1 to \(NotesEdit.maxEdits) edits: replace_text, delete_text, insert_text, replace_paragraph, delete_paragraph, insert_paragraphs, set_checked, set_style, format_text and delete_range (paragraphs from to, inclusive; refused when the range holds an attachment or table unless keep_attachments is true, which deletes the rest and keeps those paragraphs). The text edits apply in order and all or nothing; index and occurrence count in the note as each edit leaves it, so prefer text anchors (find, containing). Text anchors must match exactly once, or the edit is refused. New text is one line (use insert_paragraphs for more) and takes the formatting of its neighbor; insert_paragraphs takes the styles body, heading, subheading, monospaced, bulleted, dashed, numbered, checklist and quote. Web and mail addresses in text that an edit adds become tappable links unless linkify is false (the result's linksAdded says how many). set_style (paragraph, style: title, heading, subheading, body, monospaced, bulleted, dashed, numbered or checklist; optional clear_bold) and format_text (paragraph, optional find and occurrence to narrow it to one match, then bold, italic, underline and strikethrough, each true to set or false to clear, link: an address to link the text to, with any scheme but about, blob, data, file, filesystem and javascript, or null to remove its links (a link to another note is made with notes_link), and highlight: Purple, Pink, Orange, Mint or Blue, or null to remove highlighting) change style and formatting only, keep all text, and work in any paragraph, the first and last included, in paragraphs that hold an inline image, a link chip or a tag, and in empty paragraphs. They can be combined with text edits in one call: they are applied after the text edits, to the note they leave, so their paragraph indexes count the edited note (a dry run shows them). A new paragraph can have the title style only where it becomes paragraph 0 (position before paragraph 0). A table's paragraph takes neither text nor a style, and the note's empty last paragraph (the one after a final line feed) has no character to carry a style. An attachment (shown as U+FFFC in a paragraph's text) is never deleted, added or moved by a text edit: change the text beside it, and when replace_paragraph or replace_text covers one, keep a U+FFFC in the new text for each one it covers. A text edit that would delete, add or move an attachment, or put text in a table's paragraph, is refused with a message that says what to do instead. Tables and attachments change through eight edits of their own, each alone in its call and made with Notes' own code: set_cell (table: its number among the note's tables from 0, or attachment: its id; row, column from 0; text) changes one cell; insert_rows (table or attachment; rows, each with one cell per column; at, the row they go before from 0, or the end without it) adds rows; delete_row (table or attachment, and row from 0, or key and value: the exact two cells of the row, which needs a two-column table that is the note's only attachment) deletes one row; delete_attachment (attachment) takes it out of the text and deletes it as Notes deletes one that is no longer used (Notes removes its file when it quits); move_attachment (attachment, paragraph, place before or after) makes it its own paragraph there; insert_attachment (path inside the attachments folder or a granted folder, or base64 with filename; paragraph and place, or the end of the note) adds a file; insert_drawing (svg text, or a drawing object with strokes and/or shapes; exactly one of them, at the end of the note; for svg, a dry run returns svgAnalysis with analysisDigest, requiredLosses and its issues, and with no id analyzes the SVG alone, a file that needs losses is refused until the call is repeated with allow_svg_loss and svg_analysis_digest, and applying an svg drawing needs that digest) adds a Paper drawing (Needs macOS 27 for a system Paper attachment; otherwise Notes' classic drawing attachment); prune_table (orphan_attachment, visible_table: the ids of the note's two tables, the orphan being one that no longer appears in the body) removes the hidden table, only while the digests its dry run returned still hold (bodyDigest, attachmentSnapshotDigest, visibleTableDigest, orphanTableDigest, and the revision inside revisionBefore). Attachment ids are objects[].identifier from notes_structure. These eight need Allow tools that make changes even for a dry run. A dry run describes the change (the table's cells, the attachment, where it lands). A write first saves the note's attachment details, the table's cells, and a deleted attachment's file to iMCP+'s backup folder (attachmentBackup, tableBackup, fileBackup), then reads the note back (verified) and its attachment rows again a few times, clearing a mark Notes puts on one it kept (attachmentsVerified, marksCleared); an error says if one is missing or still marked, and then Notes must not be quit. Notes makes a new attachment's preview when it shows the note. Pass expectedContentHash from notes_get, or use the two-step the Notes engine's notes_preview_edit and notes_apply_edit take: with dryRun: true the result carries revisionBefore (binding the note, its folder, and its text), and passing it back instead of the hash applies the edit only if all three still match; folderIdentifier (or folder_identifier) likewise refuses unless the note is still in that folder. The engine's operations shape is accepted instead of edits (see operations). Pass dryRun: true first to see the paragraphs as the edits would leave them (the diff, the paragraphs with their indexes, formats, and the result text when short); a dry run writes nothing and works while changes are off (a table or attachment edit's dry run still needs changes on, as above). A real edit is checked by reading the note back in a fresh context (verified; text, every attachment, and the style, formatting and links asked for), and returns the new contentHash. When the read-back fails, verifyDetail lists up to 5 differing paragraphs with the parts each side's comparison key is built from (style, indent, block quote, done, link ranges with URLs, attachment offsets with identifiers and types). The result's planner is \"native\" when iMCP+ planned the text edits on the paragraphs itself (needed beside inline attachments, for U+FFFC text, and for the extra new-paragraph styles). Results also carry replicasBefore (and replicasAfter after a write): how many sync identities (replica UUIDs) the note's merge state holds, or \"unknown\"; a count that keeps growing across edits is worth reporting. cloudSync is the note's upload state right after the save (notePending, attachmentsPending, everPushed, inICloudAccount, uploadPending), read only; poll notes_structure for it to see when the edit has uploaded. Nothing forces a sync, and \"unknown\" means it could not be read. If someone is typing in the note at that moment, iMCP+ can't see their unsaved keystrokes. Private Notes features must be on. Writing needs Allow tools that make changes.",
             properties: [
                 "id": .string(description: idHelp),
                 "note_uuid": .string(
@@ -936,37 +984,10 @@ enum NotesPrivateTools {
                 ),
                 "require_non_system_paper": .boolean(
                     description:
-                        "The same switch as requireNonSystemPaper, under the snake_case spelling NotesCTL's edit took.",
+                        "The same switch as requireNonSystemPaper, under the spelling the Notes engine took.",
                     default: false
                 ),
-                "scopeGuard": .object(
-                    description:
-                        "Refuse the edit unless the named notes and folders are where you expect, checked when the edit is planned and again in the call that writes. Name the note being edited in notes. Not with folderIdentifier",
-                    properties: [
-                        "notes": .array(
-                            description: "Notes that must each be in the folder given",
-                            items: .object(
-                                properties: [
-                                    "identifier": .string(description: "The note's id or UUID"),
-                                    "expectedFolderIdentifier": .string(
-                                        description: "The identifier of the folder it must be in"
-                                    ),
-                                ],
-                                required: ["identifier", "expectedFolderIdentifier"],
-                                additionalProperties: false
-                            )
-                        ),
-                        "folders": .array(
-                            description: "Folders that must still exist",
-                            items: .string()
-                        ),
-                        "forbiddenFolderIdentifiers": .array(
-                            description: "Folders that none of the notes and folders may be in, at any depth",
-                            items: .string()
-                        ),
-                    ],
-                    additionalProperties: false
-                ),
+                "scopeGuard": scopeGuardSchema,
                 "edits": .array(
                     description: "The edits, in order",
                     items: edit,
@@ -975,7 +996,7 @@ enum NotesPrivateTools {
                 ),
                 "operations": .array(
                     description:
-                        "The Notes engine's edit operations instead of edits (its notes_preview_edit / notes_apply_edit shape): objects with op, a selector, a replacement (exactly one of text, runs or blocks) and expectedCount (default 1), the exact number of matches the note must have; every match is changed unless the selector's occurrence picks one. Selectors: {kind: text, text, scope: body (default), title or all, match: substring (default) or equals, occurrence}; {kind: blank, style, occurrence}, an empty paragraph of a style, which a replace with empty blocks deletes; {kind: styled, style, occurrence}, which only anchors an insert; {kind: attachment, identifier, expectedUti}, an attachment or table alone in its paragraph, which blocks replace and empty blocks delete. op is replace (the default), insert_after (blocks after the matched paragraph), or trim_line_breaks_before (no replacement: a text selector with match equals and expectedStyle, expectedLineBreaksBefore, and lineBreaksBefore, the smaller number to leave; applying it needs revisionBefore). Runs take bold, italic, underline, strikethrough, highlight, color (#RRGGBB) and link. Blocks are heading, subheading, body, quote, code, bulleted, dashed, numbered, checklist, divider, table (rows of cells), attachment (file: a path inside the attachments folder or a granted folder, with an optional filename, or base64 with filename; optional uti, the type it must have) and link (linkMode rich, a link card and the default, raw or hyperlink); at most \(NotesEdit.maxEngineObjects) dividers, tables, files and cards per call. A dry run lists them (objects, removedAttachments) and makes none; a write that adds or replaces any backs up the note's attachment details first, and what it replaces (removedBackups). A title block goes alone, in place of the whole title. Every selector is matched against the note as it stands, and operations that overlap are refused. Refused by name: a noteLink run (use notes_link) and an attachment block from the clipboard (use notes_attach_clipboard). Pass edits or operations, not both",
+                        "The Notes engine's edit operations instead of edits (its notes_preview_edit / notes_apply_edit shape): objects with op, a selector, a replacement (exactly one of text, runs or blocks) and expectedCount (default 1), the exact number of matches the note must have; every match is changed unless the selector's occurrence picks one. Selectors: {kind: text, text, scope: body (default), title or all, match: substring (default) or equals, occurrence}; {kind: blank, style, occurrence}, an empty paragraph of a style, which a replace with empty blocks deletes; {kind: styled, style, occurrence}, which only anchors an insert; {kind: attachment, identifier, expectedUti}, an attachment or table alone in its paragraph, which blocks replace and empty blocks delete. op is replace (the default), insert_after (blocks after the matched paragraph), or trim_line_breaks_before (no replacement: a text selector with match equals and expectedStyle, expectedLineBreaksBefore, and lineBreaksBefore, the smaller number to leave; applying it needs revisionBefore). Runs take bold, italic, underline, strikethrough, highlight, color (#RRGGBB) and link. A text replacement that spans more than one kind of formatting is refused: give runs instead. Blocks are heading, subheading, body, quote, code, bulleted, dashed, numbered, checklist, divider, table (rows of cells), attachment (file: a path inside the attachments folder or a granted folder, with an optional filename, or base64 with filename; optional uti, the type it must have) and link (linkMode rich, a link card and the default, raw or hyperlink); at most \(NotesEdit.maxEngineObjects) dividers, tables, files and cards per call. A dry run lists them (objects, removedAttachments) and makes none; a write that adds or replaces any backs up the note's attachment details first, and what it replaces (removedBackups). A title block goes alone, in place of the whole title. Every selector is matched against the note as it stands, and operations that overlap are refused. Refused by name: a noteLink run (use notes_link) and an attachment block from the clipboard (use notes_attach_clipboard). Pass edits or operations, not both",
                     items: .object(properties: [:], additionalProperties: true),
                     minItems: 1,
                     maxItems: 256
@@ -993,7 +1014,7 @@ enum NotesPrivateTools {
             name: "notes_create_markdown",
             title: "Create Note From Markdown",
             description:
-                "Create a note from Markdown with Notes' own native importer: # becomes the note's title and headings, - [ ] becomes a real checklist, bold and italic are kept. Web and mail addresses in the text become tappable links unless linkify is false. title adds a first heading when the Markdown has none. Pass blocks instead of markdown to create from ordered blocks (title, body, headings, lists, checklist, quote, code, divider, link, table), rendered to Markdown first; attachment blocks are refused. The note goes in the given folder (Parent/Child, its @id, or its x-coredata:// id) or the account's default folder. Verified by reading the new note back. Needs Allow tools that make changes.",
+                "Create a note from Markdown with Notes' own native importer: # becomes the note's title and headings, - [ ] becomes a real checklist, bold and italic are kept. Web and mail addresses in the text become tappable links unless linkify is false. title becomes the note's first line, as a # heading: Markdown that opens with that same heading line has it taken off first, and any other opening, a different heading included, stays below the title. Pass blocks instead of markdown to create from ordered blocks (title, body, headings, lists, checklist, quote, code, divider, link, table), built directly as notes_edit builds them and saved in one change: text stays literal, runs keep their formatting and links, dashed lists stay dashed, and a link block makes a link card by default. The title is title, or a first title block; given both, they must match. Attachment blocks are refused. The note goes in the given folder (Parent/Child, its @id, or its x-coredata:// id) or the account's default folder. Verified by reading the new note back. Needs Allow tools that make changes.",
             properties: [
                 "markdown": .string(description: "The note's Markdown"),
                 "blocks": .array(
@@ -1002,7 +1023,8 @@ enum NotesPrivateTools {
                     items: .object(properties: [:], additionalProperties: true)
                 ),
                 "title": .string(
-                    description: "Title, used as a first heading when the Markdown does not start with one"
+                    description:
+                        "The note's title, put first as a # heading. Markdown that opens with the same heading line has it taken off. With blocks, a title block must say the same"
                 ),
                 "folder": .string(
                     description:
