@@ -83,7 +83,7 @@ private actor LocalSiriPipeTransport: MCP.Transport {
         incomingContinuation.yield(data)
     }
 
-    func send(_ data: Data) async throws {
+    func send(_ data: Data, options: TransportSendOptions) async throws {
         guard !closed, let peer else {
             throw LocalSiriError.toolFailed("The local tool session closed before answering.")
         }
@@ -118,8 +118,8 @@ actor LocalSiriBridge {
         }
 
         func call(_ name: String, _ arguments: [String: Value]) async throws -> Value {
-            let (content, isError) = try await client.callTool(name: name, arguments: arguments)
-            return try LocalSiriBridge.decodeResult(content: content, isError: isError)
+            let result = try await client.callTool(name: name, arguments: arguments)
+            return try LocalSiriBridge.decodeResult(content: result.content, isError: result.isError)
         }
     }
 
@@ -172,7 +172,8 @@ actor LocalSiriBridge {
         let (clientTransport, serverTransport) = await LocalSiriPipeTransport.makePair()
         let client = MCP.Client(
             name: "Siri on this Mac",
-            version: Bundle.main.shortVersionString ?? "unknown"
+            version: Bundle.main.shortVersionString ?? "unknown",
+            configuration: .handshake
         )
         try await server.start(transport: serverTransport)
         do {
@@ -272,13 +273,13 @@ actor LocalSiriBridge {
         return object
     }
 
-    fileprivate static func decodeResult(content: [MCP.Tool.Content], isError: Bool?) throws -> Value {
+    fileprivate static func decodeResult(content: [MCP.Tool.Content], isError: Bool) throws -> Value {
         let texts = content.compactMap { item -> String? in
             if case .text(let text, _, _) = item { return text }
             return nil
         }
         let joined = texts.joined(separator: "\n")
-        if isError == true {
+        if isError {
             throw LocalSiriError.toolFailed(joined.isEmpty ? "The tool returned an error." : joined)
         }
         if let first = texts.first, let data = first.data(using: .utf8),

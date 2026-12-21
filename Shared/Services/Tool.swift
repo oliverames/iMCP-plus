@@ -62,7 +62,7 @@ extension Tool {
     /// Text that isn't JSON of the schema's type is left as it is, for the tool to refuse.
     func decodingJSONText(in arguments: [String: Value]) -> [String: Value] {
         guard arguments.values.contains(where: { $0.stringValue != nil }),
-            let schema = try? rawInputSchema ?? Value(inputSchema),
+            let schema = try? rawInputSchema ?? Value(encoding: inputSchema),
             let properties = schema.objectValue?["properties"]?.objectValue
         else { return arguments }
         var arguments = arguments
@@ -109,12 +109,12 @@ extension Tool {
         let combined = extraMeta.merging(meta ?? [:]) { _, own in own }.filter { !removing.contains($0.key) }
         return MCP.Tool(
             name: name,
+            description: description,
+            inputSchema: try rawInputSchema ?? Value(encoding: inputSchema),
             // Clients show the top-level title in place of the name, as in "Apply Note Edit".
             title: annotations.title,
-            description: description,
-            inputSchema: try rawInputSchema ?? Value(inputSchema),
             annotations: annotations,
-            _meta: combined.isEmpty ? nil : Metadata(additionalFields: combined)
+            meta: combined.isEmpty ? nil : Metadata(fields: combined)
         )
     }
 
@@ -141,7 +141,7 @@ extension CallTool.Result {
         if error is CancellationError, Task.isCancelled {
             throw error
         }
-        self.init(content: [.text(text: "Error: \(error)", annotations: nil, _meta: nil)], isError: true)
+        self.init(content: [.text("Error: \(error)")], isError: true)
     }
 
     /// Runs a tool call from a client connection and returns the result that iMCP's server sends:
@@ -159,18 +159,18 @@ extension CallTool.Result {
             log.notice(
                 "Tool \(name, privacy: .public) executed successfully for \(connectionID), client \(clientLabel, privacy: .public) \(clientName, privacy: .private(mask: .hash))"
             )
-            switch value {
-            case .data(let mimeType?, let data) where mimeType.hasPrefix("audio/"):
+            switch value.binaryValue {
+            case (let mimeType, let data)? where mimeType.hasPrefix("audio/"):
                 return CallTool.Result(
                     content: [
-                        .audio(data: data.base64EncodedString(), mimeType: mimeType, annotations: nil, _meta: nil)
+                        .audio(data, mimeType: mimeType)
                     ],
                     isError: false
                 )
-            case .data(let mimeType?, let data) where mimeType.hasPrefix("image/"):
+            case (let mimeType, let data)? where mimeType.hasPrefix("image/"):
                 return CallTool.Result(
                     content: [
-                        .image(data: data.base64EncodedString(), mimeType: mimeType, annotations: nil, _meta: nil)
+                        .image(data, mimeType: mimeType)
                     ],
                     isError: false
                 )
@@ -180,7 +180,7 @@ extension CallTool.Result {
                 encoder.userInfo[JSONLD.omitsNestedTypesKey] = true
                 encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
                 let text = String(decoding: try encoder.encode(value), as: UTF8.self)
-                return CallTool.Result(content: [.text(text: text, annotations: nil, _meta: nil)], isError: false)
+                return CallTool.Result(content: [.text(text)], isError: false)
             }
         } catch {
             let result: CallTool.Result
@@ -340,21 +340,22 @@ enum ToolResultText {
             case .text(let text, _, _):
                 texts.append(text)
             case .image(let data, let mimeType, _, _):
-                notes.append("[image content: \(mimeType), \(data.count) base64 characters]")
+                notes.append("[image content: \(mimeType), \(data.count) bytes]")
             case .audio(let data, let mimeType, _, _):
-                notes.append("[audio content: \(mimeType), \(data.count) base64 characters]")
+                notes.append("[audio content: \(mimeType), \(data.count) bytes]")
             case .resource(let resource, _, _):
-                if let text = resource.text {
+                switch resource.body {
+                case .text(let text):
                     texts.append(text)
-                } else if let blob = resource.blob {
+                case .blob(let blob):
                     notes.append(
-                        "[resource \(resource.uri) (\(resource.mimeType ?? "unknown type"), \(blob.count) base64 characters)]"
+                        "[resource \(resource.uri) (\(resource.mimeType ?? "unknown type"), \(blob.count) bytes)]"
                     )
-                } else {
-                    notes.append("[resource \(resource.uri)]")
                 }
-            case .resourceLink(let uri, let name, _, _, let mimeType, _):
-                notes.append("[resource link: \(name) \(uri) (\(mimeType ?? "unknown type"))]")
+            case .resourceLink(let link):
+                notes.append("[resource link: \(link.name) \(link.uri) (\(link.mimeType ?? "unknown type"))]")
+            case .unknown:
+                notes.append("[content of a kind this version doesn't know]")
             }
         }
         if texts.isEmpty {

@@ -52,26 +52,28 @@ final class SocketTransportTests: XCTestCase {
 
     func testMCPSessionOverSocket() async throws {
         let (serverEnd, clientEnd) = try socketPair()
+        let initialized = expectation(description: "admission check")
         let server = MCP.Server(
             name: "Test",
             version: "1.0",
-            capabilities: .init(tools: .init(listChanged: true))
+            capabilities: .init(tools: .init(listChanged: true)),
+            configuration: .init(protocolVersions: MCP.Version.handshake),
+            admissionCheck: { context in
+                XCTAssertEqual(context.clientInfo?.name, "Test Client")
+                initialized.fulfill()
+            }
         )
-        await server.withMethodHandler(ListTools.self) { _ in
+        await server.setHandler(for: ListTools.self) { _, _ in
             ListTools.Result(tools: [.init(name: "ping", description: "Ping", inputSchema: .object([:]))])
         }
-        let initialized = expectation(description: "initialize hook")
-        try await server.start(transport: SocketTransport(descriptor: serverEnd)) { clientInfo, _ in
-            XCTAssertEqual(clientInfo.name, "Test Client")
-            initialized.fulfill()
-        }
+        try await server.start(transport: SocketTransport(descriptor: serverEnd))
 
-        let client = MCP.Client(name: "Test Client", version: "1.0")
+        let client = MCP.Client(name: "Test Client", version: "1.0", configuration: .handshake)
         let result = try await client.connect(transport: SocketTransport(descriptor: clientEnd))
-        XCTAssertEqual(result.serverInfo.name, "Test")
+        XCTAssertEqual(result.serverInfo?.name, "Test")
         await fulfillment(of: [initialized], timeout: 5)
 
-        let (tools, _) = try await client.listTools()
+        let tools = try await client.listTools().tools
         XCTAssertEqual(tools.map(\.name), ["ping"])
 
         await client.disconnect()

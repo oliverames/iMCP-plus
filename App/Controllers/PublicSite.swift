@@ -79,9 +79,8 @@ enum PublicSite {
 
 /// How iMCP names and draws itself in the `serverInfo` of an `initialize` result.
 ///
-/// MCP 2025-11-25 lets a server send `title`, `websiteUrl` and `icons` there,
-/// and the Swift SDK's `Server` can't set them,
-/// so ``IdentityTransport`` adds them to the result as it leaves.
+/// The host that a client reached is known only per connection,
+/// so ``IdentityTransport`` adds the site and the icons to the result as it leaves.
 /// The icon URLs name the public host that the client reached,
 /// so that they resolve for whoever fetches them.
 enum ServerIdentity {
@@ -100,7 +99,10 @@ enum ServerIdentity {
     }
 
     private static let cachedMainBundleIconDataURI: String? = loadBundledIconDataURI(bundle: .main)
-    private static let serverInfoMarker = Data("\"serverInfo\"".utf8)
+    /// What the `initialize` and `server/discover` results have and other messages rarely do.
+    private static let markers = [Data("\"serverInfo\"".utf8), Data("\"supportedVersions\"".utf8)]
+    /// Where a `server/discover` result names the server, in its `_meta`.
+    private static let discoveryKey = "io.modelcontextprotocol/serverInfo"
 
     /// The bundled 192px icon as a `data:image/png;base64,...` URI for clients without an HTTPS host
     /// (such as local stdio or plain-HTTP tailnet sessions).
@@ -140,59 +142,48 @@ enum ServerIdentity {
         return fields
     }
 
-    /// `data` with the identity added to `result.serverInfo` if it is a response to `initialize`,
+    /// `data` with the identity added where a response to `initialize` or `server/discover` names the server,
     /// and otherwise `data` unchanged. Fields that the server already set stay.
     static func decorate(_ data: Data, origin: String?, fallbackIconDataURI: String? = nil) -> Data {
-        // Every message passes through, so skip the parse for all but the initialize result.
-        guard data.range(of: serverInfoMarker) != nil,
+        // Every message passes through, so skip the parse for all but those two results.
+        guard markers.contains(where: { data.range(of: $0) != nil }),
             var message = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
-            var result = message["result"] as? [String: Any],
-            var info = result["serverInfo"] as? [String: Any]
+            var result = message["result"] as? [String: Any]
         else { return data }
-        for (key, value) in fields(origin: origin, fallbackIconDataURI: fallbackIconDataURI) where info[key] == nil {
-            info[key] = value
+        func identified(_ info: [String: Any]) -> [String: Any] {
+            info.merging(fields(origin: origin, fallbackIconDataURI: fallbackIconDataURI)) { own, _ in own }
         }
-        result["serverInfo"] = info
+        if let info = result["serverInfo"] as? [String: Any] {
+            result["serverInfo"] = identified(info)
+        } else if result["supportedVersions"] is [String], var meta = result["_meta"] as? [String: Any],
+            let info = meta[discoveryKey] as? [String: Any]
+        {
+            meta[discoveryKey] = identified(info)
+            result["_meta"] = meta
+        } else {
+            return data
+        }
         message["result"] = result
         return (try? JSONSerialization.data(withJSONObject: message, options: [.withoutEscapingSlashes])) ?? data
     }
 }
 
-/// Passes everything to `base`, except that it adds iMCP's identity to the `initialize` result.
-actor IdentityTransport: Transport {
-    nonisolated let logger: Logger
-    private let base: any Transport
+/// Passes everything to `wrapped`, except that it adds iMCP's identity where the server names itself.
+actor IdentityTransport: TransportWrapper {
+    nonisolated let wrapped: any Transport
     private let origin: String?
     private let fallbackIconDataURI: String?
 
-    init(_ base: any Transport, origin: String?, fallbackIconDataURI: String? = nil) {
-        self.base = base
+    init(_ wrapped: any Transport, origin: String?, fallbackIconDataURI: String? = nil) {
+        self.wrapped = wrapped
         self.origin = origin
         self.fallbackIconDataURI = fallbackIconDataURI
-        self.logger = Logger(label: "me.mattt.iMCP.identity-transport")
     }
 
-    func connect() async throws { try await base.connect() }
-
-    func disconnect() async { await base.disconnect() }
-
-    func send(_ data: Data) async throws {
-        try await base.send(ServerIdentity.decorate(data, origin: origin, fallbackIconDataURI: fallbackIconDataURI))
-    }
-
-    func receive() -> AsyncThrowingStream<Data, Swift.Error> {
-        // `receive()` on an actor transport is isolated to it, so ask it through a stream of our own.
-        let base = base
-        return AsyncThrowingStream { continuation in
-            let task = Task {
-                do {
-                    for try await message in await base.receive() { continuation.yield(message) }
-                    continuation.finish()
-                } catch {
-                    continuation.finish(throwing: error)
-                }
-            }
-            continuation.onTermination = { _ in task.cancel() }
-        }
+    func send(_ data: Data, options: TransportSendOptions) async throws {
+        try await wrapped.send(
+            ServerIdentity.decorate(data, origin: origin, fallbackIconDataURI: fallbackIconDataURI),
+            options: options
+        )
     }
 }

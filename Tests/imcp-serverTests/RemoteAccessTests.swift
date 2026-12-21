@@ -572,7 +572,7 @@ final class RemoteAccessBindingTests: XCTestCase {
 
     /// The first chunk of a streamed answer, as text.
     private func firstChunk(of response: MCP.HTTPResponse) async throws -> String {
-        guard case .stream(let stream, _) = response else { return "" }
+        guard case .stream(let stream) = response.body else { return "" }
         var iterator = stream.makeAsyncIterator()
         return String(decoding: try await iterator.next() ?? Data(), as: UTF8.self)
     }
@@ -581,6 +581,122 @@ final class RemoteAccessBindingTests: XCTestCase {
         var message = request(secret: secret, sessionID: sessionID)
         message.body = Data(#"{"jsonrpc":"2.0","id":7,"method":"\#(method)"}"#.utf8)
         return message
+    }
+
+    /// A request of MCP 2026-07-28, which has no session.
+    private func stateless(
+        _ method: String,
+        params: [String: Any] = [:],
+        name: String? = nil,
+        secret: String
+    ) throws -> HTTPRequestMessage {
+        var headers = [
+            "Authorization": "Bearer \(secret)",
+            "Accept": "application/json, text/event-stream",
+            "Content-Type": "application/json",
+            "MCP-Protocol-Version": "2026-07-28",
+            "Mcp-Method": method,
+        ]
+        if let name { headers["Mcp-Name"] = name }
+        var params = params
+        params["_meta"] = [
+            MetaKey.protocolVersion: "2026-07-28",
+            MetaKey.clientInfo: ["name": "test", "version": "1"],
+            MetaKey.clientCapabilities: [String: Any](),
+        ]
+        return HTTPRequestMessage(
+            method: "POST",
+            path: "/mcp",
+            headers: headers,
+            body: try JSONSerialization.data(
+                withJSONObject: ["jsonrpc": "2.0", "id": 1, "method": method, "params": params]
+            ),
+            keepAlive: true
+        )
+    }
+
+    private func answer(_ response: MCP.HTTPResponse) async throws -> String {
+        if case .stream = response.body { return try await firstChunk(of: response) }
+        return String(decoding: response.bodyData ?? Data(), as: UTF8.self)
+    }
+
+    /// Claude Code asks for skills only over the MCP revision without sessions.
+    func testRequestsWithoutASessionGetTheSkillsOfTheToolsTheTokenAllowsNow() async throws {
+        let store = try makeStore()
+        let (token, secret) = AccessToken.make(name: "Laptop", permissions: .readOnly)
+        try store.add(token)
+        let skills = try ServerSkills.load(from: ServerSkillsTests.directory)
+        let tools = LockedList<Set<String>>()
+        tools.append(["music_now_playing"])
+        let starts = LockedList<UUID>()
+        let server = RemoteAccessServer.forTesting(tokenStore: store) { id in
+            starts.append(id)
+            let gate = ConnectionApprovalGate()
+            try? await gate.approve { true }
+            let server = MCP.Server(name: "test", version: "1")
+            await server.serveSkills(
+                from: ServerSkillCatalog(skills: skills, gate: gate) { tools.last ?? [] }
+            )
+            return server
+        }
+
+        let discovered = await server.respond(to: try stateless("server/discover", secret: secret), from: first)
+        XCTAssertEqual(discovered.statusCode, 200)
+        XCTAssertNil(discovered.headers[HTTPHeaderName.sessionID])
+        let discovery = try await answer(discovered)
+        XCTAssertTrue(discovery.contains("io.modelcontextprotocol"), discovery)
+
+        let listed = try await answer(
+            await server.respond(to: try stateless("skills/list", secret: secret), from: first)
+        )
+        XCTAssertTrue(listed.contains("music/SKILL.md"), listed)
+        XCTAssertFalse(listed.contains("notes/SKILL.md"), listed)
+
+        let uri = "skill://notes/references/editing.md"
+        func read() async throws -> String {
+            try await answer(
+                await server.respond(
+                    to: try stateless("resources/read", params: ["uri": uri], name: uri, secret: secret),
+                    from: first
+                )
+            )
+        }
+        let hidden = try await read()
+        XCTAssertTrue(hidden.contains("\"error\""), hidden)
+        tools.append(["notes_fetch"])
+        let shown = try await read()
+        XCTAssertTrue(shown.contains("notes_edit"), shown)
+
+        // The first device has the token now, and deleting the token ends its access.
+        let stranger = await server.respond(to: try stateless("skills/list", secret: secret), from: other)
+        XCTAssertEqual(stranger.statusCode, 403)
+        XCTAssertEqual(starts.all.count, 1)
+        try store.remove(id: token.id)
+        await server.closeSessions(forToken: token.id)
+        let removed = await server.respond(to: try stateless("skills/list", secret: secret), from: first)
+        XCTAssertEqual(removed.statusCode, 401)
+    }
+
+    func testConcurrentFirstRequestsWithoutASessionAcceptOnlyOneNode() async throws {
+        let store = try makeStore()
+        let (token, secret) = AccessToken.make(name: "Race", permissions: .readOnly)
+        try store.add(token)
+        let barrier = SessionStartBarrier(count: 1)
+        let server = RemoteAccessServer.forTesting(tokenStore: store) { _ in
+            await barrier.wait()
+            return MCP.Server(name: "test", version: "1")
+        }
+        let message = try stateless("server/discover", secret: secret)
+        let statuses = await withTaskGroup(of: Int.self) { group in
+            for peer in [first, other] {
+                group.addTask { await server.respond(to: message, from: peer).statusCode }
+            }
+            var statuses: [Int] = []
+            for await status in group { statuses.append(status) }
+            return statuses
+        }
+        XCTAssertEqual(statuses.sorted(), [200, 403])
+        await server.closeSessions(forToken: token.id)
     }
 
     /// claude.ai keeps no stream open for notices and doesn't ask for the tool list again by itself,
@@ -2193,9 +2309,9 @@ final class FunnelPolicyTests: XCTestCase {
             if let origin { headers["Origin"] = origin }
             let request = MCP.HTTPRequest(method: "POST", headers: headers, body: nil, path: "/mcp")
             let context = HTTPValidationContext(
-                httpMethod: "POST",
+                method: "POST",
                 sessionID: nil,
-                isInitializationRequest: false,
+                isInitializeRequest: false,
                 supportedProtocolVersions: MCP.Version.supported
             )
             return validator.validate(request, context: context)?.statusCode
@@ -2382,9 +2498,9 @@ final class FunnelPolicyTests: XCTestCase {
             if let origin { headers["Origin"] = origin }
             let request = MCP.HTTPRequest(method: "POST", headers: headers, body: nil, path: "/mcp")
             let context = HTTPValidationContext(
-                httpMethod: "POST",
+                method: "POST",
                 sessionID: nil,
-                isInitializationRequest: false,
+                isInitializeRequest: false,
                 supportedProtocolVersions: MCP.Version.supported
             )
             return validator.validate(request, context: context)?.statusCode
@@ -3459,7 +3575,7 @@ final class SiriWritesTests: XCTestCase {
     }
 
     private func meta(_ confirmation: SiriWriteConfirmation) -> Metadata {
-        Metadata(additionalFields: [SiriWriteConfirmation.metaKey: confirmation.metaValue])
+        Metadata(fields: [SiriWriteConfirmation.metaKey: confirmation.metaValue])
     }
 
     private func verify(

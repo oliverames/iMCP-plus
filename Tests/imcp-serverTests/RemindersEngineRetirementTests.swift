@@ -218,7 +218,7 @@ final class RemindersEngineRetirementTests: XCTestCase {
         let tools = Dictionary(uniqueKeysWithValues: RemindersService().tools.map { ($0.name, $0) })
         for (name, keys) in RemindersDeepLink.reminderArguments {
             guard let tool = tools[name] else { return XCTFail("\(name) is not a Reminders tool") }
-            let schema = (try? Value(tool.inputSchema))?.objectValue?["properties"]?.objectValue ?? [:]
+            let schema = (try? Value(encoding: tool.inputSchema))?.objectValue?["properties"]?.objectValue ?? [:]
             for key in keys {
                 XCTAssertNotNil(schema[key], "\(name) has no argument \(key)")
                 XCTAssertTrue(
@@ -230,7 +230,7 @@ final class RemindersEngineRetirementTests: XCTestCase {
         // A tool that names a reminder by a key that the table lacks would take no link.
         let reminderKeys: Set<String> = ["identifier", "identifiers", "id", "parent_id", "target_id"]
         for (name, tool) in tools where name.hasPrefix("reminders_") {
-            let schema = (try? Value(tool.inputSchema))?.objectValue?["properties"]?.objectValue ?? [:]
+            let schema = (try? Value(encoding: tool.inputSchema))?.objectValue?["properties"]?.objectValue ?? [:]
             let named = Set(schema.keys).intersection(reminderKeys)
             let listOnly: Set<String> = [
                 "reminders_lists_get", "reminders_lists_rename", "reminders_lists_delete", "reminders_lists_update",

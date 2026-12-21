@@ -464,7 +464,7 @@ final class ResultCardsTests: XCTestCase {
     }
 
     private func hasWidget(_ tool: Tool) throws -> Bool {
-        let fields = try AppWidget.listing(of: tool, mode: .changes)._meta?.fields ?? [:]
+        let fields = try AppWidget.listing(of: tool, mode: .changes).meta?.fields ?? [:]
         return fields["ui"] != nil || fields["ui/resourceUri"] != nil || fields["openai/outputTemplate"] != nil
     }
 
@@ -629,25 +629,21 @@ final class ResultCardsTests: XCTestCase {
         let imageOnly = MCP.CallTool.Result(
             content: [
                 .image(
-                    data: String(repeating: "QQ==", count: 40),
-                    mimeType: "image/png",
-                    annotations: nil,
-                    _meta: nil
+                    Data(repeating: 0x41, count: 40),
+                    mimeType: "image/png"
                 )
             ]
         )
         let imageValue = ToolResultText.value(from: imageOnly)
         XCTAssertTrue(imageValue.stringValue?.contains("image/png") == true, "\(imageValue)")
-        XCTAssertTrue(imageValue.stringValue?.contains("base64") == true, "\(imageValue)")
+        XCTAssertTrue(imageValue.stringValue?.contains("40 bytes") == true, "\(imageValue)")
 
         let mixed = MCP.CallTool.Result(
             content: [
-                .text(text: "{\"ok\":true}", annotations: nil, _meta: nil),
+                .text("{\"ok\":true}"),
                 .audio(
-                    data: String(repeating: "QQ==", count: 10),
-                    mimeType: "audio/mpeg",
-                    annotations: nil,
-                    _meta: nil
+                    Data(repeating: 0x41, count: 10),
+                    mimeType: "audio/mpeg"
                 ),
             ]
         )
@@ -995,12 +991,12 @@ final class ListedToolsShapeTests: XCTestCase {
     func testListedToolsCarryTheOneWidgetAddress() async throws {
         let tools = try await listed(writesDefaults: writesOn, isToolAllowed: nil)
         let widgets = tools.filter {
-            AppWidget(uri: $0._meta?.fields["ui/resourceUri"]?.stringValue ?? "") == .view
+            AppWidget(uri: $0.meta?.fields["ui/resourceUri"]?.stringValue ?? "") == .view
         }
         XCTAssertFalse(widgets.isEmpty)
         for tool in widgets {
-            XCTAssertEqual(tool._meta?.fields["ui/resourceUri"], .string(AppWidget.view.uri), tool.name)
-            XCTAssertEqual(tool._meta?.fields["openai/outputTemplate"], .string(AppWidget.view.uri), tool.name)
+            XCTAssertEqual(tool.meta?.fields["ui/resourceUri"], .string(AppWidget.view.uri), tool.name)
+            XCTAssertEqual(tool.meta?.fields["openai/outputTemplate"], .string(AppWidget.view.uri), tool.name)
         }
         XCTAssertEqual(AppWidget.view.toolMeta(kind: "note"), AppWidget.view.toolMeta(kind: "note"))
     }
@@ -1028,7 +1024,7 @@ final class CardModeTests: XCTestCase {
         ]
         for (mode, values) in expected {
             for (tool, listed) in zip(tools, values) {
-                let hasFrame = try AppWidget.listing(of: tool, mode: mode)._meta?.fields["ui/resourceUri"] != nil
+                let hasFrame = try AppWidget.listing(of: tool, mode: mode).meta?.fields["ui/resourceUri"] != nil
                 XCTAssertEqual(hasFrame, listed, "\(mode) \(tool.name)")
                 guard listed else { continue }
                 for changed in [true, false] {

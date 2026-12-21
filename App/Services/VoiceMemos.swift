@@ -254,7 +254,7 @@ final class VoiceMemosService: NSObject, Service, NSOpenSavePanelDelegate {
                 }
                 return (mimeType, data)
             }
-            return Value.data(mimeType: audio.mimeType, audio.data)
+            return Value.binary(mimeType: audio.mimeType, audio.data)
         }
 
         Tool(

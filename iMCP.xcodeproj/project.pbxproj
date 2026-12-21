@@ -14,6 +14,7 @@
 		1A4EBB7CECB525CCC26EE438 /* ../../App/Services/MobileCache.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7BC3F2481A2BC3DA6FCD135F /* ../../App/Services/MobileCache.swift */; };
 		2338670AAB836453A859F214 /* MobileToolsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 273A40A00FB6B45F6E05FAC1 /* MobileToolsTests.swift */; };
 		485454500000000000000020 /* RemoteAccessTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 485454500000000000000010 /* RemoteAccessTests.swift */; };
+		5C1115000000000000000004 /* ServerSkillsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5C1115000000000000000003 /* ServerSkillsTests.swift */; };
 		485454500000000000000021 /* ../../App/Shared/HTTPMessage.swift in Sources */ = {isa = PBXBuildFile; fileRef = 485454500000000000000011 /* ../../App/Shared/HTTPMessage.swift */; };
 		485454500000000000000022 /* ../../App/Models/AccessToken.swift in Sources */ = {isa = PBXBuildFile; fileRef = 485454500000000000000012 /* ../../App/Models/AccessToken.swift */; };
 		485454500000000000000023 /* ../../App/Controllers/RemoteAccess.swift in Sources */ = {isa = PBXBuildFile; fileRef = 485454500000000000000013 /* ../../App/Controllers/RemoteAccess.swift */; };
@@ -126,8 +127,8 @@
 		B0D1DEADBEEF000000000002 /* BonjourDiscovery.swift in Sources */ = {isa = PBXBuildFile; fileRef = B0D1DEADBEEF000000000001 /* BonjourDiscovery.swift */; };
 		B0D1DEADBEEF000000000006 /* MCPServiceLoop.swift in Sources */ = {isa = PBXBuildFile; fileRef = B0D1DEADBEEF000000000005 /* MCPServiceLoop.swift */; };
 		B0D1DEADBEEF000000000008 /* MCPServiceLoopTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B0D1DEADBEEF000000000007 /* MCPServiceLoopTests.swift */; };
-		B0D1DEADBEEF00000000000A /* MCPInitializeCompatibility.swift in Sources */ = {isa = PBXBuildFile; fileRef = B0D1DEADBEEF000000000009 /* MCPInitializeCompatibility.swift */; };
-		B0D1DEADBEEF00000000000C /* MCPInitializeCompatibilityTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B0D1DEADBEEF00000000000B /* MCPInitializeCompatibilityTests.swift */; };
+		B0D1DEADBEEF00000000000A /* MCPStdinFrames.swift in Sources */ = {isa = PBXBuildFile; fileRef = B0D1DEADBEEF000000000009 /* MCPStdinFrames.swift */; };
+		B0D1DEADBEEF00000000000C /* MCPStdinFramesTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B0D1DEADBEEF00000000000B /* MCPStdinFramesTests.swift */; };
 		B13300000000000000000020 /* MusicTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B13300000000000000000010 /* MusicTests.swift */; };
 		B13300000000000000000021 /* ../../App/Services/Music.swift in Sources */ = {isa = PBXBuildFile; fileRef = B13300000000000000000011 /* ../../App/Services/Music.swift */; };
 		B13400000000000000000020 /* AppleScriptTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B13400000000000000000010 /* AppleScriptTests.swift */; };
@@ -192,6 +193,7 @@
 		B2C4D6E80000000000000012 /* ../../Shared/Mobile/MobileConfiguration.swift in Sources */ = {isa = PBXBuildFile; fileRef = B2C4D6E80000000000000011 /* ../../Shared/Mobile/MobileConfiguration.swift */; };
 		B2C4D6E80000000000000014 /* MobileConfigurationTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B2C4D6E80000000000000013 /* MobileConfigurationTests.swift */; };
 		C0A7E00000000000000000A2 /* ../../App/Controllers/ConnectionApprovalGate.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0A7E00000000000000000A1 /* ../../App/Controllers/ConnectionApprovalGate.swift */; };
+		5C1115000000000000000002 /* ../../App/Controllers/ServerSkills.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5C1115000000000000000001 /* ../../App/Controllers/ServerSkills.swift */; };
 		C0A7E00000000000000000B2 /* ConnectionApprovalGateTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0A7E00000000000000000B1 /* ConnectionApprovalGateTests.swift */; };
 		C0FFEE0000000000000000A1 /* TopoText in Frameworks */ = {isa = PBXBuildFile; productRef = C0FFEE0000000000000000A2 /* TopoText */; };
 		C1E5161A0000000000000002 /* ClientSignature.swift in Sources */ = {isa = PBXBuildFile; fileRef = C1E5161A0000000000000001 /* ClientSignature.swift */; };
@@ -389,6 +391,7 @@
 		273A40A00FB6B45F6E05FAC1 /* MobileToolsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MobileToolsTests.swift; sourceTree = "<group>"; };
 		30DCD03A1950234EBB61EFEE /* ../../Shared/Mobile/MobileOutbox.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../Shared/Mobile/MobileOutbox.swift; sourceTree = "<group>"; };
 		485454500000000000000010 /* RemoteAccessTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RemoteAccessTests.swift; sourceTree = "<group>"; };
+		5C1115000000000000000003 /* ServerSkillsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ServerSkillsTests.swift; sourceTree = "<group>"; };
 		485454500000000000000011 /* ../../App/Shared/HTTPMessage.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../App/Shared/HTTPMessage.swift; sourceTree = "<group>"; };
 		485454500000000000000012 /* ../../App/Models/AccessToken.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../App/Models/AccessToken.swift; sourceTree = "<group>"; };
 		485454500000000000000013 /* ../../App/Controllers/RemoteAccess.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../App/Controllers/RemoteAccess.swift; sourceTree = "<group>"; };
@@ -485,8 +488,8 @@
 		B0D1DEADBEEF000000000001 /* BonjourDiscovery.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = BonjourDiscovery.swift; path = ../../CLI/BonjourDiscovery.swift; sourceTree = "<group>"; };
 		B0D1DEADBEEF000000000005 /* MCPServiceLoop.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = MCPServiceLoop.swift; path = ../../CLI/MCPServiceLoop.swift; sourceTree = "<group>"; };
 		B0D1DEADBEEF000000000007 /* MCPServiceLoopTests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = MCPServiceLoopTests.swift; sourceTree = "<group>"; };
-		B0D1DEADBEEF000000000009 /* MCPInitializeCompatibility.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = MCPInitializeCompatibility.swift; path = ../../CLI/MCPInitializeCompatibility.swift; sourceTree = "<group>"; };
-		B0D1DEADBEEF00000000000B /* MCPInitializeCompatibilityTests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = MCPInitializeCompatibilityTests.swift; sourceTree = "<group>"; };
+		B0D1DEADBEEF000000000009 /* MCPStdinFrames.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = MCPStdinFrames.swift; path = ../../CLI/MCPStdinFrames.swift; sourceTree = "<group>"; };
+		B0D1DEADBEEF00000000000B /* MCPStdinFramesTests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = MCPStdinFramesTests.swift; sourceTree = "<group>"; };
 		B13300000000000000000010 /* MusicTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MusicTests.swift; sourceTree = "<group>"; };
 		B13300000000000000000011 /* ../../App/Services/Music.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../App/Services/Music.swift; sourceTree = "<group>"; };
 		B13400000000000000000010 /* AppleScriptTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppleScriptTests.swift; sourceTree = "<group>"; };
@@ -551,6 +554,7 @@
 		B2C4D6E80000000000000011 /* ../../Shared/Mobile/MobileConfiguration.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../Shared/Mobile/MobileConfiguration.swift; sourceTree = "<group>"; };
 		B2C4D6E80000000000000013 /* MobileConfigurationTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MobileConfigurationTests.swift; sourceTree = "<group>"; };
 		C0A7E00000000000000000A1 /* ../../App/Controllers/ConnectionApprovalGate.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../App/Controllers/ConnectionApprovalGate.swift; sourceTree = "<group>"; };
+		5C1115000000000000000001 /* ../../App/Controllers/ServerSkills.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../App/Controllers/ServerSkills.swift; sourceTree = "<group>"; };
 		C0A7E00000000000000000B1 /* ConnectionApprovalGateTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ConnectionApprovalGateTests.swift; sourceTree = "<group>"; };
 		C1E5161A0000000000000001 /* ClientSignature.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = ClientSignature.swift; path = ../../CLI/ClientSignature.swift; sourceTree = "<group>"; };
 		C1E5161A0000000000000004 /* ClientSignatureTests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = ClientSignatureTests.swift; sourceTree = "<group>"; };
@@ -1138,6 +1142,7 @@
 				C0A7E00000000000000000B1 /* ConnectionApprovalGateTests.swift */,
 				D17E00000000000000000B01 /* ConnectionNotificationTests.swift */,
 				C0A7E00000000000000000A1 /* ../../App/Controllers/ConnectionApprovalGate.swift */,
+				5C1115000000000000000001 /* ../../App/Controllers/ServerSkills.swift */,
 				D17E00000000000000000A01 /* ../../App/Controllers/ConnectionNotifications.swift */,
 				A30000000000000000000010 /* HomeToolsTests.swift */,
 				E7C100000000000000000010 /* EngineTests.swift */,
@@ -1167,9 +1172,10 @@
 				75E148EAC5AC8B3263C5AA13 /* ServiceGroupConfigurationTests.swift */,
 				B0D1DEADBEEF000000000001 /* BonjourDiscovery.swift */,
 				B0D1DEADBEEF000000000007 /* MCPServiceLoopTests.swift */,
-				B0D1DEADBEEF000000000009 /* MCPInitializeCompatibility.swift */,
-				B0D1DEADBEEF00000000000B /* MCPInitializeCompatibilityTests.swift */,
+				B0D1DEADBEEF000000000009 /* MCPStdinFrames.swift */,
+				B0D1DEADBEEF00000000000B /* MCPStdinFramesTests.swift */,
 				485454500000000000000010 /* RemoteAccessTests.swift */,
+				5C1115000000000000000003 /* ServerSkillsTests.swift */,
 				485454500000000000000011 /* ../../App/Shared/HTTPMessage.swift */,
 				485454500000000000000012 /* ../../App/Models/AccessToken.swift */,
 				485454500000000000000013 /* ../../App/Controllers/RemoteAccess.swift */,
@@ -1863,13 +1869,15 @@
 				C0A7E00000000000000000B2 /* ConnectionApprovalGateTests.swift in Sources */,
 				D17E00000000000000000B02 /* ConnectionNotificationTests.swift in Sources */,
 				C0A7E00000000000000000A2 /* ../../App/Controllers/ConnectionApprovalGate.swift in Sources */,
+				5C1115000000000000000002 /* ../../App/Controllers/ServerSkills.swift in Sources */,
 				D17E00000000000000000A02 /* ../../App/Controllers/ConnectionNotifications.swift in Sources */,
 				B0D1DEADBEEF000000000002 /* BonjourDiscovery.swift in Sources */,
 				B0D1DEADBEEF000000000008 /* MCPServiceLoopTests.swift in Sources */,
 				B0D1DEADBEEF000000000006 /* MCPServiceLoop.swift in Sources */,
-				B0D1DEADBEEF00000000000A /* MCPInitializeCompatibility.swift in Sources */,
-				B0D1DEADBEEF00000000000C /* MCPInitializeCompatibilityTests.swift in Sources */,
+				B0D1DEADBEEF00000000000A /* MCPStdinFrames.swift in Sources */,
+				B0D1DEADBEEF00000000000C /* MCPStdinFramesTests.swift in Sources */,
 				485454500000000000000020 /* RemoteAccessTests.swift in Sources */,
+				5C1115000000000000000004 /* ServerSkillsTests.swift in Sources */,
 				485454500000000000000021 /* ../../App/Shared/HTTPMessage.swift in Sources */,
 				485454500000000000000022 /* ../../App/Models/AccessToken.swift in Sources */,
 				485454500000000000000023 /* ../../App/Controllers/RemoteAccess.swift in Sources */,
@@ -2773,8 +2781,8 @@
 			isa = XCRemoteSwiftPackageReference;
 			repositoryURL = "https://github.com/modelcontextprotocol/swift-sdk";
 			requirement = {
-				kind = upToNextMinorVersion;
-				minimumVersion = 0.12.0;
+				kind = upToNextMajorVersion;
+				minimumVersion = 1.0.0;
 			};
 		};
 		F8D8C48C2DCE0E6800369E5C /* XCRemoteSwiftPackageReference "JSONSchema" */ = {

@@ -1154,7 +1154,7 @@ final class PhotosTests: XCTestCase {
         }
         // The SDK turns a valid data URL into data, so the tool must take both kinds of value.
         let decoded = try decodedArguments(#"{"data": "data:image/png;base64,\#(base64)"}"#)
-        XCTAssertEqual(decoded["data"]?.dataValue?.1, png)
+        XCTAssertEqual(decoded["data"]?.binaryValue?.data, png)
     }
 
     func testSaveArgumentsDecodedFromJSONApplyTheSameChecks() throws {

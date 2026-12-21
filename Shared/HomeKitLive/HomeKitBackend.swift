@@ -19,7 +19,7 @@ final class HomeKitBackend: HomeBackend {
         case "homes_list":
             return .object([
                 "authorizationStatus": .int(Int(store.manager?.authorizationStatus.rawValue ?? 0)),
-                "homes": try Value(store.homes.map(homeSummary)),
+                "homes": try Value(encoding: store.homes.map(homeSummary)),
             ])
         case "home_export":
             let home = try store.home(args.string("home"))
@@ -29,41 +29,43 @@ final class HomeKitBackend: HomeBackend {
                 accessories.append(await accessoryDetail(accessory, includeValues: include))
             }
             return .object([
-                "home": try Value(homeSummary(home)),
-                "rooms": try Value(store.rooms(home).map { roomSummary($0, home: home) }),
-                "zones": try Value(home.zones.map(zoneSummary)),
-                "accessories": try Value(accessories),
-                "scenes": try Value(allScenes(home).map(sceneSummary)),
-                "automations": try Value(home.triggers.map(automationSummary)),
+                "home": try Value(encoding: homeSummary(home)),
+                "rooms": try Value(encoding: store.rooms(home).map { roomSummary($0, home: home) }),
+                "zones": try Value(encoding: home.zones.map(zoneSummary)),
+                "accessories": try Value(encoding: accessories),
+                "scenes": try Value(encoding: allScenes(home).map(sceneSummary)),
+                "automations": try Value(encoding: home.triggers.map(automationSummary)),
             ])
         case "rooms_list":
             let home = try store.home(args.string("home"))
-            return try Value(store.rooms(home).map { roomSummary($0, home: home) })
-        case "zones_list": return try Value(store.home(args.string("home")).zones.map(zoneSummary))
+            return try Value(encoding: store.rooms(home).map { roomSummary($0, home: home) })
+        case "zones_list": return try Value(encoding: store.home(args.string("home")).zones.map(zoneSummary))
         case "accessories_list": return try listAccessories(args)
         case "accessories_get":
             return try await Value(
-                accessoryDetail(
+                encoding: accessoryDetail(
                     store.accessory(args.required("accessory")),
                     includeValues: args.bool("include_values") ?? false
                 )
             )
-        case "characteristics_read": return try Value(await readBatch(args.ids("characteristics", required: true)))
-        case "scenes_list": return try Value(allScenes(store.home(args.string("home"))).map(sceneSummary))
-        case "automations_list": return try Value(store.home(args.string("home")).triggers.map(automationSummary))
+        case "characteristics_read":
+            return try Value(encoding: await readBatch(args.ids("characteristics", required: true)))
+        case "scenes_list": return try Value(encoding: allScenes(store.home(args.string("home"))).map(sceneSummary))
+        case "automations_list":
+            return try Value(encoding: store.home(args.string("home")).triggers.map(automationSummary))
         case "accessories_identify":
             let accessory = try store.accessory(args.required("accessory"))
             guard accessory.supportsIdentify else { throw HomeError("The accessory does not support identification.") }
             try await accessory.identify()
-            return try Value(accessorySummary(accessory))
+            return try Value(encoding: accessorySummary(accessory))
         case "accessories_rename":
             let accessory = try store.accessory(args.required("accessory"))
             try await accessory.updateName(args.name())
-            return try Value(accessorySummary(accessory))
+            return try Value(encoding: accessorySummary(accessory))
         case "services_rename":
             let service = try store.service(args.required("service"))
             try await service.updateName(args.name())
-            return try Value(serviceSummary(service))
+            return try Value(encoding: serviceSummary(service))
         case "accessories_assign_room": return try await assignRoom(args)
         case "accessories_remove":
             let accessory = try store.accessory(args.required("accessory"))
@@ -72,11 +74,11 @@ final class HomeKitBackend: HomeBackend {
             return removed(accessory.uniqueIdentifier)
         case "rooms_create":
             let home = try store.home(args.string("home"))
-            return try await Value(roomSummary(home.addRoom(named: args.name()), home: home))
+            return try await Value(encoding: roomSummary(home.addRoom(named: args.name()), home: home))
         case "rooms_rename":
             let (home, room) = try store.room(args.required("room"))
             try await room.updateName(args.name())
-            return try Value(roomSummary(room, home: home))
+            return try Value(encoding: roomSummary(room, home: home))
         case "rooms_remove":
             let (home, room) = try store.room(args.required("room"))
             try await home.removeRoom(room)
@@ -97,7 +99,7 @@ final class HomeKitBackend: HomeBackend {
         case "scenes_execute":
             let (home, scene) = try store.actionSet(args.required("scene"))
             try await home.executeActionSet(scene)
-            return try Value(sceneSummary(scene))
+            return try Value(encoding: sceneSummary(scene))
         case "scenes_remove":
             let (home, scene) = try store.actionSet(args.required("scene"))
             try await home.removeActionSet(scene)
@@ -108,7 +110,7 @@ final class HomeKitBackend: HomeBackend {
             let enabled = try args.bool("enabled")
             if let name { try await trigger.updateName(name) }
             if let enabled { try await trigger.enable(enabled) }
-            return try Value(automationSummary(trigger))
+            return try Value(encoding: automationSummary(trigger))
         case "automations_remove":
             let (home, trigger) = try store.trigger(args.required("automation"))
             try await home.removeTrigger(trigger)
@@ -138,7 +140,7 @@ final class HomeKitBackend: HomeBackend {
                     || (accessory.room?.uniqueIdentifier == home.roomForEntireHome().uniqueIdentifier) == inDefault)
                 && (name == nil || accessory.name.localizedCaseInsensitiveContains(name!))
         }
-        return try Value(accessories.map(accessorySummary))
+        return try Value(encoding: accessories.map(accessorySummary))
     }
 
     private func assignRoom(_ args: HomeArguments) async throws -> Value {
@@ -154,7 +156,7 @@ final class HomeKitBackend: HomeBackend {
                 results.append(BatchResult(id: id, ok: true))
             } catch { results.append(BatchResult(id: id, ok: false, error: homeErrorMessage(error))) }
         }
-        return try Value(results)
+        return try Value(encoding: results)
     }
 
     private func createZone(_ args: HomeArguments) async throws -> Value {
@@ -174,7 +176,7 @@ final class HomeKitBackend: HomeBackend {
             }
             throw original
         }
-        return try Value(zoneSummary(zone))
+        return try Value(encoding: zoneSummary(zone))
     }
 
     private func updateZone(_ args: HomeArguments) async throws -> Value {
@@ -196,7 +198,7 @@ final class HomeKitBackend: HomeBackend {
         for room in add where !zone.rooms.contains(where: { $0.uniqueIdentifier == room.uniqueIdentifier }) {
             try await zone.addRoom(room)
         }
-        return try Value(zoneSummary(zone))
+        return try Value(encoding: zoneSummary(zone))
     }
 
     private func preparedActions(_ input: [Value], home: HMHome) throws -> [(HMCharacteristic, NSCopying)] {
@@ -232,7 +234,7 @@ final class HomeKitBackend: HomeBackend {
             }
             throw original
         }
-        return try Value(sceneSummary(scene))
+        return try Value(encoding: sceneSummary(scene))
     }
 
     private func updateScene(_ args: HomeArguments) async throws -> Value {
@@ -265,7 +267,7 @@ final class HomeKitBackend: HomeBackend {
                 )
             }
         }
-        return try Value(sceneSummary(scene))
+        return try Value(encoding: sceneSummary(scene))
     }
 
     private func createAutomation(_ args: HomeArguments) async throws -> Value {
@@ -368,7 +370,7 @@ final class HomeKitBackend: HomeBackend {
             }
             throw original
         }
-        return try Value(automationSummary(trigger))
+        return try Value(encoding: automationSummary(trigger))
     }
 
     private func requireSameHome(_ owner: HMHome?, _ home: HMHome) throws {

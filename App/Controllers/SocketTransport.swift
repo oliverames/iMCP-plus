@@ -77,7 +77,7 @@ actor SocketTransport: Transport {
         continuation.finish()
     }
 
-    func send(_ data: Data) async throws {
+    func send(_ data: Data, options: TransportSendOptions) async throws {
         guard isConnected else {
             throw MCPError.transportError(POSIXError(.ENOTCONN))
         }

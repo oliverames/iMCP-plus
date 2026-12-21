@@ -1,0 +1,59 @@
+# Edit a note in place
+
+`notes_edit` changes parts of a note and leaves the rest alone, attachments included. It takes a list of `edits`, applies all of them or none, and checks the attachments afterwards. Preview every call with `dryRun: true`.
+
+## Point at the right paragraph
+
+- Get the paragraphs from `notes_structure` with `paragraphs: true`. They are numbered from 0.
+- Name a paragraph by `index`, or by text it contains. The text must match exactly one paragraph. If it matches more, the call is refused as `ambiguous_paragraph`: use the index.
+- In one call, each number counts the note as the edits before it leave it. To delete several paragraphs, go from the last to the first.
+
+## The edits
+
+| To do | `op` |
+|---|---|
+| Change words | `replace_text`, `insert_text`, `delete_text` |
+| Change or remove a paragraph | `replace_paragraph`, `delete_paragraph` |
+| Remove from one paragraph to another | `delete_range` |
+| Add paragraphs in a style | `insert_paragraphs` |
+| Make it a title, heading, subheading, body or list | `set_style` |
+| Bold, italic, underline, strikethrough, highlight, web link | `format_text` |
+| Tick a checklist item | `set_checked` |
+
+These work on one object, and each goes alone in its call:
+
+| To do | `op` |
+|---|---|
+| Change a cell, or add or delete a row | `set_cell`, `insert_rows`, `delete_row` |
+| Add, move or delete an attachment | `insert_attachment`, `move_attachment`, `delete_attachment` |
+| Add a drawing | `insert_drawing` |
+
+An attachment's id is `objects[].identifier` in `notes_structure`.
+
+## Common jobs
+
+- **Fix a typo:** `replace_text` with enough words around it to match once.
+- **Turn bold lines into real headings:** `set_style` with `heading` and `clear_bold: true`.
+- **Remove blank lines:** `delete_paragraph` for each, last first.
+- **Add a section in the middle:** `insert_paragraphs` after the paragraph before it. At the end, `notes_append_rich` is simpler.
+- **Make plain lines a checklist:** `set_style` with `checklist`.
+- **Add a table row:** `notes_table` with `append_rows`. Give one cell for each column. Never build the note again to add a row.
+- **Link to another note:** `notes_link`. `format_text` takes web and mail addresses only.
+
+## Checklists, tables and tags
+
+- A checklist item is one line. `notes_checklist` with `add` puts items at the end. With `replace: true`, it replaces the whole list.
+- Plain text leaves out what is in a table. Read cells with `notes_table` and `get`.
+- A tag is one word. Removing it from a note doesn't delete the tag.
+
+## Read the result
+
+- `verified: true` means that iMCP+ read the change back. With `verified: false`, read the note yourself. The change can still have landed, above all when the note ends in a list, so don't repeat it.
+- Trust `paragraphs` in the result over the before and after pairs, which can be off by one next to an insert.
+- To clear bold from part of a paragraph, use one `format_text` with `find` set to those words, alone in its call.
+- Bytes or backups of what an edit removed are named in the result, as `attachmentBackup`, `tableBackup` or `fileBackup`. Tell the user where they are if something went wrong.
+- An edit reaches the user's other devices when `notes_structure` shows `uploadPending: false`. That can take a minute, and it needs Notes to be open.
+
+## What is refused
+
+Locked and deleted notes, shared notes that the user can only view, and notes that haven't finished downloading from iCloud. An edit that would touch an attachment is also refused when the attachment isn't on this Mac. Tell the user which one it is.

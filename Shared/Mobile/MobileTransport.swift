@@ -308,7 +308,7 @@ actor MobileChannel: MobileTransportChannel {
         await finish()
     }
 
-    func send(_ data: Data) async throws {
+    func send(_ data: Data, options: TransportSendOptions) async throws {
         try await writeLine(data)
     }
 
@@ -474,19 +474,19 @@ enum MobilePeer {
             version: version,
             capabilities: .init(tools: .init(listChanged: false))
         )
-        await server.withMethodHandler(ListTools.self) { _ in
+        await server.setHandler(for: ListTools.self) { _, _ in
             try ListTools.Result(
                 tools: tools.map { tool in
                     MCP.Tool(
                         name: tool.name,
                         description: tool.description,
-                        inputSchema: try Value(tool.inputSchema),
+                        inputSchema: try Value(encoding: tool.inputSchema),
                         annotations: tool.annotations
                     )
                 }
             )
         }
-        await server.withMethodHandler(CallTool.self) { params in
+        await server.setHandler(for: CallTool.self) { params, _ in
             do {
                 guard let tool = tools.first(where: { $0.name == params.name }) else {
                     throw MobileError("Unknown tool: \(params.name)")
@@ -497,10 +497,10 @@ enum MobilePeer {
                 encoder.userInfo[Ontology.DateTime.timeZoneOverrideKey] = TimeZone.current
                 encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
                 let text = String(decoding: try encoder.encode(value), as: UTF8.self)
-                return CallTool.Result(content: [.text(text: text, annotations: nil, _meta: nil)], isError: false)
+                return CallTool.Result(content: [.text(text)], isError: false)
             } catch {
                 return CallTool.Result(
-                    content: [.text(text: "Error: \(ToolErrorText.message(for: error))", annotations: nil, _meta: nil)],
+                    content: [.text("Error: \(ToolErrorText.message(for: error))")],
                     isError: true
                 )
             }
@@ -511,7 +511,8 @@ enum MobilePeer {
     static func serve(_ channel: any MobileTransportChannel, tools: [Tool], version: String) async throws {
         let server = await server(tools, version: version)
         try await server.start(transport: channel)
-        await server.waitUntilCompleted()
+        // A lost connection ends the session like a closed one.
+        try? await server.waitUntilFinished()
         await server.stop()
     }
 }
@@ -1114,7 +1115,7 @@ actor MobileEncryptedChannel: MobileTransportChannel {
     private var sending = false
     private var sendWaiters: [CheckedContinuation<Void, Never>] = []
 
-    func send(_ data: Data) async throws {
+    func send(_ data: Data, options: TransportSendOptions) async throws {
         if sending {
             await withCheckedContinuation { continuation in
                 sendWaiters.append(continuation)

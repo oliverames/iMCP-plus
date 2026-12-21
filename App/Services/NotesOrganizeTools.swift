@@ -951,14 +951,13 @@ enum NotesOrganizeTools {
     /// wherever a template needs a real value.
     static func templatePlain(_ value: Value) -> Any {
         switch value {
-        case .string(let text): return text
+        case .string(let text): return value.binaryValue == nil ? text : NSNull()
         case .bool(let flag): return flag
         case .int(let int): return int
         case .double(let double): return double
         case .array(let list): return list.map(templatePlain)
         case .object(let object): return object.mapValues(templatePlain)
         case .null: return NSNull()
-        default: return NSNull()
         }
     }
 

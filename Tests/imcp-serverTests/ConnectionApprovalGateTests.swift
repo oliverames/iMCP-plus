@@ -93,11 +93,11 @@ final class ConnectionApprovalGateTests: XCTestCase {
     /// A handler refuses requests until approval
     /// even if it is registered before the connection is approved.
     func testApprovedHandlerRefusesUnapprovedConnection() async throws {
-        let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()
+        let (clientTransport, serverTransport) = InMemoryTransport.makePair()
         let gate = ConnectionApprovalGate()
         let calls = Counter()
         let server = MCP.Server(name: "test", version: "1.0")
-        await server.withApprovedMethodHandler(CallTool.self, gate: gate) { _ in
+        await server.setApprovedHandler(for: CallTool.self, gate: gate) { _, _ in
             await calls.increment()
             return CallTool.Result(content: [])
         }
@@ -105,7 +105,7 @@ final class ConnectionApprovalGateTests: XCTestCase {
         let client = try await RawClient(transport: clientTransport)
 
         try await client.send(id: "call", method: CallTool.name, params: ["name": "probe"])
-        try await client.assertError(id: "call", code: MCPError.invalidRequest(nil).code)
+        try await client.assertError(id: "call", code: MCPError.invalidRequest(nil).code.rawValue)
         let callsBeforeApproval = await calls.value
         XCTAssertEqual(callsBeforeApproval, 0)
 
@@ -134,9 +134,9 @@ final class ConnectionApprovalGateTests: XCTestCase {
             (ClientAdmission(verifiedSignature: nil), "Claude Code|false"),
         ]
         for (admission, expected) in cases {
-            let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()
+            let (clientTransport, serverTransport) = InMemoryTransport.makePair()
             let gate = ConnectionApprovalGate()
-            let server = MCP.Server(name: "test", version: "1.0")
+            let server = MCP.Server(name: "test", version: "1.0", admissionCheck: gate.admissionCheck)
             let connectionID = UUID()
             try await server.start(
                 transport: serverTransport,
@@ -144,12 +144,12 @@ final class ConnectionApprovalGateTests: XCTestCase {
                 admit: { clientInfo in admission.toolCallClient(for: clientInfo) },
                 registerHandlers: { client in
                     XCTAssertEqual(client.privateLogName, "claude-code")
-                    await server.withApprovedMethodHandler(CallTool.self, gate: gate) { _ in
+                    await server.setApprovedHandler(for: CallTool.self, gate: gate) { _, _ in
                         await ToolCallContext.withCall(connectionID: connectionID, client: client) {
                             let name = ToolCallContext.clientName ?? "nil"
                             let text = "\(name)|\(ToolCallContext.clientNameIsVerified)"
                             XCTAssertEqual(ToolCallContext.connectionID, connectionID)
-                            return CallTool.Result(content: [.text(text: text, annotations: nil, _meta: nil)])
+                            return CallTool.Result(content: [.text(text)])
                         }
                     }
                 }
@@ -173,7 +173,7 @@ final class ConnectionApprovalGateTests: XCTestCase {
     /// A connection that waits for approval has no tools to list again,
     /// so it gets no `tools/list_changed` notification.
     func testToolListChangedIsSentOnlyAfterApproval() async throws {
-        let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()
+        let (clientTransport, serverTransport) = InMemoryTransport.makePair()
         let gate = ConnectionApprovalGate()
         let server = MCP.Server(
             name: "test",
@@ -182,6 +182,8 @@ final class ConnectionApprovalGateTests: XCTestCase {
         )
         try await server.start(transport: serverTransport)
         let client = try await RawClient(transport: clientTransport)
+        try await client.send(id: "initialize", method: Initialize.name, params: initializeParameters)
+        try await client.assertResult(id: "initialize")
 
         let sentBeforeApproval = try await server.notify(
             ToolListChangedNotification.message(),
@@ -216,7 +218,7 @@ final class ToolErrorResultTests: XCTestCase {
     func testAnErrorBecomesAnErrorResult() throws {
         let result = try CallTool.Result(toolError: Refused())
         XCTAssertEqual(result.isError, true)
-        XCTAssertEqual(result.content, [.text(text: "Error: refused", annotations: nil, _meta: nil)])
+        XCTAssertEqual(result.content, [.text("Error: refused")])
     }
 
     /// Without a response, the client would wait for its timeout,
@@ -251,15 +253,15 @@ final class ToolErrorResultTests: XCTestCase {
             .object(["b": 2, "a": "/"])
         }
         XCTAssertEqual(text?.isError, false)
-        XCTAssertEqual(text?.content, [.text(text: #"{"a":"/","b":2}"#, annotations: nil, _meta: nil)])
+        XCTAssertEqual(text?.content, [.text(#"{"a":"/","b":2}"#)])
 
         let png = Data([0x89, 0x50, 0x4E, 0x47])
         let image = try await CallTool.Result.forToolCall(named: "probe", connectionID: id) {
-            .data(mimeType: "image/png", png)
+            .binary(mimeType: "image/png", png)
         }
         XCTAssertEqual(
             image?.content,
-            [.image(data: png.base64EncodedString(), mimeType: "image/png", annotations: nil, _meta: nil)]
+            [.image(png, mimeType: "image/png")]
         )
 
         let other = try await CallTool.Result.forToolCall(named: "probe", connectionID: id) { nil }
@@ -271,7 +273,7 @@ final class ToolErrorResultTests: XCTestCase {
             throw Refused()
         }
         XCTAssertEqual(result?.isError, true)
-        XCTAssertEqual(result?.content, [.text(text: "Error: refused", annotations: nil, _meta: nil)])
+        XCTAssertEqual(result?.content, [.text("Error: refused")])
     }
 
     /// The SDK sends nothing for a call that the client cancelled,
@@ -279,11 +281,11 @@ final class ToolErrorResultTests: XCTestCase {
     ///
     /// The handler runs the tool with `CallTool.Result.forToolCall`, as `ServerController`'s handler does.
     func testACancelledCallGetsNoResponse() async throws {
-        let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()
+        let (clientTransport, serverTransport) = InMemoryTransport.makePair()
         let started = AsyncStream<Void>.makeStream()
         let finished = AsyncStream<Void>.makeStream()
         let server = MCP.Server(name: "test", version: "1.0")
-        await server.withMethodHandler(CallTool.self) { _ in
+        await server.setHandler(for: CallTool.self) { _, _ in
             defer { finished.continuation.yield() }
             started.continuation.yield()
             let result = try await CallTool.Result.forToolCall(named: "probe", connectionID: UUID()) {
@@ -331,13 +333,14 @@ private struct Connection {
     let calls = Counter()
 
     init() async throws {
-        let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()
+        let (clientTransport, serverTransport) = InMemoryTransport.makePair()
+        let gate = ConnectionApprovalGate()
         let server = MCP.Server(
             name: "test",
             version: "1.0",
-            capabilities: .init(tools: .init(listChanged: true))
+            capabilities: .init(tools: .init(listChanged: true)),
+            admissionCheck: gate.admissionCheck
         )
-        let gate = ConnectionApprovalGate()
         let decision = decision
         let registrations = registrations
         let calls = calls
@@ -347,10 +350,10 @@ private struct Connection {
             gate: gate,
             approve: { _ in await decision.wait() },
             registerHandlers: {
-                await server.withApprovedMethodHandler(ListTools.self, gate: gate) { _ in
+                await server.setApprovedHandler(for: ListTools.self, gate: gate) { _, _ in
                     ListTools.Result(tools: [])
                 }
-                await server.withApprovedMethodHandler(CallTool.self, gate: gate) { _ in
+                await server.setApprovedHandler(for: CallTool.self, gate: gate) { _, _ in
                     await calls.increment()
                     return CallTool.Result(content: [])
                 }
@@ -366,7 +369,7 @@ private struct Connection {
     /// because no handler was registered,
     /// and that no tool ran.
     func assertRejected(id: String, file: StaticString = #filePath, line: UInt = #line) async throws {
-        try await client.assertError(id: id, code: MCPError.methodNotFound(nil).code, file: file, line: line)
+        try await client.assertError(id: id, code: MCPError.methodNotFound(nil).code.rawValue, file: file, line: line)
         let registrations = await registrations.value
         let calls = await calls.value
         XCTAssertEqual(registrations, 0, "Expected no handlers after \(id)", file: file, line: line)

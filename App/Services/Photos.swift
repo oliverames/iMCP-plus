@@ -1431,7 +1431,7 @@ final class PhotosService: Service {
         let data = try Self.jpegData(Self.sRGBImage(image), quality: jpegQuality)
         switch request.output {
         case .image:
-            return .data(mimeType: "image/jpeg", data)
+            return .binary(mimeType: "image/jpeg", data)
         case .reference:
             let url = try Self.writeReferenceFile(data, pathExtension: "jpg")
             return Self.referenceValue(
@@ -1545,7 +1545,7 @@ final class PhotosService: Service {
         let data = try ContactSheet.jpegData(sheet)
         switch request.output {
         case .image:
-            return .data(mimeType: "image/jpeg", data)
+            return .binary(mimeType: "image/jpeg", data)
         case .reference:
             try Task.checkCancellation()
             let url = try Self.writeReferenceFile(data, pathExtension: "jpg")
@@ -2418,17 +2418,13 @@ final class PhotosService: Service {
 
     /// The `data` argument, decoded and checked, or nil if it is absent.
     ///
-    /// The MCP SDK decodes a JSON string that is a valid data URL as `Value.data`,
-    /// and leaves other strings, such as plain base64, as `Value.string`,
-    /// so `data` can arrive as either.
+    /// The string is plain base64 or a base64 data URL.
     static func saveData(in arguments: [String: Value]) throws -> Data? {
         switch arguments["data"] {
         case nil, .null?:
             return nil
         case .string(let text)?:
             return try saveData(fromBase64: text)
-        case .data(_, let data)?:
-            return try checkedSaveData(data)
         default:
             throw PhotosError.invalidArgument("data must be a string of base64, or a data URL")
         }

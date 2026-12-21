@@ -401,7 +401,7 @@ enum AppWidget: String, CaseIterable, Sendable {
         let resolvedKind = tool.meta?[viewKey]?.stringValue ?? kind(forTool: tool.name)
         guard showsCard(for: tool, mode: mode) else {
             return tool.meta?["ui"] != nil || resolvedKind != nil
-                ? Metadata(additionalFields: [viewKey: .string(hiddenKind)]) : nil
+                ? Metadata(fields: [viewKey: .string(hiddenKind)]) : nil
         }
         guard let resolvedKind else { return nil }
         let reads = tool.annotations.readOnlyHint == true
@@ -411,7 +411,7 @@ enum AppWidget: String, CaseIterable, Sendable {
         ]
         let data = viewData.filter { $0.key != unchangedKey }
         if !data.isEmpty { fields[viewDataKey] = .object(data) }
-        return Metadata(additionalFields: fields)
+        return Metadata(fields: fields)
     }
 
     /// The kind of view for a call of `tool` that changed nothing. Music's cards tell a preview and a running job
@@ -426,7 +426,7 @@ enum AppWidget: String, CaseIterable, Sendable {
     /// The `_meta` of a failed call of `tool`: a card that says so, under the tool's title.
     static func failureMeta(for tool: Tool, mode: CardMode = cardMode()) -> Metadata? {
         guard showsCard(for: tool, mode: mode) else { return nil }
-        return Metadata(additionalFields: [
+        return Metadata(fields: [
             viewKey: .string(failedKind),
             viewDataKey: ["title": .string(tool.annotations.title ?? tool.name)],
         ])
@@ -436,9 +436,9 @@ enum AppWidget: String, CaseIterable, Sendable {
     static func addingViewMeta(to result: CallTool.Result, for tool: Tool) -> CallTool.Result {
         guard let added = resultMeta(for: tool) else { return result }
         var result = result
-        var fields = result._meta?.fields ?? [:]
+        var fields = result.meta?.fields ?? [:]
         for (key, value) in added.fields where fields[key] == nil { fields[key] = value }
-        result._meta = Metadata(additionalFields: fields)
+        result.meta = Metadata(fields: fields)
         return result
     }
 
@@ -457,7 +457,7 @@ enum AppWidget: String, CaseIterable, Sendable {
             uri: uri,
             title: "iMCP",
             mimeType: Self.mimeType,
-            _meta: Metadata(additionalFields: ["ui": Self.policy])
+            meta: Metadata(fields: ["ui": Self.policy])
         )
     }
 
@@ -465,7 +465,7 @@ enum AppWidget: String, CaseIterable, Sendable {
     func contents(for requested: String) -> ReadResource.Result? {
         guard let html else { return nil }
         return ReadResource.Result(contents: [
-            .text(html, uri: requested, mimeType: Self.mimeType, _meta: Metadata(additionalFields: ["ui": Self.policy]))
+            .text(html, uri: requested, mimeType: Self.mimeType, meta: Metadata(fields: ["ui": Self.policy]))
         ])
     }
 

@@ -16,12 +16,12 @@ enum NotesOffers {
                     Prompt.Argument(
                         name: "days",
                         description: "Days of recent changes to inspect (default 7).",
-                        required: false
+                        isRequired: false
                     ),
                     Prompt.Argument(
                         name: "folder",
                         description: "Optional folder name or identifier to focus on.",
-                        required: false
+                        isRequired: false
                     ),
                 ]
             ),
@@ -36,7 +36,7 @@ enum NotesOffers {
                     Prompt.Argument(
                         name: "note",
                         description: "Note identifier, UUID, or title to summarize.",
-                        required: true
+                        isRequired: true
                     )
                 ]
             ),
@@ -51,22 +51,22 @@ enum NotesOffers {
                     Prompt.Argument(
                         name: "topic",
                         description: "Subject or brief for the new note.",
-                        required: true
+                        isRequired: true
                     ),
                     Prompt.Argument(
                         name: "folder",
                         description: "Optional destination folder.",
-                        required: false
+                        isRequired: false
                     ),
                     Prompt.Argument(
                         name: "account",
                         description: "Optional Notes account.",
-                        required: false
+                        isRequired: false
                     ),
                     Prompt.Argument(
                         name: "tags",
                         description: "Optional comma-separated tags to include.",
-                        required: false
+                        isRequired: false
                     ),
                 ]
             ),
@@ -133,8 +133,8 @@ enum NotesOffers {
         }
 
         return GetPrompt.Result(
-            description: description,
-            messages: [.user(.text(text: text))]
+            messages: [.user(.text(text))],
+            description: description
         )
     }
 
@@ -255,6 +255,8 @@ enum NotesOffers {
                     || resourceRef.uri == folderTemplate
                     || resourceKind(for: resourceRef.uri) != nil
             else { return nil }
+        default:
+            return nil
         }
 
         switch argumentName {
