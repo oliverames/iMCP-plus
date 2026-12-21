@@ -41,6 +41,10 @@ A review of the merged branches found 15 defects. The ones worth remembering: a 
 
 **Not verified**: no build with these changes has run as an app. The Home window, a change to a noted card, Music writes and Finder tags need a live check (#13).
 
+**Offered upstream**: three bug fixes, each compiled and tested but not run as an app: mattt/iMCP#466 (coordinates that end the app, and whole numbers), #467 (deleted Notes folders) and #468 (a long `shortcuts` list never returned). The fork already has all three.
+
+mattt/iMCP#469 (finish running calls before quitting) and the ideas in #470 to #472 (Shortcuts folders, copying files, missing permissions) were opened and closed the same day. On mattt/iMCP#364 Mattt asked for no new pull requests beyond the ones requested there, and the fork had agreed to wait. Read that thread before offering anything else.
+
 ---
 
 ## 2026-12-21 - iMCP+ serves skills for every service; Swift MCP SDK 1.0
