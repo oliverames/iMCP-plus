@@ -415,17 +415,17 @@ final class NotesUploadNudgeTests: XCTestCase {
         XCTAssertEqual(recorder.statusCalls, 1)
     }
 
-    func testSyncPushRefusesWhenNotesIsNotRunning() async {
+    func testSyncPushLaunchesAClosedNotesAndStillVerifiesTheFolder() async throws {
         let recorder = PushRecorder()
         recorder.running = false
-        do {
-            _ = try await syncPush(recorder)
-            XCTFail("expected a refusal")
-        } catch let error as NotesPrivate.Failure {
-            XCTAssertEqual(error.code, "notes_not_running")
-        } catch { XCTFail("\(error)") }
+        let result = try await syncPush(recorder, verifyFolders: [PushRecorder.inboxID])
+        XCTAssertEqual(result["status"] as? String, "scheduled")
+        XCTAssertEqual(result["notesWasRunning"] as? Bool, false)
+        XCTAssertEqual(result["notesRestarted"] as? Bool, false)
+        XCTAssertEqual(try onlyEntry(result)["adoptedByNotes"] as? Bool, true)
         XCTAssertEqual(recorder.quitCalls, 0)
-        XCTAssertEqual(recorder.launchCalls, 0)
+        XCTAssertEqual(recorder.launchCalls, 1)
+        XCTAssertEqual(recorder.events.prefix(2), ["launch", "status"])
     }
 
     func testSyncPushNeverForcesNotesThatStayOpen() async {

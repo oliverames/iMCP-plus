@@ -614,8 +614,8 @@ enum NotesSyncPush {
         return entry
     }
 
-    /// Resolves any folders to verify in the database, refuses when Notes is not running, quits it and
-    /// waits for it to be gone (never forcing it), relaunches it and waits for it to be running again,
+    /// Resolves any folders to verify in the database, quits Notes when it is running and waits for it to be
+    /// gone (never forcing it), launches it in the background and waits for it to be running again,
     /// reads the sync status back, then checks each folder's adoption through scripting. Each wait is
     /// bounded by `timeout`. The result carries `uploadVerified: false`: a relaunch starts the sweep,
     /// it does not prove any upload finished.
@@ -640,13 +640,8 @@ enum NotesSyncPush {
                 )
             }
         }
-        guard await environment.isNotesRunning() else {
-            throw NotesPrivate.Failure(
-                code: "notes_not_running",
-                message:
-                    "Notes is not running, so there is nothing to relaunch. Open Notes first; its launch uploads everything pending.",
-            )
-        }
+        // A closed Notes is launched in the background, which starts the same upload sweep a relaunch does.
+        let wasRunning = await environment.isNotesRunning()
         // Once Notes has been asked to quit, a cancelled call must not leave it quit: a phone
         // caller whose budget runs out cancels between the quit and the relaunch, and the
         // compensating relaunch below runs detached so the cancellation cannot stop it too.
@@ -657,19 +652,21 @@ enum NotesSyncPush {
         var quitConfirmed = false
         var relaunched = false
         do {
-            quitAttempted = true
-            try await environment.quitNotes()
-            let quit = try await waitUntil(timeout: timeout, pollInterval: pollInterval, environment: environment) {
-                !(await environment.isNotesRunning())
+            if wasRunning {
+                quitAttempted = true
+                try await environment.quitNotes()
+                let quit = try await waitUntil(timeout: timeout, pollInterval: pollInterval, environment: environment) {
+                    !(await environment.isNotesRunning())
+                }
+                guard quit else {
+                    throw NotesPrivate.Failure(
+                        code: "notes_did_not_quit",
+                        message:
+                            "Notes.app did not quit in time, so it was not forced and nothing was relaunched. Inspect Notes before retrying.",
+                    )
+                }
+                quitConfirmed = true
             }
-            guard quit else {
-                throw NotesPrivate.Failure(
-                    code: "notes_did_not_quit",
-                    message:
-                        "Notes.app did not quit in time, so it was not forced and nothing was relaunched. Inspect Notes before retrying.",
-                )
-            }
-            quitConfirmed = true
             try await environment.launchNotes()
             relaunched = true
             let launched = try await waitUntil(timeout: timeout, pollInterval: pollInterval, environment: environment) {
@@ -710,8 +707,8 @@ enum NotesSyncPush {
                 "sweepStarted": true,
                 "uploadVerified": false,
                 "verified": !verificationFailed,
-                "notesWasRunning": true,
-                "notesRestarted": true,
+                "notesWasRunning": wasRunning,
+                "notesRestarted": wasRunning,
                 "syncStatus": totals,
                 "warnings": warnings,
             ]
