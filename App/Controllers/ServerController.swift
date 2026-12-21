@@ -1166,7 +1166,7 @@ final class ServerController: ObservableObject {
                 let trust = try credentials.alwaysTrust(request)
                 // Removing the trusted client closes the connections that it was trusted for.
                 for case let (connectionID as UUID, _) in entry.waiters {
-                    credentialSessions.add(connectionID, credentialID: trust.record.id)
+                    credentialSessions.approve(connectionID, recordID: trust.record.id)
                 }
             } catch {
                 log.error("Failed to trust client: \(String(describing: error), privacy: .public)")
@@ -1210,17 +1210,17 @@ final class ServerController: ObservableObject {
         resolution.promoted.forEach(presentApproval)
     }
 
-    /// Records that a trusted client connected or made a tool call.
+    /// Records that a trusted client connected or ran a tool.
     private func recordTrustedClientUse(id: String) {
         if credentials.recordUse(id: id) {
             objectWillChange.send()
         }
     }
 
-    /// Records activity for the trusted client behind a local connection, if any.
+    /// Records activity for the trusted client behind a connection, if any.
     private func recordTrustedClientUse(for connectionID: UUID) {
-        guard let credentialID = credentialSessions.credentialID(for: connectionID) else { return }
-        recordTrustedClientUse(id: credentialID)
+        guard let recordID = credentialSessions.approvedRecordID(for: connectionID) else { return }
+        recordTrustedClientUse(id: recordID)
     }
 
     /// Releases what the app holds for a connection that closed.
@@ -1253,7 +1253,7 @@ final class ServerController: ObservableObject {
 
     init() {
         ServiceWrites.migrateLegacySettings()
-        ServiceWrites.keepEarlierDefault(true, serviceID: MusicService.shared.serviceID, ifSet: "musicEnabled")
+        ServiceWrites.keepEarlierDefault(true, serviceID: MusicService.shared.serviceID, ifOn: "musicEnabled")
         // Before anything reads the per-tool switches: a Reminders tool that takes over from an engine tool
         // that was off starts off too. Nothing is ever turned on. Settings says what moved.
         RemindersMigration.migrate()
@@ -1560,7 +1560,7 @@ final class ServerController: ObservableObject {
             log.notice(
                 "Client \(record.displayName) presented a trusted \(record.signature == nil ? "credential" : "signature"), auto-approving"
             )
-            credentialSessions.add(connectionID, credentialID: record.id)
+            credentialSessions.approve(connectionID, recordID: record.id)
             recordTrustedClientUse(id: record.id)
             approve(record.admission)
 

@@ -1931,7 +1931,9 @@ actor MobileService: MobileBackend {
             )
         }
         if domain == .home && matched.isWrite {
-            let names = await homeWriteNames(for: input, via: link)
+            let names = try await HomeConfirmation.names(for: input) {
+                try await send($0, $1, readOnly: true, to: link)
+            }
             try await HomeService.shared.approveHomeWrite(tool: matched.name, input: input, names: names)
         }
         do {
@@ -1953,23 +1955,6 @@ actor MobileService: MobileBackend {
         throw MobileError(
             "\(matched.name): connection lost before answer, change may have completed on iPhone/iPad, check before retrying."
         )
-    }
-
-    /// Names for what a Home write refers to by identifier, read live from the phone.
-    /// A failure leaves the identifiers as they are.
-    private func homeWriteNames(for input: [String: Value], via link: any MobilePeerLink) async -> [String: String] {
-        guard !HomeConfirmation.identifiers(in: input).isEmpty else { return [:] }
-        guard let homes = try? await send("homes_list", [:], readOnly: true, to: link),
-            let homesList = homes.objectValue?["homes"]?.arrayValue
-        else { return [:] }
-        var names: [String: String] = [:]
-        for home in homesList {
-            guard let id = home.objectValue?["id"]?.stringValue,
-                let export = try? await send("home_export", ["home": .string(id)], readOnly: true, to: link)
-            else { continue }
-            names.merge(HomeConfirmation.names(in: export)) { first, _ in first }
-        }
-        return names
     }
 
     /// The mobile domains the connected phone reports on, for the hub's routing.

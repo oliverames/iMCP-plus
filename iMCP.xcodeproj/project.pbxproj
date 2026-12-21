@@ -40,6 +40,7 @@
 		5A1F00000000000000000041 /* ISO8601DateTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A1F00000000000000000011 /* ISO8601DateTests.swift */; };
 		5A1F00000000000000000042 /* PhoneTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A1F00000000000000000012 /* PhoneTests.swift */; };
 		5A1F00000000000000000043 /* ../../Shared/Services/ToolArguments.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A1F00000000000000000013 /* ../../Shared/Services/ToolArguments.swift */; };
+		544F4F000000000000000026 /* ../../Shared/Services/CoordinateArguments.swift in Sources */ = {isa = PBXBuildFile; fileRef = 544F4F000000000000000016 /* ../../Shared/Services/CoordinateArguments.swift */; };
 		5A1F00000000000000000044 /* ../../App/Shared/PhoneNumberMatch.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A1F00000000000000000014 /* ../../App/Shared/PhoneNumberMatch.swift */; };
 		5A1F00000000000000000045 /* ../../App/Services/Phone.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A1F00000000000000000015 /* ../../App/Services/Phone.swift */; };
 		5A1F00000000000000000046 /* ../../Shared/Services/Calendar.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A1F00000000000000000016 /* ../../Shared/Services/Calendar.swift */; };
@@ -171,9 +172,11 @@
 		B13900000000000000000051 /* ../../App/Services/SafariLibrary.swift in Sources */ = {isa = PBXBuildFile; fileRef = B13900000000000000000050 /* ../../App/Services/SafariLibrary.swift */; };
 		B13900000000000000000061 /* ../../App/Services/SafariTabs.swift in Sources */ = {isa = PBXBuildFile; fileRef = B13900000000000000000060 /* ../../App/Services/SafariTabs.swift */; };
 		B13A00000000000000000011 /* MusicPlaylistWritesTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B13A00000000000000000010 /* MusicPlaylistWritesTests.swift */; };
+		B13A00000000000000000051 /* MusicLibraryReadsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B13A00000000000000000050 /* MusicLibraryReadsTests.swift */; };
 		B13A00000000000000000021 /* ../../App/Services/MusicPlaylistWrites.swift in Sources */ = {isa = PBXBuildFile; fileRef = B13A00000000000000000020 /* ../../App/Services/MusicPlaylistWrites.swift */; };
 		B13A00000000000000000031 /* ../../App/Services/MusicLibrary.swift in Sources */ = {isa = PBXBuildFile; fileRef = B13A00000000000000000030 /* ../../App/Services/MusicLibrary.swift */; };
 		B13A00000000000000000041 /* ../../App/Services/MusicLibraryTools.swift in Sources */ = {isa = PBXBuildFile; fileRef = B13A00000000000000000040 /* ../../App/Services/MusicLibraryTools.swift */; };
+		B13A00000000000000000061 /* ../../App/Services/MusicLibraryReads.swift in Sources */ = {isa = PBXBuildFile; fileRef = B13A00000000000000000060 /* ../../App/Services/MusicLibraryReads.swift */; };
 		B13B00000000000000000020 /* NotesInlineTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B13B00000000000000000010 /* NotesInlineTests.swift */; };
 		B14000000000000000000020 /* CalendarSelectionTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B14000000000000000000010 /* CalendarSelectionTests.swift */; };
 		B14000000000000000000021 /* ../../Shared/Services/CalendarSelection.swift in Sources */ = {isa = PBXBuildFile; fileRef = B14000000000000000000011 /* ../../Shared/Services/CalendarSelection.swift */; };
@@ -314,6 +317,8 @@
 		FA1100000000000000000012 /* ../../App/Controllers/PublicSite.swift in Sources */ = {isa = PBXBuildFile; fileRef = FA1100000000000000000002 /* ../../App/Controllers/PublicSite.swift */; };
 		FA1100000000000000000F12 /* MacHubTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = FA1100000000000000000F02 /* MacHubTests.swift */; };
 		NSP000000000000000000011 /* NotesSharedSelectorProbeTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = NSP000000000000000000010 /* NotesSharedSelectorProbeTests.swift */; };
+		CA7C0F000000000000000011 /* ../../App/Services/CaptureConfirmation.swift in Sources */ = {isa = PBXBuildFile; fileRef = CA7C0F000000000000000010 /* ../../App/Services/CaptureConfirmation.swift */; };
+		5C0C7A000000000000000011 /* ../../App/Services/ShortcutRunConfirmation.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5C0C7A000000000000000010 /* ../../App/Services/ShortcutRunConfirmation.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -417,6 +422,7 @@
 		5A1F00000000000000000011 /* ISO8601DateTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ISO8601DateTests.swift; sourceTree = "<group>"; };
 		5A1F00000000000000000012 /* PhoneTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhoneTests.swift; sourceTree = "<group>"; };
 		5A1F00000000000000000013 /* ../../Shared/Services/ToolArguments.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../Shared/Services/ToolArguments.swift; sourceTree = "<group>"; };
+		544F4F000000000000000016 /* ../../Shared/Services/CoordinateArguments.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../Shared/Services/CoordinateArguments.swift; sourceTree = "<group>"; };
 		5A1F00000000000000000014 /* ../../App/Shared/PhoneNumberMatch.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../App/Shared/PhoneNumberMatch.swift; sourceTree = "<group>"; };
 		5A1F00000000000000000015 /* ../../App/Services/Phone.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../App/Services/Phone.swift; sourceTree = "<group>"; };
 		5A1F00000000000000000016 /* ../../Shared/Services/Calendar.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../Shared/Services/Calendar.swift; sourceTree = "<group>"; };
@@ -532,9 +538,11 @@
 		B13900000000000000000050 /* ../../App/Services/SafariLibrary.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../App/Services/SafariLibrary.swift; sourceTree = "<group>"; };
 		B13900000000000000000060 /* ../../App/Services/SafariTabs.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../App/Services/SafariTabs.swift; sourceTree = "<group>"; };
 		B13A00000000000000000010 /* MusicPlaylistWritesTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MusicPlaylistWritesTests.swift; sourceTree = "<group>"; };
+		B13A00000000000000000050 /* MusicLibraryReadsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MusicLibraryReadsTests.swift; sourceTree = "<group>"; };
 		B13A00000000000000000020 /* ../../App/Services/MusicPlaylistWrites.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../App/Services/MusicPlaylistWrites.swift; sourceTree = "<group>"; };
 		B13A00000000000000000030 /* ../../App/Services/MusicLibrary.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../App/Services/MusicLibrary.swift; sourceTree = "<group>"; };
 		B13A00000000000000000040 /* ../../App/Services/MusicLibraryTools.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../App/Services/MusicLibraryTools.swift; sourceTree = "<group>"; };
+		B13A00000000000000000060 /* ../../App/Services/MusicLibraryReads.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../App/Services/MusicLibraryReads.swift; sourceTree = "<group>"; };
 		B13B00000000000000000010 /* NotesInlineTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NotesInlineTests.swift; sourceTree = "<group>"; };
 		B14000000000000000000010 /* CalendarSelectionTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CalendarSelectionTests.swift; sourceTree = "<group>"; };
 		B14000000000000000000011 /* ../../Shared/Services/CalendarSelection.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../Shared/Services/CalendarSelection.swift; sourceTree = "<group>"; };
@@ -558,6 +566,8 @@
 		C0A7E00000000000000000B1 /* ConnectionApprovalGateTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ConnectionApprovalGateTests.swift; sourceTree = "<group>"; };
 		C1E5161A0000000000000001 /* ClientSignature.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = ClientSignature.swift; path = ../../CLI/ClientSignature.swift; sourceTree = "<group>"; };
 		C1E5161A0000000000000004 /* ClientSignatureTests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = ClientSignatureTests.swift; sourceTree = "<group>"; };
+		CA7C0F000000000000000010 /* ../../App/Services/CaptureConfirmation.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../App/Services/CaptureConfirmation.swift; sourceTree = "<group>"; };
+		5C0C7A000000000000000010 /* ../../App/Services/ShortcutRunConfirmation.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../App/Services/ShortcutRunConfirmation.swift; sourceTree = "<group>"; };
 		C1E5161B0000000000000001 /* SignatureService.xpc */ = {isa = PBXFileReference; explicitFileType = "wrapper.xpc-service"; includeInIndex = 0; path = SignatureService.xpc; sourceTree = BUILT_PRODUCTS_DIR; };
 		C1E5161B0000000000000004 /* SignatureService.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = SignatureService.swift; path = ../../App/Controllers/SignatureService.swift; sourceTree = "<group>"; };
 		C1E5161B0000000000000005 /* SignatureServiceTests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = SignatureServiceTests.swift; sourceTree = "<group>"; };
@@ -700,6 +710,7 @@
 				Services/CalendarSelection.swift,
 				Services/Contacts.swift,
 				Services/ContactsExtensions.swift,
+				Services/CoordinateArguments.swift,
 				Services/EventKitExtensions.swift,
 				Services/Home.swift,
 				Services/HomeHelperLocator.swift,
@@ -950,6 +961,7 @@
 				5A1F00000000000000000011 /* ISO8601DateTests.swift */,
 				5A1F00000000000000000012 /* PhoneTests.swift */,
 				5A1F00000000000000000013 /* ../../Shared/Services/ToolArguments.swift */,
+				544F4F000000000000000016 /* ../../Shared/Services/CoordinateArguments.swift */,
 				5A1F00000000000000000014 /* ../../App/Shared/PhoneNumberMatch.swift */,
 				5A1F00000000000000000015 /* ../../App/Services/Phone.swift */,
 				5A1F00000000000000000016 /* ../../Shared/Services/Calendar.swift */,
@@ -1006,6 +1018,8 @@
 				B13600000000000000000030 /* OutboundConfirmationTests.swift */,
 				B13600000000000000000040 /* ../../Shared/Services/OutboundConfirmation.swift */,
 				B13600000000000000000050 /* ../../App/Views/OutboundConfirmationView.swift */,
+				CA7C0F000000000000000010 /* ../../App/Services/CaptureConfirmation.swift */,
+				5C0C7A000000000000000010 /* ../../App/Services/ShortcutRunConfirmation.swift */,
 				B13500000000000000000011 /* ../../App/Services/NotesWriting.swift */,
 				B13500000000000000000012 /* ../../App/Services/NotesWriteTools.swift */,
 				B13800000000000000000010 /* UnattendedTests.swift */,
@@ -1054,8 +1068,10 @@
 				A1A700000000000000000010 /* AppLauncherTests.swift */,
 				A1A700000000000000000020 /* ../../App/Services/AppLauncher.swift */,
 				B13A00000000000000000010 /* MusicPlaylistWritesTests.swift */,
+				B13A00000000000000000050 /* MusicLibraryReadsTests.swift */,
 				B13A00000000000000000030 /* ../../App/Services/MusicLibrary.swift */,
 				B13A00000000000000000040 /* ../../App/Services/MusicLibraryTools.swift */,
+				B13A00000000000000000060 /* ../../App/Services/MusicLibraryReads.swift */,
 				B13A00000000000000000020 /* ../../App/Services/MusicPlaylistWrites.swift */,
 				F5C100000000000000000010 /* ShortcutsCreateTests.swift */,
 				F5C100000000000000000020 /* ../../App/Services/ShortcutsCreate.swift */,
@@ -1651,6 +1667,7 @@
 				5A1F00000000000000000041 /* ISO8601DateTests.swift in Sources */,
 				5A1F00000000000000000042 /* PhoneTests.swift in Sources */,
 				5A1F00000000000000000043 /* ../../Shared/Services/ToolArguments.swift in Sources */,
+				544F4F000000000000000026 /* ../../Shared/Services/CoordinateArguments.swift in Sources */,
 				5A1F00000000000000000044 /* ../../App/Shared/PhoneNumberMatch.swift in Sources */,
 				5A1F00000000000000000045 /* ../../App/Services/Phone.swift in Sources */,
 				5A1F00000000000000000046 /* ../../Shared/Services/Calendar.swift in Sources */,
@@ -1707,6 +1724,8 @@
 				B13600000000000000000031 /* OutboundConfirmationTests.swift in Sources */,
 				B13600000000000000000041 /* ../../Shared/Services/OutboundConfirmation.swift in Sources */,
 				B13600000000000000000051 /* ../../App/Views/OutboundConfirmationView.swift in Sources */,
+				CA7C0F000000000000000011 /* ../../App/Services/CaptureConfirmation.swift in Sources */,
+				5C0C7A000000000000000011 /* ../../App/Services/ShortcutRunConfirmation.swift in Sources */,
 				B13500000000000000000021 /* ../../App/Services/NotesWriting.swift in Sources */,
 				B13500000000000000000022 /* ../../App/Services/NotesWriteTools.swift in Sources */,
 				B13800000000000000000011 /* UnattendedTests.swift in Sources */,
@@ -1755,8 +1774,10 @@
 				A1A700000000000000000011 /* AppLauncherTests.swift in Sources */,
 				A1A700000000000000000021 /* ../../App/Services/AppLauncher.swift in Sources */,
 				B13A00000000000000000011 /* MusicPlaylistWritesTests.swift in Sources */,
+				B13A00000000000000000051 /* MusicLibraryReadsTests.swift in Sources */,
 				B13A00000000000000000031 /* ../../App/Services/MusicLibrary.swift in Sources */,
 				B13A00000000000000000041 /* ../../App/Services/MusicLibraryTools.swift in Sources */,
+				B13A00000000000000000061 /* ../../App/Services/MusicLibraryReads.swift in Sources */,
 				B13A00000000000000000021 /* ../../App/Services/MusicPlaylistWrites.swift in Sources */,
 				F5C100000000000000000011 /* ShortcutsCreateTests.swift in Sources */,
 				F5C100000000000000000021 /* ../../App/Services/ShortcutsCreate.swift in Sources */,
