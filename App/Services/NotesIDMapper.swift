@@ -489,6 +489,43 @@ enum NotesIDTable {
         }
     }
 
+    /// How many cloud objects (notes, folders, smart folders, attachments, and the rest) have local changes
+    /// that wait to upload, read from the cloud state rows: an object waits while its current local version is
+    /// ahead of the version last synced to iCloud. A state whose counters can't be compared is counted as
+    /// unknown. Preview images are left out, because Notes uploads one inside its attachment's record and their
+    /// counters never catch up. The query follows NotesCTL's `sync_status` (MIT). Throws when the database
+    /// has no such counters.
+    static func cloudStateCounts(databaseAt url: URL) throws -> NotesCloudStateCounts {
+        try withConnection(url) { connection in
+            var counts = NotesCloudStateCounts()
+            try run(
+                connection,
+                """
+                SELECT entity.Z_NAME,
+                    SUM(CASE WHEN comparable AND state.ZCURRENTLOCALVERSION > state.ZLATESTVERSIONSYNCEDTOCLOUD
+                        THEN 1 ELSE 0 END),
+                    SUM(CASE WHEN comparable THEN 0 ELSE 1 END)
+                FROM (
+                    SELECT state.*, (typeof(state.ZCURRENTLOCALVERSION) IN ('integer', 'real')
+                        AND typeof(state.ZLATESTVERSIONSYNCEDTOCLOUD) IN ('integer', 'real')
+                        AND state.ZCURRENTLOCALVERSION >= 0 AND state.ZLATESTVERSIONSYNCEDTOCLOUD >= 0) AS comparable
+                    FROM ZICCLOUDSTATE state
+                ) state
+                JOIN ZICCLOUDSYNCINGOBJECT object ON object.ZCLOUDSTATE = state.Z_PK
+                LEFT JOIN Z_PRIMARYKEY entity ON entity.Z_ENT = object.Z_ENT
+                WHERE entity.Z_NAME IS NULL OR entity.Z_NAME != 'ICAttachmentPreviewImage'
+                GROUP BY entity.Z_NAME
+                """,
+                []
+            ) { statement in
+                let kind = NotesCloudStateCounts.kind(ofEntity: text(statement, 0))
+                counts.pending[kind, default: 0] += Int(sqlite3_column_int64(statement, 1))
+                counts.unknown[kind, default: 0] += Int(sqlite3_column_int64(statement, 2))
+            }
+            return counts
+        }
+    }
+
     // MARK: SQLite
 
     private enum Binding {
@@ -700,6 +737,26 @@ struct NoNotesIDMapper: NotesIDMapping {
 }
 
 // MARK: - Folder trees
+
+/// The cloud objects that wait to upload, and those whose upload state can't be read, by kind
+/// (`notes`, `folders`, `attachments`, `other`), as `NotesIDTable.cloudStateCounts` reads them.
+struct NotesCloudStateCounts: Equatable, Sendable {
+    var pending: [String: Int] = [:]
+    var unknown: [String: Int] = [:]
+
+    var pendingTotal: Int { pending.values.reduce(0, +) }
+    var unknownTotal: Int { unknown.values.reduce(0, +) }
+
+    /// The kind an entity name counts under. A smart folder is a folder.
+    static func kind(ofEntity name: String?) -> String {
+        switch name {
+        case "ICNote": "notes"
+        case "ICFolder": "folders"
+        case "ICAttachment": "attachments"
+        default: "other"
+        }
+    }
+}
 
 /// One locked note with no folder, as the Notes database records it.
 struct NotesLockedFolderlessNote: Equatable, Sendable {
