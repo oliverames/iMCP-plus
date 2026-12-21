@@ -334,11 +334,9 @@ enum MacMCPClient: Sendable {
         let transport = HTTPClientTransport(
             endpoint: endpoint.url,
             configuration: configuration,
-            streaming: false,
+            opensStandaloneStream: false,
             requestModifier: { request in
-                var request = request
                 request.setValue("Bearer \(endpoint.token)", forHTTPHeaderField: "Authorization")
-                return request
             }
         )
         let client = Client(
