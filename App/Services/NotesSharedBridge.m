@@ -1738,27 +1738,69 @@ static NSDictionary *paperLegacyStrokesJSON(NSString *bundlePath) {
               @"bundle" : paperBundleMeta(bundlePath, dbPath) };
 }
 
-/// NotesShared's fallback PDF for a Paper attachment, when it can be asked
-/// for and read. The engine's macOS 27 decoder calls
-/// `+[ICAttachmentPaperBundleModel generateFallbackPDFDataForAttachment:]`
-/// with the attachment model and finds it empty for `com.apple.paper`
-/// (it works for `com.apple.paper.doc.pdf`, which `drawing.get` does not
-/// read), so this is expected to return nil here. It is wired gated
-/// anyway: the class and selector must both resolve, the result must be
-/// NSData of at most the engine's 16 MiB fallback cap, and it must carry
-/// a `%PDF-` header before any of it is surfaced. The engine's second
-/// route (`ICSystemPaperDocument` `initWithPaperAttachment:` /
-/// `toFallbackPDFData`) is not ported.
-static NSData *paperFallbackPDFData(id att) {
-    Class cls = NSClassFromString(@"ICAttachmentPaperBundleModel");
-    if (!cls || ![cls respondsToSelector:SEL_(generateFallbackPDFDataForAttachment:)]) return nil;
-    id got = nil;
-    @try { got = ((F1)objc_msgSend)(cls, SEL_(generateFallbackPDFDataForAttachment:), att); } @catch (__unused NSException *exception) { return nil; }
+/// The fallback PDF one route returned, when it is NSData of at most the
+/// engine's 16 MiB fallback cap with a `%PDF-` header; otherwise nil.
+static NSData *checkedFallbackPDF(id got) {
     if (![got isKindOfClass:[NSData class]]) return nil;
     NSData *data = (NSData *)got;
     if (data.length < 5 || data.length > 16 * 1024 * 1024) return nil;
     if (memcmp(data.bytes, "%PDF-", 5) != 0) return nil;
     return data;
+}
+
+/// NotesShared's fallback PDF for a Paper attachment, when it can be asked
+/// for and read, by the engine's two routes in its order. The first,
+/// `+[ICAttachmentPaperBundleModel generateFallbackPDFDataForAttachment:]`,
+/// is found empty for `com.apple.paper` by the engine's macOS 27 decoder (it
+/// works for `com.apple.paper.doc.pdf`, which `drawing.get` does not read).
+/// The second makes NotesShared's `ICSystemPaperDocument` for the attachment
+/// (`initWithPaperAttachment:`) and asks it for `toFallbackPDFData`. Each
+/// route runs only when its class and selectors resolve, and its result is
+/// surfaced only through `checkedFallbackPDF`. `route` names the one that
+/// answered.
+static NSData *paperFallbackPDFData(id att, NSString **route) {
+    Class cls = NSClassFromString(@"ICAttachmentPaperBundleModel");
+    if (cls && [cls respondsToSelector:SEL_(generateFallbackPDFDataForAttachment:)]) {
+        id got = nil;
+        @try { got = ((F1)objc_msgSend)(cls, SEL_(generateFallbackPDFDataForAttachment:), att); } @catch (__unused NSException *exception) { got = nil; }
+        NSData *data = checkedFallbackPDF(got);
+        if (data) {
+            if (route) *route = @"ICAttachmentPaperBundleModel.generateFallbackPDFDataForAttachment";
+            return data;
+        }
+    }
+    Class documentClass = NSClassFromString(@"_TtC11NotesShared21ICSystemPaperDocument");
+    if (!documentClass || ![documentClass instancesRespondToSelector:SEL_(initWithPaperAttachment:)]
+        || ![documentClass instancesRespondToSelector:SEL_(toFallbackPDFData)]) {
+        return nil;
+    }
+    NSData *data = nil;
+    @try {
+        @autoreleasepool {
+            id document = allocInit1(documentClass, SEL_(initWithPaperAttachment:), att);
+            if (document) data = checkedFallbackPDF(((F0)objc_msgSend)(document, SEL_(toFallbackPDFData)));
+        }
+    } @catch (__unused NSException *exception) {
+        data = nil;
+    }
+    if (data && route) *route = @"ICSystemPaperDocument.toFallbackPDFData";
+    return data;
+}
+
+/// The message of a Paper entry whose strokes were read, with its fallback
+/// PDF beside them when the entry is read alone and NotesShared makes one.
+static void addPaperPDF(NSMutableDictionary *e, id att, BOOL withPDF) {
+    NSString *route = nil;
+    NSData *pdf = withPDF ? paperFallbackPDFData(att, &route) : nil;
+    if (pdf) {
+        e[@"pdfBase64"] = [pdf base64EncodedStringWithOptions:0];
+        e[@"pdfRoute"] = nn(route);
+        e[@"message"] = @"Paper shapes are not read as vectors on this Mac; the strokes carry ink, color, and width, and pdfBase64, NotesShared's fallback PDF, shows the whole drawing with its shapes.";
+    } else {
+        e[@"message"] = withPDF
+            ? @"Paper shapes are not read on this Mac, and NotesShared made no fallback PDF; the strokes carry ink, color, and width."
+            : @"Paper shapes are not read on this Mac; the strokes carry ink, color, and width. Read this drawing alone (attachmentIdentifier) for its fallback PDF.";
+    }
 }
 
 /// One drawing or Paper attachment read as strokes. Paper attachments are
@@ -1769,8 +1811,10 @@ static NSData *paperFallbackPDFData(id att) {
 /// A Paper attachment none of those can read is raster-fallback: its
 /// fallback PDF, when NotesShared generates one, rides along base64
 /// (never rendered as SVG), and otherwise the entry keeps its error.
+/// A Paper attachment read alone (`withPDF`) whose strokes were read also
+/// carries that PDF, which shows the Paper shapes the strokes leave out.
 /// Nothing here returns a preview image as if it were vector.
-static NSMutableDictionary *drawingEntry(id att, NSString *uti) {
+static NSMutableDictionary *drawingEntry(id att, NSString *uti, BOOL withPDF) {
     BOOL isPaper = [uti isEqualToString:@"com.apple.paper"];
     NSMutableDictionary *e = [@{
         @"attachmentIdentifier" : nn(strVal(att, @"identifier")),
@@ -1832,7 +1876,7 @@ static NSMutableDictionary *drawingEntry(id att, NSString *uti) {
             e[@"strokes"] = strokes;
             e[@"strokeCount"] = @(strokeCount);
             e[@"vectorDecode"] = @"strokes-only";
-            e[@"message"] = @"Paper shapes are not read on this Mac; the strokes carry ink, color, and width.";
+            addPaperPDF(e, att, withPDF);
             return e;
         }
     }
@@ -1844,7 +1888,7 @@ static NSMutableDictionary *drawingEntry(id att, NSString *uti) {
         e[@"vectorDecode"] = @"strokes-only";
         e[@"decodePath"] = @"PKDrawing.initWithData";
         e[@"bestEffort"] = @YES;
-        e[@"message"] = @"Paper shapes are not read on this Mac; the strokes carry ink, color, and width.";
+        addPaperPDF(e, att, withPDF);
         return e;
     }
     NSDictionary *legacy = paperLegacyStrokesJSON(paperBundlePath);
@@ -1856,15 +1900,16 @@ static NSMutableDictionary *drawingEntry(id att, NSString *uti) {
             e[@"strokes"] = legacy[@"strokes"];
             e[@"strokeCount"] = legacy[@"strokeCount"];
             e[@"vectorDecode"] = @"strokes-only";
-            e[@"message"] = @"Paper shapes are not read on this Mac; the strokes carry ink, color, and width.";
+            addPaperPDF(e, att, withPDF);
             return e;
         }
     }
     e[@"vectorDecode"] = @"raster-fallback";
-    NSData *pdf = paperFallbackPDFData(att);
+    NSString *route = nil;
+    NSData *pdf = paperFallbackPDFData(att, &route);
     if (pdf) {
         e[@"pdfBase64"] = [pdf base64EncodedStringWithOptions:0];
-        e[@"decodePath"] = @"ICAttachmentPaperBundleModel.generateFallbackPDFDataForAttachment";
+        e[@"decodePath"] = nn(route);
         e[@"message"] = @"No vector strokes could be read for this Paper drawing; its fallback PDF is included instead of SVG.";
         return e;
     }
@@ -1917,7 +1962,7 @@ static NSDictionary *actionDrawingGet(NSDictionary *args) {
             id att = c[@"att"];
             if (wanted.length && [strVal(att, @"identifier") caseInsensitiveCompare:wanted] != NSOrderedSame) continue;
             matched = YES;
-            [entries addObject:drawingEntry(att, c[@"uti"])];
+            [entries addObject:drawingEntry(att, c[@"uti"], wanted.length > 0)];
         }
         if (!matched) fail(@"not_found", [NSString stringWithFormat:@"No drawing or Paper attachment with id %@ in this note.", wanted]);
         if (!entries.count) fail(@"not_found", @"No drawings found in this note.");
