@@ -156,7 +156,8 @@ enum NotesParagraphLinks {
     /// Finds a record's paragraph in the note as it is now. It never guesses between equals.
     ///
     /// It looks for the paragraph that alone has the recorded identifier, then for the recorded text,
-    /// and then for similar text between both recorded neighbours.
+    /// then for similar text between both recorded neighbours, and last for one clear match of text
+    /// and neighbours together.
     static func find(_ record: Record, in note: Note) -> Search {
         let all = written(note)
         return find(record, in: note, written: all, texts: all.map { normalized($0.text) })
@@ -195,8 +196,35 @@ enum NotesParagraphLinks {
             .map { (position: $0, score: similarity(record.text, texts[$0])) }
             .filter { $0.score >= 0.5 }
             .sorted { $0.score > $1.score }
-        guard let best = similar.first else { return .missing }
+        guard let best = similar.first else { return closeInContext(record, in: all, texts: texts) }
         let ties = similar.filter { best.score - $0.score < 0.1 }
+        return ties.count == 1 ? .found(all[best.position]) : .ambiguous(ties.count)
+    }
+
+    /// The last resort, for a paragraph whose text and a neighbour both
+    /// changed a little: a weighted score of text and both neighbours, compared
+    /// without case. Only a clear winner well above the floor is found.
+    static func closeInContext(_ record: Record, in all: [Paragraph], texts: [String]) -> Search {
+        let wanted = record.text.lowercased()
+        let before = record.before?.lowercased()
+        let after = record.after?.lowercased()
+        let lowered = texts.map { $0.lowercased() }
+        func score(_ position: Int) -> Double {
+            var total = 0.70 * similarity(wanted, lowered[position])
+            var weight = 0.70
+            if let before {
+                total += 0.12 * (position > 0 ? similarity(before, lowered[position - 1]) : 0)
+                weight += 0.12
+            }
+            if let after {
+                total += 0.12 * (position + 1 < lowered.count ? similarity(after, lowered[position + 1]) : 0)
+                weight += 0.12
+            }
+            return total / weight
+        }
+        let ranked = all.indices.map { (position: $0, score: score($0)) }.sorted { $0.score > $1.score }
+        guard let best = ranked.first, best.score >= 0.84 else { return .missing }
+        let ties = ranked.filter { best.score - $0.score < 0.08 }
         return ties.count == 1 ? .found(all[best.position]) : .ambiguous(ties.count)
     }
 

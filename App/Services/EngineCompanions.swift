@@ -1,6 +1,7 @@
 import AppKit
 import JSONSchema
 import MCP
+import UniformTypeIdentifiers
 
 /// iMCP's own tools for things that an engine can do and the app can do without the helper.
 ///
@@ -34,7 +35,7 @@ enum EngineCompanions {
         Tool(
             name: "notes_attach_clipboard",
             description:
-                "Attach the one file, image, or PDF that is on this Mac's clipboard to the end of a note. Ask the person to copy it first. It reads the clipboard only for this call, and the result names what was attached. Needs Allow tools that make changes.",
+                "Attach what is on this Mac's clipboard to the end of a note: the one copied file, or else a PDF or image, or else the first kind of data on the clipboard that has a file type, such as rich text or audio, named for that type. Ask the person to copy it first. It reads the clipboard only for this call, and the result names what was attached. Needs Allow tools that make changes.",
             inputSchema: .object(
                 properties: [
                     "id": .string(
@@ -42,6 +43,10 @@ enum EngineCompanions {
                             "The note's UUID, or its id as the Notes app reports it, starting with x-coredata://"
                     ),
                     "filename": .string(description: "A name for the attachment, with its extension"),
+                    "uti": .string(
+                        description:
+                            "The attachment's type, such as public.rtf, instead of the one Notes infers from the file. Needs Private Notes features"
+                    ),
                 ],
                 required: ["id"],
                 additionalProperties: false
@@ -64,23 +69,25 @@ enum EngineCompanions {
             let file = try await read()
             var name = file.name
             if case .string(let given) = arguments["filename"], !given.isEmpty { name = given }
-            return try await attach([
+            var request: [String: Value] = [
                 "id": .string(id),
                 "base64": .string(file.data.base64EncodedString()),
                 "filename": .string(name),
-            ])
+            ]
+            if case .string(let uti) = arguments["uti"], !uti.isEmpty { request["uti"] = .string(uti) }
+            return try await attach(request)
         }
     }
 }
 
-/// A file or image taken from the clipboard.
+/// A file, image, or other data taken from the clipboard.
 struct ClipboardFile: Equatable, Sendable {
     static let maximumBytes = 25 * 1024 * 1024
 
     var name: String
     var data: Data
 
-    /// The one file on the pasteboard, or its PDF or image.
+    /// The one file on the pasteboard, or its PDF or image, or else its first data that has a file type.
     ///
     /// A copied file comes first, because Finder also puts the file's icon on the pasteboard.
     static func read(from pasteboard: NSPasteboard) throws -> ClipboardFile {
@@ -118,7 +125,15 @@ struct ClipboardFile: Equatable, Sendable {
                 return try checked(name: "Clipboard.png", data: png)
             }
         }
-        throw EngineError("The clipboard holds no file, image, or PDF.")
+        // Anything else goes as the first kind of data that names a file type, as a copy of it
+        // from the app would be saved.
+        for type in pasteboard.types ?? [] {
+            guard let suffix = UTType(type.rawValue)?.preferredFilenameExtension,
+                let data = pasteboard.data(forType: type), !data.isEmpty
+            else { continue }
+            return try checked(name: "Clipboard.\(suffix)", data: data)
+        }
+        throw EngineError("The clipboard holds nothing iMCP+ can attach as a file.")
     }
 
     private static var tooLarge: EngineError {

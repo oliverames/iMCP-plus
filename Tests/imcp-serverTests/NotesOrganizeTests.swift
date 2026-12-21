@@ -2259,6 +2259,7 @@ final class NotesOrganizeTests: XCTestCase {
         enabled: Bool = true,
         runner: any NotesScriptRunning = FakeRunner(),
         attachmentFolder: URL = NotesAttachmentFolder.defaultURL,
+        attachmentRoots: NotesAttachmentRoots = NotesAttachmentRoots(downloads: nil, files: nil),
         downloadsGrant: NotesDownloadsGrant = NotesDownloadsGrant(),
         templateDirectory: URL? = nil,
         attachmentLocator: NotesAttachmentLocator? = nil,
@@ -2280,6 +2281,7 @@ final class NotesOrganizeTests: XCTestCase {
                 isEnabled: { enabled },
                 runner: runner,
                 attachmentFolder: attachmentFolder,
+                attachmentRoots: attachmentRoots,
                 downloadsGrant: downloadsGrant,
                 attachmentLocator: attachmentLocator,
                 savedSearchFile: savedSearchFile
@@ -2842,6 +2844,102 @@ final class NotesOrganizeTests: XCTestCase {
             "id": .string(noteID), "attachmentId": "a", "path": .string(folder.path + "/out.png"),
         ])
         XCTAssertEqual(runner.recorded.map(\.name), ["addAttachment", "saveAttachment"])
+    }
+
+    private struct SharedFolders: FilesRootProviding {
+        var roots: [FilesRoot]
+        func statuses() -> [FilesRootStatus] { [] }
+        func withAccess<T>(_ body: (FilesAccess) throws -> T) throws -> T { try body(FilesAccess(roots: roots)) }
+    }
+
+    func testAttachmentPathsMayComeFromGrantedFoldersAsACopy() async throws {
+        let (root, folder, outside) = try makeFolder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let real = URL(fileURLWithPath: try XCTUnwrap(FilesAccess.realPath(root.path)))
+        let downloads = real.appendingPathComponent("Downloads")
+        let shared = real.appendingPathComponent("Shared")
+        try FileManager.default.createDirectory(
+            at: shared.appendingPathComponent(".hidden"),
+            withIntermediateDirectories: true
+        )
+        let photo = downloads.appendingPathComponent("photo.png")
+        let roots = NotesAttachmentRoots(
+            downloads: try downloadsGrant(at: downloads),
+            files: SharedFolders(roots: [FilesRoot(name: "Shared", url: shared)])
+        )
+        try Data("png".utf8).write(to: photo)
+        try Data("doc".utf8).write(to: shared.appendingPathComponent("doc.txt"))
+        try Data("h".utf8).write(to: downloads.appendingPathComponent(".secret"))
+        try Data("h".utf8).write(to: shared.appendingPathComponent(".hidden/in.txt"))
+        let secret = outside.appendingPathComponent("secret.txt")
+        try Data("s".utf8).write(to: secret)
+        try FileManager.default.createSymbolicLink(
+            at: downloads.appendingPathComponent("link.txt"),
+            withDestinationURL: secret
+        )
+        let runner = FakeRunner()
+        let all = tools(runner: runner, attachmentFolder: folder, attachmentRoots: roots)
+
+        // The tool attaches a copy, read while the folder is open, and removes it afterwards.
+        _ = try await all["notes_add_attachment"]!(["id": .string(noteID), "path": .string(photo.path)])
+        let sent = runner.recorded.last?.parameters.compactMap { value -> String? in
+            if case .string(let text) = value, text.hasSuffix("/photo.png") { return text }
+            return nil
+        }.first
+        let staged = try XCTUnwrap(sent)
+        XCTAssertNotEqual(staged, photo.path)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: staged))
+        _ = try await all["notes_add_attachment"]!([
+            "id": .string(noteID), "path": .string(shared.path + "/doc.txt"), "dryRun": true,
+        ])
+
+        for refused in [
+            downloads.path + "/.secret", shared.path + "/.hidden/in.txt", downloads.path + "/link.txt",
+            secret.path, downloads.path + "/../outside/secret.txt",
+        ] {
+            do {
+                _ = try await all["notes_add_attachment"]!(["id": .string(noteID), "path": .string(refused)])
+                XCTFail("attached \(refused)")
+            } catch {
+                XCTAssertNotNil(error as? NotesWriteError, refused)
+            }
+        }
+        // A client on another device keeps to the attachments folder.
+        do {
+            _ = try await ToolCallContext.$isRemoteClient.withValue(true) {
+                try await all["notes_add_attachment"]!(["id": .string(noteID), "path": .string(photo.path)])
+            }
+            XCTFail("a remote client attached a file from Downloads")
+        } catch {
+            XCTAssertTrue(error.localizedDescription.contains("attachments folder"), error.localizedDescription)
+        }
+        XCTAssertEqual(runner.recorded.count, 1)
+    }
+
+    func testAPathCanBeLargerThanBase64() async throws {
+        let (root, folder, _) = try makeFolder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let all = tools(attachmentFolder: folder)
+        func size(_ bytes: Int) async throws -> Int? {
+            let file = folder.appendingPathComponent("big-\(bytes).bin")
+            FileManager.default.createFile(atPath: file.path, contents: nil)
+            let handle = try FileHandle(forWritingTo: file)
+            try handle.truncate(atOffset: UInt64(bytes))
+            try handle.close()
+            let result = try await all["notes_add_attachment"]!([
+                "id": .string(noteID), "path": .string(file.path), "dryRun": true,
+            ])
+            return result.objectValue?["size"]?.intValue
+        }
+        let thirtyMB = 30 * 1024 * 1024
+        let size30 = try await size(thirtyMB)
+        XCTAssertEqual(size30, thirtyMB)
+        do {
+            _ = try await size(NotesAttachmentStaging.maximumPathBytes + 1)
+            XCTFail("attached a file over the path limit")
+        } catch {
+            XCTAssertTrue(error.localizedDescription.contains("64 MB"), error.localizedDescription)
+        }
     }
 
     func testBatchesReportEachNote() async throws {

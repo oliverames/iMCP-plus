@@ -1667,7 +1667,8 @@ enum NotesPrivate {
                     "Paper fallback images are not surfaced by notes_list_drawings; it reads vector strokes instead."
                 ),
                 "paperVectorDecode": feature(privateEnabled && ready, privateReason ?? bridgeReason),
-                "paperSVGAnalysis": feature(privateEnabled && ready, privateReason ?? bridgeReason),
+                // notes_edit analyzes SVG without a note or the bridge.
+                "paperSVGAnalysis": feature(true),
             ],
             "os": bridge["os"] ?? "",
             "mac": Host.current().localizedName ?? "Mac",
@@ -2389,6 +2390,10 @@ enum NotesPrivate {
         syncNudgeEnvironment: NotesUploadNudge.Environment = .live,
         syncPushEnvironment: NotesSyncPush.Environment = .live
     ) async throws -> [String: Any] {
+        // Analyzing SVG text alone is pure Swift: no note, bridge, or private framework.
+        if tool == NotesEdit.toolName, let analysis = try NotesEdit.svgAnalysisOnly(arguments) {
+            return analysis
+        }
         guard isEnabled(defaults: defaults) else { throw fail("private_disabled", disabledMessage) }
         if tool == NotesRecover.toolName {
             return try await NotesRecover.run(

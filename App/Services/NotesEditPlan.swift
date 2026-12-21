@@ -1033,7 +1033,7 @@ enum NotesEdit {
         switch (object["file"], object["base64"]) {
         case (let path as String, nil):
             guard path.hasPrefix("/"), path.count <= 4_096 else {
-                throw fail("invalid_path", "\(label): file must be a full path in the attachments folder.")
+                throw fail("invalid_path", "\(label): file must be a full path.")
             }
             return .file(.path(path), filename: filename, uti: uti)
         case (nil, let encoded as String):
@@ -2669,7 +2669,9 @@ enum NotesEdit {
         }
         let changesObjects = !parsed.objects.isEmpty || !parsed.removed.isEmpty
         // A file that can't be attached is found out in the preview, not in the write.
-        let files = try parsed.objects.map { try attachable($0) }
+        var staged: [URL] = []
+        defer { staged.forEach { try? FileManager.default.removeItem(at: $0) } }
+        let files = try parsed.objects.map { try attachable($0, staged: &staged) }
 
         // The text edits: TopoText plans them on the stored bytes; the native planner on the paragraphs when TopoText
         // refuses something it can write, or when the call needs something TopoText has no name for.
@@ -2811,8 +2813,6 @@ enum NotesEdit {
         if native != nil { args["afterText"] = after.map(\.text).joined(separator: "\n") }
         args["expectedRevisions"] = held.args["expectedRevisions"]
         args.merge(parsed.guardArguments) { $1 }
-        var staged: [URL] = []
-        defer { staged.forEach { try? FileManager.default.removeItem(at: $0) } }
         var saved: NotesAttachmentSnapshot?
         let title = String((before.first?.text ?? scriptID).prefix(80))
         var extra: [String: Any] = [:]
@@ -3044,7 +3044,7 @@ extension NotesEdit {
                 guard path.hasPrefix("/"), path.utf16.count <= 4_096 else {
                     throw fail(
                         "invalid_path",
-                        "path must be the absolute path of a file inside the attachments folder."
+                        "path must be the absolute path of a file to attach."
                     )
                 }
                 source = .path(path)
@@ -3115,23 +3115,15 @@ extension NotesEdit {
         return uti
     }
 
-    /// The path of a file in the attachments folder that is small enough to attach.
-    private static func attachablePath(_ path: String) throws -> String {
+    /// The file at `path` to attach, as `NotesAttachmentFolder.attachable` finds it. The bridge copies it into Notes
+    /// with no cap of its own, so the cap applies here: a huge file must refuse in the plan, not fill the disk (or
+    /// memory) on the way in. A file from a granted folder is copied first, and its staging folder goes in `staged`
+    /// for the caller to remove.
+    private static func attachablePath(_ path: String, staged: inout [URL]) throws -> String {
         do {
-            let resolved = try NotesAttachmentFolder.resolveExisting(path)
-            // The bridge copies the file into Notes with no cap of its own, so the base64 route's limit applies here
-            // too: a huge file must refuse in the plan, not fill the disk (or memory) on the way in.
-            let attributes = try? FileManager.default.attributesOfItem(atPath: resolved)
-            guard attributes?[.type] as? FileAttributeType == .typeRegular, let size = attributes?[.size] as? Int else {
-                throw fail("invalid_path", "there is no file to attach at that path")
-            }
-            guard size <= NotesAttachmentStaging.maximumBytes else {
-                throw fail(
-                    "invalid_path",
-                    "that file is over the \(NotesAttachmentStaging.maximumBytes / 1024 / 1024) MB attach limit"
-                )
-            }
-            return resolved
+            let file = try NotesAttachmentFolder.attachable(path)
+            if let cleanup = file.cleanup { staged.append(cleanup) }
+            return file.path
         } catch let error as NotesPrivate.Failure {
             throw error
         } catch {
@@ -3141,13 +3133,13 @@ extension NotesEdit {
 
     /// The checked path of an attachment block's file, or nil for base64 and for other objects. The `uti` a caller gives
     /// is what the file's name must say it is, since that is where Notes takes the type from.
-    private static func attachable(_ object: EngineObject) throws -> String? {
+    private static func attachable(_ object: EngineObject, staged: inout [URL]) throws -> String? {
         guard case .file(let source, let filename, let uti) = object else { return nil }
         var path: String?
         let name: String
         switch source {
         case .path(let given):
-            let resolved = try attachablePath(given)
+            let resolved = try attachablePath(given, staged: &staged)
             path = resolved
             name = filename ?? (resolved as NSString).lastPathComponent
         case .base64(_, let given): name = given
@@ -3294,6 +3286,11 @@ extension NotesEdit {
         runner: any NotesScriptRunning,
         attachmentGuard: NotesAttachmentGuard
     ) async throws -> [String: Any] {
+        // An SVG preview that could not be applied as it stands reads nothing
+        // and changes nothing: it returns the receipt that says why.
+        if case .insertDrawing(_, _, _, let analysis?) = object, analysis.blockedCode != nil {
+            return svgPreviewResult(analysis)
+        }
         guard NotesWriteTools.writesEnabled(in: defaults) else {
             throw fail("writes_disabled", NotesPrivate.writesDisabledMessage)
         }
@@ -3321,8 +3318,8 @@ extension NotesEdit {
         ]
         args["expectedRevisions"] = held.args["expectedRevisions"]
         args.merge(parsed.guardArguments) { $1 }
-        var staged: URL?
-        defer { staged.map { try? FileManager.default.removeItem(at: $0) } }
+        var staged: [URL] = []
+        defer { staged.forEach { try? FileManager.default.removeItem(at: $0) } }
         switch object {
         case .setCell(let table, let row, let column, let text):
             switch table {
@@ -3363,13 +3360,13 @@ extension NotesEdit {
             args["after"] = after
             switch source {
             case .path(let path):
-                args["path"] = try attachablePath(path)
+                args["path"] = try attachablePath(path, staged: &staged)
             case .base64(let encoded, let filename):
                 let file: URL
                 do { file = try NotesAttachmentStaging.stage(base64: encoded, filename: filename) } catch {
                     throw fail("invalid_base64", error.localizedDescription)
                 }
-                staged = file.deletingLastPathComponent()
+                staged.append(file.deletingLastPathComponent())
                 args["path"] = file.path
             }
         case .insertDrawing(let strokes, let shapeCount, _, _):
@@ -3628,6 +3625,10 @@ extension NotesEdit {
         var pointCount: Int = 0
         var elementCount: Int = 0
         var issueTotal: Int = 0
+        /// Why a dry run cannot be applied as it stands (the code and message a
+        /// write would refuse with), or nil when it can.
+        var blockedCode: String?
+        var blockedMessage: String?
 
         struct SVGIssue: Equatable {
             var code: String
@@ -3673,7 +3674,8 @@ extension NotesEdit {
                 "analysisDigest": digest,
             ]
             analysis["acceptedLosses"] = acceptedLosses
-            return [
+            var out: [String: Any] = [
+                "status": blockedCode == nil ? "ready" : "blocked",
                 "analysis": analysis,
                 "analysisDigest": digest,
                 "requiredLosses": requiredLosses,
@@ -3683,6 +3685,10 @@ extension NotesEdit {
                 "canonicalNormalizedBytes": canonicalNormalizedBytes,
                 "acceptedLosses": acceptedLosses,
             ]
+            if let blockedCode {
+                out["blocked"] = ["code": blockedCode, "message": blockedMessage ?? ""]
+            }
+            return out
         }
     }
 
@@ -3886,6 +3892,47 @@ extension NotesEdit {
         }
     }
 
+    /// An SVG dry run's result when nothing goes to the note: a blocked
+    /// preview, or an analysis with no note named.
+    static func svgPreviewResult(_ analysis: SVGAnalysis, analysisOnly: Bool = false) -> [String: Any] {
+        var out: [String: Any] = [
+            "dryRun": true, "changed": false, "op": "insert_drawing", "svgAnalysis": analysis.resultObject(),
+        ]
+        if analysisOnly { out["analysisOnly"] = true }
+        if let code = analysis.blockedCode {
+            out["blocked"] = ["code": code, "message": analysis.blockedMessage ?? ""]
+        }
+        return out
+    }
+
+    /// A dry run of one insert_drawing with svg and no note: the SVG is
+    /// analyzed alone, with no note, bridge, or write switch involved. Nil when
+    /// the arguments name a note or carry anything else, so they parse as usual.
+    static func svgAnalysisOnly(_ args: [String: Any]) throws -> [String: Any]? {
+        let named = ["id", "note_uuid", "note_id"].contains { args[$0] != nil && !(args[$0] is NSNull) }
+        guard !named, let edits = args["edits"] as? [Any], edits.count == 1,
+            let object = edits[0] as? [String: Any], object["op"] as? String == "insert_drawing",
+            object["svg"] != nil, !(object["svg"] is NSNull),
+            Set(args.keys).isSubset(of: ["edits", "dryRun", "dry_run"])
+        else { return nil }
+        let dryRunCamel = try NotesPrivate.bool(args, "dryRun")
+        let dryRunSnake = try NotesPrivate.bool(args, "dry_run")
+        if let dryRunCamel, let dryRunSnake, dryRunCamel != dryRunSnake {
+            throw fail("invalid_arguments", "Pass dryRun or dry_run, not both.")
+        }
+        guard dryRunCamel ?? dryRunSnake ?? false else {
+            throw fail(
+                "missing_id",
+                "id is required to add a drawing. To analyze the SVG alone, pass dryRun: true without an id."
+            )
+        }
+        try NotesPrivate.reject(object, allowed: (opProperties["insert_drawing"] ?? []).union(["op"]))
+        guard case .insertDrawing(_, _, _, let analysis?) = try drawingObjectEdit(object, dryRun: true) else {
+            return nil
+        }
+        return svgPreviewResult(analysis, analysisOnly: true)
+    }
+
     /// The insert_drawing edit: exactly one of svg and drawing, with the
     /// engine's loss/digest rules for svg and its widening rules for a drawing
     /// object. Shapes become strokes here, as the engine's PaperKit helper
@@ -3962,28 +4009,35 @@ extension NotesEdit {
                     + "Required losses: \(required.joined(separator: ", "))."
             )
         }
-        guard analysis.importable else {
-            throw fail(
+        var refusal: NotesPrivate.Failure?
+        let unexpected = losses.filter { !required.contains($0) }
+        let missing = required.filter { !losses.contains($0) }
+        if !analysis.importable {
+            refusal = fail(
                 "svg_not_importable",
                 "SVG contains no drawable output (analysisDigest \(analysis.digest)). "
-                    + "Required losses: \(required.joined(separator: ", "))."
+                    + "Required losses: \(required.joined(separator: ", ")). svgAnalysis.analysis.issues says why."
             )
-        }
-        let unexpected = losses.filter { !required.contains($0) }
-        guard unexpected.isEmpty else {
-            throw fail(
+        } else if !unexpected.isEmpty {
+            refusal = fail(
                 "svg_lossy_import_refused",
                 "SVG import received unreported visible-loss modes: \(unexpected.joined(separator: ", ")). "
-                    + "Required losses: \(required.joined(separator: ", ")). Call the preview with dryRun to see svgAnalysis."
+                    + "Required losses: \(required.joined(separator: ", ")). Pass only the losses the preview's svgAnalysis lists."
             )
-        }
-        let missing = required.filter { !losses.contains($0) }
-        guard missing.isEmpty else {
-            throw fail(
+        } else if !missing.isEmpty {
+            refusal = fail(
                 "svg_lossy_import_refused",
                 "SVG import would require unaccepted visible-loss modes: \(missing.joined(separator: ", ")). "
                     + "Preview it first, then call again with allow_svg_loss and svg_analysis_digest (\(analysis.digest))."
             )
+        }
+        if let refusal {
+            // A preview returns the whole receipt, issues and all, so the
+            // losses can be judged before they are accepted. A write refuses.
+            guard dryRun else { throw refusal }
+            analysis.blockedCode = refusal.code
+            analysis.blockedMessage = refusal.message
+            return .insertDrawing(strokes: [], shapeCount: 0, widenedStrokes: 0, svgAnalysis: analysis)
         }
         // review.py turns an imported SVG's painted widths into the monoline
         // sizes that paint them: width / 2 + 2, on the stroke and its points.
@@ -4222,6 +4276,11 @@ extension NotesEdit {
         case "star":
             try refuse(shape.cornerRadius != nil, "cornerRadius")
             try refuse(shape.sides != nil, "sides")
+            try refuse(hasLineMetadata, "line endpoint or marker fields")
+        case "regularPolygon":
+            try refuse(shape.cornerRadius != nil, "cornerRadius")
+            try refuse(shape.starPoints != nil, "starPoints")
+            try refuse(shape.innerRadius != nil, "innerRadius")
             try refuse(hasLineMetadata, "line endpoint or marker fields")
         default:
             try refuse(shape.cornerRadius != nil, "cornerRadius")
@@ -4612,30 +4671,29 @@ extension NotesEdit {
     /// single commas, never a leading, repeated, or trailing comma.
     private static func svgNumberList(_ text: String, what: String, maxValues: Int) throws -> [Double] {
         var values: [Double] = []
-        var index = text.startIndex
+        // A copied NSString keeps UTF-16 storage, so each in-place match
+        // reads it directly instead of re-bridging the whole text.
+        let string = NSString(string: text)
+        let units = Array(text.utf16)
+        let comma = UInt16(UInt8(ascii: ","))
+        var index = 0
         var first = true
         func skipWhitespace() {
-            while index < text.endIndex, text[index].isWhitespace { index = text.index(after: index) }
+            while index < units.count, SVGAnalyzer.PathScanner.isWhitespace(units[index]) { index += 1 }
         }
         while true {
             skipWhitespace()
-            if index >= text.endIndex { break }
-            if !first, text[index] == "," {
-                index = text.index(after: index)
+            if index >= units.count { break }
+            if !first, units[index] == comma {
+                index += 1
                 skipWhitespace()
-                if index >= text.endIndex || text[index] == "," {
+                if index >= units.count || units[index] == comma {
                     throw svgFail("invalid_svg", "\(what) contains an empty number.")
                 }
-            } else if first, text[index] == "," {
+            } else if first, units[index] == comma {
                 throw svgFail("invalid_svg", "\(what) cannot begin with a comma.")
             }
-            let remaining = text[index...]
-            let range = NSRange(remaining.startIndex ..< remaining.endIndex, in: remaining)
-            guard let match = svgTokenRegex.firstMatch(in: String(remaining), range: range),
-                match.range.location == 0,
-                let numberRange = Range(match.range, in: remaining),
-                let number = Double(remaining[numberRange])
-            else {
+            guard let (number, end) = svgToken(in: string, at: index) else {
                 throw svgFail("invalid_svg", "\(what) contains an unsupported token.")
             }
             guard values.count < maxValues else {
@@ -4645,13 +4703,24 @@ extension NotesEdit {
                 throw svgFail("invalid_svg", "\(what) contains an out-of-range number.")
             }
             values.append(number)
-            index = remaining.index(
-                remaining.startIndex,
-                offsetBy: remaining.distance(from: remaining.startIndex, to: numberRange.upperBound)
-            )
+            index = end
             first = false
         }
         return values
+    }
+
+    /// The number that starts exactly at a UTF-16 offset, matched in place,
+    /// and the offset just past it.
+    static func svgToken(in text: NSString, at start: Int) -> (Double, Int)? {
+        guard start < text.length,
+            let match = svgTokenRegex.firstMatch(
+                in: text as String,
+                options: [.anchored],
+                range: NSRange(location: start, length: text.length - start)
+            ),
+            let value = Double(text.substring(with: match.range))
+        else { return nil }
+        return (value, match.range.location + match.range.length)
     }
 
     struct SVGMatrix: Equatable {
@@ -4979,23 +5048,32 @@ extension NotesEdit {
     static let svgNamedColors: [String: String] = {
         var table: [String: String] = [:]
         let packed = """
-            aliceblue:f0f8ff antiquewhite:faebd7 aqua:00ffff aquamarine:7fffd4 azure:f0ffff beige:f5f5dc bisque:ffe4c4 \
-            black:000000 blanchedalmond:ffebcd blue:0000ff blueviolet:8a2be2 brown:a52a2a burlywood:deb887 \
-            cadetblue:5f9ea0 chartreuse:7fff00 chocolate:d2691e coral:ff7f50 cornflowerblue:6495ed cornsilk:fff8dc \
-            crimson:dc143c cyan:00ffff darkblue:00008b darkcyan:008b8b darkgoldenrod:b8860b darkgray:a9a9a9 \
-            darkgreen:006400 darkgrey:a9a9a9 darkkhaki:bdb76b darkmagenta:8b008b darkolivegreen:556b2f \
-            darkorange:ff8c00 darkorchid:9932cc darkred:8b0000 darksalmon:e9967a darkseagreen:8fbc8f \
-            darkslateblue:6a5acd darkslategray:708090 darkslategrey:708090 darkturquoise:00ced1 darkviolet:9400d3 \
-            deeppink:ff1493 deepskyblue:00bfff dimgray:696969 dimgrey:696969 dodgerblue:1e90ff firebrick:b22222 \
-            floralwhite:fffaf0 forestgreen:228b22 fuchsia:ff00ff gainsboro:dcdcdc ghostwhite:f8f8ff gold:ffd700 \
-            goldenrod:daa520 gray:808080 green:008000 greenyellow:adff2f grey:808080 honeydew:f0fff0 hotpink:ff69b4 \
-            indianred:cd5c5c indigo:4b0082 ivory:fffff0 khaki:f0e68c lavender:e6e6fa lavenderblush:fff0f5 \
-            lawngreen:7cfc00 lemonchiffon:fffacd lightblue:add8e6 lightcoral:f08080 lightcyan:e0ffff \
-            lightgoldenrodyellow:fafad2 lightgray:d3d3d3 lightgreen:90ee90 lightgrey:d3d3d3 lightpink:ffb6c1 \
-            lightsalmon:ffa07a lightseagreen:20b2aa lightskyblue:87cefa lightslategray:778899 lightslategrey:778899 \
-            lightsteelblue:4682b4 tan:d2b48c teal:008080 thistle:d8bfd8 tomato:ff6347 turquoise:40e0d0 \
-            violet:ee82ee wheat:f5deb3 white:ffffff whitesmoke:f5f5f5 yellow:ffff00 yellowgreen:9acd32 \
-            rebeccapurple:663399
+            aliceblue:f0f8ff antiquewhite:faebd7 aqua:00ffff aquamarine:7fffd4 azure:f0ffff beige:f5f5dc \
+            bisque:ffe4c4 black:000000 blanchedalmond:ffebcd blue:0000ff blueviolet:8a2be2 brown:a52a2a \
+            burlywood:deb887 cadetblue:5f9ea0 chartreuse:7fff00 chocolate:d2691e coral:ff7f50 cornflowerblue:6495ed \
+            cornsilk:fff8dc crimson:dc143c cyan:00ffff darkblue:00008b darkcyan:008b8b darkgoldenrod:b8860b \
+            darkgray:a9a9a9 darkgreen:006400 darkgrey:a9a9a9 darkkhaki:bdb76b darkmagenta:8b008b \
+            darkolivegreen:556b2f darkorange:ff8c00 darkorchid:9932cc darkred:8b0000 darksalmon:e9967a \
+            darkseagreen:8fbc8f darkslateblue:483d8b darkslategray:2f4f4f darkslategrey:2f4f4f darkturquoise:00ced1 \
+            darkviolet:9400d3 deeppink:ff1493 deepskyblue:00bfff dimgray:696969 dimgrey:696969 dodgerblue:1e90ff \
+            firebrick:b22222 floralwhite:fffaf0 forestgreen:228b22 fuchsia:ff00ff gainsboro:dcdcdc ghostwhite:f8f8ff \
+            gold:ffd700 goldenrod:daa520 gray:808080 green:008000 greenyellow:adff2f grey:808080 honeydew:f0fff0 \
+            hotpink:ff69b4 indianred:cd5c5c indigo:4b0082 ivory:fffff0 khaki:f0e68c lavender:e6e6fa \
+            lavenderblush:fff0f5 lawngreen:7cfc00 lemonchiffon:fffacd lightblue:add8e6 lightcoral:f08080 \
+            lightcyan:e0ffff lightgoldenrodyellow:fafad2 lightgray:d3d3d3 lightgreen:90ee90 lightgrey:d3d3d3 \
+            lightpink:ffb6c1 lightsalmon:ffa07a lightseagreen:20b2aa lightskyblue:87cefa lightslategray:778899 \
+            lightslategrey:778899 lightsteelblue:b0c4de lightyellow:ffffe0 lime:00ff00 limegreen:32cd32 linen:faf0e6 \
+            magenta:ff00ff maroon:800000 mediumaquamarine:66cdaa mediumblue:0000cd mediumorchid:ba55d3 \
+            mediumpurple:9370db mediumseagreen:3cb371 mediumslateblue:7b68ee mediumspringgreen:00fa9a \
+            mediumturquoise:48d1cc mediumvioletred:c71585 midnightblue:191970 mintcream:f5fffa mistyrose:ffe4e1 \
+            moccasin:ffe4b5 navajowhite:ffdead navy:000080 oldlace:fdf5e6 olive:808000 olivedrab:6b8e23 \
+            orange:ffa500 orangered:ff4500 orchid:da70d6 palegoldenrod:eee8aa palegreen:98fb98 paleturquoise:afeeee \
+            palevioletred:db7093 papayawhip:ffefd5 peachpuff:ffdab9 peru:cd853f pink:ffc0cb plum:dda0dd \
+            powderblue:b0e0e6 purple:800080 rebeccapurple:663399 red:ff0000 rosybrown:bc8f8f royalblue:4169e1 \
+            saddlebrown:8b4513 salmon:fa8072 sandybrown:f4a460 seagreen:2e8b57 seashell:fff5ee sienna:a0522d \
+            silver:c0c0c0 skyblue:87ceeb slateblue:6a5acd slategray:708090 slategrey:708090 snow:fffafa \
+            springgreen:00ff7f steelblue:4682b4 tan:d2b48c teal:008080 thistle:d8bfd8 tomato:ff6347 turquoise:40e0d0 \
+            violet:ee82ee wheat:f5deb3 white:ffffff whitesmoke:f5f5f5 yellow:ffff00 yellowgreen:9acd32
             """
         for pair in packed.split(whereSeparator: { $0.isWhitespace }) {
             let parts = pair.split(separator: ":")
@@ -5211,6 +5289,8 @@ extension NotesEdit {
         var pointTotal = 0
         var scanWork = 0
         var dashWork = 0
+        var expandedAttributeCharacters = 0
+        static let maxExpandedAttributeCharacters = 32 * 1_048_576
         let source: Data
 
         init(sourceBytes: Data) { source = sourceBytes }
@@ -5344,8 +5424,18 @@ extension NotesEdit {
             issue("drop-content", "unsupported", element, message)
         }
 
+        /// The use target, from href or the older xlink:href, refusing two
+        /// that disagree.
         func href(_ element: SVGElement) throws -> String {
-            let href = (element.attributes["href"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let modern = element.attributes["href"]?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let legacy = element.attributes["xlink:href"]?.trimmingCharacters(in: .whitespacesAndNewlines)
+            if let modern, let legacy, !modern.isEmpty, !legacy.isEmpty, modern != legacy {
+                throw fail(
+                    "svg_reference_error",
+                    "use has conflicting href and xlink:href attributes (at \(element.location))."
+                )
+            }
+            let href = [modern, legacy].compactMap { $0 }.first { !$0.isEmpty } ?? ""
             guard href.hasPrefix("#"), href.count > 1, href.filter({ $0 == "#" }).count == 1 else {
                 throw fail(
                     "svg_reference_error",
@@ -5373,7 +5463,9 @@ extension NotesEdit {
                     throw fail("unsafe_svg", "active SVG element \(tag) is not allowed (at \(element.location)).")
                 }
                 for (name, value) in element.attributes {
-                    let loweredName = name.lowercased()
+                    // The parser keeps a namespace prefix on attribute names
+                    // (xlink:href), so the checks compare the local name.
+                    let loweredName = (name.split(separator: ":").last.map(String.init) ?? name).lowercased()
                     if loweredName.hasPrefix("on") {
                         throw fail(
                             "unsafe_svg",
@@ -5659,6 +5751,17 @@ extension NotesEdit {
             expandedElements += 1
             guard expandedElements <= 16_384 else {
                 throw fail("svg_complexity_limit", "expanded SVG exceeds the element limit.")
+            }
+            // Every visit re-parses the element's attributes, so text reused
+            // through use counts once per expansion.
+            expandedAttributeCharacters += element.attributes.reduce(0) {
+                $0 + $1.key.utf16.count + $1.value.utf16.count
+            }
+            guard expandedAttributeCharacters <= Self.maxExpandedAttributeCharacters else {
+                throw fail(
+                    "svg_complexity_limit",
+                    "expanded SVG attributes exceed the parsing limit (used \(expandedAttributeCharacters), maximum \(Self.maxExpandedAttributeCharacters))."
+                )
             }
             let tag = element.localName
             let (style, unsupported) = try style(element, parent: parentStyle)
@@ -6567,33 +6670,54 @@ extension NotesEdit.SVGAnalyzer {
 extension NotesEdit.SVGAnalyzer {
     // MARK: Paths
 
+    /// Scans path data over UTF-16 units, matching each number in place so
+    /// a long path costs time in proportion to its length.
     struct PathScanner {
-        var chars: [Character]
+        var text: NSString
+        var units: [UInt16]
         var pos = 0
         var afterCommand = false
         var fail: (String, String) -> NotesPrivate.Failure
 
+        init(_ value: String, fail: @escaping (String, String) -> NotesPrivate.Failure) {
+            text = NSString(string: value)
+            units = Array(value.utf16)
+            self.fail = fail
+        }
+
+        static func isWhitespace(_ unit: UInt16) -> Bool {
+            Unicode.Scalar(unit).map { Character($0).isWhitespace } ?? false
+        }
+
+        static func isLetter(_ unit: UInt16) -> Bool {
+            Unicode.Scalar(unit).map { Character($0).isLetter } ?? false
+        }
+
+        static let comma = UInt16(UInt8(ascii: ","))
+
         func skipWhitespace(from start: Int) -> Int {
             var index = start
-            while index < chars.count, chars[index].isWhitespace { index += 1 }
+            while index < units.count, Self.isWhitespace(units[index]) { index += 1 }
             return index
         }
 
         mutating func eof() throws -> Bool {
             pos = skipWhitespace(from: pos)
-            if pos < chars.count, chars[pos] == "," {
+            if pos < units.count, units[pos] == Self.comma {
                 throw fail("invalid_svg", "path contains a repeated, trailing, or command-adjacent comma.")
             }
-            return pos >= chars.count
+            return pos >= units.count
         }
 
         mutating func command() throws -> Character? {
             pos = skipWhitespace(from: pos)
-            if pos < chars.count, chars[pos] == "," {
+            if pos < units.count, units[pos] == Self.comma {
                 throw fail("invalid_svg", "path contains a command-adjacent comma.")
             }
-            guard pos < chars.count, chars[pos].isLetter else { return nil }
-            let value = chars[pos]
+            guard pos < units.count, Self.isLetter(units[pos]), let scalar = Unicode.Scalar(units[pos]) else {
+                return nil
+            }
+            let value = Character(scalar)
             pos += 1
             guard "MmLlHhVvCcSsQqTtAaZz".contains(value) else {
                 throw fail("invalid_svg", "path contains unsupported command \(value).")
@@ -6604,13 +6728,13 @@ extension NotesEdit.SVGAnalyzer {
 
         func numberPosition() throws -> Int {
             var index = skipWhitespace(from: pos)
-            if index < chars.count, chars[index] == "," {
+            if index < units.count, units[index] == Self.comma {
                 if afterCommand {
                     throw fail("invalid_svg", "path contains a command-adjacent comma.")
                 }
                 index += 1
                 index = skipWhitespace(from: index)
-                if index >= chars.count || chars[index] == "," || chars[index].isLetter {
+                if index >= units.count || units[index] == Self.comma || Self.isLetter(units[index]) {
                     throw fail("invalid_svg", "path contains a repeated, trailing, or command-adjacent comma.")
                 }
             }
@@ -6618,13 +6742,7 @@ extension NotesEdit.SVGAnalyzer {
         }
 
         func token(at start: Int) -> (Double, Int)? {
-            guard start < chars.count else { return nil }
-            let rest = String(chars[start...])
-            let range = NSRange(rest.startIndex ..< rest.endIndex, in: rest)
-            guard let match = NotesEdit.svgTokenRegex.firstMatch(in: rest, range: range), match.range.location == 0,
-                let matched = Range(match.range, in: rest), let value = Double(rest[matched])
-            else { return nil }
-            return (value, start + rest.distance(from: rest.startIndex, to: matched.upperBound))
+            NotesEdit.svgToken(in: text, at: start)
         }
 
         func hasNumber() throws -> Bool {
@@ -6646,10 +6764,11 @@ extension NotesEdit.SVGAnalyzer {
 
         mutating func flag() throws -> Bool {
             pos = try numberPosition()
-            guard pos < chars.count, chars[pos] == "0" || chars[pos] == "1" else {
+            let zero = UInt16(UInt8(ascii: "0")), one = UInt16(UInt8(ascii: "1"))
+            guard pos < units.count, units[pos] == zero || units[pos] == one else {
                 throw fail("invalid_svg", "path arc flags must be 0 or 1.")
             }
-            let result = chars[pos] == "1"
+            let result = units[pos] == one
             pos += 1
             afterCommand = false
             return result
@@ -6778,12 +6897,9 @@ extension NotesEdit.SVGAnalyzer {
                 throw fail("svg_complexity_limit", "SVG path command count exceeds the safety limit.")
             }
         }
-        var scanner = PathScanner(
-            chars: Array(value),
-            fail: { code, message in
-                NotesPrivate.Failure(code: code, message: message)
-            }
-        )
+        var scanner = PathScanner(value) { code, message in
+            NotesPrivate.Failure(code: code, message: message)
+        }
         var paths: [NotesEdit.SVGSubpath] = []
         var currentPoints: [(Double, Double)]?
         var current: (Double, Double) = (0, 0)
