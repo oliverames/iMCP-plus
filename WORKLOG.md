@@ -12,13 +12,15 @@
 - `notes_read` returns `charCount` and `lastViewed`, and word counts split Chinese, Japanese, Thai, Lao, Khmer and Myanmar.
 - Edits to a shared note record their author as Notes does. Bridge writes refuse view-only shared notes and folders. Link card and drawing previews are no longer queued for upload.
 
-**Verified**: 534 tests in the Notes classes ran, and the one that failed was a wrong test that passes corrected; after the later changes, `NotesPrivateTests` and the selector probes passed again. Build 110 is on the MacBook Pro and home-server.
+**Verified**: 571 tests in 11 Notes classes pass on the committed code. Build 110 is on the MacBook Pro and home-server.
 
 **Live checks** (MacBook Pro, throwaway iCloud notes, since deleted): one file placed once by each tool, a type override, link chips in a new note and in appends at both ends, a refused edit that leaves the note unchanged and does not come back, a refused create that leaves no note, tags, checklist, table, cell and paragraph edits, a stale hash refused, and the delete guards.
 
 **Not verified**: authorship and the view-only refusals need a shared test note, and `lastViewed` was only seen absent, on a note never opened. These are in #13.
 
 **Differences from NotesCTL**: the delete guard is read just before the delete, not in the same save. With Private Notes features off, a file still goes through Notes' scripting, which places it twice.
+
+**Known delay**: `notes_fetch` reads the saved database, so it listed notes in their old folder for a few minutes after `notes_delete`, until Notes saved the move.
 
 ---
 
