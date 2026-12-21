@@ -1693,7 +1693,11 @@ enum NotesOrganizeTools {
                         do {
                             let note = try outcome.get()
                             let current = try await fetchNote(note.scriptID, runner: runner)
-                            try await requireDeletable(current, attachmentGuard: attachmentGuard, folderTree: folderTree)
+                            try await requireDeletable(
+                                current,
+                                attachmentGuard: attachmentGuard,
+                                folderTree: folderTree
+                            )
                             try await checkScope(
                                 scope,
                                 notes: [note.scriptID],
@@ -2887,7 +2891,8 @@ enum NotesOrganizeTools {
     static func skippedItem(_ id: String) -> Value {
         [
             "id": .string(id), "ok": false, "skipped": true,
-            "error": "Not attempted, because the outcome of an earlier note is unclear. Check that note, then run the batch again for the rest.",
+            "error":
+                "Not attempted, because the outcome of an earlier note is unclear. Check that note, then run the batch again for the rest.",
         ]
     }
 

@@ -284,7 +284,12 @@ enum NotesOrganizeInput {
         switch target {
         case .path(let path):
             if path.components.count == 1,
-                let folderID = try await storedFolder(path.components[0], account: account, mapper: mapper, runner: runner)
+                let folderID = try await storedFolder(
+                    path.components[0],
+                    account: account,
+                    mapper: mapper,
+                    runner: runner
+                )
             {
                 return (NotesFolderPath(components: []), folderID)
             }
@@ -437,7 +442,9 @@ enum NotesDestinationGuard {
             throw NotesWriteError.invalid("\(label) has been deleted.")
         }
         if record.isSmart {
-            throw NotesWriteError.invalid("\(label) is a smart folder, which only lists notes. Choose an ordinary folder.")
+            throw NotesWriteError.invalid(
+                "\(label) is a smart folder, which only lists notes. Choose an ordinary folder."
+            )
         }
         if purpose == .move, record.isShared {
             throw NotesWriteError.invalid("\(label) is shared, so iMCP+ does not move notes into it. Do that in Notes.")

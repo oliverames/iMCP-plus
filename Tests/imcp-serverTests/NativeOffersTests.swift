@@ -29,7 +29,7 @@ final class NativeOffersTests: XCTestCase {
 
     func testComposePromptPlacesALongBriefWholeInAUserDataBlock() throws {
         func text(_ result: GetPrompt.Result?) throws -> String {
-            guard case .text(let text) = try XCTUnwrap(result?.messages.first).content else {
+            guard case .text(let text, _, _) = try XCTUnwrap(result?.messages.first).content else {
                 XCTFail("expected one user text message")
                 return ""
             }
