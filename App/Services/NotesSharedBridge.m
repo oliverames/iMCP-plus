@@ -1877,11 +1877,11 @@ static void addPaperPDF(NSMutableDictionary *e, id att, BOOL withPDF) {
     if (pdf) {
         e[@"pdfBase64"] = [pdf base64EncodedStringWithOptions:0];
         e[@"pdfRoute"] = nn(route);
-        e[@"message"] = @"Paper shapes are not read as vectors on this Mac; the strokes carry ink, color, and width, and pdfBase64, NotesShared's fallback PDF, shows the whole drawing with its shapes.";
+        e[@"message"] = @"The strokes carry ink, color, and width; pdfBase64, NotesShared's fallback PDF, shows the whole drawing with its shapes.";
     } else {
         e[@"message"] = withPDF
-            ? @"Paper shapes are not read on this Mac, and NotesShared made no fallback PDF; the strokes carry ink, color, and width."
-            : @"Paper shapes are not read on this Mac; the strokes carry ink, color, and width. Read this drawing alone (attachmentIdentifier) for its fallback PDF.";
+            ? @"Paper shapes could not be read, because NotesShared made no fallback PDF; the strokes carry ink, color, and width."
+            : @"The strokes carry ink, color, and width. Read this drawing alone (attachmentIdentifier) for its Paper shapes and fallback PDF.";
     }
 }
 

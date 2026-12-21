@@ -2,7 +2,7 @@
 
 **What changed**
 
-NotesCTL 1.0.0 was compared with iMCP+ by reading its source; none of it runs in iMCP+. Of 75 confirmed gaps, 72 are closed, one is partly closed and two are left out (below).
+NotesCTL 1.0.0 was compared with iMCP+ by reading its source; none of it runs in iMCP+. Of 75 confirmed gaps, 74 are closed and one is left out (below).
 
 - Compose blocks in `notes_create_markdown` and `notes_append_rich` are built with Notes' own styles instead of going through Markdown, which dropped colors, highlights and dashed lists and read literal `**` as bold.
 - Moves and deletes check where the note ended up. Shared notes, notes already in Recently Deleted, and moves into a smart or shared folder are refused. Delete tokens are `v2` and also hold the attachments; a `v1` token is refused.
@@ -20,17 +20,20 @@ A review of the merged branches found 15 defects. The ones worth remembering: a 
 - Every move and delete said `verified: false`. Notes answers `id of container of (note ...)` with error -1700; it has to be read in two steps. For a delete, Notes' own answer now counts before the database, which can lag by minutes.
 - Dividers read back as `\---` in Markdown.
 
+**Added in build 116**
+
+- `notes_read` with `format: blocks` gives each run's `fontName` and `fontSize`. TopoText 0.4.1 doesn't decode them, so `NotesFonts` reads them from the same stored text, and leaves them out if that text is not the text TopoText read.
+- `notes_list_drawings` for one Paper drawing gives its shapes as vectors, read by `NotesPaperShapes` from Notes' fallback PDF. PaperKit draws shapes there as paths and ink as a picture, so no shape repeats a stroke. NotesCTL's reader gives up on a PDF with a curve, such as an ellipse, and doesn't read ICC colors. Shapes are placed on the PDF's page and not joined into `svg`, because their match with the strokes' coordinates has not been checked on a real note.
+
 **Left out**
 
-- Paragraph links that open on another device need a new network endpoint.
-- Fonts per block in `notes_read`: TopoText 0.4.1 doesn't decode them.
-- Paper shapes come back as a PDF beside the strokes, not as vectors.
+- Paragraph links that open on another device need a new network endpoint (#128).
 
 **Verified**: 669 tests in the Notes, server-skill and tool-list classes. Live on the MacBook Pro with throwaway iCloud notes, builds 113 and 114: blocks, formatting, appends, edits, dividers, tables, link cards, note links, an SVG drawing, moves, deletes, guarded deletes and scope guards; folder counts match the Notes sidebar.
 
-**Not verified**: see #13. Exports to Downloads need the folder grant, and `notes_sync_push` with Notes closed was not run.
+**Not verified**: see #13. Exports to Downloads need the folder grant. Shapes were read from a PDF that PaperKit drew, not yet from a note. `notes_sync_push` with Notes closed works on 115: it opened Notes and confirmed the folder.
 
-**Installed**: build 115 on the MacBook Pro and home-server (identical copies).
+**Installed**: build 116 on the MacBook Pro and home-server (identical copies).
 
 **Found on build 114, fixed in 115**: a `dryRun` of `set_cell`, `insert_rows`, `delete_row`, `delete_attachment`, `move_attachment`, `insert_attachment`, `insert_drawing` or `prune_table` was always refused with "An edit needs the revision that it was planned against"; the edits themselves worked. The test's stand-in accepted a call without a revision, so it now refuses one, as the bridge does. The 140 `notes_edit` tests pass, and on 115 a dry run of a table cell, a file and a drawing each gave a preview and left the note unchanged.
 

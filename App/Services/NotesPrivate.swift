@@ -961,7 +961,10 @@ enum NotesPrivate {
     /// note gains one `svg` joining those documents in body order ("" when
     /// none does) with `drawingCount`. An entry the bridge could not read as
     /// vector keeps its error and contributes no SVG; a Paper fallback image
-    /// is never rendered as if it were vector. Pure.
+    /// is never rendered as if it were vector. An entry with a fallback PDF
+    /// gains the Paper shapes that PDF draws (`NotesPaperShapes`). They stay
+    /// apart from the strokes and `svg`, because they are placed on the PDF's
+    /// page and not in the strokes' coordinates. Pure.
     static func drawingsWithSVG(_ result: [String: Any]) -> [String: Any] {
         var out = result
         let raw = result["drawings"] as? [[String: Any]] ?? []
@@ -973,12 +976,33 @@ enum NotesPrivate {
                 entry["svg"] = svg
                 documents.append(svg)
             }
+            addPaperShapes(to: &entry)
             entries.append(entry)
         }
         out["drawings"] = entries
         out["svg"] = NotesDrawingSVG.joinedSVG(documents: documents)
         out["drawingCount"] = entries.count
         return out
+    }
+
+    private static func addPaperShapes(to entry: inout [String: Any]) {
+        guard let encoded = entry["pdfBase64"] as? String, let data = Data(base64Encoded: encoded),
+            let read = NotesPaperShapes(pdf: data)
+        else { return }
+        entry["shapes"] = read.values
+        entry["shapeCount"] = read.shapes.count
+        if read.isIncomplete { entry["shapesIncomplete"] = true }
+        guard !read.shapes.isEmpty else {
+            entry["message"] = "The fallback PDF (pdfBase64) holds no shapes that can be read as vectors."
+            return
+        }
+        entry["shapesPage"] = ["width": Double(read.pageSize.width), "height": Double(read.pageSize.height)]
+        entry["shapesSvg"] = read.svg
+        let hasStrokes = (entry["strokes"] as? [Any])?.isEmpty == false
+        entry["vectorDecode"] = hasStrokes ? "strokes+shapes" : "shapes-only"
+        entry["message"] =
+            "The shapes were read from Notes' fallback PDF (pdfBase64) and are placed on its page, "
+            + "which need not match the coordinates of the strokes."
     }
 
     // MARK: - Sync nudge and push
@@ -1722,9 +1746,9 @@ enum NotesPrivate {
                 // Reading back is native too: notes_list_drawings decodes classic
                 // drawings from their stored PKDrawing and Paper attachments through
                 // NotesShared's drawings helper, which carries strokes but no Paper
-                // shapes (strokes-only), so vector decode is reported available and a
-                // Paper attachment with no readable strokes says raster-fallback
-                // instead of borrowing its preview image.
+                // shapes; NotesPaperShapes reads those from the fallback PDF. So vector
+                // decode is reported available, and a Paper attachment with neither says
+                // raster-fallback instead of borrowing its preview image.
                 "paperAuthoring": feature(privateEnabled && ready, privateReason ?? bridgeReason),
                 "paperRasterRead": feature(
                     false,

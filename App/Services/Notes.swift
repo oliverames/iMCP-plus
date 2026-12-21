@@ -513,7 +513,7 @@ final class NotesService: NSObject, Service, NSOpenSavePanelDelegate {
         Tool(
             name: "notes_read",
             description:
-                "Read the full contents of a note from the Notes app (by its UUID or x-coredata:// id), as Markdown with headings, lists, checklists, links, and tables, or as plain text, with its tags (keywords), the notes it links to (linkedNotes), the notes that link to it (linkedFrom), its word and character counts, and when it was last opened in Notes (lastViewed, left out when it never was). Tags and links are database records, which may remain after their text is deleted; links set on ordinary text are not listed. Locked and Recently Deleted notes supply no tags or links but can be link targets. Attachments such as images and drawings appear as bracketed descriptions; notes_attachments lists them. When Notes has recognized text in an image or scan, imageText lists it per attachment as recognizedText (found by Notes reading the picture, not written in the note; it can be wrong, and a long one is cut, with recognizedTextTruncated). Handwriting Notes recognized in a drawing is listed the same way, as handwritingText (with handwritingTextTruncated). Recognized and handwriting text across the whole note is also capped, with imageTextTruncated when text is left out. With format blocks, the result carries the note's paragraphs as typed blocks (style, text, runs with formatting and attachment identifiers, checklist items stamped with their index) beside its markdown. Notes locked with a password can't be read.",
+                "Read the full contents of a note from the Notes app (by its UUID or x-coredata:// id), as Markdown with headings, lists, checklists, links, and tables, or as plain text, with its tags (keywords), the notes it links to (linkedNotes), the notes that link to it (linkedFrom), its word and character counts, and when it was last opened in Notes (lastViewed, left out when it never was). Tags and links are database records, which may remain after their text is deleted; links set on ordinary text are not listed. Locked and Recently Deleted notes supply no tags or links but can be link targets. Attachments such as images and drawings appear as bracketed descriptions; notes_attachments lists them. When Notes has recognized text in an image or scan, imageText lists it per attachment as recognizedText (found by Notes reading the picture, not written in the note; it can be wrong, and a long one is cut, with recognizedTextTruncated). Handwriting Notes recognized in a drawing is listed the same way, as handwritingText (with handwritingTextTruncated). Recognized and handwriting text across the whole note is also capped, with imageTextTruncated when text is left out. With format blocks, the result carries the note's paragraphs as typed blocks (style, text, runs with formatting, font name and size where the note sets them, and attachment identifiers, checklist items stamped with their index) beside its markdown. Notes locked with a password can't be read.",
             inputSchema: .object(
                 properties: [
                     "id": .string(
@@ -559,8 +559,15 @@ final class NotesService: NSObject, Service, NSOpenSavePanelDelegate {
             if format == "blocks" {
                 // The engine's notes_show answer, from the same decoded body: typed blocks
                 // beside the markdown, with checklist totals and the folder identifier.
+                // A database that can't supply the stored text still gives the blocks without fonts.
+                let stored = try? await self.storedNoteData(id.description)
                 object["blocks"] = .array(
-                    noteBlocks(in: content, identifier: id.description, folderIdentifier: note.folderID?.description)
+                    noteBlocks(
+                        in: content,
+                        identifier: id.description,
+                        folderIdentifier: note.folderID?.description,
+                        fonts: stored.flatMap(NotesFonts.init(noteData:))
+                    )
                 )
                 object["markdown"] = .string(content.notesMarkdown())
                 object["identifier"] = .string(id.description)
@@ -1540,6 +1547,16 @@ final class NotesService: NSObject, Service, NSOpenSavePanelDelegate {
     func untitledNotes() async throws -> [NotesUntitledNote] {
         try await withNotesFolder { folder in
             try NotesIDTable.untitledNotes(databaseAt: folder.appendingPathComponent(NotesIDTable.databaseFileName))
+        }
+    }
+
+    /// The note's stored contents, as `NotesFonts` reads them.
+    private func storedNoteData(_ uuid: String) async throws -> Data? {
+        try await withNotesFolder { folder in
+            try NotesIDTable.noteData(
+                databaseAt: folder.appendingPathComponent(NotesIDTable.databaseFileName),
+                uuid: uuid
+            )
         }
     }
 

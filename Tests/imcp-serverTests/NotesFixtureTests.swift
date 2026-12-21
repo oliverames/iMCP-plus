@@ -1,5 +1,6 @@
 import Foundation
 import SQLite3
+import TopoText
 import XCTest
 
 // MARK: - Synthetic Notes store builder
@@ -20,6 +21,8 @@ struct NotesFixtureRun {
     var link: String? = nil
     var attachmentID: String? = nil
     var attachmentType: String? = nil
+    var fontName: String = "Helvetica"
+    var fontSize: Float = 12
 }
 
 /// A folder or smart-folder row of the synthetic store.
@@ -489,8 +492,8 @@ private func noteMessageProto(_ runs: [NotesFixtureRun]) -> FixtureProto {
             attributes.message(2, style)
         }
         var font = FixtureProto()
-        font.string(1, "Helvetica")
-        font.floatBits(2, 12)
+        font.string(1, run.fontName)
+        font.floatBits(2, run.fontSize)
         attributes.message(3, font)
         if run.weight != 0 { attributes.int(5, run.weight) }
         if run.underline { attributes.int(6, 1) }
@@ -735,7 +738,8 @@ final class NotesFixtureIntegrationTests: XCTestCase {
                     modificationDate: date("2026-01-11T09:00:00Z"),
                     runs: [
                         NotesFixtureRun(text: "Apple pie\n", style: 0),
-                        NotesFixtureRun(text: "Preheat the oven\nBramley apples"),
+                        NotesFixtureRun(text: "Preheat the oven\nBramley ", fontName: "Georgia", fontSize: 18.5),
+                        NotesFixtureRun(text: "apples"),
                     ]
                 ),
                 NotesFixtureNote(
@@ -884,6 +888,38 @@ final class NotesFixtureIntegrationTests: XCTestCase {
         XCTAssertEqual(checklist.map { $0["index"] ?? .null }, [.int(0), .int(1)])
         XCTAssertEqual(checklist.map { $0["checked"] ?? .null }, [.bool(true), .bool(false)])
         XCTAssertEqual(checklist.map { $0["text"] ?? .null }, [.string("Milk"), .string("Eggs")])
+    }
+
+    func testReadBlocksCarriesEachRunsFont() async throws {
+        let result = try await call("notes_read", ["id": .string(Self.pieID), "format": "blocks"])
+        let runs = try XCTUnwrap(result.objectValue?["blocks"]?.arrayValue)
+            .flatMap { $0.objectValue?["runs"]?.arrayValue ?? [] }.compactMap(\.objectValue)
+        XCTAssertEqual(
+            runs.map { $0["text"]?.stringValue },
+            ["Apple pie", "Preheat the oven", "Bramley ", "apples"]
+        )
+        XCTAssertEqual(runs.map { $0["fontName"]?.stringValue }, ["Helvetica", "Georgia", "Georgia", "Helvetica"])
+        XCTAssertEqual(runs.map { $0["fontSize"] }, [.int(12), .double(18.5), .double(18.5), .int(12)])
+    }
+
+    func testFontsSplitARunAndAreLeftOutForOtherText() {
+        let content = TopoText.Note.Content(paragraphs: [
+            .init(runs: [.init(text: "a🔥bc")]), .init(runs: [.init(text: "d")]),
+        ])
+        let big = NotesFonts.Font(name: nil, size: 30)
+        func runs(_ text: String) -> [[String: Value]] {
+            noteBlocks(
+                in: content,
+                identifier: nil,
+                folderIdentifier: nil,
+                fonts: NotesFonts(text: text, spans: [.init(range: 3 ..< 4, font: big)])
+            ).flatMap { $0.objectValue?["runs"]?.arrayValue ?? [] }.compactMap(\.objectValue)
+        }
+        XCTAssertEqual(runs("a🔥bc\nd\n").map { $0["text"]?.stringValue }, ["a🔥", "b", "c", "d"])
+        XCTAssertEqual(runs("a🔥bc\nd").map { $0["fontSize"]?.doubleValue }, [nil, 30, nil, nil])
+        XCTAssertEqual(runs("a🔥bX\nd").count, 2)
+        XCTAssertNil(NotesFonts(noteData: Data("not a note".utf8)))
+        XCTAssertNil(NotesFonts(noteData: Data([0x1F, 0x8B, 8, 0xFF] + [UInt8](repeating: 0xFF, count: 40))))
     }
 
     func testRecentChangesPagesOldestFirstAndSkipsRecentlyDeleted() async throws {

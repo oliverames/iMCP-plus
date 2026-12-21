@@ -1783,7 +1783,7 @@ private func booleanNumberValue(field: String, value: String) throws -> (op: Str
 // The block, table, and link shapes below follow the Notes engine's decoded output
 // (NotesCTL's notes_proto.py, table_decode.py, and store.py note_links, MIT licensed),
 // built from what TopoText reads from the same body. TopoText does not expose a run's
-// font name or size, so blocks omit those two engine fields.
+// font name or size, so those two come from `NotesFonts`.
 
 extension TopoText.Note.Paragraph {
     /// Whether the paragraph is one of Notes' own divider lines.
@@ -1861,8 +1861,12 @@ private func noteColorValue(_ color: TopoText.Note.TextRun.Color) -> Value {
     ])
 }
 
-/// One run of a block, as the engine's `_run_format_dict` writes it from TopoText's run.
-private func noteBlockRunValue(_ run: TopoText.Note.TextRun) -> (value: Value, text: String) {
+/// One run of a block, or the piece of it that `text` holds, as the engine's `_run_format_dict` writes it from
+/// TopoText's run.
+private func noteBlockRunValue(
+    _ run: TopoText.Note.TextRun,
+    text runText: String
+) -> (value: Value, text: String) {
     var object: [String: Value] = [:]
     var text: String
     var marker = false
@@ -1877,8 +1881,8 @@ private func noteBlockRunValue(_ run: TopoText.Note.TextRun) -> (value: Value, t
             object["link"] = .string(token)
         }
     } else {
-        marker = run.text.contains("\u{FFFC}")
-        text = run.text.replacingOccurrences(of: "\u{FFFC}", with: "[attachment]")
+        marker = runText.contains("\u{FFFC}")
+        text = runText.replacingOccurrences(of: "\u{FFFC}", with: "[attachment]")
     }
     object["text"] = .string(text)
     if marker {
@@ -1921,11 +1925,19 @@ private func noteBlockRunValue(_ run: TopoText.Note.TextRun) -> (value: Value, t
 /// (counting empty items, which get no stamp) plus the note and folder identifiers.
 /// Empty body paragraphs are not blocks. A block's `lineBreaksBefore` counts the line breaks before it, as
 /// the engine counts newlines: the end of the line above, plus one for each empty body paragraph between.
+/// With `fonts`, a run also carries its `fontName` and `fontSize`, and is split where they change; fonts read
+/// from another version of the text are not used.
 func noteBlocks(
     in content: TopoText.Note.Content,
     identifier: String?,
-    folderIdentifier: String?
+    folderIdentifier: String?,
+    fonts: NotesFonts? = nil
 ) -> [Value] {
+    let fonts = fonts.flatMap { fonts -> NotesFonts? in
+        let text = content.paragraphs.map { $0.runs.map(\.text).joined() }.joined(separator: "\n")
+        return !fonts.spans.isEmpty && (fonts.text == text || fonts.text == text + "\n") ? fonts : nil
+    }
+    var offset = 0
     var blocks: [Value] = []
     var pendingBreaks = 0
     var checklistIndex = 0
@@ -1934,10 +1946,18 @@ func noteBlocks(
         var runs: [Value] = []
         var text = ""
         for run in paragraph.runs {
-            let built = noteBlockRunValue(run)
-            runs.append(built.value)
-            text += built.text
+            let pieces = fonts?.pieces(of: run.text, startingAt: offset) ?? [(run.text, nil)]
+            offset += run.text.utf16.count
+            for piece in pieces {
+                let built = noteBlockRunValue(run, text: piece.text)
+                var object = built.value.objectValue ?? [:]
+                if let name = piece.font?.name { object["fontName"] = .string(name) }
+                if let size = piece.font?.size { object["fontSize"] = .double(size) }
+                runs.append(.object(object))
+                text += built.text
+            }
         }
+        offset += 1
         if text.isEmpty && styleName == "body" {
             if !blocks.isEmpty {
                 pendingBreaks += 1

@@ -810,6 +810,108 @@ final class NotesPrivateTests: XCTestCase {
         XCTAssertEqual(result["drawingCount"] as? Int, 1)
     }
 
+    /// A PDF drawn the way PaperKit draws one: shapes as paths, and ink as a picture.
+    private func paperPDF(_ draw: (CGContext) -> Void) throws -> Data {
+        let data = NSMutableData()
+        var box = CGRect(x: 0, y: 0, width: 200, height: 100)
+        let consumer = try XCTUnwrap(CGDataConsumer(data: data))
+        let context = try XCTUnwrap(CGContext(consumer: consumer, mediaBox: &box, nil))
+        context.beginPDFPage(nil)
+        draw(context)
+        context.endPDFPage()
+        context.closePDF()
+        return data as Data
+    }
+
+    func testPaperShapesAreReadFromTheFallbackPDF() throws {
+        let sRGB = try XCTUnwrap(CGColorSpace(name: CGColorSpace.sRGB))
+        let red = try XCTUnwrap(CGColor(colorSpace: sRGB, components: [1, 0, 0, 1]))
+        let blue = try XCTUnwrap(CGColor(colorSpace: sRGB, components: [0, 0, 1, 0.5]))
+        let pixel = try XCTUnwrap(
+            CGContext(
+                data: nil,
+                width: 1,
+                height: 1,
+                bitsPerComponent: 8,
+                bytesPerRow: 4,
+                space: sRGB,
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+            )?.makeImage()
+        )
+        let pdf = try paperPDF { context in
+            context.setLineWidth(2)
+            context.setStrokeColor(red)
+            context.setFillColor(blue)
+            context.fill(CGRect(x: 10, y: 60, width: 40, height: 30))
+            context.stroke(CGRect(x: 10, y: 60, width: 40, height: 30))
+            context.draw(pixel, in: CGRect(x: 0, y: 0, width: 200, height: 100))
+            context.saveGState()
+            context.scaleBy(x: 2, y: 2)
+            context.strokeEllipse(in: CGRect(x: 30, y: 30, width: 20, height: 10))
+            context.restoreGState()
+            context.setAlpha(0.5)
+            context.beginTransparencyLayer(auxiliaryInfo: nil)
+            context.setFillColor(red)
+            context.addLines(between: [CGPoint(x: 120, y: 60), CGPoint(x: 140, y: 60), CGPoint(x: 130, y: 90)])
+            context.closePath()
+            context.fillPath()
+            context.endTransparencyLayer()
+            context.setAlpha(1)
+            context.clip(to: CGRect(x: 0, y: 0, width: 30, height: 30))
+            context.strokeLineSegments(between: [CGPoint(x: 10, y: 10), CGPoint(x: 60, y: 10)])
+            context.fill(CGRect(x: 100, y: 0, width: 5, height: 5))
+        }
+        let read = try XCTUnwrap(NotesPaperShapes(pdf: pdf))
+        XCTAssertFalse(read.isIncomplete)
+        let values = read.values
+        // The fill and the stroke of one shape are one shape, and what a clip hides is left out.
+        XCTAssertEqual(values.map { $0["shape"] as? String }, ["rectangle", "ellipse", "path", "line"])
+        XCTAssertEqual(values[0]["frame"] as? [String: Double], ["x": 10, "y": 10, "width": 40, "height": 30])
+        XCTAssertEqual((values[0]["fill"] as? [String: Any])?["blue"] as? Int, 255)
+        XCTAssertEqual((values[0]["fill"] as? [String: Any])?["alpha"] as? Double, 0.5)
+        XCTAssertEqual((values[0]["stroke"] as? [String: Any])?["red"] as? Int, 255)
+        XCTAssertEqual(values[0]["lineWidth"] as? Double, 2)
+        XCTAssertEqual(values[1]["frame"] as? [String: Double], ["x": 60, "y": 20, "width": 40, "height": 20])
+        XCTAssertEqual(values[1]["lineWidth"] as? Double, 4)
+        XCTAssertNil(values[1]["fill"])
+        XCTAssertEqual(values[2]["svgPath"] as? String, "M 120 40 L 140 40 L 130 10 Z")
+        XCTAssertEqual((values[2]["fill"] as? [String: Any])?["alpha"] as? Double, 0.5)
+        XCTAssertEqual(values.map { $0["clipped"] as? Bool }, [nil, nil, nil, true])
+
+        let entry: [String: Any] = [
+            "kind": "paper", "strokes": [Any](), "vectorDecode": "raster-fallback",
+            "pdfBase64": pdf.base64EncodedString(),
+        ]
+        let out = try XCTUnwrap(
+            (NotesPrivate.drawingsWithSVG(["drawings": [entry]])["drawings"] as? [[String: Any]])?.first
+        )
+        XCTAssertEqual(out["vectorDecode"] as? String, "shapes-only")
+        XCTAssertEqual(out["shapeCount"] as? Int, 4)
+        XCTAssertNil(out["svg"])
+        let svg = try XCTUnwrap(out["shapesSvg"] as? String)
+        XCTAssertNoThrow(try XMLDocument(xmlString: svg))
+        XCTAssertTrue(svg.contains("fill=\"rgba(0,0,255,0.5)\" stroke=\"rgba(255,0,0,1)\" stroke-width=\"2\""), svg)
+    }
+
+    func testAPaperPDFWithNoReadableShapesSaysSo() throws {
+        let empty = try paperPDF { _ in }
+        let entry: [String: Any] = ["vectorDecode": "raster-fallback", "pdfBase64": empty.base64EncodedString()]
+        let out = (NotesPrivate.drawingsWithSVG(["drawings": [entry]])["drawings"] as? [[String: Any]])?.first
+        XCTAssertEqual(out?["vectorDecode"] as? String, "raster-fallback")
+        XCTAssertEqual(out?["shapeCount"] as? Int, 0)
+        XCTAssertNil(out?["shapesSvg"])
+        XCTAssertNil(NotesPaperShapes(pdf: Data("%PDF-1.4 cut off".utf8)))
+        // Past the limit, the rest is left out and the result says so.
+        let many = try paperPDF { context in
+            for index in 0 ... NotesPaperShapes.maxShapes {
+                context.fill(CGRect(x: Double(index % 200), y: Double(index / 200), width: 1, height: 1))
+            }
+        }
+        let read = try XCTUnwrap(NotesPaperShapes(pdf: many))
+        XCTAssertEqual(read.shapes.count, NotesPaperShapes.maxShapes)
+        XCTAssertTrue(read.isIncomplete)
+    }
+
     func testListDrawingsRasterFallbackPDFKeepsPayloadAndGainsNoSVG() async throws {
         let defaults = suite()
         defaults.set(true, forKey: NotesPrivate.settingKey)

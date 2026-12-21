@@ -19,7 +19,9 @@ These tools change real notes, and a careless rewrite can cost the user an attac
 | The note the user has selected in Notes | `notes_selected` |
 | Read a note with its checklists, tables, tags and text found in images | `notes_read` |
 | Plain text, and the `contentHash` that a change needs | `notes_get` |
+| Each run's font name and size, with its other formatting | `notes_read` with `format: blocks` |
 | Paragraph styles and numbers, objects, and sync state | `notes_structure` with `paragraphs: true` or `blocks: true` |
+| Drawings as strokes; for the shapes in a Paper drawing, read it alone | `notes_list_drawings` with `attachmentIdentifier` |
 | Pictures and files | `notes_attachments`, then `notes_attachment_image` or `notes_attachment_bytes` |
 | Tags, folders, accounts | `notes_tags`, `notes_folders`, `notes_accounts` |
 | A recording's transcript | `notes_stored_transcript`, or `notes_transcribe_audio` if there is none |

@@ -358,6 +358,28 @@ enum NotesIDTable {
         }
     }
 
+    /// A note's stored contents, still compressed. An edit can leave an older row behind, so this takes the newest.
+    static func noteData(databaseAt url: URL, uuid: String) throws -> Data? {
+        try withConnection(url) { connection in
+            guard let note = try entity(named: NotesIDKind.note.entityName, connection) else {
+                throw NotesIDMapperError.unavailable("the Notes database has an unexpected layout")
+            }
+            var found: Data?
+            try run(
+                connection,
+                """
+                SELECT d.ZDATA FROM ZICNOTEDATA d JOIN ZICCLOUDSYNCINGOBJECT n ON d.ZNOTE = n.Z_PK
+                WHERE n.Z_ENT = ? AND UPPER(n.ZIDENTIFIER) = ? ORDER BY d.Z_PK DESC LIMIT 1
+                """,
+                [.integer(note), .text(uuid.uppercased())]
+            ) { statement in
+                guard let bytes = sqlite3_column_blob(statement, 0) else { return }
+                found = Data(bytes: bytes, count: Int(sqlite3_column_bytes(statement, 0)))
+            }
+            return found
+        }
+    }
+
     /// When the note was last opened in Notes, or nil when it never was. Throws when the database has no such column.
     static func lastViewed(databaseAt url: URL, uuid: String) throws -> Date? {
         try withConnection(url) { connection in
