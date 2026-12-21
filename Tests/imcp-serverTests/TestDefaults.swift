@@ -2,42 +2,36 @@ import Foundation
 
 /// Throwaway `UserDefaults` suites for tests.
 ///
-/// `removePersistentDomain(forName:)` empties a suite but leaves its plist in
-/// `~/Library/Preferences`, so every test run used to leave hundreds of files there.
-/// A suite made here is emptied and its file deleted when the test process exits.
-/// An exit handler is used rather than a test observer, because XCTest only lets
-/// observers register on the main thread and suites are made from any thread.
+/// The preferences daemon writes a suite's file in `~/Library/Preferences` again after a test deletes it, so every run
+/// left files there. A suite named by a path has its file at that path instead. These are all in one temporary folder,
+/// which is deleted when the test process exits.
 enum TestDefaults {
-    private static let lock = NSLock()
-    nonisolated(unsafe) private static var names: Set<String> = []
-    nonisolated(unsafe) private static var registered = false
+    private static let folder: URL = {
+        let folder = FileManager.default.temporaryDirectory.appending(path: "imcp-test-defaults-\(UUID().uuidString)")
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        // An exit handler and not a test observer, because XCTest only lets observers register on the main thread.
+        atexit { TestDefaults.deleteFolder() }
+        return folder
+    }()
 
-    /// The suite with this name, removed with its file when the run ends.
-    /// Use it wherever a test would call `UserDefaults(suiteName:)`.
+    /// The suite with this name. Use it wherever a test would call `UserDefaults(suiteName:)`.
     static func suite(named name: String) -> UserDefaults? {
-        lock.withLock {
-            names.insert(name)
-            if !registered {
-                registered = true
-                atexit { TestDefaults.removeAll() }
-            }
-        }
-        return UserDefaults(suiteName: name)
+        Suite(suiteName: path(of: name))
     }
 
-    /// Empties a suite and deletes its plist.
-    static func remove(_ name: String) {
-        UserDefaults(suiteName: name)?.removePersistentDomain(forName: name)
-        let file = FileManager.default.homeDirectoryForCurrentUser
-            .appending(path: "Library/Preferences/\(name).plist")
-        try? FileManager.default.removeItem(at: file)
+    /// What code under test passes to `UserDefaults(suiteName:)` to open the suite with this name.
+    static func path(of name: String) -> String {
+        folder.appending(path: name).path(percentEncoded: false)
     }
 
-    fileprivate static func removeAll() {
-        let all = lock.withLock {
-            defer { names.removeAll() }
-            return names
+    private static func deleteFolder() {
+        try? FileManager.default.removeItem(at: folder)
+    }
+
+    /// Finds a suite by the name the test gave it.
+    private final class Suite: UserDefaults {
+        override func removePersistentDomain(forName name: String) {
+            super.removePersistentDomain(forName: TestDefaults.path(of: name))
         }
-        for name in all { remove(name) }
     }
 }

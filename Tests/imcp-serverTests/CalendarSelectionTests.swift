@@ -166,7 +166,7 @@ final class CalendarSelectionTests: XCTestCase {
 
     func testListedWriteAccessFollowsAllowToolsThatMakeChanges() throws {
         let suite = "CalendarSelectionTests-\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let defaults = try XCTUnwrap(TestDefaults.suite(named: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
         let service = CalendarService.shared
 
@@ -201,7 +201,7 @@ final class CalendarSelectionTests: XCTestCase {
 
     func testOwnershipFollowsSuccessfulMovesOnlyForKnownEvents() throws {
         let suite = "CreatedEvents-\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let defaults = try XCTUnwrap(TestDefaults.suite(named: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
         let store = CreatedEvents(defaults: defaults)
         let old = try XCTUnwrap(CreatedEvents.Key(calendar: "home", item: "one", recurring: false))

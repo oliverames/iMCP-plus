@@ -1159,7 +1159,7 @@ final class CardModeTests: XCTestCase {
 
     func testResultsThePersonAskedToSeeAreTheDefaultAndKeepTheEarlierChoice() throws {
         let suite = "CardModeTests-\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let defaults = try XCTUnwrap(TestDefaults.suite(named: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
         XCTAssertEqual(AppWidget.cardMode(in: defaults), .asked)
         defaults.set("actionNeeded", forKey: AppWidget.cardModeKey)

@@ -25,6 +25,13 @@ A review of the merged branches found 15 defects. The ones worth remembering: a 
 - `notes_read` with `format: blocks` gives each run's `fontName` and `fontSize`. TopoText 0.4.1 doesn't decode them, so `NotesFonts` reads them from the same stored text, and leaves them out if that text is not the text TopoText read.
 - `notes_list_drawings` for one Paper drawing gives its shapes as vectors, read by `NotesPaperShapes` from Notes' fallback PDF. PaperKit draws shapes there as paths and ink as a picture, so no shape repeats a stroke. NotesCTL's reader gives up on a PDF with a curve, such as an ellipse, and doesn't read ICC colors. Shapes are placed on the PDF's page and not joined into `svg`, because their match with the strokes' coordinates has not been checked on a real note.
 
+**Changed in build 117**
+
+- The HTML that Notes gives for a note is written afresh from a list of allowed tags and attributes, not copied with bad parts removed. Attachment files go in while each tag is written: reading the finished page a second time, by other rules, could turn a title's text into attributes. Checked against WebKit with 1.77 million random inputs.
+- Tests keep their preferences in a temporary folder (`TestDefaults`). The preferences daemon writes a deleted suite's file again, so every run left files in `~/Library/Preferences`. iMCP+ itself writes no log files; its logs are in the system log.
+
+117 is installed on both Macs.
+
 **Left out**
 
 - Paragraph links that open on another device need a new network endpoint (#128).

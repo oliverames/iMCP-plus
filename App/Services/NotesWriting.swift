@@ -191,18 +191,20 @@ enum NotesHTML {
         escape(text, quotes: false)
     }
 
-    private static func escape(_ text: some StringProtocol, quotes: Bool) -> String {
-        var result = String.UnicodeScalarView()
-        for scalar in text.unicodeScalars {
-            switch scalar {
-            case "&": result.append(contentsOf: "&amp;".unicodeScalars)
-            case "<": result.append(contentsOf: "&lt;".unicodeScalars)
-            case ">": result.append(contentsOf: "&gt;".unicodeScalars)
-            case "\"" where quotes: result.append(contentsOf: "&quot;".unicodeScalars)
-            default: result.append(scalar)
+    private static func escape(_ text: some StringProtocol, quotes: Bool, ampersands: Bool = true) -> String {
+        // Each of these characters is one byte, which no other character's UTF-8 holds.
+        var result: [UInt8] = []
+        result.reserveCapacity(text.utf8.count)
+        for byte in text.utf8 {
+            switch byte {
+            case UInt8(ascii: "&") where ampersands: result.append(contentsOf: "&amp;".utf8)
+            case UInt8(ascii: "<"): result.append(contentsOf: "&lt;".utf8)
+            case UInt8(ascii: ">"): result.append(contentsOf: "&gt;".utf8)
+            case UInt8(ascii: "\"") where quotes: result.append(contentsOf: "&quot;".utf8)
+            default: result.append(byte)
             }
         }
-        return String(result)
+        return String(decoding: result, as: UTF8.self)
     }
 
     /// Adds the semicolon that Notes leaves off some named entities in the HTML it gives ("&amp Gear", "&quotx&quot").
@@ -243,8 +245,9 @@ enum NotesHTML {
     }
 
     /// Escapes text for the inside of a double-quoted attribute.
-    static func escapeAttribute(_ text: some StringProtocol) -> String {
-        escape(text, quotes: true)
+    /// With `keepingEntities`, the text is an attribute's value as HTML already, and its "&"s stay as they are.
+    static func escapeAttribute(_ text: some StringProtocol, keepingEntities: Bool = false) -> String {
+        escape(text, quotes: true, ampersands: !keepingEntities)
     }
 
     /// Text as HTML, with each web or mail address in it as a link when `linkify` is true.

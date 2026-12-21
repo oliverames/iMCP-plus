@@ -60,7 +60,7 @@ final class UnattendedTests: XCTestCase {
 
     func testMacConfirmerApprovesWithoutAWindowWhileUnattended() async {
         Unattended.setEnabled(true, defaults: defaults)
-        let confirmer = MacOutboundConfirmer(defaultsSuiteName: suiteName)
+        let confirmer = MacOutboundConfirmer(defaultsSuiteName: TestDefaults.path(of: suiteName))
         let answer = await confirmer.confirm(
             OutboundConfirmationRequest(action: "Send Message", clientName: "Duet", details: [])
         )

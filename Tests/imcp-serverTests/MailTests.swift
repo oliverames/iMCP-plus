@@ -2581,7 +2581,7 @@ final class MailTierDTests: XCTestCase {
         XCTAssertFalse(writeNames.contains("mail_templates_list"))
         XCTAssertFalse(writeNames.contains("mail_messages_search"))
 
-        let defaults = UserDefaults(suiteName: "MailTierDTests-\(UUID().uuidString)")!
+        let defaults = TestDefaults.suite(named: "MailTierDTests-\(UUID().uuidString)")!
         ServiceWrites.setEnabled(false, serviceID: "MailService", defaults: defaults)
         let listed = Set(service.listedTools(defaults: defaults).map(\.name))
         XCTAssertFalse(listed.contains("mail_messages_flag"))

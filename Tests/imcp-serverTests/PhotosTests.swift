@@ -1617,7 +1617,7 @@ final class PhotosTests: XCTestCase {
 
     func testSaveIsAWriteToolThatStartsOff() throws {
         let suite = "imcp-photos-tests-\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let defaults = try XCTUnwrap(TestDefaults.suite(named: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
         let service = PhotosService.shared
 
@@ -1636,7 +1636,7 @@ final class PhotosTests: XCTestCase {
 
     func testSaveIsRefusedWhileWritesAreOff() async throws {
         let suite = "imcp-photos-tests-\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let defaults = try XCTUnwrap(TestDefaults.suite(named: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
         let arguments: [String: Value] = ["data": .string(Data([0xFF, 0xD8, 0xFF]).base64EncodedString())]
         do {

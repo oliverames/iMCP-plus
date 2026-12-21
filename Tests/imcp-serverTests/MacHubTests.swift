@@ -930,7 +930,7 @@ final class HubControllerTests: XCTestCase {
     private var suites: [String] = []
 
     override func tearDown() {
-        for suite in suites { UserDefaults().removePersistentDomain(forName: suite) }
+        for suite in suites { TestDefaults.suite(named: suite)?.removePersistentDomain(forName: suite) }
         super.tearDown()
     }
 
@@ -946,7 +946,7 @@ final class HubControllerTests: XCTestCase {
     ) {
         let suite = "HubControllerTests-\(node)-\(UUID().uuidString)"
         suites.append(suite)
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let defaults = try XCTUnwrap(TestDefaults.suite(named: suite))
         defaults.set(node, forKey: HubIdentity.DefaultsKey.ownNode)
         defaults.set("imcp.test", forKey: HubIdentity.DefaultsKey.nodeDomain)
         defaults.set(role.rawValue, forKey: HubIdentity.DefaultsKey.role)
@@ -1633,7 +1633,7 @@ final class HubControllerTests: XCTestCase {
         let hub = FakeHub()
         let suite = "HubControllerTests-join-\(UUID().uuidString)"
         suites.append(suite)
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let defaults = try XCTUnwrap(TestDefaults.suite(named: suite))
         let tunnel = CloudflareTunnelController(
             secretStorage: InMemoryCloudflareSecretStorage(),
             defaults: defaults,
@@ -1875,8 +1875,8 @@ final class HubArrangementTests: XCTestCase {
 
     func testJoinDefaultsWriteOnlyAUsableName() throws {
         let suite = "HubArrangementTests-join-\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-        addTeardownBlock { UserDefaults().removePersistentDomain(forName: suite) }
+        let defaults = try XCTUnwrap(TestDefaults.suite(named: suite))
+        addTeardownBlock { defaults.removePersistentDomain(forName: suite) }
 
         HubController.writeJoinDefaults(domain: "Hub.Example.COM.", name: "Office Mac!", defaults: defaults)
         XCTAssertEqual(defaults.string(forKey: HubIdentity.DefaultsKey.nodeDomain), "hub.example.com")

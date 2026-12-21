@@ -431,7 +431,7 @@ final class MobileServiceOfflineTests: XCTestCase {
     /// change is the one kept.
     func testPhoneDomainPreferencesSyncOnlyObservedChanges() async throws {
         let suiteName = "tests-\(UUID().uuidString)"
-        let defaults = UserDefaults(suiteName: suiteName)!
+        let defaults = TestDefaults.suite(named: suiteName)!
         defer { defaults.removePersistentDomain(forName: suiteName) }
         let allOff =
             #"{"services":{"device":{"enabled":false},"contacts":{"enabled":false},"location":{"enabled":false}}}"#
@@ -484,7 +484,7 @@ final class MobileServiceOfflineTests: XCTestCase {
 
     func testServerOrderDecidesBetweenThisMacAndThePhone() async throws {
         let suiteName = "tests-\(UUID().uuidString)"
-        let defaults = UserDefaults(suiteName: suiteName)!
+        let defaults = TestDefaults.suite(named: suiteName)!
         defer { defaults.removePersistentDomain(forName: suiteName) }
         defaults.set("test-mac", forKey: HubIdentity.DefaultsKey.ownNode)
         defaults.set("example.com", forKey: HubIdentity.DefaultsKey.nodeDomain)

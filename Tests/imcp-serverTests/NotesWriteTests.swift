@@ -354,7 +354,7 @@ final class NotesWriteTests: XCTestCase {
     }
 
     func testWritesAreOffUntilTheSettingIsTurnedOn() async throws {
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: "NotesWriteTests.\(UUID().uuidString)"))
+        let defaults = try XCTUnwrap(TestDefaults.suite(named: "NotesWriteTests.\(UUID().uuidString)"))
         let service = WritesOffService()
         XCTAssertFalse(service.writesEnabledByDefault)
         XCTAssertFalse(service.areWritesEnabled(defaults: defaults))

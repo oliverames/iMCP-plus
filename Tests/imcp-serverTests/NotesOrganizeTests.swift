@@ -2070,10 +2070,60 @@ final class NotesOrganizeTests: XCTestCase {
         XCTAssertEqual(
             filtered,
             #"<div><a>t</a><img><img src="data:image/png;base64,AA">"#
-                + #"<a href=" https://ok.example/">ok</a><a href='mailto:a@b.c'>m</a></div>"#
+                + #"<a href="https://ok.example/">ok</a><a href="mailto:a@b.c">m</a></div>"#
         )
         XCTAssertEqual(NotesHTML.escapeAttribute("p\"\u{301} onload=x"), "p&quot;\u{301} onload=x")
-        for unsafe in ["javascript:x", " JaVa\tScRiPt:x", "vbscript:x", "data:text/html,x", "java&#58;script:x"] {
+        // Each of these was read in one way by an earlier filter, and in another by a browser.
+        for (html, expected) in [
+            ("<b>\u{301}<script>bad()</script>t</b>", "<b>\u{301}t</b>"),
+            ("<img/onerror=x/src='cid:1'>", "<img>"),
+            ("<img/onerror=x src='cid:1'/>", #"<img src="cid:1">"#),
+            ("<!--\"--><script>bad()</script><p title=\"\">", #"<p title="">"#),
+            ("<!-- > <p title=\"--><script>bad()</script>\">x", "\">x"),
+            ("<p x\"><script>bad()</script>\">t</p>", "<p>\">t</p>"),
+            ("<p a=\u{A0}\" onclick=bad() \">t</p>", "<p>t</p>"),
+            ("<title><p title=\"</title><script>bad()</script>\">t", "\">t"),
+            ("<svg><a href='javascript:bad()'>x</a></svg>t", "t"),
+            ("<object><table><tr><td>c</td></tr></table></object>", "<table><tr><td>c</td></tr></table>"),
+            (
+                "<p style=\"color: red\">t</p><p style=\"background: u\\72l(x)\">t</p>",
+                #"<p style="color: red">t</p><p>t</p>"#
+            ),
+            ("a < b <", "a &lt; b &lt;"),
+            ("t<p title=\"", "t"),
+            ("<p title=\"\u{301}&quot;x\">", "<p title=\"\u{301}&quot;x\">"),
+            // What a note may hold stays: an "&" after the scheme, any entity, and a font named like a CSS function.
+            (#"<a href="mailto:r&amp;d@a.b">t</a>"#, #"<a href="mailto:r&amp;d@a.b">t</a>"#),
+            (
+                #"<a href="https://e.com/?q=&eacute;&amp;\#u{301}z">t</a>"#,
+                #"<a href="https://e.com/?q=&eacute;&amp;\#u{301}z">t</a>"#
+            ),
+            (#"<img alt='caf&eacute; "x"' src="cid:x">"#, #"<img alt="caf&eacute; &quot;x&quot;" src="cid:x">"#),
+            (#"<span style="font-family: 'Curlz MT'">x</span>"#, #"<span style="font-family: 'Curlz MT'">x</span>"#),
+            (#"<a href="javascript&colon;x">t</a><a href="java&Tab;script:x">t</a>"#, "<a>t</a><a>t</a>"),
+        ] {
+            XCTAssertEqual(NotesHTMLLinks.filtered(html), expected, html)
+        }
+        // A source named inside another attribute's text is not the image's source.
+        let trick = #"<img alt="a src=cid:ID" title="onerror=bad() x" src="cid:ID">"#
+        let asset = NotesExportAsset(identifier: "ID", fileName: "R&D.png", url: nil, typeIdentifier: "public.png")
+        func placed(_ html: String) -> String {
+            NotesHTMLAssetEmbedder.place(bodyHTML: html, assets: [asset]) { _ in "new.png" }.html
+        }
+        XCTAssertEqual(placed(trick), #"<img alt="a src=cid:ID" title="onerror=bad() x" src="new.png">"#)
+        XCTAssertEqual(placed(#"1<img src="cid:R&amp;D.png">2"#), #"1<img src="new.png">2"#)
+        // Marks that join a quote or a ">" once made the placing end a tag in the wrong place, which let a title's
+        // text out as attributes. Here no source is the image's, so the text stays and the file follows it.
+        for hidden in [
+            "<img alt=\"a\u{600}\" title=\"a src=cid:ID\"> <b title=\"a onclick=bad() b\">t</b>\"&gt;",
+            "<img>\u{301} \" <p title=\"a src=cid:ID\"> <b title=\"a onclick=bad() b\">t</b>\"&gt;",
+        ] {
+            XCTAssertTrue(placed(hidden).hasPrefix(hidden + "\n<figure"), placed(hidden))
+        }
+        for unsafe in [
+            "javascript:x", " JaVa\tScRiPt:x", "vbscript:x", "data:text/html,x", "java&#58;script:x",
+            "javascript:\u{FF9E}=1;alert(1)", "javascript:\u{301}x",
+        ] {
             XCTAssertNil(NotesHTMLLinks.safeHref(unsafe), unsafe)
         }
         for safe in [

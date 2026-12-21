@@ -37,7 +37,7 @@ final class ConnectionNotificationTests: XCTestCase {
     }
 
     func test_modeStoredInDefaults() throws {
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: "ConnectionNotificationTests-\(UUID())"))
+        let defaults = try XCTUnwrap(TestDefaults.suite(named: "ConnectionNotificationTests-\(UUID())"))
         XCTAssertEqual(ConnectionNotificationMode.current(defaults), .firstConnection)
         defaults.set("off", forKey: ConnectionNotificationMode.defaultsKey)
         XCTAssertEqual(ConnectionNotificationMode.current(defaults), .off)
@@ -154,7 +154,7 @@ final class ConnectionNotificationTests: XCTestCase {
     }
 
     func test_mutedAppsPersistAndUndo() throws {
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: "ConnectionNotificationTests-\(UUID())"))
+        let defaults = try XCTUnwrap(TestDefaults.suite(named: "ConnectionNotificationTests-\(UUID())"))
         var muted = MutedConnectionApps.load(defaults)
         XCTAssertFalse(muted.isMuted("b"))
         muted.mute("b", name: "Beta")

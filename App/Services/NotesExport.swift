@@ -253,20 +253,22 @@ enum NotesHTMLToMarkdown {
         }
 
         static func decode(_ text: String) -> String {
-            guard text.contains("&") else { return text }
+            guard text.utf8.contains(UInt8(ascii: "&")) else { return text }
+            // Scalar by scalar: a mark that combines with the ";" would hide it from a `Character` comparison.
+            let scalars = text.unicodeScalars
             var output = ""
-            var index = text.startIndex
-            while index < text.endIndex {
-                if text[index] == "&", let semicolon = text[index...].prefix(12).firstIndex(of: ";") {
-                    let name = String(text[text.index(after: index) ..< semicolon])
+            var index = scalars.startIndex
+            while index < scalars.endIndex {
+                if scalars[index] == "&", let semicolon = scalars[index...].prefix(12).firstIndex(of: ";") {
+                    let name = String(scalars[scalars.index(after: index) ..< semicolon])
                     if let decoded = entity(name) {
                         output += decoded
-                        index = text.index(after: semicolon)
+                        index = scalars.index(after: semicolon)
                         continue
                     }
                 }
-                output.append(text[index])
-                index = text.index(after: index)
+                output.unicodeScalars.append(scalars[index])
+                index = scalars.index(after: index)
             }
             return output
         }
@@ -409,7 +411,6 @@ struct NotesHTMLAssetEmbedder: Sendable {
 
     /// The body with its media references embedded, followed by the attachments it did not name.
     mutating func embed(bodyHTML: String, assets: [NotesExportAsset]) -> String {
-        guard !assets.isEmpty else { return bodyHTML }
         let placed = Self.place(bodyHTML: bodyHTML, assets: assets) { asset in
             guard let url = asset.url else { return nil }
             return dataURI(forFile: url, mimeType: Self.mimeType(for: asset))
@@ -419,7 +420,7 @@ struct NotesHTMLAssetEmbedder: Sendable {
     }
 
     /// The body with each media reference it names pointed at `source`'s URL for that attachment,
-    /// followed by the attachments it did not name. `source` is asked once per attachment, and nil
+    /// followed by the attachments it did not name, with its links checked (`NotesHTMLLinks.filtered`). `source` is asked once per attachment, and nil
     /// keeps the body's reference (or, for an attachment the body does not name, an unavailable
     /// figure). `notIncluded` lists the indexes of the attachments that got no URL.
     static func place(
@@ -427,7 +428,6 @@ struct NotesHTMLAssetEmbedder: Sendable {
         assets: [NotesExportAsset],
         source: (NotesExportAsset) -> String?
     ) -> (html: String, notIncluded: [Int]) {
-        var result = ""
         var matched: Set<Int> = []
         var resolved: [Int: String?] = [:]
         func uri(_ assetIndex: Int) -> String? {
@@ -440,26 +440,14 @@ struct NotesHTMLAssetEmbedder: Sendable {
         func miss(_ assetIndex: Int) {
             if !notIncluded.contains(assetIndex) { notIncluded.append(assetIndex) }
         }
-        var index = bodyHTML.startIndex
-        while index < bodyHTML.endIndex {
-            if bodyHTML[index] == "<",
-                let (sourceRange, tagEnd) = mediaSource(in: bodyHTML, from: index),
-                let assetIndex = assetIndex(forSource: String(bodyHTML[sourceRange]), in: assets)
-            {
-                matched.insert(assetIndex)
-                if let uri = uri(assetIndex) {
-                    result += bodyHTML[index ..< sourceRange.lowerBound]
-                    result += NotesHTML.escapeAttribute(uri)
-                    index = sourceRange.upperBound
-                    continue
-                }
-                miss(assetIndex)
-                result += bodyHTML[index ... tagEnd]
-                index = bodyHTML.index(after: tagEnd)
-                continue
-            }
-            result.append(bodyHTML[index])
-            index = bodyHTML.index(after: index)
+        // The URL goes in while the tag is written. A second reading of the finished HTML could take a tag's end or a
+        // quote to be somewhere else, and so turn text into attributes.
+        var result = NotesHTMLLinks.filtered(bodyHTML) { reference in
+            guard let assetIndex = assetIndex(forSource: reference, in: assets) else { return nil }
+            matched.insert(assetIndex)
+            if let uri = uri(assetIndex) { return uri }
+            miss(assetIndex)
+            return nil
         }
         for (assetIndex, asset) in assets.enumerated() where !matched.contains(assetIndex) {
             if let uri = uri(assetIndex) {
@@ -497,13 +485,10 @@ struct NotesHTMLAssetEmbedder: Sendable {
 
     // MARK: - Matching a reference to an attachment
 
-    /// The media elements whose `src` an embedding may rewrite.
-    private static let mediaTags: Set<String> = ["img", "source", "video", "audio", "embed", "iframe"]
-
     /// The first attachment a source names: by its identifier in the source, by the file's
     /// own path, or by the source's last path component matching the attachment's file name.
     private static func assetIndex(forSource src: String, in assets: [NotesExportAsset]) -> Int? {
-        var decoded = decodeEntities(src)
+        var decoded = src
         // Notes' scripting HTML names an attachment's media by content id ("cid:…").
         if decoded.lowercased().hasPrefix("cid:") { decoded = String(decoded.dropFirst(4)) }
         let name = fileNameComponent(decoded)
@@ -523,82 +508,10 @@ struct NotesHTMLAssetEmbedder: Sendable {
         return nil
     }
 
-    private static func decodeEntities(_ text: String) -> String {
-        text.replacingOccurrences(of: "&quot;", with: "\"")
-            .replacingOccurrences(of: "&#39;", with: "'")
-            .replacingOccurrences(of: "&lt;", with: "<")
-            .replacingOccurrences(of: "&gt;", with: ">")
-            .replacingOccurrences(of: "&amp;", with: "&")
-    }
-
     private static func fileNameComponent(_ source: String) -> String {
         let last = source.split(separator: "/", omittingEmptySubsequences: false).last.map(String.init) ?? source
         let unescaped = last.split(separator: "\\", omittingEmptySubsequences: false).last.map(String.init) ?? last
         return unescaped.removingPercentEncoding ?? unescaped
-    }
-
-    /// The `src` value range and closing bracket of the media tag starting at `start`, or nil
-    /// when the tag there is not a media element with a quoted or bare `src`.
-    private static func mediaSource(
-        in html: String,
-        from start: String.Index
-    ) -> (value: Range<String.Index>, end: String.Index)? {
-        guard let tagEnd = tagEnd(in: html, from: start) else { return nil }
-        var index = html.index(after: start)
-        if index < tagEnd, html[index] == "/" { return nil }
-        let nameStart = index
-        while index < tagEnd, html[index].isLetter || html[index].isNumber { index = html.index(after: index) }
-        guard mediaTags.contains(html[nameStart ..< index].lowercased()) else { return nil }
-        while index < tagEnd {
-            let character = html[index]
-            let ahead = String(html[index...].prefix(3)).lowercased()
-            if (character.isLetter || character.isNumber)
-                && ahead == "src"
-                && (index == nameStart || html[html.index(before: index)].isWhitespace)
-            {
-                var cursor = html.index(index, offsetBy: 3, limitedBy: tagEnd) ?? tagEnd
-                while cursor < tagEnd, html[cursor].isWhitespace { cursor = html.index(after: cursor) }
-                guard cursor < tagEnd, html[cursor] == "=" else {
-                    index = html.index(after: index)
-                    continue
-                }
-                cursor = html.index(after: cursor)
-                while cursor < tagEnd, html[cursor].isWhitespace { cursor = html.index(after: cursor) }
-                guard cursor < tagEnd else { return nil }
-                let quote = html[cursor]
-                if quote == "\"" || quote == "'" {
-                    let valueStart = html.index(after: cursor)
-                    var valueEnd = valueStart
-                    while valueEnd < tagEnd, html[valueEnd] != quote { valueEnd = html.index(after: valueEnd) }
-                    return valueEnd < tagEnd ? (valueStart ..< valueEnd, tagEnd) : nil
-                }
-                var valueEnd = cursor
-                while valueEnd < tagEnd, !html[valueEnd].isWhitespace, html[valueEnd] != "/" {
-                    valueEnd = html.index(after: valueEnd)
-                }
-                return (cursor ..< valueEnd, tagEnd)
-            }
-            index = html.index(after: index)
-        }
-        return nil
-    }
-
-    /// The index of the `>` that ends the tag that starts at `start`, skipping quoted values.
-    private static func tagEnd(in html: String, from start: String.Index) -> String.Index? {
-        var quote: Character?
-        var index = html.index(after: start)
-        while index < html.endIndex {
-            let character = html[index]
-            if let open = quote {
-                if character == open { quote = nil }
-            } else if character == "\"" || character == "'" {
-                quote = character
-            } else if character == ">" {
-                return index
-            }
-            index = html.index(after: index)
-        }
-        return nil
     }
 
     // MARK: - Rendering an embedded or unavailable attachment
@@ -731,9 +644,7 @@ final class NotesHTMLAssets {
     /// A scripting body with its media pointed at the files, as `NotesHTMLAssetEmbedder.place`
     /// places them, after its links are checked.
     func place(bodyHTML: String, assets: [NotesExportAsset]) -> String {
-        let checked = NotesHTMLLinks.filtered(bodyHTML)
-        guard !assets.isEmpty else { return checked }
-        let placed = NotesHTMLAssetEmbedder.place(bodyHTML: checked, assets: assets) { asset in
+        let placed = NotesHTMLAssetEmbedder.place(bodyHTML: bodyHTML, assets: assets) { asset in
             guard let url = asset.url else { return nil }
             return source(
                 file: url,
@@ -822,143 +733,259 @@ enum NotesHTMLLinks {
 
     /// Whether a link, as a browser would read it, has an allowed scheme or none.
     static func isAllowed(_ url: String, alsoAllowing extra: Set<String> = []) -> Bool {
-        // A browser ignores whitespace and control characters inside a scheme.
-        let compact = String(url.unicodeScalars.filter { $0.value > 0x20 && $0.value != 0x7F }).lowercased()
-        let end = compact.firstIndex { $0 == "/" || $0 == "?" || $0 == "#" } ?? compact.endIndex
-        let head = compact[..<end]
-        guard let colon = head.firstIndex(of: ":") else {
-            // An entity before any path could spell a colon.
-            return !head.contains("&")
-        }
-        let scheme = String(head[..<colon])
-        return !scheme.contains("&") && (allowedSchemes.contains(scheme) || extra.contains(scheme))
+        // A browser ignores whitespace and control characters inside a scheme. The scheme is cut scalar by scalar:
+        // a mark that combines with the colon makes one `Character` of the two, which would hide it.
+        let scalars = url.unicodeScalars.filter { $0.value > 0x20 && $0.value != 0x7F }
+        let head = scalars.prefix { $0 != "/" && $0 != "?" && $0 != "#" }
+        // Without a colon, an entity could spell one. Before a colon, an "&" is in no allowed scheme.
+        guard let colon = head.firstIndex(of: ":") else { return !head.contains("&") }
+        var name = String.UnicodeScalarView()
+        name.append(contentsOf: head[..<colon])
+        let scheme = String(name).lowercased()
+        return allowedSchemes.contains(scheme) || extra.contains(scheme)
     }
 
-    /// HTML from Notes' scripting interface with every link and source whose scheme is not
-    /// allowed removed, along with event-handler attributes and script elements, which a note
-    /// never needs. Media sources may also be `data:` or `cid:`, which name embedded files.
-    static func filtered(_ html: String) -> String {
-        var result = ""
-        var index = html.startIndex
-        while index < html.endIndex {
-            guard html[index] == "<", let end = tagEnd(in: html, from: index) else {
-                result.append(html[index])
-                index = html.index(after: index)
-                continue
-            }
-            let tag = String(html[index ... end])
-            let name = tagName(tag)
-            if name == "script" {
-                // The element and everything in it, up to its closing tag.
-                let rest = html[html.index(after: end)...]
-                if let close = rest.range(of: "</script", options: .caseInsensitive),
-                    let closeEnd = tagEnd(in: html, from: close.lowerBound)
-                {
-                    index = html.index(after: closeEnd)
-                } else {
-                    index = html.endIndex
+    // MARK: Scripting HTML
+
+    /// The elements an exported body may have. None holds raw text or switches to SVG or MathML, so a browser
+    /// reads everything between their tags as plain content.
+    private static let allowedTags: Set<String> = [
+        "a", "b", "big", "blockquote", "br", "caption", "center", "code", "col", "colgroup", "dd", "del", "div", "dl",
+        "dt", "em", "figcaption", "figure", "font", "h1", "h2", "h3", "h4", "h5", "h6", "hr", "i", "img", "ins", "li",
+        "mark", "ol", "p", "pre", "s", "small", "span", "strike", "strong", "sub", "sup", "table", "tbody", "td",
+        "tfoot", "th", "thead", "tr", "tt", "u", "ul", "audio", "source", "video",
+    ]
+    private static let voidTags: Set<String> = ["br", "col", "hr", "img", "source"]
+    /// The elements that are left out with what they hold. Any other element keeps its content.
+    private static let hiddenTags: Set<String> = [
+        "iframe", "math", "noembed", "noframes", "noscript", "script", "style", "svg", "template", "textarea",
+        "title", "xmp",
+    ]
+    /// The attributes that only change how something looks, or name it.
+    private static let plainAttributes: Set<String> = [
+        "align", "alt", "bgcolor", "border", "cellpadding", "cellspacing", "class", "color", "colspan", "controls",
+        "dir", "face", "height", "lang", "rowspan", "size", "span", "start", "title", "type", "valign", "value",
+        "width",
+    ]
+    private static let sourceTags: Set<String> = ["img", "audio", "source", "video"]
+
+    /// HTML from Notes' scripting interface with only the elements and attributes a note's body needs.
+    ///
+    /// Each tag is written afresh from what was read, never copied. So a tag that a browser would read in
+    /// another way can't carry anything through, and links and sources are only those that `isAllowed` allows.
+    /// A source may also be `cid:`, which names an attachment, and an image's may be embedded image data.
+    ///
+    /// `placing` is asked for the URL to use for each source, by the source's text. That URL is used as it is.
+    static func filtered(_ html: String, placing: (String) -> String? = { _ in nil }) -> String {
+        var reader = TagReader(html)
+        var output = ""
+        while let piece = reader.next() {
+            switch piece {
+            case .text(let scalar):
+                if scalar == "<" { output += "&lt;" } else { output.unicodeScalars.append(scalar) }
+            case .end(let name):
+                if allowedTags.contains(name), !voidTags.contains(name) {
+                    output += "</\(name)>"
                 }
-                continue
-            }
-            result += name.isEmpty ? tag : checkedTag(tag, name: name)
-            index = html.index(after: end)
-        }
-        return result
-    }
-
-    private static func tagName(_ tag: String) -> String {
-        String(tag.dropFirst().prefix { $0.isLetter || $0.isNumber }).lowercased()
-    }
-
-    /// One start tag with its unsafe attributes left out.
-    private static func checkedTag(_ tag: String, name: String) -> String {
-        let characters = Array(tag)
-        var output = "<"
-        var index = 1
-        while index < characters.count, characters[index].isLetter || characters[index].isNumber {
-            output.append(characters[index])
-            index += 1
-        }
-        while index < characters.count {
-            let start = index
-            while index < characters.count, characters[index].isWhitespace { index += 1 }
-            let nameStart = index
-            while index < characters.count,
-                !characters[index].isWhitespace, characters[index] != "=", characters[index] != ">",
-                !(characters[index] == "/" && index + 1 < characters.count && characters[index + 1] == ">")
-            {
-                index += 1
-            }
-            let attribute = String(characters[nameStart ..< index]).lowercased()
-            var value: String?
-            var probe = index
-            while probe < characters.count, characters[probe].isWhitespace { probe += 1 }
-            if !attribute.isEmpty, probe < characters.count, characters[probe] == "=" {
-                probe += 1
-                while probe < characters.count, characters[probe].isWhitespace { probe += 1 }
-                if probe < characters.count, characters[probe] == "\"" || characters[probe] == "'" {
-                    let quote = characters[probe]
-                    let valueStart = probe + 1
-                    var valueEnd = valueStart
-                    while valueEnd < characters.count, characters[valueEnd] != quote { valueEnd += 1 }
-                    value = String(characters[valueStart ..< min(valueEnd, characters.count)])
-                    index = min(valueEnd + 1, characters.count)
-                } else {
-                    let valueStart = probe
-                    while probe < characters.count, !characters[probe].isWhitespace, characters[probe] != ">" {
-                        probe += 1
-                    }
-                    value = String(characters[valueStart ..< probe])
-                    index = probe
+            case .start(let name, let attributes):
+                if hiddenTags.contains(name) {
+                    reader.skip(through: name)
+                } else if allowedTags.contains(name) {
+                    output += startTag(name, attributes, placing: placing)
                 }
             }
-            if attribute.isEmpty {
-                if index == start { index += 1 }
-                output += String(characters[start ..< index])
-                continue
-            }
-            if isUnsafe(attribute: attribute, value: value, tag: name) { continue }
-            output += String(characters[start ..< index])
         }
         return output
     }
 
-    /// Whether an attribute could run a script or load a page: an event handler, inline frame
-    /// content, or a link or source with a scheme not allowed. An image may also show embedded
-    /// image data, which can't run a script there.
-    private static func isUnsafe(attribute: String, value: String?, tag: String) -> Bool {
-        if attribute.hasPrefix("on") || attribute == "srcdoc" { return true }
-        guard let value else { return false }
-        let decoded = NotesHTMLToMarkdown.decodedAttribute(value)
-        switch attribute {
-        case "href", "action", "formaction", "xlink:href", "data", "background":
-            return !isAllowed(decoded)
-        case "src", "poster", "srcset":
-            let compact = String(decoded.unicodeScalars.filter { $0.value > 0x20 && $0.value != 0x7F }).lowercased()
-            if compact.hasPrefix("data:") {
-                return tag != "img" || !compact.hasPrefix("data:image/")
+    private static func startTag(
+        _ name: String,
+        _ attributes: [(name: String, value: String?)],
+        placing: (String) -> String?
+    ) -> String {
+        var tag = "<" + name
+        var seen: Set<String> = []
+        for attribute in attributes where seen.insert(attribute.name).inserted {
+            guard let raw = attribute.value else {
+                if attribute.name == "controls" { tag += " controls" }
+                continue
             }
-            return !isAllowed(decoded, alsoAllowing: ["cid"])
-        default:
-            return false
+            let value = NotesHTMLToMarkdown.decodedAttribute(raw).trimmingCharacters(in: .whitespacesAndNewlines)
+            if attribute.name == "src", sourceTags.contains(name), let placed = placing(value) {
+                tag += " src=\"\(NotesHTML.escapeAttribute(placed))\""
+                continue
+            }
+            guard isKept(attribute.name, value: value, on: name) else { continue }
+            tag += " \(attribute.name)=\"\(written(raw, decoded: value, for: attribute.name))\""
+        }
+        return tag + ">"
+    }
+
+    private static func isKept(_ attribute: String, value: String, on tag: String) -> Bool {
+        switch attribute {
+        case "href": return tag == "a" && isAllowed(value)
+        case "src":
+            guard sourceTags.contains(tag) else { return false }
+            let start = String(String.UnicodeScalarView(value.unicodeScalars.prefix(11))).lowercased()
+            // Image data can't run a script in an image.
+            return tag == "img" && start == "data:image/" || isAllowed(value, alsoAllowing: ["cid"])
+        case "style":
+            // No address, and no escape or comment that could hide one.
+            let style = value.lowercased()
+            return !["\\", "/*", "url(", "image(", "image-set(", "src(", "expression("].contains {
+                style.range(of: $0, options: .literal) != nil
+            }
+        default: return plainAttributes.contains(attribute)
         }
     }
 
-    private static func tagEnd(in html: String, from start: String.Index) -> String.Index? {
-        var quote: Character?
-        var index = html.index(after: start)
-        while index < html.endIndex {
-            let character = html[index]
-            if let open = quote {
-                if character == open { quote = nil }
-            } else if character == "\"" || character == "'" {
-                quote = character
-            } else if character == ">" {
-                return index
-            }
-            index = html.index(after: index)
+    /// A checked value for the inside of double quotes.
+    ///
+    /// The value's own text keeps every entity, also those `decodedAttribute` doesn't know. It is used only where the
+    /// check can't have read it in another way than a browser does: for a name or a look, and for an address with no
+    /// "&" up to the end of its scheme. Otherwise the decoded value, which is what was checked, is written.
+    private static func written(_ raw: String, decoded: String, for attribute: String) -> String {
+        let isExact: Bool
+        switch attribute {
+        case "style": isExact = false
+        case "href", "src":
+            isExact = !raw.unicodeScalars.prefix { ![":", "/", "?", "#"].contains($0) }.contains("&")
+        default: isExact = true
         }
-        return nil
+        guard isExact else { return NotesHTML.escapeAttribute(decoded) }
+        return NotesHTML.escapeAttribute(raw.trimmingCharacters(in: .whitespacesAndNewlines), keepingEntities: true)
+    }
+
+    /// Splits HTML into tags and text by the steps a browser takes, scalar by scalar.
+    private struct TagReader {
+        enum Piece {
+            case text(Unicode.Scalar)
+            case start(String, [(name: String, value: String?)])
+            case end(String)
+        }
+
+        private let scalars: [Unicode.Scalar]
+        private var index = 0
+
+        init(_ html: String) {
+            scalars = html.unicodeScalars.filter { $0.value != 0 }
+        }
+
+        private var current: Unicode.Scalar? { index < scalars.count ? scalars[index] : nil }
+
+        private func isAt(_ text: String, _ position: Int) -> Bool {
+            scalars[min(position, scalars.count)...].starts(with: text.unicodeScalars)
+        }
+
+        private static func isLetter(_ scalar: Unicode.Scalar?) -> Bool {
+            scalar.map { ("a" ... "z").contains($0) || ("A" ... "Z").contains($0) } ?? false
+        }
+
+        /// Only these five are whitespace in a tag. Others, such as a no-break space, are part of a name or value.
+        private static func isSpace(_ scalar: Unicode.Scalar) -> Bool {
+            scalar == " " || scalar == "\t" || scalar == "\n" || scalar == "\r" || scalar == "\u{C}"
+        }
+
+        /// The next piece, or nil at the end. A tag or comment that never closes ends the text.
+        mutating func next() -> Piece? {
+            while let scalar = current {
+                guard scalar == "<" else {
+                    index += 1
+                    return .text(scalar)
+                }
+                let after = index + 1 < scalars.count ? scalars[index + 1] : nil
+                if Self.isLetter(after) {
+                    index += 1
+                    return tag().map { .start($0.name, $0.attributes) }
+                }
+                if after == "/", index + 2 < scalars.count, Self.isLetter(scalars[index + 2]) {
+                    index += 2
+                    return tag().map { .end($0.name) }
+                }
+                guard after == "!" || after == "?" || after == "/" else {
+                    index += 1
+                    return .text(scalar)
+                }
+                skipComment()
+            }
+            return nil
+        }
+
+        private mutating func skipComment() {
+            let isComment = isAt("<!--", index)
+            // "<!-->" and "<!--->" are whole comments.
+            index += isComment ? 2 : 1
+            while index < scalars.count, !(isComment ? isAt("-->", index) || isAt("--!>", index) : current == ">") {
+                index += 1
+            }
+            while let scalar = current {
+                index += 1
+                if scalar == ">" { return }
+            }
+        }
+
+        /// Goes past the end tag of an element whose content is left out.
+        mutating func skip(through name: String) {
+            while index < scalars.count {
+                if scalars[index] == "<", index + 1 < scalars.count, scalars[index + 1] == "/" {
+                    let end = index + 2 + name.unicodeScalars.count
+                    if end <= scalars.count,
+                        String(String.UnicodeScalarView(scalars[(index + 2) ..< end])).lowercased() == name,
+                        end == scalars.count || Self.isSpace(scalars[end]) || scalars[end] == "/"
+                            || scalars[end] == ">"
+                    {
+                        index += 2
+                        _ = tag()
+                        return
+                    }
+                }
+                index += 1
+            }
+        }
+
+        private mutating func text(until isEnd: (Unicode.Scalar) -> Bool) -> String {
+            let start = index
+            while let scalar = current, !isEnd(scalar) { index += 1 }
+            return String(String.UnicodeScalarView(scalars[start ..< index]))
+        }
+
+        private mutating func skipSpaces(andSlashes: Bool = false) {
+            while let scalar = current, Self.isSpace(scalar) || (andSlashes && scalar == "/") { index += 1 }
+        }
+
+        /// The tag whose name starts here, through its ">", or nil when it never closes.
+        private mutating func tag() -> (name: String, attributes: [(name: String, value: String?)])? {
+            let name = text { Self.isSpace($0) || $0 == "/" || $0 == ">" }.lowercased()
+            var attributes: [(name: String, value: String?)] = []
+            while true {
+                skipSpaces(andSlashes: true)
+                guard let first = current else { return nil }
+                if first == ">" {
+                    index += 1
+                    return (name, attributes)
+                }
+                // An "=" here starts a name.
+                index += 1
+                let attribute =
+                    (String(first) + text { Self.isSpace($0) || $0 == "/" || $0 == ">" || $0 == "=" }).lowercased()
+                skipSpaces()
+                guard current == "=" else {
+                    attributes.append((attribute, nil))
+                    continue
+                }
+                index += 1
+                skipSpaces()
+                guard let quote = current else { return nil }
+                if quote == "\"" || quote == "'" {
+                    index += 1
+                    attributes.append((attribute, text { $0 == quote }))
+                    guard current != nil else { return nil }
+                    index += 1
+                } else {
+                    attributes.append((attribute, text { Self.isSpace($0) || $0 == ">" }))
+                }
+            }
+        }
     }
 }
 
@@ -1810,7 +1837,7 @@ enum NotesExporter {
     }
 
     private static func attribute(_ text: String) -> String {
-        NotesHTML.escape(text).replacingOccurrences(of: "\"", with: "&quot;")
+        NotesHTML.escapeAttribute(text)
     }
 
     /// A string in double quotes, which is valid YAML and JSON.
