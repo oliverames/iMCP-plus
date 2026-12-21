@@ -3266,6 +3266,33 @@ final class NotesPrivateTests: XCTestCase {
         XCTAssertNotNil(created["warning"] as? String, "an unverified write read back warns")
     }
 
+    func testAFolderWriteSaysWhenARunningNotesMayNotShowIt() async throws {
+        let defaults = suite()
+        defaults.set(true, forKey: NotesPrivate.settingKey)
+        NotesWriteTools.setWritesEnabled(true, in: defaults)
+        let bridge: NotesPrivate.Bridge = { _ in ["identifier": "FOLDER-UUID", "verified": true] }
+        func environment(running: Bool) -> NotesSyncPush.Environment {
+            .init(
+                isNotesRunning: { running },
+                quitNotes: {},
+                launchNotes: {},
+                syncStatus: { [:] },
+                sleep: { _ in }
+            )
+        }
+        for running in [true, false] {
+            let created = try await NotesPrivate.run(
+                tool: "notes_create_smart_folder",
+                arguments: ["title": "Coding", "queryJSON": smartQueryText],
+                defaults: defaults,
+                bridge: bridge,
+                syncPushEnvironment: environment(running: running)
+            )
+            XCTAssertEqual(created["notesRunning"] as? Bool, running ? true : nil)
+            XCTAssertEqual((created["warning"] as? String)?.contains("notes_sync_push"), running ? true : nil)
+        }
+    }
+
     func testSmartFolderToolAnnotationsFollowTheWritesSwitch() throws {
         let tools = NotesPrivateTools.all(defaults: suite())
         // Create is a write. Delete's dry run is a read, so with writes off in

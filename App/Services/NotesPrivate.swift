@@ -2506,8 +2506,22 @@ enum NotesPrivate {
         if let cardNote { result["cardNote"] = cardNote }
         if tool == "notes_structure" { result["cloudSync"] = cloudSync(from: result["cloudSync"]) }
         if tool == "notes_list_drawings" { result = drawingsWithSVG(result) }
-        return shape(result, isWrite: write)
+        var shaped = shape(result, isWrite: write)
+        if write, folderWriteActions.contains(request.action), request.args["dryRun"] as? Bool != true,
+            await syncPushEnvironment.isNotesRunning()
+        {
+            shaped["notesRunning"] = true
+            shaped["warning"] = [shaped["warning"] as? String, folderWriteNotice].compactMap { $0 }
+                .joined(separator: " ")
+        }
+        return shaped
     }
+
+    /// The folder changes written straight into the Notes database, which a running Notes doesn't see.
+    static let folderWriteActions: Set<String> = ["smartfolder.create", "smartfolder.delete", "folder.delete"]
+
+    static let folderWriteNotice =
+        "Notes is open, so it may keep showing the folders as they were and not upload this change until it relaunches. Run notes_sync_push to relaunch Notes in the background."
 }
 
 // MARK: - Link cards
