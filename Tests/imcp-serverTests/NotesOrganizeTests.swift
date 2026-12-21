@@ -178,7 +178,7 @@ final class NotesOrganizeTests: XCTestCase {
         XCTAssertFalse(move.contains("set moved"))
         XCTAssertFalse(move.contains("to move"))
         XCTAssertTrue(move.contains("\t\tmove theNote to targetFolder"))
-        XCTAssertTrue(move.contains("return {newID, theName, folderName}"))
+        XCTAssertTrue(move.contains("return {newID, theName, folderName, observedID, targetID}"))
     }
 
     func testOnlyTheShowHandlersActivateOrRevealNotes() throws {
@@ -1855,6 +1855,9 @@ final class NotesOrganizeTests: XCTestCase {
         let failingIDs: Set<String>
         let folder: String
         let attachmentCount: Int
+        /// The folder ids the delete and move scripts read back afterwards.
+        let folderAfterDelete: String
+        let folderAfterMove: String
 
         init(
             plain: String = "Plan\nline",
@@ -1863,8 +1866,12 @@ final class NotesOrganizeTests: XCTestCase {
             locked: Bool = false,
             failingIDs: Set<String> = [],
             folder: String = "Work",
-            attachmentCount: Int = 0
+            attachmentCount: Int = 0,
+            folderAfterDelete: String = "x-coredata://ABC/ICFolder/p9",
+            folderAfterMove: String = "x-coredata://ABC/ICFolder/p8"
         ) {
+            self.folderAfterDelete = folderAfterDelete
+            self.folderAfterMove = folderAfterMove
             self.folder = folder
             self.attachmentCount = attachmentCount
             self.plain = plain
@@ -1888,8 +1895,10 @@ final class NotesOrganizeTests: XCTestCase {
                     String(attachmentCount), "iCloud",
                 ]
             case "updateNote", "appendToNote": return ["x-coredata://ABC/ICNote/p12", "Plan", "2026-11-17T11:00:00"]
-            case "deleteNote", "deleteGuardedNote": return ["x-coredata://ABC/ICNote/p12", "Plan"]
-            case "moveNote": return ["x-coredata://ABC/ICNote/p13", "Plan", "Archive"]
+            case "deleteNote", "deleteGuardedNote":
+                return ["x-coredata://ABC/ICNote/p12", "Plan", "x-coredata://ABC/ICFolder/p3", folderAfterDelete]
+            case "moveNote":
+                return ["x-coredata://ABC/ICNote/p13", "Plan", "Archive", folderAfterMove, "x-coredata://ABC/ICFolder/p8"]
             case "folderNoteTree": return ["x-coredata://ABC/ICNote/p12", "Plan", String(attachmentCount)]
             case "folderToDelete": return ["x-coredata://ABC/ICFolder/p3", "Work", "1", "0"]
             case "listNotes":
@@ -1928,6 +1937,10 @@ final class NotesOrganizeTests: XCTestCase {
         attachmentGuard: NotesAttachmentGuard = .unreadable,
         recovery: any NotesRecovering = NotesRecoveryUnavailable(),
         rich: NotesRichRewrite? = nil,
+        folderTree: any NotesFolderTreeReading = NoNotesFolderTree(),
+        scopeCheck: @escaping NotesScopeCheck = { _ in
+            throw NotesWriteError.invalid("no scope check in this test")
+        },
         guardLookup: NotesGuardLookup? = nil
     ) -> [String: Tool] {
         Dictionary(
@@ -1950,6 +1963,8 @@ final class NotesOrganizeTests: XCTestCase {
                 attachmentGuard: attachmentGuard,
                 recovery: recovery,
                 rich: rich,
+                folderTree: folderTree,
+                scopeCheck: scopeCheck,
                 guardLookup: guardLookup
             ).map { ($0.name, $0) }
         )
@@ -2511,6 +2526,261 @@ final class NotesOrganizeTests: XCTestCase {
         XCTAssertEqual(rows[0].objectValue?["scriptIdentifier"]?.stringValue, movedScriptID)
         XCTAssertEqual(rows[0].objectValue?["identifier"]?.stringValue, movedUUID)
         XCTAssertEqual(rows[1].objectValue?["ok"]?.boolValue, false)
+    }
+
+    // MARK: - Relocation guards
+
+    private struct FakeFolderTree: NotesFolderTreeReading {
+        var records: [String: NotesFolderRecord]
+        func folderTree(ofFolder scriptID: String) async throws -> [NotesFolderRecord] {
+            records[scriptID].map { [$0] } ?? []
+        }
+    }
+
+    private func folderRecord(
+        _ title: String,
+        type: Int64 = 0,
+        smart: Bool = false,
+        shared: Bool = false
+    ) -> NotesFolderRecord {
+        NotesFolderRecord(
+            identifier: UUID().uuidString,
+            title: title,
+            parentIdentifier: nil,
+            accountIdentifier: "ACCOUNT",
+            folderType: type,
+            isSmart: smart,
+            isShared: shared,
+            isMarkedForDeletion: false,
+            depth: 0
+        )
+    }
+
+    private func refusal(_ body: () async throws -> Value) async -> String? {
+        do {
+            _ = try await body()
+            return nil
+        } catch {
+            return error.localizedDescription
+        }
+    }
+
+    func testASharedNoteIsNeitherMovedNorDeletedAndADryRunSaysSo() async throws {
+        let runner = FakeRunner(shared: true)
+        let all = tools(runner: runner)
+        let plan = try await all["notes_delete"]!(["id": .string(noteID), "dryRun": true])
+        XCTAssertEqual(plan.objectValue?["shared"], true)
+        XCTAssertNil(plan.objectValue?["revisionBefore"])
+        XCTAssertTrue(plan.objectValue?["refused"]?.stringValue?.contains("Do that in Notes") == true)
+        let hash = Value.string(NotesContentHash.hash(of: "Plan\nline"))
+        let deleted = await refusal { try await all["notes_delete"]!(["id": .string(noteID), "expectedContentHash": hash]) }
+        XCTAssertTrue(deleted?.contains("is shared") == true, deleted ?? "deleted")
+        let moved = await refusal { try await all["notes_move"]!(["id": .string(noteID), "folder": "Tattoos"]) }
+        XCTAssertTrue(moved?.contains("is shared") == true, moved ?? "moved")
+        let batch = try await all["notes_batch_delete"]!(["ids": [.string(noteID)], "dryRun": true])
+        XCTAssertEqual(batch.objectValue?["items"]?.arrayValue?.count, 0)
+        XCTAssertEqual(batch.objectValue?["errors"]?.arrayValue?.count, 1)
+        XCTAssertFalse(runner.recorded.contains { $0.name == "deleteNote" || $0.name == "moveNote" })
+    }
+
+    func testANoteInASharedFolderIsNotMovedAndNoNoteMovesIntoOne() async throws {
+        let runner = FakeRunner()
+        let sharedHere = FakeFolderTree(records: [folderScriptID: folderRecord("Work", shared: true)])
+        let moved = await refusal {
+            try await self.tools(runner: runner, folderTree: sharedHere)["notes_move"]!([
+                "id": .string(noteID), "folder": "Tattoos",
+            ])
+        }
+        XCTAssertTrue(moved?.contains("is shared") == true, moved ?? "moved")
+        let sharedThere = FakeFolderTree(records: ["x-coredata://ABC/ICFolder/p5": folderRecord("Tattoos", shared: true)])
+        let into = await refusal {
+            try await self.tools(runner: runner, folderTree: sharedThere)["notes_move"]!([
+                "id": .string(noteID), "folder": "Tattoos",
+            ])
+        }
+        XCTAssertTrue(into?.contains("\"Tattoos\" is shared") == true, into ?? "moved")
+        XCTAssertFalse(runner.recorded.contains { $0.name == "moveNote" })
+    }
+
+    func testRecentlyDeletedAndSmartFoldersAreRefusedAsDestinationsInAnyLanguage() async throws {
+        // The database marks Recently Deleted by its type, whatever the folder is called.
+        for (record, expected) in [
+            (folderRecord("Tattoos", type: 1), "Recently Deleted"),
+            (folderRecord("Tattoos", smart: true), "smart folder"),
+        ] {
+            let runner = FakeRunner()
+            let tree = FakeFolderTree(records: ["x-coredata://ABC/ICFolder/p5": record])
+            let all = tools(runner: runner, folderTree: tree)
+            for name in ["notes_move", "notes_batch_move"] {
+                let arguments: [String: Value] =
+                    name == "notes_move"
+                    ? ["id": .string(noteID), "folder": "Tattoos"] : ["ids": [.string(noteID)], "folder": "Tattoos"]
+                let message = await refusal { try await all[name]!(arguments) }
+                XCTAssertTrue(message?.contains(expected) == true, "\(name): \(message ?? "moved")")
+            }
+            XCTAssertFalse(runner.recorded.contains { $0.name == "moveNote" })
+        }
+    }
+
+    func testANoteAlreadyInRecentlyDeletedIsNotDeletedAgain() async throws {
+        let runner = FakeRunner(folder: "Recently Deleted")
+        let hash = Value.string(NotesContentHash.hash(of: "Plan\nline"))
+        let message = await refusal {
+            try await self.tools(runner: runner)["notes_delete"]!(["id": .string(noteID), "expectedContentHash": hash])
+        }
+        XCTAssertTrue(message?.contains("already in Recently Deleted") == true, message ?? "deleted")
+        // In another language the database's answer finds it.
+        let (guarded, _, _) = attachmentGuard([state(trash: true, [])])
+        let localized = FakeRunner(folder: "Zuletzt gelöscht")
+        let again = await refusal {
+            try await self.tools(runner: localized, attachmentGuard: guarded)["notes_delete"]!([
+                "id": .string(noteID), "expectedContentHash": hash,
+            ])
+        }
+        XCTAssertTrue(again?.contains("already in Recently Deleted") == true, again ?? "deleted")
+        XCTAssertFalse((runner.recorded + localized.recorded).contains { $0.name == "deleteNote" })
+    }
+
+    func testADeleteNotSeenInRecentlyDeletedIsReportedUnconfirmedNotFailed() async throws {
+        // The database is readable but does not show the note in Recently Deleted yet.
+        let (guarded, _, _) = attachmentGuard([state(trash: false, [])])
+        let runner = FakeRunner()
+        let hash = Value.string(NotesContentHash.hash(of: "Plan\nline"))
+        let all = tools(runner: runner, attachmentGuard: guarded)
+        let result = try await all["notes_delete"]!(["id": .string(noteID), "expectedContentHash": hash])
+        XCTAssertEqual(result.objectValue?["verified"], false)
+        XCTAssertTrue(result.objectValue?["warning"]?.stringValue?.contains("notes_get") == true)
+        let batch = try await all["notes_batch_delete"]!([
+            "ids": [.string(noteID)], "expectedContentHashes": [noteID: hash],
+        ])
+        XCTAssertEqual(batch.objectValue?["succeeded"]?.intValue, 1)
+        XCTAssertEqual(batch.objectValue?["unconfirmed"]?.intValue, 1)
+    }
+
+    func testAMoveNotReadBackInTheTargetIsReportedUnverified() async throws {
+        let runner = FakeRunner(folderAfterMove: "x-coredata://ABC/ICFolder/p3")
+        let result = try await tools(runner: runner)["notes_move"]!(["id": .string(noteID), "folder": "Tattoos"])
+        XCTAssertEqual(result.objectValue?["verified"], false)
+        XCTAssertTrue(result.objectValue?["warning"]?.stringValue?.contains("notes_get") == true)
+    }
+
+    func testABatchNamingANoteTwiceIsRefusedBeforeAnything() async throws {
+        let runner = FakeRunner()
+        let all = tools(runner: runner)
+        for (name, extra) in [("notes_batch_delete", [String: Value]()), ("notes_batch_move", ["folder": "Tattoos"])] {
+            let message = await refusal {
+                try await all[name]!(extra.merging(["ids": [.string(noteUUID), .string(noteID)]]) { $1 })
+            }
+            XCTAssertNotNil(message, name)
+        }
+        XCTAssertFalse(runner.recorded.contains { $0.name == "deleteNote" || $0.name == "moveNote" })
+    }
+
+    func testABatchStopsAtAnUnclearFailureAndSkipsTheRest() async throws {
+        let unclear = "x-coredata://ABC/ICNote/p98"
+        let runner = FakeRunner(failingIDs: [unclear])
+        let result = try await tools(runner: runner)["notes_batch_move"]!([
+            "ids": [.string(unclear), .string(noteID)], "folder": "Tattoos",
+        ])
+        let object = try XCTUnwrap(result.objectValue)
+        XCTAssertEqual(object["failed"]?.intValue, 1)
+        XCTAssertEqual(object["skipped"]?.intValue, 1)
+        XCTAssertEqual(object["stopped"], true)
+        XCTAssertEqual(object["results"]?.arrayValue?.last?.objectValue?["skipped"], true)
+        XCTAssertFalse(runner.recorded.contains { $0.name == "moveNote" })
+    }
+
+    func testADeleteTokenBindsTheNoteAndRefusesAnEarlierVersionsToken() async throws {
+        let all = tools()
+        let plan = try await all["notes_delete"]!(["id": .string(noteID), "dryRun": true])
+        let token = try XCTUnwrap(plan.objectValue?["revisionBefore"]?.stringValue)
+        XCTAssertTrue(token.hasPrefix(NotesDeleteToken.prefix))
+        let done = try await all["notes_delete"]!(["id": .string(noteID), "revisionBefore": .string(token)])
+        XCTAssertEqual(done.objectValue?["verified"], true)
+        let old = NotesDeleteToken.oldPrefix + token.dropFirst(NotesDeleteToken.prefix.count)
+        let message = await refusal { try await all["notes_delete"]!(["id": .string(noteID), "revisionBefore": .string(old)]) }
+        XCTAssertTrue(message?.contains("earlier version") == true, message ?? "deleted")
+    }
+
+    func testADeleteTokenIsRefusedWhenAnAttachmentChanged() async throws {
+        let (before, _, _) = attachmentGuard([state(trash: false, [row("a")])])
+        let plan = try await tools(runner: FakeRunner(attachmentCount: 1), attachmentGuard: before)["notes_delete"]!([
+            "id": .string(noteID), "dryRun": true,
+        ])
+        let token = try XCTUnwrap(plan.objectValue?["revisionBefore"]?.stringValue)
+        let (after, _, _) = attachmentGuard([state(trash: false, [row("a"), row("b")])])
+        let runner = FakeRunner(attachmentCount: 2)
+        let message = await refusal {
+            try await self.tools(runner: runner, attachmentGuard: after)["notes_delete"]!([
+                "id": .string(self.noteID), "revisionBefore": .string(token),
+            ])
+        }
+        XCTAssertTrue(message?.contains("attachment") == true, message ?? "deleted")
+        XCTAssertFalse(runner.recorded.contains { $0.name == "deleteNote" })
+    }
+
+    func testAMoveTokenIsBoundToItsDestination() async throws {
+        let runner = FakeRunner()
+        let all = tools(runner: runner)
+        let plan = try await all["notes_move"]!(["id": .string(noteID), "folder": "Tattoos", "dryRun": true])
+        let token = try XCTUnwrap(plan.objectValue?["revisionBefore"])
+        let message = await refusal {
+            try await all["notes_move"]!(["id": .string(self.noteID), "folder": "Work", "revisionBefore": token])
+        }
+        XCTAssertNotNil(message)
+        XCTAssertFalse(runner.recorded.contains { $0.name == "moveNote" })
+        _ = try await all["notes_move"]!(["id": .string(noteID), "folder": "Tattoos", "revisionBefore": token])
+        XCTAssertTrue(runner.recorded.contains { $0.name == "moveNote" })
+    }
+
+    func testAStoredFolderIdentifierNamesTheAccountsDefaultFolder() async throws {
+        let mapper = FakeNotesIDMapper(uuidByScriptID: [
+            noteID: noteUUID, "x-coredata://ABC/ICFolder/p4": "DefaultFolder-CloudKit",
+        ])
+        let runner = FakeRunner()
+        _ = try await tools(runner: runner, mapper: mapper)["notes_move"]!([
+            "id": .string(noteID), "folder": "DefaultFolder-CloudKit",
+        ])
+        XCTAssertEqual(runner.recorded.last { $0.name == "moveNote" }?.parameters.last, .string("x-coredata://ABC/ICFolder/p4"))
+    }
+
+    func testRenameFolderAcceptsAFolderID() async throws {
+        let runner = FakeRunner()
+        _ = try await tools(runner: runner)["notes_rename_folder"]!([
+            "folder": .string(folderUUID), "newName": "Projects",
+        ])
+        let call = try XCTUnwrap(runner.recorded.last)
+        XCTAssertEqual(call.name, "renameFolderByID")
+        XCTAssertEqual(call.parameters, [.string(folderScriptID), .string("Projects")])
+    }
+
+    func testAScopeGuardIsCheckedBeforeAnythingChanges() async throws {
+        let asked = OSAllocatedUnfairLock<[[String: Any]]>(initialState: [])
+        let scope: Value = [
+            "notes": [.object(["identifier": .string(noteUUID), "expectedFolderIdentifier": .string(folderUUID)])]
+        ]
+        let runner = FakeRunner()
+        let refusing = tools(runner: runner, scopeCheck: { arguments in
+            asked.withLock { $0.append(arguments) }
+            throw NotesWriteError.invalid("outside the scope")
+        })
+        let hash = Value.string(NotesContentHash.hash(of: "Plan\nline"))
+        for (name, arguments): (String, [String: Value]) in [
+            ("notes_delete", ["id": .string(noteID), "expectedContentHash": hash]),
+            ("notes_move", ["id": .string(noteID), "folder": "Tattoos"]),
+        ] {
+            let message = await refusal { try await refusing[name]!(arguments.merging(["scopeGuard": scope]) { $1 }) }
+            XCTAssertTrue(message?.contains("outside the scope") == true, "\(name): \(message ?? "ran")")
+        }
+        let batch = try await refusing["notes_batch_delete"]!([
+            "ids": [.string(noteID)], "expectedContentHashes": [noteID: hash], "scopeGuard": scope,
+        ])
+        XCTAssertEqual(batch.objectValue?["failed"]?.intValue, 1)
+        XCTAssertFalse(runner.recorded.contains { $0.name == "deleteNote" || $0.name == "moveNote" })
+        let calls = asked.withLock { $0 }
+        XCTAssertEqual(calls.count, 3)
+        XCTAssertEqual(calls[1]["destinations"] as? [String], ["x-coredata://ABC/ICFolder/p5"])
+        XCTAssertEqual(calls[0]["ids"] as? [String], [noteID])
     }
 
     // MARK: - Either id
@@ -3400,7 +3670,10 @@ final class NotesOrganizeTests: XCTestCase {
     func testADeleteThatLosesAnAttachmentIsAnErrorAndOneThatKeepsThemReportsTheBackup() async throws {
         let rows = [row("a")]
         let hash = NotesContentHash.hash(of: "Plan\nline")
-        let (lost, _, lostFolder) = attachmentGuard([state(trash: false, rows), state(trash: true, [])])
+        // One read finds the note outside Recently Deleted, one saves its attachments, then the checks after.
+        let (lost, _, lostFolder) = attachmentGuard([
+            state(trash: false, rows), state(trash: false, rows), state(trash: true, []),
+        ])
         defer { try? FileManager.default.removeItem(at: lostFolder) }
         do {
             _ = try await tools(runner: FakeRunner(attachmentCount: 1), attachmentGuard: lost)["notes_delete"]!([
@@ -3410,14 +3683,21 @@ final class NotesOrganizeTests: XCTestCase {
         } catch {
             XCTAssertTrue(error.localizedDescription.contains("a.png is missing"), error.localizedDescription)
         }
-        let (kept, _, keptFolder) = attachmentGuard([state(trash: false, rows), state(trash: true, rows)])
+        let (kept, _, keptFolder) = attachmentGuard([
+            state(trash: false, rows), state(trash: false, rows), state(trash: true, rows),
+        ])
         defer { try? FileManager.default.removeItem(at: keptFolder) }
         let result = try await tools(runner: FakeRunner(attachmentCount: 1), attachmentGuard: kept)["notes_delete"]!([
             "id": .string(noteID), "expectedContentHash": .string(hash),
         ])
         XCTAssertEqual(result.objectValue?["attachmentsChecked"]?.intValue, 1)
         XCTAssertNotNil(result.objectValue?["attachmentBackup"]?.stringValue)
-        let batch = try await tools(runner: FakeRunner(attachmentCount: 1), attachmentGuard: kept)[
+        XCTAssertEqual(result.objectValue?["verified"]?.boolValue, true)
+        let (keptAgain, _, keptAgainFolder) = attachmentGuard([
+            state(trash: false, rows), state(trash: false, rows), state(trash: true, rows),
+        ])
+        defer { try? FileManager.default.removeItem(at: keptAgainFolder) }
+        let batch = try await tools(runner: FakeRunner(attachmentCount: 1), attachmentGuard: keptAgain)[
             "notes_batch_delete"
         ]!([
             "ids": [.string(noteID)], "expectedContentHashes": [noteID: .string(hash)],

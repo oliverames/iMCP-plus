@@ -301,7 +301,7 @@ final class NotesWriteTests: XCTestCase {
         func run(_ source: String, calling subroutine: NSAppleScript.Subroutine) async throws -> [String] {
             if subroutine.name == "listFolders" { return [] }
             calls.withLock { $0.append(subroutine) }
-            return subroutine.name == "createNote"
+            return subroutine.name.hasPrefix("createNote")
                 ? ["x-coredata://1/ICNote/p7", "Plan", "Notes", "iCloud"]
                 : ["x-coredata://1/ICFolder/p8", "Ideas", "iCloud"]
         }
@@ -378,6 +378,22 @@ final class NotesWriteTests: XCTestCase {
         XCTAssertEqual(result.objectValue?["scriptIdentifier"]?.stringValue, "x-coredata://1/ICNote/p7")
         XCTAssertEqual(result.objectValue?["identifier"]?.stringValue, "UUID-1")
         XCTAssertNil(result.objectValue?["description"])
+    }
+
+    func testCreateInAFolderNamedByIDUsesItsScriptingID() async throws {
+        let runner = FakeRunner()
+        _ = try await tools(runner: runner)["notes_create"]!(["title": "Plan", "folder": .string(folderScriptID)])
+        let call = try XCTUnwrap(runner.recorded.first)
+        XCTAssertEqual(call.name, "createNoteInFolder")
+        XCTAssertEqual(call.parameters, [.string(folderScriptID), .string("<div><h1>Plan</h1></div>")])
+        do {
+            _ = try await tools(runner: FakeRunner())["notes_create"]!([
+                "title": "Plan", "folder": .string(folderScriptID), "createMissingFolders": true,
+            ])
+            XCTFail("accepted createMissingFolders with a folder id")
+        } catch {
+            XCTAssertTrue(error is NotesWriteError, "\(error)")
+        }
     }
 
     func testCreateOmitsTheIdentifierItCannotResolve() async throws {

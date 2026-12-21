@@ -98,6 +98,11 @@ protocol NotesIDMapping: Sendable {
     /// The identifiers of the rows with these numeric keys (`Z_PK`), keyed by key. A key that no row of
     /// the kind has is left out. Throws when the keys can't be translated.
     func resolvedPrimaryKeys(_ keys: [Int64], kind: NotesIDKind) async throws -> [Int64: NotesResolved]
+
+    /// The scripting ids of every folder whose stored identifier is exactly `identifier`. An account's own
+    /// folders have one that is not a UUID (`DefaultFolder-CloudKit`), and each account can have its own,
+    /// so there can be more than one. Throws when the database can't be read.
+    func folderScriptIDs(forStoredIdentifier identifier: String) async throws -> [String]
 }
 
 extension NotesIDMapping {
@@ -111,6 +116,12 @@ extension NotesIDMapping {
     /// them. A mapper that can't says so, as `NoNotesIDMapper` does for every translation.
     func resolvedPrimaryKeys(_ keys: [Int64], kind: NotesIDKind) async throws -> [Int64: NotesResolved] {
         throw NotesIDMapperError.unavailable("numeric ids can't be translated here")
+    }
+
+    /// Through `scriptIDs`, which finds one folder at most, so a mapper that reads the database answers itself.
+    func folderScriptIDs(forStoredIdentifier identifier: String) async throws -> [String] {
+        let found = try await scriptIDs(forUUIDs: [identifier], kind: .folder)
+        return found[identifier.uppercased()].map { [$0] } ?? []
     }
 }
 
@@ -171,6 +182,18 @@ struct NotesDatabaseIDMapper: NotesIDMapping {
         }
         return found
     }
+
+    func folderScriptIDs(forStoredIdentifier identifier: String) async throws -> [String] {
+        guard !identifier.isEmpty else { return [] }
+        let found = try await access { folder in
+            let ids = try NotesIDTable.folderScriptIDs(
+                databaseAt: folder.appendingPathComponent(NotesIDTable.databaseFileName),
+                storedIdentifier: identifier
+            )
+            return Dictionary(uniqueKeysWithValues: ids.enumerated().map { (String($0.offset), $0.element) })
+        }
+        return found.sorted { (Int($0.key) ?? 0) < (Int($1.key) ?? 0) }.map(\.value)
+    }
 }
 
 /// The queries of the translation, against one database file, opened read-only.
@@ -194,6 +217,30 @@ enum NotesIDTable {
                     let key = sqlite3_column_int64(statement, 0)
                     found[uuid.uppercased()] = NotesScriptID(storeUUID: store, kind: kind, primaryKey: key).description
                 }
+            }
+            return found
+        }
+    }
+
+    /// The scripting ids of the folders, not marked for deletion, whose stored identifier is exactly `storedIdentifier`.
+    static func folderScriptIDs(databaseAt url: URL, storedIdentifier: String) throws -> [String] {
+        try withConnection(url) { connection in
+            guard let store = try storeUUID(connection),
+                let entity = try entity(named: NotesIDKind.folder.entityName, connection)
+            else { return [] }
+            var found: [String] = []
+            try run(
+                connection,
+                """
+                SELECT Z_PK FROM ZICCLOUDSYNCINGOBJECT
+                WHERE Z_ENT = ? AND ZIDENTIFIER = ? AND IFNULL(ZMARKEDFORDELETION, 0) = 0 ORDER BY Z_PK
+                """,
+                [.integer(entity), .text(storedIdentifier)]
+            ) { statement in
+                found.append(
+                    NotesScriptID(storeUUID: store, kind: .folder, primaryKey: sqlite3_column_int64(statement, 0))
+                        .description
+                )
             }
             return found
         }
@@ -721,6 +768,14 @@ struct FallbackNotesIDMapper: NotesIDMapping {
             do { return try await fallback.resolvedPrimaryKeys(keys, kind: kind) } catch { throw first }
         }
     }
+
+    func folderScriptIDs(forStoredIdentifier identifier: String) async throws -> [String] {
+        do {
+            return try await primary.folderScriptIDs(forStoredIdentifier: identifier)
+        } catch let first {
+            do { return try await fallback.folderScriptIDs(forStoredIdentifier: identifier) } catch { throw first }
+        }
+    }
 }
 
 /// Translates nothing, for a service that can't read the database.
@@ -736,7 +791,7 @@ struct NoNotesIDMapper: NotesIDMapping {
     }
 }
 
-// MARK: - Folder trees
+// MARK: - Cloud state
 
 /// The cloud objects that wait to upload, and those whose upload state can't be read, by kind
 /// (`notes`, `folders`, `attachments`, `other`), as `NotesIDTable.cloudStateCounts` reads them.
@@ -757,6 +812,8 @@ struct NotesCloudStateCounts: Equatable, Sendable {
         }
     }
 }
+
+// MARK: - Folder trees
 
 /// One locked note with no folder, as the Notes database records it.
 struct NotesLockedFolderlessNote: Equatable, Sendable {

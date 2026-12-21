@@ -161,20 +161,6 @@ struct NotesNoteRequest: Equatable, Sendable {
     }
 }
 
-extension NotesNoteRequest {
-    /// The request with its folder written as the real names of the folders (see `NotesFolderResolver`).
-    func resolvingFolder(runner: any NotesScriptRunning) async throws -> NotesNoteRequest {
-        var copy = self
-        copy.folder = try await NotesFolderResolver.resolvedPath(
-            folder,
-            account: account,
-            allowMissingLeaves: createMissingFolders,
-            runner: runner
-        )
-        return copy
-    }
-}
-
 extension NotesFolderRequest {
     /// The request with its parent written as the real names of the folders.
     func resolvingParent(runner: any NotesScriptRunning) async throws -> NotesFolderRequest {

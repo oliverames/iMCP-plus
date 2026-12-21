@@ -120,7 +120,9 @@ enum NotesEdit {
 
     static let maxGuardedObjects = 500
 
-    static func scopeGuard(_ raw: Any?) throws -> ScopeGuard? {
+    /// - Parameter requireTarget: whether the guard must name a note or a folder. A scripted move, delete, or
+    ///   create can take a guard of forbidden folders alone, which its own notes and destination are held to.
+    static func scopeGuard(_ raw: Any?, requireTarget: Bool = true) throws -> ScopeGuard? {
         guard let raw, !(raw is NSNull) else { return nil }
         let bad = { (message: String) in fail("invalid_scopeGuard", message) }
         guard let object = raw as? [String: Any] else { throw bad("scopeGuard must be an object.") }
@@ -157,7 +159,9 @@ enum NotesEdit {
         let forbidden = try list("forbiddenFolderIdentifiers").map {
             try folder($0, "Each entry of forbiddenFolderIdentifiers")
         }
-        guard !notes.isEmpty || !folders.isEmpty else { throw bad("scopeGuard needs at least one note or folder.") }
+        guard !notes.isEmpty || !folders.isEmpty || (!requireTarget && !forbidden.isEmpty) else {
+            throw bad("scopeGuard needs at least one note or folder.")
+        }
         try unique(notes.map(\.identifier), "scopeGuard note identifiers")
         try unique(folders, "scopeGuard folders")
         return ScopeGuard(notes: notes, folders: folders, forbidden: forbidden)
