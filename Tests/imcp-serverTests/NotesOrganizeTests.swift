@@ -1922,7 +1922,8 @@ final class NotesOrganizeTests: XCTestCase {
         templateRecordLookup: NotesTemplateRecordLookup? = nil,
         attachmentGuard: NotesAttachmentGuard = .unreadable,
         recovery: any NotesRecovering = NotesRecoveryUnavailable(),
-        rich: NotesRichRewrite? = nil
+        rich: NotesRichRewrite? = nil,
+        guardLookup: NotesGuardLookup? = nil
     ) -> [String: Tool] {
         Dictionary(
             uniqueKeysWithValues: NotesOrganizeTools.tools(
@@ -1943,7 +1944,8 @@ final class NotesOrganizeTests: XCTestCase {
                 templateRecordLookup: templateRecordLookup,
                 attachmentGuard: attachmentGuard,
                 recovery: recovery,
-                rich: rich
+                rich: rich,
+                guardLookup: guardLookup
             ).map { ($0.name, $0) }
         )
     }
@@ -2141,6 +2143,98 @@ final class NotesOrganizeTests: XCTestCase {
         // The script is given the text to compare again in the run that deletes.
         XCTAssertEqual(runner.recorded.last?.name, "deleteNote")
         XCTAssertEqual(runner.recorded.last?.parameters, [.string(noteID), .string("Plan\nline"), .boolean(true)])
+    }
+
+    func testAGuardedDeleteNeedsTheOtherNoteInPlace() async throws {
+        let other = "x-coredata://1/ICNote/p99"
+        let good = NotesGuardState(scriptID: other, identifier: "OTHER", revision: "r1")
+        func deleting(_ state: NotesGuardState, _ arguments: [String: Value]) async throws -> (
+            [String: Value], [String]
+        ) {
+            let runner = FakeRunner(plain: "Plan\nline")
+            let delete = try XCTUnwrap(tools(runner: runner, guardLookup: { _ in state })["notes_delete"])
+            let result = try await delete(["id": .string(noteID)].merging(arguments) { $1 })
+            return (result.objectValue ?? [:], runner.recorded.map(\.name))
+        }
+        let (plan, planned) = try await deleting(good, ["dryRun": true, "guardIdentifier": .string(other)])
+        XCTAssertEqual(plan["guardRevisionBefore"], "r1")
+        XCTAssertFalse(planned.contains("deleteNote"))
+        let token = try XCTUnwrap(plan["revisionBefore"])
+        let apply: [String: Value] = [
+            "revisionBefore": token, "guardIdentifier": .string(other), "ifGuardRevision": "r1",
+        ]
+        let (done, calls) = try await deleting(good, apply)
+        XCTAssertEqual(done["guardActive"], true)
+        XCTAssertEqual(calls.last, "deleteNote")
+
+        func refused(_ state: NotesGuardState, _ arguments: [String: Value]) async -> Bool {
+            do {
+                _ = try await deleting(state, arguments)
+                return false
+            } catch { return error is NotesWriteError }
+        }
+        var state = good
+        state.revision = "r2"
+        var wasRefused = await refused(state, apply)
+        XCTAssertTrue(wasRefused, "changed")
+        let active: [String: Value] = ["revisionBefore": token, "activeGuardIdentifier": .string(other)]
+        for change: (inout NotesGuardState) -> Void in [
+            { $0.scriptID = self.noteID }, { $0.isActive = false }, { $0.isEditable = false },
+            { $0.isQuickNote = true }, { $0.bodyProblem = "missing" },
+        ] {
+            state = good
+            change(&state)
+            wasRefused = await refused(state, active)
+            XCTAssertTrue(wasRefused)
+        }
+        // Attachments rule out only the guard that vouches for the other note's contents.
+        state = good
+        state.attachments = 1
+        wasRefused = await refused(state, apply)
+        XCTAssertTrue(wasRefused)
+        let (kept, _) = try await deleting(state, active)
+        XCTAssertEqual(kept["activeGuardActive"], true)
+        for arguments: [String: Value] in [
+            ["revisionBefore": token, "guardIdentifier": .string(other)],
+            ["revisionBefore": token, "ifGuardRevision": "r1"],
+            apply.merging(active) { $1 },
+        ] {
+            wasRefused = await refused(good, arguments)
+            XCTAssertTrue(wasRefused)
+        }
+    }
+
+    func testAnAttachmentGoesThroughNotesEditWhilePrivateFeaturesAreOn() async throws {
+        let (root, folder, _) = try makeFolder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        try Data("a".utf8).write(to: folder.appendingPathComponent("a.txt"))
+        let runner = FakeRunner(plain: "Plan\nline")
+        let sent = OSAllocatedUnfairLock<[String]>(initialState: [])
+        let rich = NotesRichRewrite(
+            isEnabled: { true },
+            paragraphCount: { _ in 2 },
+            edit: { arguments in
+                let edit = (arguments["edits"] as? [[String: Any]])?.first ?? [:]
+                let hash = arguments["expectedContentHash"] as? String ?? ""
+                let line = ["op", edit["path"] == nil ? "base64" : "path", "uti"].map { edit[$0] as? String ?? "-" }
+                sent.withLock { $0.append((line + [hash]).joined(separator: " ")) }
+                return ["verified": true, "attachment": ["identifier": "NEW"]]
+            }
+        )
+        let attach = try XCTUnwrap(
+            tools(runner: runner, attachmentFolder: folder, rich: rich)["notes_add_attachment"]
+        )
+        let path = folder.path + "/a.txt"
+        let added = try await attach(["id": .string(noteID), "path": .string(path), "uti": "public.text"])
+        XCTAssertEqual(added.objectValue?["identifier"], "NEW")
+        XCTAssertEqual(added.objectValue?["name"], "a.txt")
+        _ = try await attach(["id": .string(noteID), "base64": "YQ==", "filename": "b.txt"])
+        let hash = NotesContentHash.hash(of: "Plan\nline")
+        let lines = sent.withLock { $0 }
+        XCTAssertEqual(lines.count, 2)
+        XCTAssertTrue(lines[0].hasSuffix("/a.txt public.text \(hash)"), lines[0])
+        XCTAssertEqual(lines[1], "insert_attachment YQ== - \(hash)")
+        XCTAssertFalse(runner.recorded.map(\.name).contains("addAttachment"))
     }
 
     func testDeleteRefusesConflictingDryRunSpellingsBeforeReading() async throws {

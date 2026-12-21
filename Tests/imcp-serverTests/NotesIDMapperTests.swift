@@ -197,6 +197,28 @@ final class NotesIDMapperTests: XCTestCase {
         XCTAssertEqual(try NotesIDTable.quickNoteUUIDs(databaseAt: url), ["QUICK"])
     }
 
+    func testLastViewedLeavesOutTheNeverOpenedDefault() throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("viewed-\(UUID().uuidString).sqlite")
+        defer { try? FileManager.default.removeItem(at: url) }
+        var connection: OpaquePointer?
+        XCTAssertEqual(sqlite3_open(url.path, &connection), SQLITE_OK)
+        defer { sqlite3_close(connection) }
+        for statement in [
+            "CREATE TABLE Z_PRIMARYKEY (Z_ENT INTEGER PRIMARY KEY, Z_NAME VARCHAR, Z_SUPER INTEGER, Z_MAX INTEGER)",
+            "INSERT INTO Z_PRIMARYKEY (Z_ENT, Z_NAME) VALUES (11, 'ICFolder'), (12, 'ICNote')",
+            "CREATE TABLE ZICCLOUDSYNCINGOBJECT (Z_PK INTEGER PRIMARY KEY, Z_ENT INTEGER, ZIDENTIFIER VARCHAR, ZLASTVIEWEDMODIFICATIONDATE TIMESTAMP)",
+            "INSERT INTO ZICCLOUDSYNCINGOBJECT VALUES (1, 12, 'seen', 800000000)",
+            "INSERT INTO ZICCLOUDSYNCINGOBJECT VALUES (2, 12, 'NEVER', -541228980)",
+        ] {
+            XCTAssertEqual(sqlite3_exec(connection, statement, nil, nil, nil), SQLITE_OK, statement)
+        }
+        XCTAssertEqual(
+            try NotesIDTable.lastViewed(databaseAt: url, uuid: "SEEN"),
+            Date(timeIntervalSinceReferenceDate: 800_000_000)
+        )
+        XCTAssertNil(try NotesIDTable.lastViewed(databaseAt: url, uuid: "never"))
+    }
+
     func testLockedFolderlessNotesAreTheLockedRowsWithNoFolder() throws {
         let folder = try makeFolder()
         let url = folder.appendingPathComponent(NotesIDTable.databaseFileName)

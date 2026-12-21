@@ -619,7 +619,7 @@ enum NotesPrivateTools {
                 "content": .string(description: "The text to append. Pass content or blocks, not both"),
                 "blocks": .array(
                     description:
-                        "Ordered compose blocks instead of content: objects with a type (body, heading, subheading, quote, code, bulleted, dashed, numbered, checklist, divider, link, table) and text or runs, items, or rows as that type takes. Attachment blocks are refused, as are a title block",
+                        "Ordered compose blocks instead of content: objects with a type (body, heading, subheading, quote, code, bulleted, dashed, numbered, checklist, divider, link, table) and text or runs, items, or rows as that type takes. A run {\"noteLink\": UUID} becomes a link chip that shows that note's title. Attachment blocks are refused, as are a title block",
                     items: .object(properties: [:], additionalProperties: true)
                 ),
                 "format": .string(
@@ -809,6 +809,10 @@ enum NotesPrivateTools {
                     description: "insert_attachment, instead of path: the file's contents, base64 encoded"
                 ),
                 "filename": .string(description: "insert_attachment with base64: the file's name, with its extension"),
+                "uti": .string(
+                    description:
+                        "insert_attachment: the attachment's type, such as public.png, instead of the one Notes infers from the file"
+                ),
                 "before": matchHelp,
                 "after": matchHelp,
                 "start_of_paragraph": anchorHelp,
@@ -993,7 +997,7 @@ enum NotesPrivateTools {
                 "markdown": .string(description: "The note's Markdown"),
                 "blocks": .array(
                     description:
-                        "Ordered compose blocks instead of markdown: objects with a type (title, body, heading, subheading, quote, code, bulleted, dashed, numbered, checklist, divider, link, table) and text or runs, items, or rows as that type takes. Pass markdown or blocks, not both",
+                        "Ordered compose blocks instead of markdown: objects with a type (title, body, heading, subheading, quote, code, bulleted, dashed, numbered, checklist, divider, link, table) and text or runs, items, or rows as that type takes. A run {\"noteLink\": UUID} becomes a link chip that shows that note's title. Pass markdown or blocks, not both",
                     items: .object(properties: [:], additionalProperties: true)
                 ),
                 "title": .string(

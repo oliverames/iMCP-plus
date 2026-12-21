@@ -89,7 +89,8 @@ enum NotesOrganizeTools {
         templateRecordLookup: NotesTemplateRecordLookup? = nil,
         attachmentGuard: NotesAttachmentGuard = .unreadable,
         recovery: any NotesRecovering = NotesRecoveryUnavailable(),
-        rich: NotesRichRewrite? = nil
+        rich: NotesRichRewrite? = nil,
+        guardLookup: NotesGuardLookup? = nil
     ) -> [Tool] {
         let savedSearches = NotesSavedSearchStore(file: savedSearchFile)
         let templates = NotesTemplateStore(directory: templateDirectory)
@@ -115,7 +116,8 @@ enum NotesOrganizeTools {
                 templateRecordLookup: templateRecordLookup,
                 attachmentGuard: attachmentGuard,
                 recovery: recovery,
-                rich: rich
+                rich: rich,
+                guardLookup: guardLookup
             )
     }
 
@@ -988,7 +990,8 @@ enum NotesOrganizeTools {
         templateRecordLookup: NotesTemplateRecordLookup? = nil,
         attachmentGuard: NotesAttachmentGuard = .unreadable,
         recovery: any NotesRecovering = NotesRecoveryUnavailable(),
-        rich: NotesRichRewrite? = nil
+        rich: NotesRichRewrite? = nil,
+        guardLookup: NotesGuardLookup? = nil
     ) -> [Tool] {
         let formatValue: JSONSchema =
             .string(
@@ -1180,7 +1183,7 @@ enum NotesOrganizeTools {
             Tool(
                 name: "notes_delete",
                 description:
-                    "Move a note to Recently Deleted in the Notes app, from which it can be restored for about 30 days. Nothing is erased for good. It is refused unless expectedContentHash is the contentHash of the note's current text; only a note locked with a password, which has none, is deleted without it. With dryRun, nothing is deleted: the result carries revisionBefore, and passing it back deletes the note only if it still has that text (and is still in folderIdentifier, when given) — the guarded two-step the Notes engine's notes_preview_trash and notes_trash take. \(changesNotice)\(dryRunOnlyNotice)",
+                    "Move a note to Recently Deleted in the Notes app, from which it can be restored for about 30 days. Nothing is erased for good. It is refused unless expectedContentHash is the contentHash of the note's current text; only a note locked with a password, which has none, is deleted without it. With dryRun, nothing is deleted: the result carries revisionBefore, and passing it back deletes the note only if it still has that text (and is still in folderIdentifier, when given) — the guarded two-step the Notes engine's notes_preview_trash and notes_trash take. When the note was copied into another one first, name that note so that the delete is refused unless it is still there: guardIdentifier (with ifGuardRevision from the dry run) also needs it unchanged and without attachments, and activeGuardIdentifier only needs it active and editable. Neither can tell whether the other note holds the copied text, so read it first. \(changesNotice)\(dryRunOnlyNotice)",
                 inputSchema: .object(
                     properties: [
                         "id": idValue,
@@ -1209,6 +1212,18 @@ enum NotesOrganizeTools {
                             description:
                                 "The revisionBefore a dryRun of this delete returned; the delete is refused unless the note still has that text"
                         ),
+                        "guardIdentifier": .string(
+                            description:
+                                "A different note that must stay active, editable, and unchanged for the delete to go ahead. The dry run returns its guardRevisionBefore. Needs Private Notes features"
+                        ),
+                        "ifGuardRevision": .string(
+                            description:
+                                "The guardRevisionBefore that the dry run returned; required with guardIdentifier"
+                        ),
+                        "activeGuardIdentifier": .string(
+                            description:
+                                "Instead of guardIdentifier: a different note that must only stay active and editable. Needs Private Notes features"
+                        ),
                         "revision_before": .string(
                             description: "The same token, under the spelling the Notes engine took."
                         ),
@@ -1231,6 +1246,12 @@ enum NotesOrganizeTools {
                 let revisionText = try aliasedString(["revisionBefore", "revision_before"], in: arguments)
                 let folderIdentifier =
                     try aliasedString(["folderIdentifier", "folder_identifier"], in: arguments, caseInsensitive: true)
+                let secondNote = try NotesDeleteGuard(
+                    unchanged: try string("guardIdentifier", in: arguments),
+                    revision: try string("ifGuardRevision", in: arguments),
+                    active: try string("activeGuardIdentifier", in: arguments),
+                    dryRun: dryRun
+                )
                 var expected = expectedArgument
                 if dryRun || revisionText != nil || folderIdentifier != nil {
                     let current = try await fetchNote(id, runner: runner)
@@ -1259,6 +1280,9 @@ enum NotesOrganizeTools {
                                     + (current.isPasswordProtected ? "locked" : current.contentHash)
                             ),
                         ]
+                        if let secondNote {
+                            object.merge(try await secondNote.check(deleting: id, lookup: guardLookup)) { $1 }
+                        }
                         object.merge(await identifiers(id, known: resolved, mapper: mapper)) { $1 }
                         if !current.folderID.isEmpty {
                             let folderUUIDs = await mapper.uuids(forResultIDs: [current.folderID])
@@ -1291,6 +1315,8 @@ enum NotesOrganizeTools {
                         expected = tokenHash
                     }
                 }
+                // Last before the delete, so that little time passes in between.
+                let guarded = try await secondNote?.check(deleting: id, lookup: guardLookup) ?? [:]
                 let (fields, snapshot) = try await deleteReviewedNote(
                     id,
                     expected: expected,
@@ -1299,6 +1325,7 @@ enum NotesOrganizeTools {
                 )
                 var object: [String: Value] = ["deleted": .string(id), "name": .string(fields.dropFirst().first ?? "")]
                 object.merge(await identifiers(id, known: resolved, mapper: mapper)) { $1 }
+                object.merge(guarded) { $1 }
                 return Value.object(backupFields(object, snapshot))
             },
 
@@ -1880,7 +1907,7 @@ enum NotesOrganizeTools {
                         "filename": .string(description: "The file's name, with its extension, for base64 contents"),
                         "uti": .string(
                             description:
-                                "Accepted for compatibility with the Notes engine's attach tools; Notes infers the type from the file itself"
+                                "The attachment's type, such as public.png, instead of the one Notes infers from the file. Needs Private Notes features"
                         ),
                         "folderIdentifier": .string(
                             description:
@@ -1931,7 +1958,7 @@ enum NotesOrganizeTools {
                         )
                     }
                 }
-                _ = try string("uti", in: arguments)
+                let uti = try string("uti", in: arguments)
                 let givenPath = try aliasedString(["path", "macPath", "mac_path"], in: arguments)
                 let encoded = try aliasedString(["base64", "dataBase64", "data_base64"], in: arguments)
                 if givenPath != nil, encoded != nil {
@@ -1963,9 +1990,13 @@ enum NotesOrganizeTools {
                         "note": .object(await identifiers(id, known: resolved, mapper: mapper)),
                     ] as Value
                 }
-                let fields = try await runner.run(
-                    NotesOrganizeScripts.source,
-                    calling: NotesOrganizeScripts.addAttachment(id: id, path: path)
+                let fields = try await NotesAttach.add(
+                    id: id,
+                    path: path,
+                    encoded: encoded.map { ($0, URL(fileURLWithPath: path).lastPathComponent) },
+                    uti: uti,
+                    runner: runner,
+                    rich: rich
                 )
                 return [
                     "identifier": .string(fields.first ?? ""), "name": .string(fields.dropFirst().first ?? ""),

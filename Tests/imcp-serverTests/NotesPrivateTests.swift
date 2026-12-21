@@ -460,6 +460,89 @@ final class NotesPrivateTests: XCTestCase {
         (try rules("bodyProblemForNote:", note) as? [String: String])?["code"]
     }
 
+    private final class StandInCloudAccount: NSObject {
+        @objc var userRecordName: String? = "_me"
+    }
+
+    private final class StandInMergeableString: NSObject {
+        @objc let replicaUUID = UUID()
+    }
+
+    private final class StandInSharedNote: NSObject {
+        @objc let isSharedViaICloud: Bool
+        @objc let cloudAccount = StandInCloudAccount()
+        @objc let mergeableString = StandInMergeableString()
+        @objc var replicaIDToUserID: [UUID: String] = [:]
+        var versions: [UUID: NSNumber] = [:]
+        init(shared: Bool) { isSharedViaICloud = shared }
+        @objc static func currentNotesVersion() -> Int64 { 17 }
+        @objc(addUserID:forReplicaID:) func add(_ user: String, for replica: UUID) -> Bool {
+            replicaIDToUserID[replica] = user
+            return true
+        }
+        @objc(setNotesVersion:forReplicaID:) func set(_ version: NSNumber, for replica: UUID) {
+            versions[replica] = version
+        }
+    }
+
+    private func recordWriter(of note: NSObject) throws -> Bool {
+        let selector = Selector(("recordSharedWriterOfNote:"))
+        typealias Record = @convention(c) (AnyClass, Selector, AnyObject) -> Bool
+        let target: AnyClass = try XCTUnwrap(NSClassFromString("IMCPNotesRules"))
+        let method = try XCTUnwrap(class_getClassMethod(target, selector))
+        return unsafeBitCast(method_getImplementation(method), to: Record.self)(target, selector, note)
+    }
+
+    func testTheWriterOfASharedNoteIsRecordedOnce() throws {
+        let note = StandInSharedNote(shared: true)
+        XCTAssertTrue(try recordWriter(of: note))
+        let replica = note.mergeableString.replicaUUID
+        XCTAssertEqual(note.replicaIDToUserID, [replica: "_me"])
+        XCTAssertEqual(note.versions, [replica: 17])
+        XCTAssertFalse(try recordWriter(of: note))
+
+        let own = StandInSharedNote(shared: false)
+        XCTAssertFalse(try recordWriter(of: own))
+        XCTAssertTrue(own.replicaIDToUserID.isEmpty)
+
+        let full = StandInSharedNote(shared: true)
+        for _ in 0 ..< 500 { full.replicaIDToUserID[UUID()] = "_other" }
+        XCTAssertFalse(try recordWriter(of: full))
+        XCTAssertFalse(try recordWriter(of: NSObject()))
+    }
+
+    func testNoteLinkRunsAreFoundInTheImportedText() throws {
+        let uuid = "ABC12345-1234-1234-1234-1234567890AB"
+        let url = try XCTUnwrap(URL(string: "applenotes://showNote?identifier=\(uuid)"))
+        let text = NSMutableAttributedString(string: "See ")
+        text.append(NSAttributedString(string: uuid + uuid, attributes: [.link: url]))
+        // A link with other words, and the bare UUID, stay as they are.
+        text.append(NSAttributedString(string: " or "))
+        text.append(NSAttributedString(string: "this", attributes: [.link: url]))
+        text.append(NSAttributedString(string: uuid))
+        let selector = Selector(("noteLinkRangesInText:range:targets:"))
+        typealias Find = @convention(c) (AnyClass, Selector, NSAttributedString, NSRange, NSArray) -> NSArray
+        let target: AnyClass = try XCTUnwrap(NSClassFromString("IMCPNotesRules"))
+        let method = try XCTUnwrap(class_getClassMethod(target, selector))
+        let find = unsafeBitCast(method_getImplementation(method), to: Find.self)
+        let whole = NSRange(location: 0, length: text.length)
+        let found = find(target, selector, text, whole, [uuid]) as? [[String: Any]]
+        XCTAssertEqual(found?.compactMap { $0["location"] as? Int }, [4, 40])
+        XCTAssertEqual(find(target, selector, text, whole, ["OTHER"]).count, 0)
+    }
+
+    func testBlocksNameTheirNoteLinksForTheBridge() throws {
+        let uuid = "abc12345-1234-1234-1234-1234567890ab"
+        let blocks: [Any] = [["type": "body", "runs": ["See ", ["noteLink": uuid]] as [Any]] as [String: Any]]
+        let created = try request("notes_create_markdown", ["title": "T", "blocks": blocks])
+        XCTAssertEqual(created.args["noteLinks"] as? [String], [uuid.uppercased()])
+        let appended = try request("notes_append_rich", ["id": id, "expectedContentHash": "h", "blocks": blocks])
+        XCTAssertEqual(appended.args["noteLinks"] as? [String], [uuid.uppercased()])
+        // Markdown that a caller writes keeps its links as links.
+        let link = "[\(uuid.uppercased())](applenotes://showNote?identifier=\(uuid.uppercased()))"
+        XCTAssertNil(try request("notes_create_markdown", ["markdown": link]).args["noteLinks"])
+    }
+
     func testANoteWithoutItsTextIsNotSaved() throws {
         let text = StandInNoteData(Data([1]))
         XCTAssertNil(try bodyProblem(StandInNote(noteData: text)))

@@ -1,6 +1,7 @@
 #import "NotesPrivateRules.h"
 #import <AppKit/AppKit.h>
 #import <CommonCrypto/CommonDigest.h>
+#import <objc/message.h>
 
 static NSDictionary *changed(NSString *selector) {
     return @{
@@ -55,6 +56,45 @@ static NSDictionary *changed(NSString *selector) {
         @"code" : @"note_not_downloaded",
         @"message" : @"This Mac does not have the note's text yet, so saving it could replace what the note holds. Open the note in Notes, let it finish syncing, and try again. Nothing was changed.",
     };
+}
+
++ (NSArray<NSDictionary *> *)noteLinkRangesInText:(NSAttributedString *)text range:(NSRange)range targets:(NSArray<NSString *> *)targets {
+    NSMutableArray *found = [NSMutableArray array];
+    static const NSUInteger uuidLength = 36;
+    [text enumerateAttribute:NSLinkAttributeName inRange:range options:0 usingBlock:^(id value, NSRange run, BOOL *stop) {
+        NSString *address = [value isKindOfClass:[NSURL class]] ? [value absoluteString] : value;
+        if (![address isKindOfClass:[NSString class]]) return;
+        // Two links to one note, side by side, share a run.
+        if (run.length == 0 || run.length % uuidLength != 0) return;
+        for (NSUInteger at = run.location; at < NSMaxRange(run); at += uuidLength) {
+            NSString *name = [[text.string substringWithRange:NSMakeRange(at, uuidLength)] uppercaseString];
+            if (![targets containsObject:name] || ![address.uppercaseString hasSuffix:name]) return;
+            [found addObject:@{ @"location" : @(at), @"length" : @(uuidLength), @"target" : name }];
+        }
+    }];
+    return found;
+}
+
+/// Portions ported from viticci/notesctl (MIT), Copyright (c) 2026 Federico Viticci: claimSharedNoteWriter in
+/// notesctl-private.m. See THIRD-PARTY-NOTICES.md.
++ (BOOL)recordSharedWriterOfNote:(id)note {
+    SEL shared = NSSelectorFromString(@"isSharedViaICloud"), addUser = NSSelectorFromString(@"addUserID:forReplicaID:");
+    SEL setVersion = NSSelectorFromString(@"setNotesVersion:forReplicaID:"), current = NSSelectorFromString(@"currentNotesVersion");
+    if (![note respondsToSelector:shared] || !((BOOL (*)(id, SEL))objc_msgSend)(note, shared)) return NO;
+    if (![note respondsToSelector:addUser] || ![note respondsToSelector:setVersion] || ![[note class] respondsToSelector:current]) return NO;
+    id user = nil, writer = nil;
+    NSDictionary *writers = nil;
+    @try {
+        user = [note valueForKeyPath:@"cloudAccount.userRecordName"];
+        writer = [note valueForKeyPath:@"mergeableString.replicaUUID"];
+        writers = [note valueForKey:@"replicaIDToUserID"];
+    } @catch (NSException *e) { return NO; }
+    if (![user isKindOfClass:[NSString class]] || ![user length] || ![writer isKindOfClass:[NSUUID class]]) return NO;
+    if ([writers isKindOfClass:[NSDictionary class]] && (writers.count >= 500 || writers[writer] || writers[[writer UUIDString]])) return NO;
+    long long version = ((long long (*)(id, SEL))objc_msgSend)([note class], current);
+    ((BOOL (*)(id, SEL, id, id))objc_msgSend)(note, addUser, user, writer);
+    ((void (*)(id, SEL, id, id))objc_msgSend)(note, setVersion, @(version), writer);
+    return YES;
 }
 
 + (NSArray<NSDictionary *> *)linkRangesInText:(NSString *)text {

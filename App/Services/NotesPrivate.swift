@@ -352,6 +352,10 @@ enum NotesPrivate {
                 markdown = createMarkdownBody(title: title, markdown: markdown)
             }
             var out: [String: Any] = ["markdown": markdown]
+            if args["blocks"] != nil {
+                let links = noteLinkTargets(in: markdown)
+                if !links.isEmpty { out["noteLinks"] = links }
+            }
             if let folder = try string(args, "folder", limit: 2000) { out["folder"] = folder }
             if let account = try string(args, "account", limit: 200) { out["account"] = account }
             if let linkify = try bool(args, "linkify") { out["linkify"] = linkify }
@@ -473,6 +477,11 @@ enum NotesPrivate {
         if let linkify = try bool(args, "linkify") { out["linkify"] = linkify }
         if let folder { out["folderIdentifier"] = folder }
         if preserve { out["preserveAttachments"] = true }
+        if args["blocks"] != nil {
+            out["blocks"] = true
+            let links = noteLinkTargets(in: content)
+            if !links.isEmpty { out["noteLinks"] = links }
+        }
         if dryRun { out["dryRun"] = true }
         return Request(action: "append", args: out, expectedHashes: expected)
     }
@@ -1818,6 +1827,16 @@ enum NotesPrivate {
                     "folder_changed",
                     "The note is not in folder \(folder). Nothing was written."
                 )
+            }
+        }
+        // A noteLink run's target is refused here, as the real append would refuse it.
+        for target in request.args["noteLinks"] as? [String] ?? [] {
+            let found = try await bridge(Request(action: "guard_note", args: ["id": target]))
+            guard found["id"] as? String != scriptID else {
+                throw fail("invalid_target", "A note cannot link to itself.")
+            }
+            guard found["active"] as? Bool == true else {
+                throw fail("note_deleted", "A note in Recently Deleted cannot be linked.")
             }
         }
         var result: [String: Any] = [
