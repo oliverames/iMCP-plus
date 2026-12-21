@@ -253,7 +253,7 @@ actor MobileService: MobileBackend {
         self.pollInterval = pollInterval
         self.codeLifetime = codeLifetime
         self.isEnabled = isEnabled
-        if pairings is MobileKeychainPairings {
+        if pairings is MobileKeychainPairings, !MobileKeychain.isTesting {
             DevBootstrap.seedMacPairingIfNeeded(
                 existingDeviceIDs: { pairings.devices().map(\.id) },
                 existingKey: { pairings.key(for: $0) },
