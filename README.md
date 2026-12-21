@@ -214,7 +214,7 @@ Choose your team under Signing & Capabilities, then run the **iMCP** scheme. On 
       <img src="Assets/shortcuts.svg" width="48" height="48" alt="" role="presentation"/>
     </th>
     <td><strong>Shortcuts</strong></td>
-    <td>List, run, and view shortcuts on your Mac, and start creating one that you confirm in Shortcuts.</td>
+    <td>List, run, and view shortcuts on your Mac, and start creating one that you confirm in Shortcuts. iMCP+ asks you before each run.</td>
   </tr>
   <tr>
     <th width="48">
@@ -373,7 +373,16 @@ and has no "always allow",
 so each send needs its own click.
 Starting a call is the same:
 the Phone app asks you to confirm before dialing.
-Taking a picture, recording audio, and taking a screenshot with Capture ask you to confirm each capture the same way.
+Capture asks in the same window before each picture, recording, or screenshot,
+and names the camera and delay, the microphone and length,
+or the screen, window, or app that it will capture.
+A recording uses the Mac's sound input when it starts,
+so the window names the current input only as the current one:
+if the input changes while the window is open,
+such as when a headset disconnects,
+the recording comes from the new input.
+Capture's tools count as tools that make changes,
+and its switch starts on, so they stay available after an update.
 
 ### Approve connections
 

@@ -9,7 +9,7 @@ final class ShortcutsService: Service {
 
     private let shortcutsPath = "/usr/bin/shortcuts"
     private let executionTimeout: Duration = .seconds(300)
-    /// Asks the person before each run, since a shortcut can do anything that Shortcuts can.
+    /// Asks the person before each run.
     private let confirmer: any OutboundConfirming
 
     init(confirmer: any OutboundConfirming = MacOutboundConfirmer()) {
@@ -167,21 +167,14 @@ final class ShortcutsService: Service {
 
             let input = arguments["input"]?.stringValue
 
-            return try await self.confirmer.approve(
-                Self.runConfirmation(name: name, input: input, clientName: ToolCallContext.clientName)
+            return try await ShortcutRunConfirmation.approve(
+                ShortcutRunConfirmation.request(name: name, input: input, clientName: ToolCallContext.clientName),
+                confirmer: self.confirmer,
+                areWritesEnabled: { self.areWritesEnabled() }
             ) {
                 try await self.runShortcut(name: name, input: input)
             }
         }
-    }
-
-    /// The window that names the shortcut and the start of its input.
-    static func runConfirmation(name: String, input: String?, clientName: String?) -> OutboundConfirmationRequest {
-        var details: [OutboundConfirmationRequest.Detail] = [.init(label: "Shortcut", value: name)]
-        if let input, !input.isEmpty {
-            details.append(.init(label: "Input", value: input, maxLength: 300))
-        }
-        return OutboundConfirmationRequest(action: "Run Shortcut", clientName: clientName, details: details)
     }
 
     // MARK: - Private Implementation
@@ -529,6 +522,9 @@ final class ShortcutsService: Service {
             errorPipe.fileHandleForReading.readabilityHandler = nil
             errorPipe.fileHandleForReading.closeFile()
         }
+
+        // Writing the input file is the last step before the launch; a call cancelled by then runs nothing.
+        try Task.checkCancellation()
 
         let result: (status: Int32, stdout: Data, stderr: Data)
         do {
