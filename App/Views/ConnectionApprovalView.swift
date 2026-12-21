@@ -268,6 +268,8 @@ class ConnectionApprovalWindowController: NSObject, NSWindowDelegate {
 
         // Create the hosting controller
         let hostingController = NSHostingController(rootView: approvalView)
+        // An alert's title bar is hidden, so its height would only be empty space above the icon.
+        if asAlert { hostingController.safeAreaRegions = [] }
 
         // Size the window to fit the view, which grows with its notes.
         let contentRect = NSRect(origin: .zero, size: hostingController.view.fittingSize)
