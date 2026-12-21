@@ -116,7 +116,7 @@ enum NotesWriteTools {
                         "linkify": NotesWriteTools.linkifyValue,
                         "macPath": .string(
                             description:
-                                "Attach this file to the new note: its absolute path, inside the attachments folder (\(NotesAttachmentFolder.defaultURL.path)). Give macPath or dataBase64, not both"
+                                "Attach this file to the new note: its absolute path, up to \(NotesAttachmentStaging.maximumPathBytes / 1024 / 1024) MB, inside the attachments folder (\(NotesAttachmentFolder.defaultURL.path)). \(NotesAttachmentFolder.grantedRootsNotice) Give macPath or dataBase64, not both"
                         ),
                         "mac_path": .string(
                             description: "The same path as macPath, under the spelling the Notes engine took."
@@ -187,10 +187,9 @@ enum NotesWriteTools {
                                 throw NotesWriteError.invalid("Give macPath or dataBase64, not both")
                             }
                             let absolute = try NotesOrganizeInput.validatedPath(givenAttachPath, called: "path")
-                            attachPath = try NotesAttachmentFolder.resolveExisting(
-                                absolute,
-                                in: NotesAttachmentFolder.defaultURL
-                            )
+                            let file = try NotesAttachmentFolder.attachable(absolute)
+                            attachPath = file.path
+                            cleanup = file.cleanup
                         } else if let encodedAttach {
                             let staged = try NotesAttachmentStaging.stage(
                                 base64: encodedAttach,
@@ -201,7 +200,11 @@ enum NotesWriteTools {
                         } else {
                             attachPath = ""
                         }
-                        let digest = try NotesAttachmentStaging.digest(of: URL(fileURLWithPath: attachPath))
+                        let digest = try NotesAttachmentStaging.digest(
+                            of: URL(fileURLWithPath: attachPath),
+                            limit: givenAttachPath == nil
+                                ? NotesAttachmentStaging.maximumBytes : NotesAttachmentStaging.maximumPathBytes
+                        )
                         let fields = try await NotesAttach.add(
                             id: result[0],
                             path: attachPath,

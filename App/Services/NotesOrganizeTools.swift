@@ -78,6 +78,7 @@ enum NotesOrganizeTools {
         isEnabled: @escaping @Sendable () -> Bool,
         runner: any NotesScriptRunning,
         attachmentFolder: URL = NotesAttachmentFolder.defaultURL,
+        attachmentRoots: NotesAttachmentRoots = .live,
         downloadsGrant: NotesDownloadsGrant = NotesDownloadsGrant(),
         attachmentLocator: NotesAttachmentLocator? = nil,
         savedSearchFile: URL = NotesSavedSearchStore.defaultFile,
@@ -106,6 +107,7 @@ enum NotesOrganizeTools {
                 isEnabled: isEnabled,
                 runner: runner,
                 attachmentFolder: attachmentFolder,
+                attachmentRoots: attachmentRoots,
                 downloadsGrant: downloadsGrant,
                 attachmentLocator: attachmentLocator,
                 savedSearches: savedSearches,
@@ -981,6 +983,7 @@ enum NotesOrganizeTools {
         isEnabled: @escaping @Sendable () -> Bool,
         runner: any NotesScriptRunning,
         attachmentFolder: URL = NotesAttachmentFolder.defaultURL,
+        attachmentRoots: NotesAttachmentRoots = .live,
         downloadsGrant: NotesDownloadsGrant = NotesDownloadsGrant(),
         attachmentLocator: NotesAttachmentLocator? = nil,
         savedSearches: NotesSavedSearchStore = NotesSavedSearchStore(),
@@ -1886,16 +1889,16 @@ enum NotesOrganizeTools {
             Tool(
                 name: "notes_add_attachment",
                 description:
-                    "Attach a file to the end of a note. Give the absolute path of a file inside the attachments folder (\(attachmentFolder.path)), or the file's contents as base64 with its name. Paths outside that folder are refused. With dryRun, nothing is attached: the result reports the file's sha256 and size, as the Notes engine's notes_preview_attach_file does. folderIdentifier refuses unless the note is still in that folder. The result carries the saved copy's sha256 and size. \(changesNotice)\(dryRunOnlyNotice)",
+                    "Attach a file to the end of a note. Give the absolute path of a file, up to \(NotesAttachmentStaging.maximumPathBytes / 1024 / 1024) MB, inside the attachments folder (\(attachmentFolder.path)), or the file's contents as base64 with its name, up to \(NotesAttachmentStaging.maximumBytes / 1024 / 1024) MB. \(NotesAttachmentFolder.grantedRootsNotice) With dryRun, nothing is attached: the result reports the file's sha256 and size, as the Notes engine's notes_preview_attach_file does. folderIdentifier refuses unless the note is still in that folder. The result carries the saved copy's sha256 and size. \(changesNotice)\(dryRunOnlyNotice)",
                 inputSchema: .object(
                     properties: [
                         "id": idValue,
                         "path": .string(
-                            description: "The absolute path of the file to attach, inside \(attachmentFolder.path)"
+                            description:
+                                "The absolute path of the file to attach, inside \(attachmentFolder.path) or a granted folder"
                         ),
                         "macPath": .string(
-                            description:
-                                "The same path as path, under the spelling the Notes engine took; still restricted to \(attachmentFolder.path)"
+                            description: "The same path as path, under the spelling the Notes engine took."
                         ),
                         "mac_path": .string(
                             description: "The same path as path, under the spelling the Notes engine took."
@@ -1971,7 +1974,13 @@ enum NotesOrganizeTools {
                 var cleanup: URL?
                 if let givenPath {
                     let absolute = try NotesOrganizeInput.validatedPath(givenPath, called: "path")
-                    path = try NotesAttachmentFolder.resolveExisting(absolute, in: attachmentFolder)
+                    let file = try NotesAttachmentFolder.attachable(
+                        absolute,
+                        in: attachmentFolder,
+                        roots: attachmentRoots
+                    )
+                    path = file.path
+                    cleanup = file.cleanup
                 } else if let encoded {
                     let staged = try NotesAttachmentStaging.stage(
                         base64: encoded,
@@ -1983,7 +1992,11 @@ enum NotesOrganizeTools {
                     throw NotesWriteError.invalid("give path or base64")
                 }
                 defer { cleanup.map { try? FileManager.default.removeItem(at: $0) } }
-                let digest = try NotesAttachmentStaging.digest(of: URL(fileURLWithPath: path))
+                let digest = try NotesAttachmentStaging.digest(
+                    of: URL(fileURLWithPath: path),
+                    limit: givenPath == nil
+                        ? NotesAttachmentStaging.maximumBytes : NotesAttachmentStaging.maximumPathBytes
+                )
                 if dryRun {
                     return [
                         "dryRun": .bool(true),
@@ -2949,11 +2962,52 @@ enum NotesOrganizeTools {
     }
 }
 
+/// The folders the person granted iMCP+ that a file to attach may also come from: the real
+/// Downloads folder granted in Notes settings, and the folders shared with the Files service
+/// while that service is on.
+struct NotesAttachmentRoots: Sendable {
+    var downloads: NotesDownloadsGrant?
+    var files: (any FilesRootProviding)?
+
+    static var live: NotesAttachmentRoots {
+        NotesAttachmentRoots(
+            downloads: NotesDownloadsGrant(),
+            files: TerminalFilesRoots(folders: FilesRootStore.shared, defaults: .standard)
+        )
+    }
+
+    /// Runs `body` with every granted folder open, and closes them afterwards. A Downloads grant
+    /// that is missing or no longer works adds no folder; it is not an error here.
+    func withOpenRoots<T>(_ body: ([FilesRoot]) throws -> T) throws -> T {
+        try withoutActuallyEscaping(body) { body in
+            let withFiles: ([FilesRoot]) throws -> T = { earlier in
+                guard let files else { return try body(earlier) }
+                return try files.withAccess { try body(earlier + $0.roots) }
+            }
+            guard let downloads, downloads.hasGrant else { return try withFiles([]) }
+            var opened = false
+            do {
+                return try downloads.withAccess { url in
+                    opened = true
+                    let root = FilesAccess.realPath(url.path).map {
+                        FilesRoot(name: "Downloads", url: URL(fileURLWithPath: $0))
+                    }
+                    return try withFiles(root.map { [$0] } ?? [])
+                }
+            } catch is NotesDownloadsGrant.Failure where !opened {
+                return try withFiles([])
+            }
+        }
+    }
+}
+
 /// The one folder that `notes_add_attachment` reads from and `notes_save_attachment` writes to.
 ///
 /// Both tools take a path from the caller, so without a boundary a client could attach
 /// any file iMCP can read to a note, or have Notes write anywhere iMCP can. A path is
 /// accepted only when, after symbolic links and `..` are resolved, it is inside this folder.
+/// A file to attach may also be in a folder the person granted (`NotesAttachmentRoots`), for a
+/// client on this Mac: it is copied out while the folder is open, and Notes reads the copy.
 enum NotesAttachmentFolder {
     /// `Documents/iMCP Notes Attachments` in iMCP's own container.
     static var defaultURL: URL {
@@ -3003,11 +3057,106 @@ enum NotesAttachmentFolder {
             "path must be inside the attachments folder, \(folder.path). Put the file there to attach it, or save into it."
         )
     }
+
+    /// What the attach tools say about paths outside the attachments folder.
+    static let grantedRootsNotice =
+        "For a client on this Mac, a path may also be in the Downloads folder granted in iMCP+'s Notes settings or in a folder shared with the Files service while it is on; such a file is copied first, and hidden files and symbolic links are refused. Other paths are refused."
+
+    /// A file to attach that Notes can read, and the staging folder to remove afterwards, if any.
+    struct Attachable {
+        var path: String
+        var cleanup: URL?
+    }
+
+    /// The file at `path` to attach, refused past `NotesAttachmentStaging.maximumPathBytes`.
+    ///
+    /// A file in the attachments folder is used where it is. For a client on this Mac, a file in
+    /// a granted folder is copied while that folder is open: the final component must not be a
+    /// symbolic link, nothing below the folder may be hidden (a name starting with "."), and the
+    /// folders on the way are opened without following links. A client on another device keeps
+    /// to the attachments folder.
+    static func attachable(
+        _ path: String,
+        in folder: URL = defaultURL,
+        roots: NotesAttachmentRoots = .live
+    ) throws -> Attachable {
+        let limit = NotesAttachmentStaging.maximumPathBytes
+        if let inside = try? resolveExisting(path, in: folder) {
+            let attributes = try? FileManager.default.attributesOfItem(atPath: inside)
+            guard attributes?[.type] as? FileAttributeType == .typeRegular, let size = attributes?[.size] as? Int
+            else { throw NotesWriteError.invalid("there is no file to attach at that path") }
+            guard size <= limit else { throw tooLarge() }
+            return Attachable(path: inside, cleanup: nil)
+        }
+        guard !ToolCallContext.isRemoteClient else { throw outside(folder) }
+        let url = URL(fileURLWithPath: path)
+        let given = url.pathComponents.filter { $0 != "." }
+        guard !given.contains("..") else { throw NotesWriteError.invalid("path cannot contain \"..\"") }
+        // A folder above a granted one can be a link (/var is /private/var), so the path is also
+        // tried with its folder resolved. Below the granted folder, nothing is followed.
+        let resolved = FilesAccess.realPath(url.deletingLastPathComponent().path).map {
+            URL(fileURLWithPath: $0).appendingPathComponent(url.lastPathComponent).pathComponents
+        }
+        return try roots.withOpenRoots { open in
+            func match(_ spelled: [String]) -> (root: FilesRoot, relative: [String])? {
+                open.filter { root in
+                    let base = root.url.pathComponents
+                    return spelled.count > base.count
+                        && zip(spelled, base).allSatisfy { $0.caseInsensitiveCompare($1) == .orderedSame }
+                }
+                .max { $0.url.pathComponents.count < $1.url.pathComponents.count }
+                .map { ($0, Array(spelled.dropFirst($0.url.pathComponents.count))) }
+            }
+            guard let (root, relative) = match(given) ?? resolved.flatMap(match) else {
+                throw outsideGranted(folder)
+            }
+            guard !relative.contains(where: { $0.hasPrefix(".") }) else {
+                throw NotesWriteError.invalid("hidden files and folders (names starting with \".\") are not attached")
+            }
+            do {
+                let access = FilesAccess(roots: [root])
+                let file = try access.resolve(
+                    ([root.name] + relative).joined(separator: "/"),
+                    followingFinalSymlink: false
+                )
+                guard !file.isRoot, let name = file.canonicalComponents.last,
+                    !file.canonicalComponents.contains(where: { $0.hasPrefix(".") })
+                else { throw NotesWriteError.invalid("there is no file to attach at that path") }
+                let parent = try FilesDirectory.openParent(of: file)
+                if let info = try parent.status(of: name, displayPath: path), info.isSymbolicLink {
+                    throw NotesWriteError.invalid("path is a symbolic link; give the file it points to")
+                }
+                let descriptor = try parent.openFile(name, flags: O_RDONLY, displayPath: path)
+                let input = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
+                defer { try? input.close() }
+                var info = stat()
+                guard fstat(descriptor, &info) == 0, Int(info.st_size) <= limit else { throw tooLarge() }
+                return try NotesAttachmentStaging.stage(reading: input, filename: name, limit: limit)
+            } catch let error as FilesError {
+                throw NotesWriteError.invalid(error.localizedDescription)
+            }
+        }
+    }
+
+    private static func tooLarge() -> NotesWriteError {
+        NotesWriteError.invalid(
+            "the file can have at most \(NotesAttachmentStaging.maximumPathBytes / 1024 / 1024) MB"
+        )
+    }
+
+    private static func outsideGranted(_ folder: URL) -> NotesWriteError {
+        NotesWriteError.invalid(
+            "path must be inside the attachments folder, \(folder.path), the Downloads folder granted in iMCP+'s Notes settings, or a folder shared with the Files service."
+        )
+    }
 }
 
 /// Writes the contents of an attachment to a file that the Notes app can then read.
 enum NotesAttachmentStaging {
+    /// The cap on a file sent as base64, which passes through the client's context.
     static let maximumBytes = 25 * 1024 * 1024
+    /// The cap on a file named by its path, which is copied and hashed in chunks.
+    static let maximumPathBytes = 64 * 1024 * 1024
 
     /// A file name with no folders in it, or throws.
     static func safeFilename(_ name: String) throws -> String {
@@ -3042,6 +3191,36 @@ enum NotesAttachmentStaging {
         return file
     }
 
+    /// Copies an open file, in chunks and refused past `limit`, to one named `filename` in a new
+    /// temporary folder.
+    static func stage(reading input: FileHandle, filename: String, limit: Int) throws
+        -> NotesAttachmentFolder.Attachable
+    {
+        let filename = try safeFilename(filename)
+        let folder = try newFolder()
+        let file = folder.appendingPathComponent(filename)
+        do {
+            guard FileManager.default.createFile(atPath: file.path, contents: nil) else {
+                throw NotesWriteError.scriptFailed("could not copy the file to attach")
+            }
+            let output = try FileHandle(forWritingTo: file)
+            defer { try? output.close() }
+            var bytes = 0
+            while let chunk = try input.read(upToCount: 1 << 20), !chunk.isEmpty {
+                bytes += chunk.count
+                guard bytes <= limit else {
+                    throw NotesWriteError.invalid("the file can have at most \(limit / 1024 / 1024) MB")
+                }
+                try output.write(contentsOf: chunk)
+            }
+        } catch {
+            try? FileManager.default.removeItem(at: folder)
+            if let error = error as? NotesWriteError { throw error }
+            throw NotesWriteError.scriptFailed("could not copy the file to attach: \(error.localizedDescription)")
+        }
+        return NotesAttachmentFolder.Attachable(path: file.path, cleanup: folder)
+    }
+
     private static func newFolder() throws -> URL {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(
             "imcp-notes-\(UUID().uuidString)",
@@ -3052,9 +3231,10 @@ enum NotesAttachmentStaging {
     }
 
     /// The size and SHA-256 of the file at `url`, streamed in chunks and
-    /// refused past `maximumBytes`: the path route to an attach carries the
-    /// base64 route's cap without loading the file whole just to hash it.
-    static func digest(of url: URL) throws -> (sha256: String, bytes: Int) {
+    /// refused past `limit` (the base64 cap unless the caller names the
+    /// path cap), without loading the file whole just to hash it.
+    static func digest(of url: URL, limit: Int = maximumBytes) throws -> (sha256: String, bytes: Int) {
+        let maximumBytes = limit
         if let size = (try? FileManager.default.attributesOfItem(atPath: url.path))?[.size] as? Int,
             size > maximumBytes
         {

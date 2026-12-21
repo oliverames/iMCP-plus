@@ -206,6 +206,7 @@ extension ToolCallContext {
         connectionID: UUID,
         client: ToolCallClient,
         siriConfirmed: Bool = false,
+        isRemote: Bool = false,
         operation: () async throws -> T
     ) async rethrows -> T {
         try await $connectionID.withValue(connectionID) {
@@ -213,7 +214,9 @@ extension ToolCallContext {
                 try await $clientNameIsVerified.withValue(client.isVerified) {
                     try await $isClientCall.withValue(true) {
                         try await $siriConfirmed.withValue(siriConfirmed) {
-                            try await operation()
+                            try await $isRemoteClient.withValue(isRemote) {
+                                try await operation()
+                            }
                         }
                     }
                 }

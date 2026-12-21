@@ -2851,6 +2851,7 @@ actor ServerNetworkManager {
                                     claimedName: client.claimedName
                                 ),
                                 siriConfirmed: siriConfirmed,
+                                isRemote: isRemote,
                                 operation: {
                                     try await ToolCallContext.$offeredToolNames.withValue(dispatcherOffered) {
                                         try await ToolCallApproval.execute(

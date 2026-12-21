@@ -237,6 +237,10 @@ public enum ToolCallContext {
     /// the call — and on a headless Mac, everything behind it — until someone dismisses it.
     @TaskLocal public static var isClientCall: Bool = false
 
+    /// Whether the call came from a client on another device, which can't name files on this Mac.
+    /// A tool that reads a path the caller names keeps such a client to the folders it always allowed.
+    @TaskLocal public static var isRemoteClient: Bool = false
+
     /// Whether the caller may use this tool as one that changes things.
     ///
     /// A tool offered as a reader can find, for one call, that it would act outside what reads may do,
