@@ -485,6 +485,7 @@ enum NotesOrganizeTools {
                             minLength: 1,
                             maxLength: 64
                         ),
+                        "templateDefinition": templateDefinitionValue,
                         "ids": .array(
                             description:
                                 "Notes to export, by UUID, x-coredata:// id, or numeric id, at most \(NotesOrganizeInput.maximumBatch)",
@@ -645,6 +646,15 @@ enum NotesOrganizeTools {
         ]
     }
 
+    private static var templateDefinitionValue: JSONSchema {
+        .object(
+            description:
+                "A one-off template to render this export with, as the object notes_validate_template takes, instead of a saved one's name in template. It is validated first and not saved; implies Markdown",
+            properties: [:],
+            additionalProperties: true
+        )
+    }
+
     /// The export template an export tool's arguments name, loaded and
     /// validated, with its name. A template with a non-Markdown format is
     /// refused as the engine refuses it; a missing or invalid one throws the
@@ -653,10 +663,20 @@ enum NotesOrganizeTools {
         in arguments: [String: Value],
         templates: NotesTemplateStore
     ) throws -> (name: String?, template: [String: Any]?) {
-        guard let name = try string("template", in: arguments) else { return (nil, nil) }
+        let name = try string("template", in: arguments)
+        let given = arguments["templateDefinition"].flatMap { $0.isNull ? nil : $0 }
+        guard name != nil || given != nil else { return (nil, nil) }
+        guard name == nil || given == nil else {
+            throw NotesWriteError.invalid("pass template (a saved name) or templateDefinition, not both")
+        }
         if let format = try string("format", in: arguments), format != NotesExportFormat.markdown.rawValue {
             throw NotesWriteError.invalid("export templates can only be used with Markdown")
         }
+        if let given {
+            // A template for this export only: validated the same way, and never saved.
+            return (nil, try NotesTemplates.validated(templatePlain(given)))
+        }
+        guard let name else { return (nil, nil) }
         var normalized = try NotesTemplates.validated(try templates.load(name))
         // The name the caller gave is the export's template identity, as the
         // engine sets its loaded template's name to the --template slug.
@@ -2088,6 +2108,7 @@ enum NotesOrganizeTools {
                             minLength: 1,
                             maxLength: 64
                         ),
+                        "templateDefinition": templateDefinitionValue,
                         "ids": .array(
                             description:
                                 "Notes to export, by UUID, x-coredata:// id, or numeric id, at most \(NotesExportLimits.maximumNotes)",

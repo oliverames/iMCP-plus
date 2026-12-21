@@ -120,6 +120,19 @@ final class NotesEditTests: XCTestCase {
         XCTAssertEqual(code([one], extra: ["extra": 1]), "unknown_property")
     }
 
+    func testTheQuickNoteGuardIsCarriedAndBothSpellingsMustAgree() throws {
+        let one: [String: Any] = ["op": "delete_paragraph", "paragraph": ["index": 0]]
+        XCTAssertFalse(try parse([one]).requireNonSystemPaper)
+        XCTAssertTrue(try parse([one], extra: ["requireNonSystemPaper": true]).requireNonSystemPaper)
+        XCTAssertTrue(try parse([one], extra: ["require_non_system_paper": true]).requireNonSystemPaper)
+        XCTAssertEqual(
+            code([one], extra: ["requireNonSystemPaper": true, "require_non_system_paper": false]),
+            "invalid_arguments"
+        )
+        XCTAssertEqual(code([one], extra: ["requireNonSystemPaper": "yes"]), "invalid_requireNonSystemPaper")
+        XCTAssertEqual(code([one], extra: ["require_non_system_paper": 1]), "invalid_require_non_system_paper")
+    }
+
     func testEachOpTakesOnlyItsOwnProperties() {
         XCTAssertEqual(code([["op": "replace_text", "find": "a", "with": "b", "text": "c"]]), "unknown_property")
         XCTAssertEqual(
@@ -220,154 +233,316 @@ final class NotesEditTests: XCTestCase {
         } catch { return (error as? NotesPrivate.Failure)?.code }
     }
 
-    private func engineReplace(_ fields: [String: Any]) -> [String: Any] {
-        ["selector": fields].merging(["replacement": ["text": "Pack light"]]) { $1 }
+    /// The operations matched to a note of these paragraphs (style and text).
+    private func resolved(
+        _ ops: [[String: Any]],
+        on note: [(style: String, text: String)],
+        extra: [String: Any] = [:]
+    ) throws -> NotesEdit.ResolvedOperations {
+        try NotesEdit.resolve(
+            try operations(ops, extra: extra).operations,
+            in: note.map { paragraph($0.text, style: $0.style) }
+        )
     }
 
-    func testEngineTextReplacementBecomesReplaceTextOrParagraph() throws {
-        let substring = engineReplace(["kind": "text", "text": "Pack"])
-        XCTAssertEqual(
-            try operations([substring]).edits,
-            [.replaceText(.match(try NoteEdit.TextMatch("Pack")), with: "Pack light")]
-        )
-        let equals = engineReplace(["kind": "text", "text": "Pack", "match": "equals"])
-        XCTAssertEqual(
-            try operations([equals]).edits,
-            [.replaceText(.paragraphText(.containing("Pack")), with: "Pack light")]
-        )
-        // Plain runs join into the replacement text; an occurrence passes through.
-        let runs: [String: Any] = [
-            "selector": ["kind": "text", "text": "Pack", "occurrence": 1],
-            "replacement": ["runs": [["text": "Pack "], ["text": "light"]]],
-        ]
-        XCTAssertEqual(
-            try operations([runs]).edits,
-            [.replaceText(.match(try NoteEdit.TextMatch("Pack", occurrence: 1)), with: "Pack light")]
-        )
-        // The default op is replace, and an operation id changes nothing.
-        let bare: [String: Any] = [
-            "id": "first", "selector": ["kind": "text", "text": "Pack"], "replacement": ["text": "Pack light"],
-        ]
-        XCTAssertEqual(try operations([bare]).edits.count, 1)
+    private func resolveCode(_ ops: [[String: Any]], on note: [(style: String, text: String)]) -> String? {
+        do {
+            _ = try resolved(ops, on: note, extra: ["dryRun": true])
+            return nil
+        } catch { return (error as? NotesPrivate.Failure)?.code }
     }
 
-    func testEngineInsertAfterAndBlockReplacementBecomeInsertAndDelete() throws {
-        let insert: [String: Any] = [
-            "op": "insert_after",
-            "selector": ["kind": "text", "text": "Trip", "match": "equals"],
-            "replacement": [
-                "blocks": [
-                    ["type": "body", "text": "Book"],
-                    ["type": "checklist", "items": [["text": "Pack", "checked": true]]],
-                ]
-            ],
+    /// The note's text after the operations, as the native planner applies them.
+    private func applied(
+        _ ops: [[String: Any]],
+        on note: [(style: String, text: String)]
+    ) throws -> [String] {
+        let made = try resolved(ops, on: note, extra: ["dryRun": true])
+        return try NativeNotesEdit.apply(
+            made.edits,
+            paragraphStyles: made.paragraphStyles,
+            to: note.map { paragraph($0.text, style: $0.style) }
+        ).after.map(\.text)
+    }
+
+    private func operation(
+        _ selector: [String: Any],
+        _ replacement: [String: Any],
+        _ more: [String: Any] = [:]
+    ) -> [String: Any] {
+        ["selector": selector, "replacement": replacement].merging(more) { $1 }
+    }
+
+    func testAnEqualsSelectorNeverTouchesAParagraphThatOnlyContainsTheText() throws {
+        let equals: [String: Any] = ["kind": "text", "text": "Pack", "match": "equals"]
+        XCTAssertEqual(
+            resolveCode([operation(equals, ["text": "Gone"])], on: [("title", "Trip"), ("body", "Pack light")]),
+            "selector_conflict"
+        )
+        XCTAssertEqual(
+            try applied(
+                [operation(equals, ["text": "Gone"])],
+                on: [("title", "Trip"), ("body", "Pack light"), ("body", "Pack")]
+            ),
+            ["Trip", "Pack light", "Gone"]
+        )
+    }
+
+    func testExpectedCountIsExactAndOccurrencePicksOne() throws {
+        let note = [("title", "a"), ("body", "a b a"), ("body", "a")]
+        let all: [String: Any] = ["kind": "text", "text": "a"]
+        // The title is out of a body selector's scope, so there are three matches.
+        XCTAssertEqual(
+            try applied([operation(all, ["text": "xx"], ["expectedCount": 3])], on: note),
+            ["a", "xx b xx", "xx"]
+        )
+        XCTAssertEqual(resolveCode([operation(all, ["text": "x"])], on: note), "selector_conflict")
+        XCTAssertEqual(
+            try applied(
+                [operation(all.merging(["occurrence": 2]) { $1 }, ["text": "x"], ["expectedCount": 3])],
+                on: note
+            ),
+            ["a", "a b x", "a"]
+        )
+        XCTAssertEqual(
+            operationCode([operation(all.merging(["occurrence": 2]) { $1 }, ["text": "x"])]),
+            "invalid_selector"
+        )
+        XCTAssertEqual(
+            try applied([operation(all.merging(["scope": "title"]) { $1 }, ["text": "T"])], on: note).first,
+            "T"
+        )
+    }
+
+    func testEverySelectorIsMatchedAgainstTheNoteAsItStands() throws {
+        let note = [("title", "Trip"), ("body", "one"), ("body", "two"), ("body", "three")]
+        func exact(_ text: String) -> [String: Any] { ["kind": "text", "text": text, "match": "equals"] }
+        XCTAssertEqual(
+            try applied(
+                [
+                    operation(exact("one"), ["text": "two"]),
+                    operation(exact("two"), ["blocks": [Any]()]),
+                    operation(exact("three"), ["blocks": [["type": "body", "text": "four"]]], ["op": "insert_after"]),
+                ],
+                on: note
+            ),
+            ["Trip", "two", "three", "four"]
+        )
+        XCTAssertEqual(
+            resolveCode(
+                [operation(exact("one"), ["text": "x"]), operation(exact("one"), ["blocks": [Any]()])],
+                on: note
+            ),
+            "overlapping_operations"
+        )
+    }
+
+    func testBlankAndStyledSelectorsGoByStyleAndPosition() throws {
+        let note = [
+            ("title", "Trip"), ("heading", "A"), ("heading", ""), ("body", ""), ("heading", "\u{FFFC}"),
         ]
         XCTAssertEqual(
-            try operations([insert]).edits,
-            [
-                .insertParagraphs(
-                    [.init("Book"), .init("Pack", style: .checklist, isChecked: true)],
-                    at: .after(.containing("Trip"))
+            try applied([operation(["kind": "blank", "style": "heading"], ["blocks": [Any]()])], on: note),
+            ["Trip", "A", "", "\u{FFFC}"]
+        )
+        let anchor: [String: Any] = ["kind": "styled", "style": "heading", "occurrence": 3]
+        XCTAssertEqual(
+            try applied(
+                [
+                    operation(
+                        anchor,
+                        ["blocks": [["type": "body", "text": "x"]]],
+                        ["op": "insert_after", "expectedCount": 3]
+                    )
+                ],
+                on: note
+            ),
+            ["Trip", "A", "", "", "\u{FFFC}", "x"]
+        )
+        XCTAssertEqual(operationCode([operation(anchor, ["text": "x"], ["expectedCount": 3])]), "invalid_selector")
+        XCTAssertEqual(
+            operationCode([operation(["kind": "blank", "style": "heading"], ["text": "x"])]),
+            "invalid_replacement"
+        )
+        XCTAssertEqual(
+            operationCode([operation(["kind": "blank", "style": "body"], ["blocks": [Any]()])]),
+            "invalid_selector"
+        )
+    }
+
+    func testASelectorGoesByTheStyleOfTheLineFeed() throws {
+        var chip = paragraph("\u{FFFC}")
+        chip.lineStyle = "subheading"
+        let made = try NotesEdit.resolve(
+            try operations([
+                operation(
+                    ["kind": "styled", "style": "subheading"],
+                    ["blocks": [["type": "body", "text": "x"]]],
+                    ["op": "insert_after"]
                 )
-            ]
+            ]).operations,
+            in: [paragraph("Trip", style: "title"), chip]
         )
-        let replaceBlocks: [String: Any] = [
-            "selector": ["kind": "text", "text": "Pack", "match": "equals"],
-            "replacement": ["blocks": [["type": "heading", "text": "Head"]]],
-        ]
-        XCTAssertEqual(
-            try operations([replaceBlocks]).edits,
-            [
-                .insertParagraphs([.init("Head", style: .body)], at: .after(.containing("Pack"))),
-                .deleteParagraphs(.containing("Pack"), through: nil),
-            ]
-        )
-        // A heading block keeps its style through the inserted paragraph.
-        let made = try operations([replaceBlocks])
-        XCTAssertNil(made.objectEdit)
+        XCTAssertEqual(made.edits, [.insertParagraphs([.init("x")], at: .after(.index(1)))])
     }
 
-    func testEngineAttachmentSelectorWithEmptyBlocksDeletesTheAttachment() throws {
-        let op: [String: Any] = [
-            "selector": ["kind": "attachment", "identifier": "11111111-2222-3333-4444-555555555555"],
-            "replacement": ["blocks": [Any]()],
+    func testTrimLeavesTheLineBreaksAskedForAndNeedsADryRunsToken() throws {
+        func trim(_ expected: Int, _ desired: Int, style: String = "heading") -> [String: Any] {
+            [
+                "op": "trim_line_breaks_before", "expectedLineBreaksBefore": expected, "lineBreaksBefore": desired,
+                "selector": ["kind": "text", "text": "Links", "match": "equals", "expectedStyle": style],
+            ]
+        }
+        let note = [
+            ("title", "Trip"), ("body", "text"), ("body", ""), ("body", ""), ("body", ""), ("heading", "Links"),
         ]
+        XCTAssertEqual(try applied([trim(4, 1)], on: note), ["Trip", "text", "Links"])
+        XCTAssertEqual(try applied([trim(4, 3)], on: note), ["Trip", "text", "", "", "Links"])
+        XCTAssertEqual(try applied([trim(4, 4)], on: note), note.map { $0.1 })
+        XCTAssertEqual(resolveCode([trim(3, 1)], on: note), "selector_conflict")
+        XCTAssertEqual(resolveCode([trim(4, 1, style: "subheading")], on: note), "selector_conflict")
+        XCTAssertEqual(operationCode([trim(1, 2)], extra: ["dryRun": true]), "invalid_lineBreaksBefore")
+        XCTAssertEqual(operationCode([trim(4, 1)]), "missing_revisionBefore")
+    }
+
+    func testRunsKeepTheirFormattingWhereTheEditsLeaveThem() throws {
+        let note = [("title", "Trip"), ("body", "gone"), ("body", "a Draft b Draft")]
+        let made = try resolved(
+            [
+                operation(["kind": "text", "text": "gone", "match": "equals"], ["blocks": [Any]()]),
+                operation(
+                    ["kind": "text", "text": "Draft"],
+                    ["runs": [["text": "Final", "bold": true], ["text": "!", "highlight": "Mint"]]],
+                    ["expectedCount": 2]
+                ),
+            ],
+            on: note
+        )
+        // The deleted paragraph moves the text up to paragraph 1, and the first replacement moves the second.
+        XCTAssertEqual(made.formats.map(\.paragraph), Array(repeating: .index(1), count: 4))
+        XCTAssertEqual(made.formats.map(\.range), [2 ..< 7, 7 ..< 8, 11 ..< 16, 16 ..< 17])
+        XCTAssertEqual(made.formats.map(\.bold), [true, false, true, false])
+        XCTAssertEqual(made.formats.map(\.highlight), [.clear, .set(4), .clear, .set(4)])
+        let after = [paragraph("Trip"), paragraph("a Final! b Final!")]
+        XCTAssertEqual(try NotesEdit.resolve(made.formats, in: after).map(\.start), [2, 7, 11, 16])
+    }
+
+    func testBlocksKeepStylesRunsAndLinks() throws {
+        let made = try resolved(
+            [
+                operation(
+                    ["kind": "text", "text": "Pack", "match": "equals"],
+                    [
+                        "blocks": [
+                            ["type": "quote", "text": "Said"],
+                            ["type": "checklist", "items": ["a", ["text": "b", "checked": true]]],
+                            [
+                                "type": "bulleted",
+                                "items": [["runs": [["text": "c"], ["text": "d", "italic": true]]]],
+                            ],
+                            ["type": "link", "url": "https://example.com/", "linkMode": "hyperlink", "text": "Site"],
+                        ]
+                    ]
+                )
+            ],
+            on: [("title", "Trip"), ("body", "Pack")]
+        )
+        XCTAssertEqual(made.edits.count, 2)
+        XCTAssertEqual(made.edits.last, .deleteParagraphs(.index(1), through: nil))
         XCTAssertEqual(
-            try operations([op]).objectEdit,
-            .deleteAttachment("11111111-2222-3333-4444-555555555555")
+            made.paragraphStyles[0],
+            [
+                .init(style: "quote", checked: false), .init(style: "checklist", checked: false),
+                .init(style: "checklist", checked: true), .init(style: "bulleted", checked: false),
+                .init(style: "body", checked: false),
+            ]
+        )
+        XCTAssertEqual(made.formats.map(\.paragraph), [.index(4), .index(5)])
+        XCTAssertEqual(made.formats.map(\.range), [1 ..< 2, 0 ..< 4])
+        XCTAssertEqual(made.formats.last?.link, .set("https://example.com/"))
+        XCTAssertNil(made.formats.first?.bold)
+    }
+
+    func testTheTitleIsNeverEmptiedOrMadeElsewhere() throws {
+        let note = [("title", "Trip"), ("body", "Pack")]
+        func whole(_ text: String, _ scope: String) -> [String: Any] {
+            ["kind": "text", "text": text, "scope": scope, "match": "equals"]
+        }
+        let title: [String: Any] = ["blocks": [["type": "title", "text": "New"]]]
+        XCTAssertEqual(try applied([operation(whole("Trip", "title"), title)], on: note), ["New", "Pack"])
+        XCTAssertEqual(resolveCode([operation(whole("Pack", "body"), title)], on: note), "title_invariant")
+        XCTAssertEqual(resolveCode([operation(whole("Trip", "title"), ["text": ""])], on: note), "title_invariant")
+        XCTAssertEqual(
+            resolveCode([operation(whole("Trip", "title"), ["blocks": [Any]()])], on: note),
+            "title_invariant"
+        )
+    }
+
+    func testAnAttachmentSelectorDeletesAloneAndCarriesItsType() throws {
+        let attachment = "11111111-2222-3333-4444-555555555555"
+        let selector: [String: Any] = ["kind": "attachment", "identifier": attachment, "expectedUti": "public.jpeg"]
+        let deletion = operation(selector, ["blocks": [Any]()])
+        let made = try operations([deletion])
+        XCTAssertEqual(made.objectEdit, .deleteAttachment(attachment))
+        XCTAssertEqual(made.expectedUTI, "public.jpeg")
+        XCTAssertEqual(
+            operationCode([deletion, operation(["kind": "text", "text": "a"], ["text": "b"])]),
+            "invalid_edits"
+        )
+        XCTAssertEqual(
+            operationCode([operation(selector, ["blocks": [["type": "body", "text": "x"]]])]),
+            "unsupported_replacement"
         )
     }
 
     func testEngineFormsNotesEditCannotDoAreRefusedNotDropped() {
-        func textOp(_ selector: [String: Any], _ replacement: [String: Any]) -> [String: Any] {
-            ["selector": selector, "replacement": replacement]
+        let selector: [String: Any] = ["kind": "text", "text": "Pack"]
+        for key in ["color", "noteLink"] {
+            XCTAssertEqual(
+                operationCode([operation(selector, ["runs": [["text": "x", key: "#FF0000"]]])]),
+                "unsupported_runs"
+            )
         }
-        let textSelector: [String: Any] = ["kind": "text", "text": "Pack"]
+        for block: [String: Any] in [
+            ["type": "divider"], ["type": "table", "rows": [["a"]]], ["type": "attachment", "file": "/a"],
+            ["type": "link", "url": "https://example.com"],
+        ] {
+            XCTAssertEqual(
+                operationCode([operation(selector, ["blocks": [block]], ["op": "insert_after"])]),
+                "unsupported_block"
+            )
+        }
         XCTAssertEqual(
-            operationCode([
-                [
-                    "op": "trim_line_breaks_before", "selector": textSelector,
-                    "expectedLineBreaksBefore": 2, "lineBreaksBefore": 1,
-                ]
-            ]),
-            "unsupported_operation"
-        )
-        XCTAssertEqual(
-            operationCode([textOp(textSelector, ["text": "x"]).merging(["expectedCount": 2]) { $1 }]),
-            "unsupported_operation"
-        )
-        XCTAssertEqual(
-            operationCode([
-                textOp(["kind": "styled", "style": "heading"], ["blocks": [["type": "body", "text": "x"]]])
-            ]),
-            "unsupported_selector"
-        )
-        XCTAssertEqual(
-            operationCode([textOp(["kind": "blank", "style": "heading"], ["blocks": [Any]()])]),
-            "unsupported_selector"
-        )
-        XCTAssertEqual(
-            operationCode([textOp(textSelector, ["runs": [["text": "x", "bold": true]]])]),
-            "unsupported_runs"
-        )
-        XCTAssertEqual(
-            operationCode([textOp(textSelector, ["blocks": [["type": "body", "text": "x"]]])]),
+            resolveCode(
+                [operation(selector, ["blocks": [["type": "body", "text": "x"]]])],
+                on: [("title", "Trip"), ("body", "Pack light")]
+            ),
             "unsupported_replacement"
-        )
-        XCTAssertEqual(
-            operationCode([
-                textOp(
-                    ["kind": "attachment", "identifier": "A1", "expectedUti": "public.jpeg"],
-                    ["blocks": [Any]()]
-                )
-            ]),
-            "unsupported_selector"
-        )
-        XCTAssertEqual(
-            operationCode([
-                textOp(
-                    ["kind": "attachment", "identifier": "A1"],
-                    ["blocks": [["type": "body", "text": "x"]]]
-                )
-            ]),
-            "unsupported_replacement"
-        )
-        XCTAssertEqual(
-            operationCode([
-                [
-                    "op": "insert_after", "selector": ["kind": "text", "text": "Trip", "match": "equals"],
-                    "replacement": ["blocks": [["type": "quote", "text": "x"]]],
-                ]
-            ]),
-            "unsupported_block"
         )
         XCTAssertEqual(
             code(
                 [["op": "delete_paragraph", "paragraph": ["index": 0]]],
-                extra: ["operations": [textOp(textSelector, ["text": "x"])]]
+                extra: ["operations": [operation(selector, ["text": "x"])]]
             ),
             "invalid_edits"
         )
+    }
+
+    func testOperationsRunThroughACallAgainstTheParagraphsItReads() async throws {
+        let ops: [[String: Any]] = [
+            operation(["kind": "text", "text": "Pack", "match": "equals"], ["text": "Pack light"])
+        ]
+        let ran = await call(dryRun: true, writes: false, extra: ["edits": NSNull(), "operations": ops])
+        XCTAssertNil(ran.error)
+        XCTAssertEqual(ran.result?["resultText"] as? String, "Trip\nPack light")
+        let missed = await call(
+            dryRun: false,
+            writes: true,
+            before: ["Trip", "Pack it"],
+            extra: ["edits": NSNull(), "operations": ops]
+        )
+        XCTAssertEqual((missed.error as? NotesPrivate.Failure)?.code, "selector_conflict")
+        XCTAssertFalse(missed.calls.requests.contains { $0.action == "edit_apply" })
     }
 
     func testEngineAliasesFolderGuardHashAndTokenParse() throws {
@@ -932,6 +1107,18 @@ final class NotesEditTests: XCTestCase {
         XCTAssertEqual(ran.result?["changed"] as? Bool, true)
         XCTAssertEqual(ran.result?["resultText"] as? String, "Trip\nPack light")
         XCTAssertNil(ran.result?["verified"])
+    }
+
+    func testTheQuickNoteGuardReachesTheReadAndTheWriteOnlyWhenAsked() async throws {
+        let ran = await call(dryRun: true, writes: false, extra: ["requireNonSystemPaper": true])
+        XCTAssertNil(ran.error)
+        XCTAssertEqual(ran.calls.requests.first?.action, "edit_snapshot")
+        XCTAssertEqual(ran.calls.requests.first?.args["requireNonSystemPaper"] as? Bool, true)
+        let off = await call(dryRun: true, writes: false)
+        XCTAssertNil(off.calls.requests.first?.args["requireNonSystemPaper"])
+        let written = await call(dryRun: false, writes: true, extra: ["requireNonSystemPaper": true])
+        XCTAssertEqual(written.calls.requests.last?.action, "edit_apply")
+        XCTAssertEqual(written.calls.requests.last?.args["requireNonSystemPaper"] as? Bool, true)
     }
 
     func testAWriteIsRefusedWhileChangesAreOffBeforeAnythingIsRead() async {

@@ -321,6 +321,7 @@ enum NotesPrivate {
         case "notes_list_drawings": return try listDrawings(args)
         case "notes_create_smart_folder": return try createSmartFolder(args)
         case "notes_delete_smart_folder": return try deleteSmartFolder(args)
+        case "notes_delete_folder": return try deleteFolder(args)
         case "notes_append_rich": return try appendRich(args)
         case "notes_create_markdown":
             try reject(args, allowed: ["markdown", "blocks", "title", "folder", "account", "linkify"])
@@ -1219,6 +1220,72 @@ enum NotesPrivate {
         return Request(action: "smartfolder.delete", args: out)
     }
 
+    /// The guarded two-step ordinary-folder delete: dryRun plans and returns revisionBefore,
+    /// and the apply must send it back with the same title, account, and parent guards.
+    private static func deleteFolder(_ args: [String: Any]) throws -> Request {
+        try reject(
+            args,
+            allowed: [
+                "identifier", "id", "ifTitle", "if_title",
+                "ifAccountIdentifier", "if_account_identifier",
+                "ifParentIdentifier", "if_parent_identifier",
+                "ifRoot", "if_root", "dryRun", "dry_run", "ifRevision", "if_revision",
+            ]
+        )
+        guard let identifier = try aliasedSmartString(args, ["identifier", "id"], limit: 1000) else {
+            throw fail(
+                "missing_identifier",
+                "identifier is required: the folder's @id from notes_folders."
+            )
+        }
+        guard let ifTitle = try aliasedSmartString(args, ["ifTitle", "if_title"]) else {
+            throw fail(
+                "missing_ifTitle",
+                "ifTitle is required: the folder's current title, as notes_folders shows it."
+            )
+        }
+        guard
+            let ifAccount = try aliasedSmartString(args, ["ifAccountIdentifier", "if_account_identifier"], limit: 1000)
+        else {
+            throw fail(
+                "missing_ifAccountIdentifier",
+                "ifAccountIdentifier is required: the account identifier (@id from notes_accounts) for the folder's account."
+            )
+        }
+        let ifParent = try aliasedSmartString(args, ["ifParentIdentifier", "if_parent_identifier"], limit: 1000)
+        let ifRoot = try appendFlag(args, "ifRoot", "if_root")
+        if ifRoot, ifParent != nil {
+            throw fail("invalid_arguments", "Pass ifRoot or ifParentIdentifier, not both.")
+        }
+        guard ifRoot || ifParent != nil else {
+            throw fail(
+                "missing_ifParentIdentifier",
+                "Pass ifParentIdentifier, or ifRoot when the folder is at the account root."
+            )
+        }
+        let dryRun = try appendFlag(args, "dryRun", "dry_run")
+        let ifRevision = try aliasedSmartString(args, ["ifRevision", "if_revision"], limit: 1024)
+        if dryRun, ifRevision != nil {
+            throw fail("invalid_arguments", "ifRevision is apply-only; remove it from the dry-run.")
+        }
+        guard dryRun || ifRevision != nil else {
+            throw fail(
+                "missing_ifRevision",
+                "Applying a delete requires ifRevision from a matching dry-run. Run with dryRun first."
+            )
+        }
+        let parentGuard: Any = ifRoot ? NSNull() : ifParent!
+        var out: [String: Any] = [
+            "identifier": identifier,
+            "ifTitle": ifTitle,
+            "ifAccountIdentifier": ifAccount,
+            "ifParentIdentifier": parentGuard,
+            "dryRun": dryRun,
+        ]
+        if let ifRevision { out["ifRevision"] = ifRevision }
+        return Request(action: "folder.delete", args: out)
+    }
+
     private static func table(_ args: [String: Any]) throws -> Request {
         if let edit = try tableEdit(args) {
             // Checked here as notes_edit checks it; run() hands it to notes_edit.
@@ -1619,7 +1686,7 @@ enum NotesPrivate {
             return !isUnambiguousDryRun(args)
         }
         // A dry run of the smart-folder delete, rich append, or guarded organize writes previews and writes nothing.
-        if tool == "notes_delete_smart_folder" || tool == "notes_append_rich"
+        if tool == "notes_delete_smart_folder" || tool == "notes_delete_folder" || tool == "notes_append_rich"
             || NotesOrganizeTools.dryRunWriteToolNames.contains(tool)
         {
             return !isUnambiguousDryRun(args)

@@ -203,14 +203,6 @@ final class EngineCatalog: @unchecked Sendable {
         ],
     ]
 
-    /// Why a call to `notes_delete_folder` is refused, or `nil` for other tools.
-    func engineGatedRefusal(for tool: String) -> String? {
-        guard tool == "notes_delete_folder" else { return nil }
-        return "notes_delete_folder isn't available in iMCP+: "
-            + "Notes' scripting can't delete an iCloud folder. "
-            + "Nothing was changed. Delete the folder in the Notes app, moving its notes out first."
-    }
-
     /// Why a call to this tool is refused because the tool is retired, or `nil` if it isn't.
     func retirementRefusal(for tool: String) -> String? {
         if let replacement = Self.retiredNotesTools[tool]

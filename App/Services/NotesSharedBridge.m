@@ -383,6 +383,35 @@ static void requireFolder(id note, id folderIdent) {
     if (!ok) fail(@"folder_changed", [NSString stringWithFormat:@"The note is no longer in folder %@.", folderIdent]);
 }
 
+/// The Quick Note guard an edit can be asked to hold (NotesCTL's `requireNonSystemPaper`): Notes marks
+/// its system Paper notes (Quick Notes) with a native `isSystemPaper` bit, and the caller asks that
+/// such a note be refused. It is checked in the read an edit is planned from and again in the call that writes.
+/// Fails closed when this macOS build exposes no readable bit, as NotesCTL does.
+static void requireNonSystemPaper(id note) {
+    BOOL known = NO;
+    BOOL systemPaper = NO;
+    @try {
+        if ([note respondsToSelector:SEL_(isSystemPaper)]) {
+            systemPaper = sendB0(note, SEL_(isSystemPaper));
+            known = YES;
+        } else {
+            id value = safeValue(note, @"isSystemPaper");
+            if ([value respondsToSelector:@selector(boolValue)]) {
+                systemPaper = [value boolValue];
+                known = YES;
+            }
+        }
+    } @catch (NSException *ex) {
+        known = NO;
+    }
+    if (!known) {
+        fail(@"notes_private_changed", @"This macOS build does not expose the note's Quick Note flag (isSystemPaper), so requireNonSystemPaper cannot verify the note.");
+    }
+    if (systemPaper) {
+        fail(@"unsupported_note", @"That note is a Quick Note (a system Paper note), which this edit refuses to change. Nothing was written.");
+    }
+}
+
 static NSString *folderPath(id folder) {
     NSMutableArray *parts = [NSMutableArray array];
     id f = folder;
@@ -2924,9 +2953,9 @@ static NSString *smartRequiredGuard(NSDictionary *args, NSString *key) {
 }
 
 /// The parent guard: the key must be present, a stable identifier or null for the account root.
-static NSString *smartParentGuard(NSDictionary *args) {
+static NSString *smartParentGuardNamed(NSDictionary *args, NSString *kind) {
     if (![args.allKeys containsObject:@"ifParentIdentifier"]) {
-        fail(@"invalid_request", @"ifParentIdentifier is required and must be null for an account-root smart folder");
+        fail(@"invalid_request", [NSString stringWithFormat:@"ifParentIdentifier is required and must be null for an account-root %@", kind]);
     }
     id value = args[@"ifParentIdentifier"];
     if (value == [NSNull null]) return nil;
@@ -2934,6 +2963,10 @@ static NSString *smartParentGuard(NSDictionary *args) {
         fail(@"invalid_request", @"ifParentIdentifier must be a stable identifier or null");
     }
     return smartNormalizeIdentifier(value, @"ifParentIdentifier");
+}
+
+static NSString *smartParentGuard(NSDictionary *args) {
+    return smartParentGuardNamed(args, @"smart folder");
 }
 
 static BOOL smartParentMatches(id folder, NSString *expectedParentIdentifier) {
@@ -2965,10 +2998,11 @@ static void smartRefreshFolder(id folder) {
 
 /// Sorted identifiers of the folders directly inside `folder`. A smart folder holds nothing,
 /// so tombstoned children still count. Nil with *errorOut instead of failing.
-static NSArray<NSString *> *smartFolderChildIdentifiers(id folder, NSManagedObjectContext *moc, NSString **errorOut) {
+static NSArray<NSString *> *folderDeleteChildIdentifiers(id folder, NSManagedObjectContext *moc, BOOL includeTombstoned, NSString **errorOut) {
     NSMutableArray<NSString *> *identifiers = [NSMutableArray array];
     for (id candidate in smartFetchAll(moc, @"ICFolder")) {
         if (smartSameRecord(candidate, folder)) continue;
+        if (!includeTombstoned && smartIsMarkedForDeletion(candidate)) continue;
         if (!smartSameRecord(smartFolderParent(candidate), folder)) continue;
         NSString *identifier = smartObjectIdentifier(candidate);
         if (!identifier.length) {
@@ -2981,8 +3015,13 @@ static NSArray<NSString *> *smartFolderChildIdentifiers(id folder, NSManagedObje
     return identifiers;
 }
 
-/// Sorted identifiers of the notes whose folder is `folder`, tombstoned or not.
-static NSArray<NSString *> *smartFolderNoteIdentifiers(id folder, NSManagedObjectContext *moc, NSString **errorOut) {
+static NSArray<NSString *> *smartFolderChildIdentifiers(id folder, NSManagedObjectContext *moc, NSString **errorOut) {
+    return folderDeleteChildIdentifiers(folder, moc, YES, errorOut);
+}
+
+/// Sorted identifiers of the notes whose folder is `folder`. A physical folder ignores tombstoned
+/// notes; a smart folder holds nothing, so every physical relationship counts.
+static NSArray<NSString *> *folderDeleteNoteIdentifiers(id folder, NSManagedObjectContext *moc, BOOL includeTombstoned, NSString **errorOut) {
     NSMutableArray<NSString *> *identifiers = [NSMutableArray array];
     for (id note in smartFetchAll(moc, @"ICNote")) {
         id noteFolder = nil;
@@ -2997,15 +3036,20 @@ static NSArray<NSString *> *smartFolderNoteIdentifiers(id folder, NSManagedObjec
             return nil;
         }
         if (!smartSameRecord(noteFolder, folder)) continue;
+        if (!includeTombstoned && smartIsMarkedForDeletion(note)) continue;
         NSString *identifier = smartObjectIdentifier(note);
         if (!identifier.length) {
-            if (errorOut) *errorOut = @"A physically related note has no stable identifier";
+            if (errorOut) *errorOut = includeTombstoned ? @"A physically related note has no stable identifier" : @"A contained note has no stable identifier";
             return nil;
         }
         [identifiers addObject:identifier];
     }
     [identifiers sortUsingSelector:@selector(compare:)];
     return identifiers;
+}
+
+static NSArray<NSString *> *smartFolderNoteIdentifiers(id folder, NSManagedObjectContext *moc, NSString **errorOut) {
+    return folderDeleteNoteIdentifiers(folder, moc, YES, errorOut);
 }
 
 /// The dry-run plan for an empty smart folder that passed its checks, plus the revision an
@@ -3089,18 +3133,18 @@ static NSDictionary *smartFolderDeleteState(id folder, NSString *expectedTitle, 
 
 /// Tombstones the folder and saves. A rejected save (the folder changed since the plan)
 /// fails as save_failed; the tombstone itself is verified afterwards either way.
-static void smartTombstoneAndSave(id folder, NSManagedObjectContext *moc) {
+static void smartTombstoneAndSave(id folder, NSManagedObjectContext *moc, NSString *reason, NSString *failurePrefix) {
     @try {
         sendV0(folder, SEL_(markForDeletion));
         if (!smartIsMarkedForDeletion(folder)) {
             [moc rollback];
             fail(@"delete_failed", @"ICFolder did not enter the tombstoned state");
         }
-        smartBumpChangeCount(folder, @"imcp delete_smart_folder");
+        smartBumpChangeCount(folder, reason ?: @"imcp delete_smart_folder");
         saveContext(moc);
     } @catch (NSException *ex) {
         if ([ex.name isEqualToString:kFail]) @throw ex;
-        fail(@"delete_failed", [NSString stringWithFormat:@"Could not delete smart folder: %@", ex.reason ?: ex.name]);
+        fail(@"delete_failed", [NSString stringWithFormat:@"%@: %@", failurePrefix ?: @"Could not delete smart folder", ex.reason ?: ex.name]);
     }
 }
 
@@ -3360,7 +3404,7 @@ static NSDictionary *actionSmartFolderDelete(NSDictionary *args) {
         if (![ifRevision isEqualToString:state[@"revisionBefore"]]) {
             fail(@"revision_conflict", @"Smart-folder revision changed after the dry-run");
         }
-        smartTombstoneAndSave(folder, m);
+        smartTombstoneAndSave(folder, m, @"imcp delete_smart_folder", @"Could not delete smart folder");
         NSDictionary *verified = smartVerifyDeleted(identifier, expectedTitle, expectedQueryJSON, expectedAccountIdentifier, expectedParentIdentifier);
         NSString *verificationError = [verified[@"error"] isKindOfClass:[NSString class]] ? verified[@"error"] : nil;
         NSMutableDictionary *response = verificationError.length
@@ -3382,6 +3426,244 @@ static NSDictionary *actionSmartFolderDelete(NSDictionary *args) {
         response[@"childFolderCount"] = @0;
         response[@"physicalNoteCount"] = @0;
         return writeResult(response, !verificationError.length, verificationError ?: @"The smart-folder deletion did not read back as tombstoned.");
+    });
+}
+
+/// Why `delete_folder` must refuse this ICFolder, or nil when it is an ordinary user-created
+/// physical folder. Smart folders have their own guarded command, and the trash, the account's
+/// default "Notes" folder, other system folders, and shared or collaborated folders are never
+/// deletable through this bridge action.
+static BOOL folderIsTrashFolder(id folder) {
+    if (!folder) return NO;
+    @try {
+        if ([folder respondsToSelector:SEL_(isTrashFolder)]) return sendB0(folder, SEL_(isTrashFolder));
+    } @catch (NSException *ex) {}
+    return smartFolderTypeOf(folder) == 1;
+}
+
+static NSString *physicalFolderDeleteRefusal(id folder, NSString *identifier) {
+    if (folderIsTrashFolder(folder)) return @"Refusing to delete the Recently Deleted folder";
+    if (smartFolderTypeOf(folder) == 2 || smartFolderQueryJSONOf(folder).length > 0 ||
+        ([folder respondsToSelector:SEL_(isSmartFolder)] && sendB0(folder, SEL_(isSmartFolder)))) {
+        return @"Refusing to delete a smart folder; use notes_delete_smart_folder";
+    }
+    NSInteger folderType = smartFolderTypeOf(folder);
+    if (folderType != 0) {
+        return [NSString stringWithFormat:@"Refusing to delete a folder with unsupported folderType %ld", (long)folderType];
+    }
+    if ([identifier hasPrefix:@"DefaultFolder-"] ||
+        ([folder respondsToSelector:SEL_(isSystemFolder)] && sendB0(folder, SEL_(isSystemFolder)))) {
+        return @"Refusing to delete a system or default folder";
+    }
+    id account = smartFolderAccount(folder);
+    @try {
+        if (account && [account respondsToSelector:SEL_(defaultFolder)] &&
+            smartSameRecord(send0(account, SEL_(defaultFolder)), folder)) {
+            return @"Refusing to delete the account's default Notes folder";
+        }
+        if (account && [account respondsToSelector:SEL_(defaultFolderIdentifier)]) {
+            id defaultIdentifier = send0(account, SEL_(defaultFolderIdentifier));
+            if ([defaultIdentifier isKindOfClass:[NSString class]] && [(NSString *)defaultIdentifier isEqualToString:identifier]) {
+                return @"Refusing to delete the account's default Notes folder";
+            }
+        }
+    } @catch (NSException *ex) {
+        return @"Could not inspect the account's default folder";
+    }
+    if ([folder respondsToSelector:SEL_(isSharedViaICloud)] && sendB0(folder, SEL_(isSharedViaICloud))) {
+        return @"Refusing to delete a shared or collaborated folder";
+    }
+    if ([folder respondsToSelector:SEL_(isDeletable)] && !sendB0(folder, SEL_(isDeletable))) {
+        return @"NotesShared reports this folder is not deletable";
+    }
+    return nil;
+}
+
+/// The dry-run plan for an empty ordinary folder that passed its checks, plus the revision an
+/// apply must send back.
+static NSDictionary *physicalFolderDeletePlan(id folder, NSString *title, NSString *accountIdentifier, NSArray<NSString *> *children, NSArray<NSString *> *notes) {
+    NSString *parentIdentifier = smartObjectIdentifier(smartFolderParent(folder));
+    NSMutableDictionary *plan = [@{
+        @"identifier" : smartObjectIdentifier(folder),
+        @"title" : title,
+        @"accountIdentifier" : accountIdentifier,
+        @"parentIdentifier" : parentIdentifier.length ? parentIdentifier : (id)[NSNull null],
+        @"folderType" : @0,
+    } mutableCopy];
+    NSMutableDictionary *revisionState = [plan mutableCopy];
+    revisionState[@"markedForDeletion"] = @NO;
+    revisionState[@"childFolderIdentifiers"] = children;
+    revisionState[@"physicalNoteIdentifiers"] = notes;
+    if ([folder isKindOfClass:[NSManagedObject class]]) {
+        NSURL *uri = [[(NSManagedObject *)folder objectID] URIRepresentation];
+        if (uri.absoluteString.length) revisionState[@"objectURI"] = uri.absoluteString;
+    }
+    for (NSString *key in @[ @"dateForLastTitleModification", @"parentModificationDate" ]) {
+        NSDate *date = smartFolderDateOf(folder, key);
+        revisionState[key] = date ? @([date timeIntervalSinceReferenceDate]) : (id)[NSNull null];
+    }
+    NSString *revision = smartDigestOfObject(revisionState);
+    if (!revision.length) return nil;
+    plan[@"childFolderCount"] = @0;
+    plan[@"physicalNoteCount"] = @0;
+    plan[@"revisionBefore"] = revision;
+    return plan;
+}
+
+/// Checks every exact guard against the live ordinary folder and returns its dry-run plan.
+static NSDictionary *physicalFolderDeleteState(id folder, NSString *expectedTitle, NSString *expectedAccountIdentifier, NSString *expectedParentIdentifier, NSManagedObjectContext *moc) {
+    smartRefreshFolder(folder);
+    NSString *identifier = smartObjectIdentifier(folder);
+    if (!identifier.length) fail(@"unsupported_folder", @"Folder delete target has no stable identifier");
+    NSString *refusal = physicalFolderDeleteRefusal(folder, identifier);
+    if (refusal.length) fail(@"invalid_request", refusal);
+    if (!folder || smartIsMarkedForDeletion(folder) || smartFolderTypeOf(folder) == 1) {
+        fail(@"revision_conflict", @"Folder delete target is missing, deleted, or Recently Deleted");
+    }
+    NSString *title = strVal(folder, @"title") ?: @"";
+    if (![title isEqualToString:expectedTitle]) {
+        fail(@"revision_conflict", @"Folder title changed after the exact guard was captured");
+    }
+    NSString *accountIdentifier = smartObjectIdentifier(smartFolderAccount(folder));
+    if (!accountIdentifier.length || ![accountIdentifier isEqualToString:expectedAccountIdentifier]) {
+        fail(@"revision_conflict", @"Folder account changed after the exact guard was captured");
+    }
+    if (!smartParentMatches(folder, expectedParentIdentifier)) {
+        fail(@"revision_conflict", @"Folder parent changed after the exact guard was captured");
+    }
+    NSString *relationshipError = nil;
+    NSArray<NSString *> *children = folderDeleteChildIdentifiers(folder, moc, NO, &relationshipError);
+    if (!children) fail(@"unsupported_folder", relationshipError ?: @"Could not inspect direct child folders");
+    NSArray<NSString *> *notes = folderDeleteNoteIdentifiers(folder, moc, NO, &relationshipError);
+    if (!notes) fail(@"unsupported_folder", relationshipError ?: @"Could not inspect contained notes");
+    if (children.count) {
+        fail(@"unsafe_folder", [NSString stringWithFormat:@"Refusing to delete a folder with %lu child folder(s); move or delete them first", (unsigned long)children.count]);
+    }
+    if (notes.count) {
+        fail(@"unsafe_folder", [NSString stringWithFormat:@"Refusing to delete a folder with %lu note(s); move or delete them first", (unsigned long)notes.count]);
+    }
+    if (![folder respondsToSelector:SEL_(markForDeletion)]) {
+        fail(@"not_implemented", @"ICFolder tombstone APIs are unavailable");
+    }
+    NSDictionary *plan = physicalFolderDeletePlan(folder, title, accountIdentifier, children, notes);
+    if (!plan) fail(@"internal_error", @"Could not compute the native folder delete revision");
+    return plan;
+}
+
+/// Fresh-context proof that a physical folder tombstone reached the store.
+static NSDictionary *physicalFolderVerifyDeleted(NSString *identifier, NSString *expectedTitle, NSString *expectedAccountIdentifier, NSString *expectedParentIdentifier) {
+    NSManagedObjectContext *verifyContext = freshContext();
+    @try {
+        return onContext(verifyContext, ^id {
+            verifyContext.stalenessInterval = 0;
+            id folder = smartFolderFetchByIdentifier(verifyContext, identifier);
+            if (!folder || !smartIsMarkedForDeletion(folder)) return @{ @"error" : @"Folder tombstone did not persist" };
+            if (smartFolderTypeOf(folder) != 0 || ![strVal(folder, @"title") isEqualToString:expectedTitle]) {
+                return @{ @"error" : @"Tombstoned folder identity changed" };
+            }
+            if (![smartObjectIdentifier(smartFolderAccount(folder)) isEqualToString:expectedAccountIdentifier] ||
+                !smartParentMatches(folder, expectedParentIdentifier)) {
+                return @{ @"error" : @"Tombstoned folder destination changed" };
+            }
+            NSString *relationshipError = nil;
+            NSArray<NSString *> *children = folderDeleteChildIdentifiers(folder, verifyContext, NO, &relationshipError);
+            if (!children) return @{ @"error" : relationshipError ?: @"Could not inspect direct child folders after save" };
+            NSArray<NSString *> *notes = folderDeleteNoteIdentifiers(folder, verifyContext, NO, &relationshipError);
+            if (!notes) return @{ @"error" : relationshipError ?: @"Could not inspect contained notes after save" };
+            if (children.count || notes.count) return @{ @"error" : @"Tombstoned folder gained content after save" };
+            return @{
+                @"identifier" : identifier,
+                @"title" : expectedTitle,
+                @"accountIdentifier" : expectedAccountIdentifier,
+                @"parentIdentifier" : expectedParentIdentifier.length ? expectedParentIdentifier : (id)[NSNull null],
+                @"folderType" : @0,
+                @"persisted" : @YES,
+                @"tombstoneVerified" : @YES,
+            };
+        });
+    } @catch (NSException *ex) {
+        if ([ex.name isEqualToString:kFail]) @throw ex;
+        return @{ @"error" : [NSString stringWithFormat:@"Folder post-save verification threw: %@", ex.reason ?: ex.name] };
+    }
+}
+
+/// Guarded plan/apply deletion of one empty ordinary folder: exact title, account, and parent
+/// guards, a dry-run revision, then the tombstone read back fresh.
+static NSDictionary *actionFolderDelete(NSDictionary *args) {
+    NSManagedObjectContext *m = store();
+    return onContext(m, ^id {
+        if (![args[@"identifier"] isKindOfClass:[NSString class]] || ![(NSString *)args[@"identifier"] length]) {
+            fail(@"invalid_request", @"identifier must be a non-empty folder identifier");
+        }
+        NSString *expectedTitle = smartRequiredGuard(args, @"ifTitle");
+        NSString *expectedAccountIdentifier = smartRequiredGuard(args, @"ifAccountIdentifier");
+        NSString *expectedParentIdentifier = smartParentGuardNamed(args, @"folder");
+        id dryRunValue = args[@"dryRun"];
+        if (!smartIsJSONBool(dryRunValue)) fail(@"invalid_request", @"delete_folder requires explicit dryRun true or false");
+        BOOL dryRun = [dryRunValue boolValue];
+        id revisionValue = args[@"ifRevision"];
+        NSString *ifRevision = [revisionValue isKindOfClass:[NSString class]] ? revisionValue : nil;
+        if (dryRun && revisionValue != nil) fail(@"invalid_request", @"ifRevision is apply-only; remove it from the dry-run");
+        if (!dryRun && !ifRevision.length) fail(@"invalid_request", @"delete_folder apply requires ifRevision from a matching dry-run");
+
+        NSString *capabilityReason = smartFolderCapabilityReason(m, NO);
+        if (capabilityReason.length) fail(@"notes_private_changed", capabilityReason);
+
+        NSString *rawIdentifier = args[@"identifier"];
+        NSString *identifier = nil;
+        id folder = nil;
+        if ([rawIdentifier hasPrefix:@"x-coredata://"]) {
+            NSURL *u = [NSURL URLWithString:rawIdentifier];
+            NSManagedObjectID *oid = u ? [m.persistentStoreCoordinator managedObjectIDForURIRepresentation:u] : nil;
+            if (oid) {
+                @try { folder = [m existingObjectWithID:oid error:nil]; } @catch (NSException *ex) { folder = nil; }
+            }
+            if (folder && ![entityName(folder) isEqualToString:@"ICFolder"]) folder = nil;
+            if (folder) {
+                identifier = smartObjectIdentifier(folder);
+                if (!identifier.length) fail(@"unsupported_folder", @"Folder delete target has no stable identifier");
+            }
+        } else {
+            identifier = smartNormalizeIdentifier(rawIdentifier, @"identifier");
+            folder = smartFolderFetchByIdentifier(m, identifier);
+            if (folder) identifier = smartObjectIdentifier(folder);
+        }
+        if (!folder) {
+            fail(dryRun ? @"invalid_request" : @"revision_conflict", @"Folder delete target no longer exists");
+        }
+        NSDictionary *state = physicalFolderDeleteState(folder, expectedTitle, expectedAccountIdentifier, expectedParentIdentifier, m);
+        if (dryRun) {
+            NSMutableDictionary *response = [state mutableCopy];
+            response[@"status"] = @"planned";
+            response[@"dryRun"] = @YES;
+            response[@"committed"] = @NO;
+            response[@"wouldDelete"] = @YES;
+            return response;
+        }
+        if (![ifRevision isEqualToString:state[@"revisionBefore"]]) {
+            fail(@"revision_conflict", @"Folder revision changed after the dry-run");
+        }
+        smartTombstoneAndSave(folder, m, @"imcp delete_folder", @"Could not delete folder");
+        NSDictionary *verified = physicalFolderVerifyDeleted(identifier, expectedTitle, expectedAccountIdentifier, expectedParentIdentifier);
+        NSString *verificationError = [verified[@"error"] isKindOfClass:[NSString class]] ? verified[@"error"] : nil;
+        NSMutableDictionary *response = verificationError.length
+            ? [@{
+                  @"identifier" : identifier,
+                  @"title" : expectedTitle,
+                  @"accountIdentifier" : expectedAccountIdentifier,
+                  @"parentIdentifier" : expectedParentIdentifier.length ? expectedParentIdentifier : (id)[NSNull null],
+                  @"folderType" : @0,
+                  @"committed" : @YES,
+              } mutableCopy]
+            : [verified mutableCopy];
+        response[@"status"] = @"deleted";
+        response[@"changed"] = @YES;
+        response[@"dryRun"] = @NO;
+        response[@"committed"] = @YES;
+        response[@"revisionBefore"] = ifRevision;
+        response[@"childFolderCount"] = @0;
+        response[@"physicalNoteCount"] = @0;
+        return writeResult(response, !verificationError.length, verificationError ?: @"The folder deletion did not read back as tombstoned.");
     });
 }
 
@@ -4645,6 +4927,10 @@ static NSArray *editParagraphs(NSAttributedString *body, BOOL withComponents) {
             @"links" : @(links),
             @"uti" : utis,
         } mutableCopy];
+        // Only for showing and for selectors by style: the keys above don't change with these.
+        if (quote) entry[@"blockQuote"] = @YES;
+        id lineStyle = lf.location == NSNotFound ? nil : [body attribute:styleKey atIndex:lf.location effectiveRange:nil];
+        if (lineStyle && [lineStyle respondsToSelector:SEL_(style)]) entry[@"lineStyle"] = styleName(((U0)objc_msgSend)(lineStyle, SEL_(style)));
         if (withComponents) {
             entry[@"components"] = @{
                 @"style" : @(st), @"indent" : indentValue, @"blockQuote" : YN(quote),
@@ -4697,6 +4983,7 @@ static NSDictionary *actionEditSnapshot(NSDictionary *args) {
             if (!n) fail(@"verify_failed", [@"The note could not be read: " stringByAppendingString:errText(e)]);
             requireEditable(n);
             requireFolder(n, args[@"folderIdentifier"]);
+            if ([args[@"requireNonSystemPaper"] boolValue]) requireNonSystemPaper(n);
             NSString *revision = revisionOf(n);
             id expected = args[@"expectedRevisions"];
             if (expected) {
@@ -4847,7 +5134,14 @@ static id restyledStyle(id old, NSUInteger want, NSNumber *checked) {
 }
 
 /// A new paragraph's style: all that text of a new paragraph takes.
+/// "quote" is Notes' body style with a block quote level of 1, not a style number of its own.
 static id newParagraphStyle(NSString *name, BOOL checked) {
+    if ([name isEqualToString:@"quote"]) {
+        id quote = restyledStyle(nil, kStyleBody, nil);
+        need(quote, SEL_(setBlockQuoteLevel:));
+        ((VU)objc_msgSend)(quote, SEL_(setBlockQuoteLevel:), 1);
+        return quote;
+    }
     NSUInteger want = styleNumberNamed(name);
     if (want == NSNotFound) fail(@"invalid_style", @"The style is not one that Notes has.");
     return restyledStyle(nil, want, @(checked));
@@ -5104,6 +5398,7 @@ static NSDictionary *actionEditApply(NSDictionary *args) {
         requireUnchanged(note, args, m);
         requireEditable(note);
         requireFolder(note, args[@"folderIdentifier"]);
+        if ([args[@"requireNonSystemPaper"] boolValue]) requireNonSystemPaper(note);
         useEditReplica(note, args);
         // The edit was planned against these bytes. The note must still hold them.
         NSData *saved = savedNoteData(note);
@@ -5234,7 +5529,8 @@ static NSDictionary *actionEditApply(NSDictionary *args) {
                 if ([want hasPrefix:@"new:"]) {
                     // A paragraph the edit added: its key can't be known, so its style is checked.
                     NSArray *parts = [want componentsSeparatedByString:@":"];
-                    if (parts.count < 2 || ![got[i][@"style"] isEqualToString:parts[1]]) [differing addObject:@(i)];
+                    NSString *savedStyle = [got[i][@"blockQuote"] boolValue] ? @"quote" : got[i][@"style"];
+                    if (parts.count < 2 || ![savedStyle isEqualToString:parts[1]]) [differing addObject:@(i)];
                     continue;
                 }
                 NSString *fine = [expected[i][@"fine"] isKindOfClass:[NSString class]] ? expected[i][@"fine"] : @"";
@@ -5733,6 +6029,8 @@ static NSDictionary *deleteNoteAttachment(id note, NSManagedObjectContext *m, NS
     id att = noteAttachment(note, args[@"attachment"], m);
     NSString *ident = strVal(att, @"identifier") ?: @"", *uti = strVal(att, @"typeUTI") ?: @"";
     if (isInlineUTI(uti)) fail(@"inline_attachment", @"That is a tag, mention or note link in the text, which delete_attachment doesn't remove. Use notes_native_tags for a tag.");
+    NSString *expectedUTI = [args[@"expectedUTI"] isKindOfClass:[NSString class]] ? args[@"expectedUTI"] : nil;
+    if (expectedUTI && ![expectedUTI isEqualToString:uti]) fail(@"selector_conflict", [NSString stringWithFormat:@"That attachment's type is %@, not %@. Nothing was changed.", uti.length ? uti : @"unknown", expectedUTI]);
     NSRange at = attachmentRangeIn(before, ident);
     if (at.location == NSNotFound) fail(@"attachment_not_in_text", @"That attachment is not in the note's text exactly once (it may be part of a gallery or a scan), so it can't be deleted on its own.");
     NSRange gone = removalRange(before.string, at);
@@ -6613,6 +6911,7 @@ static NSDictionary *actionEditObject(NSDictionary *args) {
         requireUnchanged(note, args, m);
         requireEditable(note);
         requireFolder(note, args[@"folderIdentifier"]);
+        if ([args[@"requireNonSystemPaper"] boolValue]) requireNonSystemPaper(note);
         NSAttributedString *before = bodyOf(note);
         if (![sha256OfText(before.string) isEqualToString:args[@"beforeTextSHA256"] ?: @""]) fail(@"stale", kStaleMessage);
         NSString *op = [args[@"op"] isKindOfClass:[NSString class]] ? args[@"op"] : @"";
@@ -6737,6 +7036,7 @@ static NSDictionary *actionDebug(NSString *action, NSDictionary *args) {
     if ([action isEqualToString:@"create_markdown"]) return actionCreateMarkdown(args);
     if ([action isEqualToString:@"smartfolder.create"]) return actionSmartFolderCreate(args);
     if ([action isEqualToString:@"smartfolder.delete"]) return actionSmartFolderDelete(args);
+    if ([action isEqualToString:@"folder.delete"]) return actionFolderDelete(args);
 #if DEBUG
     if ([action hasPrefix:@"debug."]) return actionDebug(action, args);
 #endif

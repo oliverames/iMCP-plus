@@ -1446,8 +1446,13 @@ Recently Deleted that has attachments out through Notes' own recover code instea
 Every move or delete of a note with attachments saves their details first
 (`~/Library/Application Support/iMCP/NotesAttachmentBackups`) and reads them again afterwards.
 Notes' scripting can't delete an iCloud folder (it reports success and leaves the folder),
-so `notes_delete_folder` isn't offered and a call to it is refused with nothing changed; delete the folder
-in the Notes app, moving its notes out first.
+so `notes_delete_folder` deletes one empty ordinary folder through Notes' own Core Data tombstone
+instead (needs **Private Notes features**): copy the exact title, account, and parent guards from
+`notes_folders` and `notes_accounts`, dry-run for `revisionBefore`, then apply with `ifRevision`.
+Recently Deleted, smart folders, system and default folders, shared folders, and folders holding
+notes or child folders are refused, and the tombstone is verified in a fresh context. A folder
+that is not empty has to have its notes and child folders moved or deleted first; smart folders
+use `notes_delete_smart_folder`.
 If iMCP+ can't read the Notes database (it needs Full Disk Access), a note that scripting says has attachments,
 or whose attachments can't be counted, is not moved or deleted, and a check that can't read the rows back
 says the change is unverified.
@@ -1491,7 +1496,10 @@ so they can store what scripting drops:
 so tags, tables, links, and checklists stay),
 `notes_edit` (change part of a note in place, so its links, checklists, tables, tags, and attachments stay:
 TopoText plans and checks the edits, and Notes' own editor applies them; `dryRun` previews them and
-works while changes are off; `format_text` also sets or removes a web or mail link on text; `set_cell`,
+works while changes are off; `requireNonSystemPaper` refuses to edit a Quick Note
+(a system Paper note), checked when the edit is planned and again when it is written;
+`operations` takes the Notes engine's edit operations, with exact match counts, selectors by style, runs, and quotes;
+`format_text` also sets or removes a web or mail link on text; `set_cell`,
 `delete_attachment`, `move_attachment`, and `insert_attachment` change a table cell or an attachment through
 Notes' own code, one per call, after backing up the attachment details, the table's cells, and a deleted
 attachment's file, and they need changes on even for a dry run),
@@ -1505,7 +1513,8 @@ half a minute and clears a mark that comes back, reporting an error if one is mi
 `notes_list_drawings` (drawing and Paper attachments as vector strokes, with SVG),
 `notes_sync_nudge` (ask Notes to upload the notes that wait to upload, then verify none is left pending),
 `notes_sync_push` (quit and relaunch Notes hidden so its launch-time sync picks up these changes, verifying folders it names),
-and `notes_create_smart_folder` and `notes_delete_smart_folder` (smart folders, through Notes' own code).
+and `notes_create_smart_folder`, `notes_delete_smart_folder`, and `notes_delete_folder` (smart folders and
+empty ordinary folders, through Notes' own code).
 Changing a note also needs **Allow tools that make changes**.
 The changes to an existing note take the `contentHash` that `notes_get` returned
 as `expectedContentHash` and refuse a note that changed since it was read.

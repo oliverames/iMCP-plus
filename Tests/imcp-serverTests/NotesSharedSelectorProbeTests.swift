@@ -216,6 +216,10 @@ final class NotesSharedSelectorProbeTests: XCTestCase {
             "setSmartFolderQueryObjC:",
             "smartFolderQueryObjC",
             "isTrashFolder",
+            "isSmartFolder",
+            "isSystemFolder",
+            "isSharedViaICloud",
+            "isDeletable",
             "updateChangeCountWithReason:",
             "parentFolder",
         ],
@@ -326,6 +330,7 @@ final class NotesSharedSelectorProbeTests: XCTestCase {
             "style",
             "indent",
             "isBlockQuote",
+            "setBlockQuoteLevel:",
         ],
         "ICTTTextStorage": [
             "setAttributes:range:",

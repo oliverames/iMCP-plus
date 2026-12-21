@@ -2704,15 +2704,6 @@ actor ServerNetworkManager {
                 )
             }
 
-            if let refusal = EngineCatalog.shared.engineGatedRefusal(for: params.name) {
-                log.notice("Tool call rejected: \(params.name) is unavailable")
-                await record(.denied, detail: "Unavailable tool")
-                return CallTool.Result(
-                    content: [.text(text: refusal, annotations: nil, _meta: nil)],
-                    isError: true
-                )
-            }
-
             if await self.disabledTools.contains(params.name) {
                 log.notice(
                     "Tool call rejected: \(toolName, privacy: .public) for client \(clientLabel, privacy: .public) \(clientName, privacy: .private(mask: .hash)), the tool is disabled"

@@ -1,3 +1,22 @@
+## 2026-12-21 - NotesCTL 1.0.0 parity: folder deletion, edit operations, one-off templates
+
+**What changed**: closed the gaps an audit against NotesCTL 1.0.0 (MIT, credited in `App/THIRD-PARTY-NOTICES.md`) found, all in iMCP+'s own code.
+
+- `notes_delete_folder` is back, through the bridge's `folder.delete`: one empty ordinary folder, a dry run and then an apply held to its title, account, parent and revision, read back in a fresh context. It refuses Recently Deleted, smart, system, default, shared and non-empty folders. `EngineCatalog.engineGatedRefusal` is gone.
+- `notes_edit`'s `operations` are matched to the note's paragraphs in `run` instead of being translated in `parse`. That adds `expectedCount` above 1, blank and styled selectors, `trim_line_breaks_before`, formatted runs, quote blocks, raw and hyperlink link blocks, and `expectedUti`. `insert_paragraphs` also takes the `quote` style.
+- `notes_edit` takes `requireNonSystemPaper`, checked in the planning read and in the write.
+- `notes_export` and the Downloads export take a one-off `templateDefinition`.
+
+**Fixed on the way**: an operation with `match: equals` was translated to a paragraph that *contains* the text, so it could replace a longer paragraph. A `title` scope meant paragraph 0; it now means the title style.
+
+**Verified**: all of imcp-serverTests, swift-format lint, and the Mac app build with `EMBED_HOME_HELPER=NO`. The selector probes find every new private selector on this macOS.
+
+**Not verified**: nothing is installed, and none of the new bridge code has run against a live Notes store (folder delete, the Quick Note refusal, quote paragraphs). The full app build stops in `build-helper.sh`, because Homebrew's cloudflared is 2026.12.2 and the script pins 2026.12.1.
+
+**Left off at**: the live checks and the forms still refused (color runs, divider, table, attachment and rich link blocks, an attachment replaced with blocks, and `scopeGuard`) are in #124; the cloudflared pin is #125.
+
+---
+
 ## 2026-12-12 - Terminal: longest time limit is a setting, and runs can go to the background (#71)
 
 **What changed**: a Terminal tool's time limit was capped at 600 seconds by a constant. The cap is now "Longest time limit" in Terminal's settings (10 minutes to 8 hours, 1 hour by default); `terminal_add_tool`'s `timeout_seconds` and each tool's "Stop after" go up to it, and a tool saved with a longer limit is held to it. iMCP Helper keeps a run under 24 hours whatever it is sent. Every Terminal tool takes `run_in_background`, which asks for approval as usual, answers at once with a `job_id`, and keeps the run going; the new read tool `terminal_job` returns its state and, at the end, its output or error. Runs are kept in memory, the last 20.

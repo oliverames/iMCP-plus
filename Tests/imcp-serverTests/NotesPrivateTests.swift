@@ -281,6 +281,13 @@ final class NotesPrivateTests: XCTestCase {
                 ]
             ),
             (
+                "notes_delete_folder",
+                [
+                    "identifier": "FOLDER-UUID", "ifTitle": "Old",
+                    "ifAccountIdentifier": "ACCOUNT-UUID", "ifRoot": true, "ifRevision": "sha256:abc",
+                ]
+            ),
+            (
                 "notes_edit",
                 [
                     "id": note, "expectedContentHash": "0",
@@ -299,7 +306,7 @@ final class NotesPrivateTests: XCTestCase {
                 .union([
                     "notes_structure", "notes_edit", "notes_status", "notes_stored_transcript", "notes_list_drawings",
                     // Their dry runs are reads, offered the same way as notes_edit's.
-                    "notes_pin", "notes_append_rich", "notes_delete_smart_folder",
+                    "notes_pin", "notes_append_rich", "notes_delete_smart_folder", "notes_delete_folder",
                 ])
         )
         for tool in listed {
@@ -333,7 +340,7 @@ final class NotesPrivateTests: XCTestCase {
     func testWritesOnOffersEveryAction() async throws {
         let service = privateNotes(writes: true)
         let listed = service.listedTools(defaults: service.defaults)
-        XCTAssertEqual(listed.count, 17)
+        XCTAssertEqual(listed.count, 18)
         let tools = Dictionary(uniqueKeysWithValues: listed.map { ($0.name, $0) })
         for (name, reads) in NotesPrivate.readActions {
             let tool = try XCTUnwrap(tools[name])
@@ -3053,6 +3060,76 @@ final class NotesPrivateTests: XCTestCase {
         )
     }
 
+    func testDeleteFolderBuilder() throws {
+        let dry = try request(
+            "notes_delete_folder",
+            [
+                "identifier": "FOLDER-UUID", "ifTitle": "Old",
+                "ifAccountIdentifier": "ACCOUNT-UUID", "ifRoot": true, "dryRun": true,
+            ]
+        )
+        XCTAssertEqual(dry.action, "folder.delete")
+        XCTAssertEqual(dry.args["identifier"] as? String, "FOLDER-UUID")
+        XCTAssertEqual(dry.args["dryRun"] as? Bool, true)
+        XCTAssertTrue(dry.args["ifParentIdentifier"] is NSNull)
+        XCTAssertNil(dry.args["ifRevision"])
+        XCTAssertNil(dry.args["ifCurrentQueryJSON"])
+
+        let apply = try request(
+            "notes_delete_folder",
+            [
+                "id": "x-coredata://STORE/ICFolder/p7", "if_title": "Old",
+                "ifAccountIdentifier": "ACCOUNT-UUID",
+                "ifParentIdentifier": "PARENT-UUID", "ifRevision": "sha256:abc",
+            ]
+        )
+        XCTAssertEqual(apply.args["identifier"] as? String, "x-coredata://STORE/ICFolder/p7")
+        XCTAssertEqual(apply.args["ifTitle"] as? String, "Old")
+        XCTAssertEqual(apply.args["ifParentIdentifier"] as? String, "PARENT-UUID")
+        XCTAssertEqual(apply.args["ifRevision"] as? String, "sha256:abc")
+        XCTAssertEqual(apply.args["dryRun"] as? Bool, false)
+
+        XCTAssertFalse(NotesPrivate.isWrite(tool: "notes_delete_folder", arguments: ["dryRun": true]))
+        XCTAssertFalse(NotesPrivate.isWrite(tool: "notes_delete_folder", arguments: ["dry_run": true]))
+        XCTAssertTrue(NotesPrivate.isWrite(tool: "notes_delete_folder", arguments: ["dryRun": false]))
+        XCTAssertTrue(NotesPrivate.isWrite(tool: "notes_delete_folder", arguments: [:]))
+
+        func refusal(_ args: [String: Any]) -> String? { failure("notes_delete_folder", args)?.code }
+        let base: [String: Any] = [
+            "identifier": "FOLDER-UUID", "ifTitle": "Old",
+            "ifAccountIdentifier": "ACCOUNT-UUID", "ifRoot": true,
+        ]
+        XCTAssertEqual(
+            refusal(base.merging(["dryRun": true, "ifRevision": "sha256:abc"]) { _, new in new }),
+            "invalid_arguments"
+        )
+        XCTAssertEqual(refusal(base), "missing_ifRevision")
+        XCTAssertEqual(
+            refusal(base.merging(["ifParentIdentifier": "PARENT-UUID", "dryRun": true]) { _, new in new }),
+            "invalid_arguments"
+        )
+        var noParent = base
+        noParent.removeValue(forKey: "ifRoot")
+        XCTAssertEqual(refusal(noParent.merging(["dryRun": true]) { _, new in new }), "missing_ifParentIdentifier")
+        var noID = base
+        noID.removeValue(forKey: "identifier")
+        XCTAssertEqual(refusal(noID.merging(["dryRun": true]) { _, new in new }), "missing_identifier")
+        var noTitle = base
+        noTitle.removeValue(forKey: "ifTitle")
+        XCTAssertEqual(refusal(noTitle.merging(["dryRun": true]) { _, new in new }), "missing_ifTitle")
+        var noAccount = base
+        noAccount.removeValue(forKey: "ifAccountIdentifier")
+        XCTAssertEqual(refusal(noAccount.merging(["dryRun": true]) { _, new in new }), "missing_ifAccountIdentifier")
+        XCTAssertEqual(
+            refusal(base.merging(["id": "OTHER-UUID", "dryRun": true]) { _, new in new }),
+            "invalid_arguments"
+        )
+        XCTAssertEqual(
+            refusal(base.merging(["ifCurrentQueryJSON": smartQueryText, "dryRun": true]) { _, new in new }),
+            "unknown_property"
+        )
+    }
+
     func testSmartFolderWritesFollowTheChangeSettingAndDryRunsDoNot() async throws {
         let defaults = suite()
         defaults.set(true, forKey: NotesPrivate.settingKey)
@@ -3113,7 +3190,10 @@ final class NotesPrivateTests: XCTestCase {
         let delete = try XCTUnwrap(tools.first { $0.name == "notes_delete_smart_folder" })
         XCTAssertEqual(delete.annotations.readOnlyHint, true)
         XCTAssertEqual(delete.annotations.destructiveHint, false)
-        for tool in [create, delete] {
+        let deleteFolder = try XCTUnwrap(tools.first { $0.name == "notes_delete_folder" })
+        XCTAssertEqual(deleteFolder.annotations.readOnlyHint, true)
+        XCTAssertEqual(deleteFolder.annotations.destructiveHint, false)
+        for tool in [create, delete, deleteFolder] {
             let data = try JSONEncoder().encode(tool.inputSchema)
             let schema = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any], tool.name)
             XCTAssertEqual(schema["type"] as? String, "object", tool.name)

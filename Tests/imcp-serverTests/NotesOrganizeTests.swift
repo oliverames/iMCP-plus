@@ -1327,6 +1327,18 @@ final class NotesOrganizeTests: XCTestCase {
         XCTAssertEqual(standard?["text"]?.stringValue, "# Plan\n\nline\n")
         XCTAssertEqual(standard?["template"]?.stringValue, "standard-markdown")
 
+        // A one-off template renders without being saved.
+        let definition: Value = [
+            "schemaVersion": 1, "name": "one-off",
+            "rules": ["document.header": ["mode": "pattern", "value": "ONE {{title}}\n\n"]],
+        ]
+        let oneOff = try await all["notes_export"]!([
+            "templateDefinition": definition, "ids": [.string(noteUUID)],
+        ]).objectValue
+        XCTAssertEqual(oneOff?["format"]?.stringValue, "markdown")
+        XCTAssertEqual(oneOff?["template"]?.stringValue, "one-off")
+        XCTAssertTrue(oneOff?["text"]?.stringValue?.hasPrefix("ONE Plan\n\n") == true)
+
         // A missing template, a template with JSON, and an invalid saved
         // template are refused before any note is read.
         try Data(#"{"schemaVersion":1,"rules":{"block.body":{"mode":"pattern","value":"{{nope}}"}}}"#.utf8)
@@ -1344,6 +1356,11 @@ final class NotesOrganizeTests: XCTestCase {
             (
                 ["format": "markdown", "template": "broken", "ids": [.string(noteUUID)]] as [String: Value],
                 "unknown placeholder"
+            ),
+            (
+                ["template": "editorial", "templateDefinition": definition, "ids": [.string(noteUUID)]]
+                    as [String: Value],
+                "not both"
             ),
         ] {
             do {

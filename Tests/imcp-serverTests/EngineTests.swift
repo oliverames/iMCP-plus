@@ -77,27 +77,23 @@ final class EngineTests: XCTestCase {
 
     // MARK: - Retired & unavailable tools
 
-    func testNotesDeleteFolderIsRefusedWithHelpfulGuidance() {
+    func testNotesDeleteFolderIsOfferedNativelyAndNotRetired() {
         let catalog = EngineCatalog()
-        let refusal = catalog.engineGatedRefusal(for: "notes_delete_folder")
-        XCTAssertNotNil(refusal)
-        XCTAssertTrue(refusal?.contains("Delete the folder in the Notes app") == true)
-    }
-
-    func testTheEngineGateRefusesNoOtherTool() {
-        let catalog = EngineCatalog()
-        for tool in ["notes_create_folder", "notes_create_smart_folder", "notes_delete_smart_folder", "notes_status"] {
-            XCTAssertNil(catalog.engineGatedRefusal(for: tool), tool)
+        XCTAssertNil(catalog.retirementRefusal(for: "notes_delete_folder"))
+        for tool in [
+            "notes_create_folder", "notes_delete_folder", "notes_create_smart_folder",
+            "notes_delete_smart_folder", "notes_status",
+        ] {
+            XCTAssertNil(catalog.retirementRefusal(for: tool), tool)
         }
     }
 
-    func testARetiredToolStillRefusesThroughRetirementAndNotTheEngineGate() {
+    func testARetiredToolStillRefusesThroughRetirement() {
         let catalog = EngineCatalog()
         XCTAssertEqual(
             catalog.retirementRefusal(for: "notes_doctor"),
             "notes_doctor was retired. Use notes_status instead."
         )
-        XCTAssertNil(catalog.engineGatedRefusal(for: "notes_doctor"))
         XCTAssertNil(catalog.retirementRefusal(for: "notes_delete_folder"))
     }
 
