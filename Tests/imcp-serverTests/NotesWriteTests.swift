@@ -297,10 +297,19 @@ final class NotesWriteTests: XCTestCase {
     private final class FakeRunner: NotesScriptRunning {
         private let calls = OSAllocatedUnfairLock(initialState: [NSAppleScript.Subroutine]())
         var recorded: [NSAppleScript.Subroutine] { calls.withLock { $0 } }
+        /// The fields of `listFolders` and `defaultFolderOf`.
+        let folders: [String]
+        let defaultFolder: [String]
+
+        init(folders: [String] = [], defaultFolder: [String] = ["x-coredata://1/ICFolder/p1", "Notes"]) {
+            self.folders = folders
+            self.defaultFolder = defaultFolder
+        }
 
         func run(_ source: String, calling subroutine: NSAppleScript.Subroutine) async throws -> [String] {
-            if subroutine.name == "listFolders" { return [] }
+            if subroutine.name == "listFolders" { return folders }
             calls.withLock { $0.append(subroutine) }
+            if subroutine.name == "defaultFolderOf" { return defaultFolder }
             return subroutine.name.hasPrefix("createNote")
                 ? ["x-coredata://1/ICNote/p7", "Plan", "Notes", "iCloud"]
                 : ["x-coredata://1/ICFolder/p8", "Ideas", "iCloud"]
@@ -316,10 +325,13 @@ final class NotesWriteTests: XCTestCase {
 
     private func tools(
         runner: FakeRunner = FakeRunner(),
-        mapper: any NotesIDMapping = FakeNotesIDMapper()
+        mapper: any NotesIDMapping = FakeNotesIDMapper(),
+        scopeCheck: @escaping NotesScopeCheck = { _ in
+            throw NotesWriteError.invalid("no scope check in this test")
+        }
     ) -> [String: Tool] {
         Dictionary(
-            uniqueKeysWithValues: NotesWriteTools.tools(runner: runner, mapper: mapper).map {
+            uniqueKeysWithValues: NotesWriteTools.tools(runner: runner, mapper: mapper, scopeCheck: scopeCheck).map {
                 ($0.name, $0)
             }
         )
@@ -393,6 +405,104 @@ final class NotesWriteTests: XCTestCase {
             XCTFail("accepted createMissingFolders with a folder id")
         } catch {
             XCTAssertTrue(error is NotesWriteError, "\(error)")
+        }
+    }
+
+    /// Runs notes_create with a scope guard of forbidden folders. Returns the destinations the check was given, or nil
+    /// when it was never made, and the error's message.
+    private func guardedCreate(
+        _ arguments: [String: Value],
+        runner: FakeRunner,
+        refusing: Bool = false
+    ) async -> (destinations: [String]?, message: String?) {
+        let asked = OSAllocatedUnfairLock<[String]?>(initialState: nil)
+        let create = tools(
+            runner: runner,
+            scopeCheck: { arguments in
+                let destinations = arguments["destinations"] as? [String]
+                asked.withLock { $0 = destinations }
+                if refusing { throw NotesWriteError.invalid("inside a forbidden folder") }
+            }
+        )["notes_create"]!
+        let scope: Value = ["forbiddenFolderIdentifiers": ["x-coredata://1/ICFolder/p9"]]
+        var message: String?
+        do {
+            _ = try await create(arguments.merging(["title": "Plan", "scopeGuard": scope]) { $1 })
+        } catch {
+            message = error.localizedDescription
+        }
+        return (asked.withLock { $0 }, message)
+    }
+
+    func testAGuardedCreateWithoutAFolderChecksTheDefaultFolderAndCreatesThere() async throws {
+        let runner = FakeRunner()
+        let done = await guardedCreate(["account": "iCloud"], runner: runner)
+        XCTAssertNil(done.message)
+        XCTAssertEqual(done.destinations, ["x-coredata://1/ICFolder/p1"])
+        XCTAssertEqual(runner.recorded.map(\.name), ["defaultFolderOf", "createNoteInFolder"])
+        XCTAssertEqual(runner.recorded.first?.parameters, [.string("iCloud")])
+        XCTAssertEqual(runner.recorded.last?.parameters.first, .string("x-coredata://1/ICFolder/p1"))
+
+        let forbidden = FakeRunner()
+        let refused = await guardedCreate([:], runner: forbidden, refusing: true)
+        XCTAssertTrue(refused.message?.contains("inside a forbidden folder") == true, refused.message ?? "created")
+        XCTAssertEqual(forbidden.recorded.map(\.name), ["defaultFolderOf"])
+
+        let unknown = FakeRunner(defaultFolder: [])
+        let unchecked = await guardedCreate([:], runner: unknown)
+        XCTAssertNil(unchecked.destinations)
+        XCTAssertTrue(unchecked.message?.contains("Nothing was created") == true, unchecked.message ?? "created")
+        XCTAssertEqual(unknown.recorded.map(\.name), ["defaultFolderOf"])
+    }
+
+    func testACreateWithoutAGuardDoesNotLookUpTheDefaultFolder() async throws {
+        let runner = FakeRunner()
+        _ = try await tools(runner: runner)["notes_create"]!(["title": "Plan"])
+        XCTAssertEqual(runner.recorded.map(\.name), ["createNote"])
+    }
+
+    func testAGuardedCreateOfMissingFoldersChecksTheDeepestFolderThatExists() async throws {
+        let folders = [
+            "x-coredata://1/ICFolder/p2", "Projects", "", "iCloud", "0",
+            "x-coredata://1/ICFolder/p3", "Active", "x-coredata://1/ICFolder/p2", "iCloud", "0",
+        ]
+        for (path, destinations) in [
+            ("Projects/New", ["x-coredata://1/ICFolder/p2"]),
+            ("Projects/Active/New/Newer", ["x-coredata://1/ICFolder/p3"]),
+            // Folders made at the top of the account are inside no folder.
+            ("Other/New", []),
+        ] {
+            let runner = FakeRunner(folders: folders)
+            let done = await guardedCreate(["folder": .string(path), "createMissingFolders": true], runner: runner)
+            XCTAssertNil(done.message, path)
+            XCTAssertEqual(done.destinations, destinations, path)
+            XCTAssertEqual(runner.recorded.map(\.name), ["createNote"], path)
+            XCTAssertEqual(
+                runner.recorded.first?.parameters[1],
+                .strings(path.split(separator: "/").map(String.init)),
+                path
+            )
+        }
+        // A path that exists needs nothing made, so the note goes to the folder that was checked.
+        let existing = FakeRunner(folders: folders)
+        let done = await guardedCreate(
+            ["folder": "Projects/Active", "createMissingFolders": true],
+            runner: existing
+        )
+        XCTAssertEqual(done.destinations, ["x-coredata://1/ICFolder/p3"])
+        XCTAssertEqual(existing.recorded.map(\.name), ["createNoteInFolder"])
+    }
+
+    func testAGuardedCreateIsRefusedWhenItsFolderCannotBeFoundOrListed() async throws {
+        for arguments: [String: Value] in [
+            ["folder": "Projects/New"], ["folder": "Projects/New", "createMissingFolders": true],
+        ] {
+            // Notes lists no folders at all here, so nothing can be checked.
+            let runner = FakeRunner()
+            let refused = await guardedCreate(arguments, runner: runner)
+            XCTAssertNil(refused.destinations)
+            XCTAssertNotNil(refused.message)
+            XCTAssertTrue(runner.recorded.isEmpty)
         }
     }
 

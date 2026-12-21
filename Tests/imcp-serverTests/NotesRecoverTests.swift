@@ -26,6 +26,9 @@ final class NotesRecoverTests: XCTestCase {
     private final class FakeBridge: @unchecked Sendable {
         private let lock = NSLock()
         private var seen: [NotesPrivate.Request] = []
+        /// What the recover fails with, when it does.
+        private let recoverFailure: NotesPrivate.Failure?
+        init(recoverFailure: NotesPrivate.Failure? = nil) { self.recoverFailure = recoverFailure }
         var requests: [NotesPrivate.Request] { lock.withLock { seen } }
         var actions: [String] { requests.map(\.action) }
 
@@ -34,6 +37,7 @@ final class NotesRecoverTests: XCTestCase {
             switch request.action {
             case "revision": return ["id": request.args["id"] as? String ?? "", "revision": "r1"]
             case "recover":
+                if let recoverFailure { throw recoverFailure }
                 return [
                     "id": request.args["id"] as? String ?? "", "title": "Plan", "folder": "Work",
                     "account": "iCloud", "attachmentMarksCleared": 0, "verified": true,
@@ -211,6 +215,8 @@ final class NotesRecoverTests: XCTestCase {
                 error.localizedDescription
             )
             XCTAssertTrue(error.localizedDescription.contains("don't quit Notes"), error.localizedDescription)
+            // The recover was made, so a batch must stop here.
+            XCTAssertTrue(NotesOrganizeTools.isUnclear(error))
         }
         XCTAssertEqual(bridge.actions, ["recover", "attachments.unmark", "attachments.unmark"])
     }
@@ -232,7 +238,72 @@ final class NotesRecoverTests: XCTestCase {
         XCTAssertEqual(bridge.actions, ["recover"])
     }
 
+    func testOnlyAFailureThatMayHaveComeAfterTheSaveIsUnclear() async throws {
+        for (code, unclear) in [
+            ("cross_account", false), ("folder_not_found", false), ("note_locked", false),
+            ("save_failed", true), ("verify_failed", true), ("bridge_timeout", true),
+        ] {
+            let (guardian, _, folder) = guarded([state([row("a")])])
+            defer { try? FileManager.default.removeItem(at: folder) }
+            let bridge = FakeBridge(recoverFailure: NotesPrivate.Failure(code: code, message: "The reason."))
+            let recovery = LiveNotesRecovery(
+                defaults: defaults(),
+                bridge: { try await bridge($0) },
+                runner: NoRunner(),
+                attachmentGuard: guardian
+            )
+            do {
+                _ = try await recovery.recover(scriptID: id, title: "Plan", to: .accountDefault)
+                XCTFail("expected \(code)")
+            } catch {
+                let message = error.localizedDescription
+                XCTAssertEqual(NotesOrganizeTools.isUnclear(error), unclear, code)
+                XCTAssertEqual(message.contains("was not moved"), !unclear, message)
+                XCTAssertEqual(message.contains("Check it with notes_get"), unclear, message)
+                XCTAssertTrue(message.contains("The reason."), message)
+            }
+        }
+    }
+
+    func testARecoverRefusedBeforeItStartsIsNotUnclear() async throws {
+        let (guardian, _, _) = guarded([state([row("a")])])
+        let bridge = FakeBridge()
+        let recovery = LiveNotesRecovery(
+            defaults: defaults(private: false),
+            bridge: { try await bridge($0) },
+            runner: NoRunner(),
+            attachmentGuard: guardian
+        )
+        do {
+            _ = try await recovery.recover(scriptID: id, title: "Plan", to: .accountDefault)
+            XCTFail("expected a refusal")
+        } catch {
+            XCTAssertFalse(NotesOrganizeTools.isUnclear(error))
+            XCTAssertTrue(error.localizedDescription.contains("was not moved"), error.localizedDescription)
+        }
+        XCTAssertTrue(bridge.requests.isEmpty)
+    }
+
     // MARK: The tool
+
+    func testTheToolKeepsTheBridgesCodeAndSaysToCheckAnUnclearRecover() async throws {
+        let (guardian, _, folder) = guarded([state([row("a")])])
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let bridge = FakeBridge(recoverFailure: NotesPrivate.Failure(code: "bridge_timeout", message: "No answer."))
+        do {
+            _ = try await NotesRecover.run(
+                arguments: ["id": id],
+                defaults: defaults(),
+                bridge: { try await bridge($0) },
+                runner: NoRunner(),
+                attachmentGuard: guardian
+            )
+            XCTFail("expected the failure")
+        } catch let failure as NotesPrivate.Failure {
+            XCTAssertEqual(failure.code, "bridge_timeout")
+            XCTAssertTrue(failure.message.contains("Check it with notes_get"), failure.message)
+        }
+    }
 
     func testTheToolFindsTheNotesAppIdOfAUUIDAndRecovers() async throws {
         let (guardian, _, folder) = guarded([state([row("a")])])

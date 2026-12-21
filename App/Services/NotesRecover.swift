@@ -40,12 +40,20 @@ enum NotesRecover {
     static let privateRequired =
         "Moving a note that has attachments out of Recently Deleted uses Notes' own recover code, which needs \"Private Notes features\" turned on in iMCP+ Settings under Notes. They use Apple's unsupported NotesShared framework."
 
+    /// The bridge's refusals that `actionRecover` makes before it sets the note's folder, so the note is where it was.
+    /// Any other failure of a recover may have come after the save.
+    static let refusalCodes: Set<String> = [
+        "bridge_missing", "cross_account", "folder_ambiguous", "folder_not_found", "invalid_folder", "missing_id",
+        "not_found", "not_in_recently_deleted", "note_deleted", "note_locked", "stale",
+    ]
+
     // MARK: - Running it
 
     /// Recovers one note. `scriptID` is the note's id as the Notes app has it (`x-coredata://…/ICNote/pN`).
     ///
     /// Nothing is changed unless the settings allow it, the note is in Recently Deleted, and iMCP can read the
-    /// Notes database to check its attachments.
+    /// Notes database to check its attachments. An error raised once the recover was sent to Notes, unless it is one of
+    /// `refusalCodes`, is a `NotesUnclearOutcome`.
     static func recover(
         scriptID: String,
         title knownTitle: String?,
@@ -99,18 +107,35 @@ enum NotesRecover {
         if let account = destination.account { args["account"] = account }
         var request = NotesPrivate.Request(action: "recover", args: args)
         if let expectedHash { request.expectedHashes = [scriptID: expectedHash] }
-        let result = try await bridge(try await NotesPrivate.holdingRevisions(request, bridge: bridge, runner: runner))
+        let held = try await NotesPrivate.holdingRevisions(request, bridge: bridge, runner: runner)
+        let result: [String: Any]
+        do {
+            result = try await bridge(held)
+        } catch let failure as NotesPrivate.Failure where refusalCodes.contains(failure.code) {
+            throw failure
+        } catch {
+            throw NotesUnclearOutcome.marking(
+                error,
+                advice:
+                    "Notes may have taken \"\(title)\" out of Recently Deleted anyway. Check it with notes_get before recovering or moving it again."
+            )
+        }
         let recoveredID = result["id"] as? String ?? scriptID
 
         var again = 0
         if let saved = snapshot {
-            let settled = try await attachmentGuard.settle(
-                saved,
-                scriptID: recoveredID,
-                title: title,
-                action: "Recovering"
-            ) {
-                _ = try await bridge(NotesPrivate.Request(action: "attachments.unmark", args: ["id": recoveredID]))
+            let settled: NotesAttachmentGuard.Settled
+            do {
+                settled = try await attachmentGuard.settle(
+                    saved,
+                    scriptID: recoveredID,
+                    title: title,
+                    action: "Recovering"
+                ) {
+                    _ = try await bridge(NotesPrivate.Request(action: "attachments.unmark", args: ["id": recoveredID]))
+                }
+            } catch {
+                throw NotesUnclearOutcome.marking(error)
             }
             again = settled.repairs
             snapshot?.warning = settled.warning
@@ -164,17 +189,23 @@ enum NotesRecover {
                 message: "The NotesShared bridge gave no id for the note."
             )
         }
-        let outcome = try await recover(
-            scriptID: scriptID,
-            title: nil,
-            to: destination,
-            expectedHash: hash,
-            defaults: defaults,
-            bridge: bridge,
-            runner: runner,
-            attachmentGuard: attachmentGuard
-        )
-        return shape(outcome)
+        do {
+            let outcome = try await recover(
+                scriptID: scriptID,
+                title: nil,
+                to: destination,
+                expectedHash: hash,
+                defaults: defaults,
+                bridge: bridge,
+                runner: runner,
+                attachmentGuard: attachmentGuard
+            )
+            return shape(outcome)
+        } catch let unclear as NotesUnclearOutcome {
+            // Clients get the bridge's code, with the message that says to check the note first.
+            guard let failure = unclear.underlying as? NotesPrivate.Failure else { throw unclear }
+            throw NotesPrivate.Failure(code: failure.code, message: unclear.localizedDescription)
+        }
     }
 
     static func shape(_ outcome: Outcome) -> [String: Any] {
@@ -212,6 +243,7 @@ enum NotesRecover {
 
 /// Takes a note out of Recently Deleted for `notes_move` and `notes_batch_move`.
 protocol NotesRecovering: Sendable {
+    /// Throws a `NotesUnclearOutcome` when the note may have moved; any other error but a cancellation means it did not.
     func recover(
         scriptID: String,
         title: String,
@@ -235,17 +267,21 @@ struct NotesRecoveryUnavailable: NotesRecovering {
 
 /// Recovers through NotesShared, under the settings as they are when the note is moved.
 struct LiveNotesRecovery: NotesRecovering {
-    private struct Settings: @unchecked Sendable { let defaults: UserDefaults }
+    private struct Settings: @unchecked Sendable {
+        let defaults: UserDefaults
+        let bridge: NotesPrivate.Bridge
+    }
     private let settings: Settings
     let runner: any NotesScriptRunning
     let attachmentGuard: NotesAttachmentGuard
 
     init(
         defaults: UserDefaults = .standard,
+        bridge: @escaping NotesPrivate.Bridge = NotesPrivate.perform,
         runner: any NotesScriptRunning,
         attachmentGuard: NotesAttachmentGuard
     ) {
-        self.settings = Settings(defaults: defaults)
+        self.settings = Settings(defaults: defaults, bridge: bridge)
         self.runner = runner
         self.attachmentGuard = attachmentGuard
     }
@@ -261,14 +297,15 @@ struct LiveNotesRecovery: NotesRecovering {
                 title: title,
                 to: destination,
                 defaults: settings.defaults,
-                bridge: NotesPrivate.perform,
+                bridge: settings.bridge,
                 runner: runner,
                 attachmentGuard: attachmentGuard
             )
             NotesUploadNudge.shared.noteWritten(ids: [outcome.scriptID])
             return outcome
         } catch let failure as NotesPrivate.Failure {
-            // The move tool's caller sees the reason in the words of a move.
+            // A refusal: the move tool's caller sees the reason in the words of a move. An unclear outcome passes
+            // through as it is, since the note may have moved.
             throw NotesAttachmentGuardError(
                 message:
                     "\"\(title)\" is in Recently Deleted and has attachments, so it was not moved. \(failure.message)"

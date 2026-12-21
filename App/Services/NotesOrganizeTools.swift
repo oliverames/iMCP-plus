@@ -1461,7 +1461,7 @@ enum NotesOrganizeTools {
                 )
                 let destinationKey = NotesDestinationGuard.tokenKey(checked, path: destination.path, account: account)
                 let scope = try scopeGuard(in: arguments)
-                let scopeDestinations = [checked.folderID ?? destination.path.components.joined(separator: "/")]
+                let scopeDestinations = try scope == nil ? [] : [scopeDestination(checked, path: destination.path)]
                 let revisionText = try aliasedString(["revisionBefore", "revision_before"], in: arguments)
                 let folderIdentifier =
                     try aliasedString(["folderIdentifier", "folder_identifier"], in: arguments, caseInsensitive: true)
@@ -1719,6 +1719,16 @@ enum NotesOrganizeTools {
                     }
                     return Value.object(["dryRun": .bool(true), "items": .array(items), "errors": .array(errors)])
                 }
+                // The whole guard is checked once, before anything changes. Each note is then held to it again,
+                // without the notes that this batch has already changed.
+                try await checkScope(
+                    scope,
+                    notes: [],
+                    requireNamed: false,
+                    destinations: [],
+                    check: scopeCheck
+                )
+                var batchScope = try await NotesBatchScope(scope, mapper: mapper)
                 var results: [Value] = []
                 for index in references.indices {
                     let reference = references[index]
@@ -1757,7 +1767,7 @@ enum NotesOrganizeTools {
                             expected = .hash(hashes[reference.text])
                         }
                         try await checkScope(
-                            scope,
+                            batchScope.remaining,
                             notes: [note.scriptID],
                             requireNamed: false,
                             destinations: [],
@@ -1770,6 +1780,7 @@ enum NotesOrganizeTools {
                             attachmentGuard: attachmentGuard,
                             folderTree: folderTree
                         )
+                        batchScope.drop(note)
                         var object: [String: Value] = ["id": .string(reference.text), "ok": true]
                         object.merge(await identifiers(note.scriptID, known: note, mapper: mapper)) { $1 }
                         results.append(.object(trashFields(object, trashed)))
@@ -1886,7 +1897,7 @@ enum NotesOrganizeTools {
                 )
                 let destinationKey = NotesDestinationGuard.tokenKey(checked, path: destination.path, account: account)
                 let scope = try scopeGuard(in: arguments)
-                let scopeDestinations = [checked.folderID ?? destination.path.components.joined(separator: "/")]
+                let scopeDestinations = try scope == nil ? [] : [scopeDestination(checked, path: destination.path)]
                 let destinationField: [String: Value] =
                     await destinationFolder(destination, account: account, runner: runner, mapper: mapper)
                     .map { ["destinationFolder": $0] } ?? [:]
@@ -1932,6 +1943,16 @@ enum NotesOrganizeTools {
                             .merging(destinationField) { $1 }
                     )
                 }
+                // The whole guard is checked once, before anything changes. Each note is then held to it again,
+                // without the notes that this batch has already changed.
+                try await checkScope(
+                    scope,
+                    notes: [],
+                    requireNamed: false,
+                    destinations: scopeDestinations,
+                    check: scopeCheck
+                )
+                var batchScope = try await NotesBatchScope(scope, mapper: mapper)
                 var results: [Value] = []
                 for index in references.indices {
                     let reference = references[index]
@@ -1978,7 +1999,7 @@ enum NotesOrganizeTools {
                             }
                         }
                         try await checkScope(
-                            scope,
+                            batchScope.remaining,
                             notes: [note.scriptID],
                             requireNamed: false,
                             destinations: scopeDestinations,
@@ -1993,6 +2014,7 @@ enum NotesOrganizeTools {
                             recovery: recovery,
                             folderTree: folderTree
                         )
+                        batchScope.drop(note)
                         var object: [String: Value] = ["id": .string(reference.text), "ok": true]
                         object.merge(
                             await identifiers(moved.fields.first ?? note.scriptID, known: note, mapper: mapper)
@@ -2593,7 +2615,7 @@ enum NotesOrganizeTools {
     /// notes_edit takes it, except that a guard of forbidden folders alone is enough.
     static let scopeGuardValue: JSONSchema = .object(
         description:
-            "Refuse the change unless the named notes and folders are where you expect, and unless no note being changed, and no destination folder, is inside a forbidden folder at any depth. It is checked in a fresh read of the Notes store just before Notes makes the change, which needs Private Notes features. A single-note tool needs the note in notes",
+            "Refuse the change unless the named notes and folders are where you expect, and unless no note being changed, and no destination folder, is inside a forbidden folder at any depth. It is checked in a fresh read of the Notes store just before Notes makes the change, which needs Private Notes features. A single-note tool needs the note in notes. A batch checks the whole guard before its first change and is refused as a whole when it doesn't hold; after that, a note the batch has already changed is no longer held to it",
         properties: [
             "notes": .array(
                 description: "Notes that must each be in the folder given",
@@ -2657,6 +2679,50 @@ enum NotesOrganizeTools {
             "scopeGuard": scope.bridgeObject, "ids": notes, "requireNamed": requireNamed,
             "destinations": destinations,
         ])
+    }
+
+    /// The folder that `checkScope` holds to the guard: the one found in the destination's own account. A path is never
+    /// sent in its place, since it could name a folder in another account, so a folder that wasn't found is refused.
+    static func scopeDestination(_ checked: NotesDestinationGuard.Checked, path: NotesFolderPath) throws -> String {
+        guard let folderID = checked.folderID, !folderID.isEmpty else {
+            throw NotesWriteError.invalid(
+                "the folder \(path.components.joined(separator: "/")) could not be found, so scopeGuard could not be checked. Nothing was changed."
+            )
+        }
+        return folderID
+    }
+
+    /// The scope guard of a batch, without the notes that the batch has already changed: those have left their folders
+    /// because of the batch itself, and would fail the guard for every note after them.
+    struct NotesBatchScope {
+        private(set) var remaining: NotesEdit.ScopeGuard?
+        /// The scripting id of each of the guard's notes, in the order of `remaining.notes`.
+        private var scriptIDs: [String] = []
+
+        /// Matches the guard's notes, named by either of their ids, to the ones the batch changes. Throws when one can't be.
+        init(_ scope: NotesEdit.ScopeGuard?, mapper: any NotesIDMapping) async throws {
+            remaining = scope
+            guard let scope, !scope.notes.isEmpty else { return }
+            do {
+                let references = try scope.notes.map {
+                    try NotesReference.parse($0.identifier, label: "scopeGuard note", kind: .note)
+                }
+                scriptIDs = try await mapper.resolve(references, kind: .note).map { try $0.get().scriptID }
+            } catch {
+                throw NotesWriteError.invalid(
+                    "a note in scopeGuard could not be matched to the notes of this batch (\(error.localizedDescription)). Nothing was changed."
+                )
+            }
+        }
+
+        /// Stops holding the batch to where `note` was, now that the batch has changed it.
+        mutating func drop(_ note: NotesResolved) {
+            for index in scriptIDs.indices.reversed()
+            where scriptIDs[index].caseInsensitiveCompare(note.scriptID) == .orderedSame {
+                scriptIDs.remove(at: index)
+                remaining?.notes.remove(at: index)
+            }
+        }
     }
 
     // MARK: - Results
@@ -2762,10 +2828,19 @@ enum NotesOrganizeTools {
         runner: any NotesScriptRunning,
         attachmentGuard: NotesAttachmentGuard
     ) async throws -> Trashed {
-        let fields = try await runner.run(
-            NotesOrganizeScripts.source,
-            calling: NotesOrganizeScripts.deleteNote(id, expectedPlainText: expectedPlainText, whileKept: guardNote)
-        )
+        let fields: [String]
+        do {
+            fields = try await runner.run(
+                NotesOrganizeScripts.source,
+                calling: NotesOrganizeScripts.deleteNote(id, expectedPlainText: expectedPlainText, whileKept: guardNote)
+            )
+        } catch {
+            throw NotesUnclearOutcome.marking(
+                error,
+                advice:
+                    "Notes may have moved \"\(title)\" to Recently Deleted anyway. Check it with notes_get before deleting it again."
+            )
+        }
         let outcome = await NotesTrashCheck.outcome(
             scriptID: id,
             folderBefore: fields.count > 2 ? fields[2] : "",
@@ -2774,11 +2849,15 @@ enum NotesOrganizeTools {
         )
         guard var snapshot = saved else { return Trashed(fields: fields, outcome: outcome, title: title) }
         snapshot = attachmentGuard.startTrashWatch(snapshot, title: title)
-        snapshot.warning = try await attachmentGuard.verify(
-            snapshot,
-            title: title,
-            action: "Moving to Recently Deleted"
-        )
+        do {
+            snapshot.warning = try await attachmentGuard.verify(
+                snapshot,
+                title: title,
+                action: "Moving to Recently Deleted"
+            )
+        } catch {
+            throw NotesUnclearOutcome.marking(error)
+        }
         return Trashed(fields: fields, snapshot: snapshot, outcome: outcome, title: title)
     }
 
@@ -2799,6 +2878,8 @@ enum NotesOrganizeTools {
         var fields: [String]
         var snapshot: NotesAttachmentSnapshot?
         var verified: Bool
+        /// Why the move is not verified, when the route that made it says.
+        var verifyDetail: String?
     }
 
     /// Moves a note. A shared note is refused. A note in Recently Deleted that has attachments leaves it through
@@ -2836,7 +2917,8 @@ enum NotesOrganizeTools {
             return Moved(
                 fields: [outcome.scriptID, outcome.title, outcome.folder],
                 snapshot: outcome.snapshot,
-                verified: true
+                verified: outcome.verified,
+                verifyDetail: outcome.verifyDetail
             )
         }
         let saved = try await attachmentGuard.snapshot(
@@ -2845,23 +2927,35 @@ enum NotesOrganizeTools {
             action: "move",
             scriptAttachmentCount: current?.attachmentCount
         )
-        let fields = try await runner.run(
-            NotesOrganizeScripts.source,
-            calling: NotesOrganizeScripts.moveNote(
-                id: note.scriptID,
-                account: account,
-                folder: destination.path,
-                folderID: destination.folderID
+        let fields: [String]
+        do {
+            fields = try await runner.run(
+                NotesOrganizeScripts.source,
+                calling: NotesOrganizeScripts.moveNote(
+                    id: note.scriptID,
+                    account: account,
+                    folder: destination.path,
+                    folderID: destination.folderID
+                )
             )
-        )
+        } catch {
+            throw NotesUnclearOutcome.marking(
+                error,
+                advice: "Notes may have moved \"\(title)\" anyway. Check it with notes_get before moving it again."
+            )
+        }
         let verified = fields.count >= 5 && !fields[4].isEmpty && fields[3] == fields[4]
         guard var snapshot = saved else { return Moved(fields: fields, verified: verified) }
-        snapshot.warning = try await attachmentGuard.verify(
-            snapshot,
-            scriptID: fields.first,
-            title: title,
-            action: "Moving"
-        )
+        do {
+            snapshot.warning = try await attachmentGuard.verify(
+                snapshot,
+                scriptID: fields.first,
+                title: title,
+                action: "Moving"
+            )
+        } catch {
+            throw NotesUnclearOutcome.marking(error)
+        }
         return Moved(fields: fields, snapshot: snapshot, verified: verified)
     }
 
@@ -2872,19 +2966,18 @@ enum NotesOrganizeTools {
         if !moved.verified {
             let notice =
                 "Notes accepted the move, but reading the note back did not show it in the target folder yet. Check it with notes_get before moving it again."
-            copy["warning"] = .string([copy["warning"]?.stringValue, notice].compactMap { $0 }.joined(separator: " "))
+            copy["warning"] = .string(
+                [copy["warning"]?.stringValue, moved.verifyDetail, notice].compactMap { $0 }.joined(separator: " ")
+            )
         }
         return copy
     }
 
-    /// Whether a batch should stop after this error: a failure whose outcome is unclear (Notes may have made the
-    /// change, or an attachment check found a problem), as opposed to a refusal made before anything changed.
+    /// Whether a batch should stop after this error: a failure raised once the change was sent, so Notes may have made
+    /// it or an attachment check found a problem, or a cancellation. Any other error is a refusal made before anything
+    /// changed, which stops only its own note.
     static func isUnclear(_ error: Error) -> Bool {
-        switch error {
-        case NotesWriteError.scriptFailed(_): true
-        case is NotesWriteError, is NotesScriptRefusal, is NotesIDMapperError, is MoveRevisionError: false
-        default: true
-        }
+        error is NotesUnclearOutcome || error is CancellationError
     }
 
     /// A batch item that was not attempted because an earlier item's outcome was unclear.

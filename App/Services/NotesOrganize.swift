@@ -595,6 +595,28 @@ struct NotesScriptRefusal: LocalizedError, Equatable {
     static let numbers = 4001 ... 4099
 }
 
+/// An error raised once a change had been sent to Notes, so the change may have been made. A batch stops at one,
+/// and its message never says that nothing happened. An error raised before that is thrown as it is.
+struct NotesUnclearOutcome: LocalizedError {
+    let underlying: any Error
+    /// What to check before trying again, when the underlying message doesn't say what became of the change.
+    var advice: String?
+
+    var errorDescription: String? {
+        [underlying.localizedDescription, advice].compactMap { $0 }.joined(separator: " ")
+    }
+
+    /// `error`, thrown by a script that makes a change or by a check after it, marked as unclear. The refusals that
+    /// iMCP+'s scripts and macOS raise before the change stay as they are, and so does a cancellation.
+    static func marking(_ error: any Error, advice: String? = nil) -> any Error {
+        switch error {
+        case is NotesUnclearOutcome, is CancellationError, is NotesScriptRefusal: return error
+        case NotesWriteError.stale, NotesWriteError.automationDenied: return error
+        default: return NotesUnclearOutcome(underlying: error, advice: advice)
+        }
+    }
+}
+
 /// One saved search: a name for a Boolean query, as the Notes workspace keeps them.
 struct NotesSavedSearch: Equatable, Sendable {
     let id: String
@@ -1519,6 +1541,15 @@ enum NotesOrganizeScripts {
         	end tell
         end defaultLocation
 
+        -- The default folder of an account, or of the default account when the name is empty: folder id, folder name.
+        on defaultFolderOf(accountName)
+        	set theAccount to my resolveAccount(accountName)
+        	tell application "Notes"
+        		set theFolder to default folder of theAccount
+        		return {id of theFolder, name of theFolder}
+        	end tell
+        end defaultFolderOf
+
         -- Every folder of an account, with the folders inside them, as id, name, parent id, account name, and note count.
         on listFolders(accountName)
         	set theAccount to my resolveAccount(accountName)
@@ -1945,6 +1976,10 @@ enum NotesOrganizeScripts {
 
     static let selectedNotes = call("selectedNotes", [])
     static let defaultLocation = call("defaultLocation", [])
+
+    static func defaultFolder(account: String?) -> NSAppleScript.Subroutine {
+        call("defaultFolderOf", [.string(account ?? "")])
+    }
 
     static func listFolders(account: String?) -> NSAppleScript.Subroutine {
         call("listFolders", [.string(account ?? "")])

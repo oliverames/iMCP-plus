@@ -190,14 +190,27 @@ enum NotesWriteTools {
                         folderTree: folderTree
                     )
                 }
-                try await NotesOrganizeTools.checkScope(
-                    try NotesOrganizeTools.scopeGuard(in: arguments),
-                    notes: [],
-                    requireNamed: false,
-                    destinations: folderText == nil
-                        ? [] : [checked.folderID ?? destination.path.components.joined(separator: "/")],
-                    check: scopeCheck
-                )
+                if let scope = try NotesOrganizeTools.scopeGuard(in: arguments) {
+                    // The note is created by the id of the folder that was checked, unless that folder is still to be made.
+                    let target: (created: String?, checked: [String])
+                    if folderText == nil {
+                        let folderID = try await defaultFolderID(account: account, runner: runner)
+                        target = (folderID, [folderID])
+                    } else if createMissing, checked.folderID == nil {
+                        target = try await existingAncestor(of: destination.path, account: account, runner: runner)
+                    } else {
+                        let folderID = try NotesOrganizeTools.scopeDestination(checked, path: destination.path)
+                        target = (folderID, [folderID])
+                    }
+                    try await NotesOrganizeTools.checkScope(
+                        scope,
+                        notes: [],
+                        requireNamed: false,
+                        destinations: target.checked,
+                        check: scopeCheck
+                    )
+                    destination.folderID = target.created
+                }
                 let result: [String]
                 if let folderID = destination.folderID {
                     result = try await runner.run(
@@ -356,6 +369,80 @@ enum NotesWriteTools {
                 return Value.object(object)
             },
         ]
+    }
+
+    // MARK: - The folder a scope guard is held to
+
+    /// The scripting id of the default folder of `account` (the default account when nil), where a note without a folder
+    /// goes. Throws when it can't be read, because the guard then can't be checked.
+    private static func defaultFolderID(account: String?, runner: any NotesScriptRunning) async throws -> String {
+        let fields: [String]
+        do {
+            fields = try await runner.run(
+                NotesOrganizeScripts.source,
+                calling: NotesOrganizeScripts.defaultFolder(account: account)
+            )
+        } catch let error as CancellationError {
+            throw error
+        } catch {
+            throw NotesWriteError.invalid(
+                "the account's default folder could not be read to check scopeGuard (\(error.localizedDescription)). Nothing was created."
+            )
+        }
+        guard let folderID = fields.first, !folderID.isEmpty else {
+            throw NotesWriteError.invalid(
+                "the account's default folder could not be read to check scopeGuard. Nothing was created. Pass folder to name one."
+            )
+        }
+        return folderID
+    }
+
+    /// The deepest folder of `path` that exists, in which the rest of the path will be made. Its chain is the one that
+    /// matters to a guard. `checked` is empty when no part of the path exists, since the folders are then made at the
+    /// top of the account, inside no folder; `created` is set only when the whole path turns out to exist.
+    ///
+    /// Names are compared exactly, as the script that makes the missing folders compares them.
+    private static func existingAncestor(
+        of path: NotesFolderPath,
+        account: String?,
+        runner: any NotesScriptRunning
+    ) async throws -> (created: String?, checked: [String]) {
+        let folders: [NotesScriptFolder]
+        do {
+            folders = try NotesScriptFolder.list(
+                from: try await runner.run(
+                    NotesOrganizeScripts.source,
+                    calling: NotesOrganizeScripts.listFolders(account: account)
+                )
+            )
+        } catch let error as CancellationError {
+            throw error
+        } catch {
+            throw NotesWriteError.invalid(
+                "the account's folders could not be read to check scopeGuard (\(error.localizedDescription)). Nothing was created."
+            )
+        }
+        // Every account has at least its default folder, so an empty list is not an answer.
+        guard !folders.isEmpty else {
+            throw NotesWriteError.invalid(
+                "the account's folders could not be read to check scopeGuard. Nothing was created."
+            )
+        }
+        let entries = folders.map { NotesFolderResolver.Entry(id: $0.id, name: $0.name, parentID: $0.parentID) }
+        let paths = entries.map { (id: $0.id, components: NotesFolderResolver.components(of: $0, in: entries)) }
+        for length in stride(from: path.components.count, to: 0, by: -1) {
+            let prefix = Array(path.components.prefix(length))
+            let found = paths.filter { $0.components == prefix }
+            guard found.count <= 1 else {
+                throw NotesWriteError.invalid(
+                    "\"\(prefix.joined(separator: "/"))\" matches more than one folder, so scopeGuard could not be checked. Nothing was created."
+                )
+            }
+            if let folder = found.first {
+                return (length == path.components.count ? folder.id : nil, [folder.id])
+            }
+        }
+        return (nil, [])
     }
 
     private static let unresolvedNote =
