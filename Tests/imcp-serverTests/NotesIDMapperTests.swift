@@ -143,6 +143,36 @@ final class NotesIDMapperTests: XCTestCase {
         return url
     }
 
+    func testCloudStateCountsIncludeFoldersAndLeaveOutPreviewImages() throws {
+        let folder = try makeFolder()
+        let url = folder.appendingPathComponent(NotesIDTable.databaseFileName)
+        var connection: OpaquePointer?
+        XCTAssertEqual(sqlite3_open(url.path, &connection), SQLITE_OK)
+        defer { sqlite3_close(connection) }
+        let statements = [
+            "CREATE TABLE Z_PRIMARYKEY (Z_ENT INTEGER PRIMARY KEY, Z_NAME VARCHAR, Z_SUPER INTEGER, Z_MAX INTEGER)",
+            "INSERT INTO Z_PRIMARYKEY (Z_ENT, Z_NAME) VALUES (11, 'ICFolder'), (12, 'ICNote'), (6, 'ICAttachmentPreviewImage')",
+            "CREATE TABLE ZICCLOUDSTATE (Z_PK INTEGER PRIMARY KEY, ZCURRENTLOCALVERSION INTEGER, ZLATESTVERSIONSYNCEDTOCLOUD INTEGER)",
+            "INSERT INTO ZICCLOUDSTATE VALUES (1, 3, 2), (2, 2, 2), (3, 5, 1), (4, NULL, 1), (5, 9, 0)",
+            "CREATE TABLE ZICCLOUDSYNCINGOBJECT (Z_PK INTEGER PRIMARY KEY, Z_ENT INTEGER, ZCLOUDSTATE INTEGER)",
+            // A pending folder (a smart folder is a folder too), a synced note, a pending note, a note whose
+            // counters can't be compared, and a pending preview image that never uploads on its own.
+            "INSERT INTO ZICCLOUDSYNCINGOBJECT VALUES (1, 11, 1), (2, 12, 2), (3, 12, 3), (4, 12, 4), (5, 6, 5)",
+        ]
+        for statement in statements {
+            XCTAssertEqual(sqlite3_exec(connection, statement, nil, nil, nil), SQLITE_OK, statement)
+        }
+        let counts = try NotesIDTable.cloudStateCounts(databaseAt: url)
+        XCTAssertEqual(counts.pending, ["folders": 1, "notes": 1])
+        XCTAssertEqual(counts.unknown, ["folders": 0, "notes": 1])
+        XCTAssertEqual(counts.pendingTotal, 2)
+
+        let fields = NotesService.alignedSyncFields(total: nil, objects: counts, secondsSinceLocalChange: 60)
+        XCTAssertEqual(fields["state"]?.stringValue, "pending")
+        XCTAssertEqual(fields["foldersPending"]?.intValue, 1)
+        XCTAssertEqual(fields["source"]?.stringValue, "database")
+    }
+
     func testSharedNotesAreThoseSharedThemselvesOrInASharedFolderAtAnyDepth() throws {
         let folder = try makeFolder()
         let url = folder.appendingPathComponent(NotesIDTable.databaseFileName)

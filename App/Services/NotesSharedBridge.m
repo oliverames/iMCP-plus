@@ -484,6 +484,8 @@ static void requireFolderChain(id folder, NSArray *forbidden, NSString *role) {
 }
 
 static id readFresh(id note, id (^block)(id freshNote, NSManagedObjectContext *fresh));
+static void checkScopeIn(NSManagedObjectContext *f, NSDictionary *scope, NSArray *changing, NSArray *destinations);
+static id findFolder(NSManagedObjectContext *moc, NSString *path, NSString *accountNameFilter);
 
 /// The engine's `scopeGuard`: every named note must be in the folder given for it, the note being edited must be one of
 /// them, and no named note or folder may be deleted or inside a forbidden folder. Reads the store fresh, so a move made
@@ -511,31 +513,71 @@ static void requireScope(id note, id scope) {
         }
     }
     (void)readFresh(note, ^id(id edited, NSManagedObjectContext *f) {
-        BOOL covered = NO;
-        for (NSDictionary *spec in notes) {
-            NSString *ident = spec[@"identifier"], *want = spec[@"expectedFolderIdentifier"];
-            id guarded = findNoteIn(f, ident);
-            NSString *role = [NSString stringWithFormat:@"Guarded note %@", ident];
-            if (boolVal(guarded, @"markedForDeletion")) fail(@"scope_conflict", [role stringByAppendingString:@" was deleted."]);
-            id folder = safeValue(guarded, @"folder");
-            if (!folderIsNamed(folder, want)) fail(@"scope_conflict", [NSString stringWithFormat:@"%@ is not in folder %@.", role, want]);
-            requireFolderChain(folder, forbidden, role);
-            if ([[guarded objectID] isEqual:[edited objectID]]) covered = YES;
-        }
-        if (!covered) fail(@"scope_conflict", @"scopeGuard.notes does not name the note being edited.");
-        for (NSString *ident in folders) {
-            NSString *role = [NSString stringWithFormat:@"Guarded folder %@", ident];
-            NSFetchRequest *r = [NSFetchRequest fetchRequestWithEntityName:@"ICFolder"];
-            BOOL found = NO;
-            // Apple's default folders share an identifier across accounts, so every match is held to the guard.
-            for (id folder in [f executeFetchRequest:r error:nil] ?: @[]) {
-                if (!folderIsNamed(folder, ident)) continue;
-                found = YES;
-                requireFolderChain(folder, forbidden, role);
-            }
-            if (!found) fail(@"scope_conflict", [role stringByAppendingString:@" no longer exists."]);
-        }
+        checkScopeIn(f, scope, @[ [edited objectID] ], @[]);
         return @YES;
+    });
+}
+
+/// The scope guard's checks in the context `f`: each named note is in its folder, every note in `changing` (object
+/// ids) is among them, and no named note or folder, and no folder in `destinations`, is deleted or inside a
+/// forbidden folder.
+static void checkScopeIn(NSManagedObjectContext *f, NSDictionary *scope, NSArray *changing, NSArray *destinations) {
+    NSArray *notes = [scope[@"notes"] isKindOfClass:[NSArray class]] ? scope[@"notes"] : @[];
+    NSArray *folders = [scope[@"folders"] isKindOfClass:[NSArray class]] ? scope[@"folders"] : @[];
+    NSArray *forbidden = [scope[@"forbiddenFolderIdentifiers"] isKindOfClass:[NSArray class]] ? scope[@"forbiddenFolderIdentifiers"] : @[];
+    NSMutableSet *covered = [NSMutableSet set];
+    for (NSDictionary *spec in notes) {
+        NSString *ident = spec[@"identifier"], *want = spec[@"expectedFolderIdentifier"];
+        id guarded = findNoteIn(f, ident);
+        NSString *role = [NSString stringWithFormat:@"Guarded note %@", ident];
+        if (boolVal(guarded, @"markedForDeletion")) fail(@"scope_conflict", [role stringByAppendingString:@" was deleted."]);
+        id folder = safeValue(guarded, @"folder");
+        if (!folderIsNamed(folder, want)) fail(@"scope_conflict", [NSString stringWithFormat:@"%@ is not in folder %@.", role, want]);
+        requireFolderChain(folder, forbidden, role);
+        [covered addObject:[guarded objectID]];
+    }
+    for (NSManagedObjectID *oid in changing) {
+        if (![covered containsObject:oid]) fail(@"scope_conflict", @"scopeGuard.notes does not name the note being edited.");
+    }
+    for (id destination in destinations) requireFolderChain(destination, forbidden, @"The destination folder");
+    for (NSString *ident in folders) {
+        NSString *role = [NSString stringWithFormat:@"Guarded folder %@", ident];
+        NSFetchRequest *r = [NSFetchRequest fetchRequestWithEntityName:@"ICFolder"];
+        BOOL found = NO;
+        // Apple's default folders share an identifier across accounts, so every match is held to the guard.
+        for (id folder in [f executeFetchRequest:r error:nil] ?: @[]) {
+            if (!folderIsNamed(folder, ident)) continue;
+            found = YES;
+            requireFolderChain(folder, forbidden, role);
+        }
+        if (!found) fail(@"scope_conflict", [role stringByAppendingString:@" no longer exists."]);
+    }
+}
+
+/// The scope guard of a change that Notes' scripting makes (a move, a delete, a create), checked in a fresh read
+/// just before the script runs: `ids` are the notes being changed, none of which may be inside a forbidden folder
+/// (and with `requireNamed`, each must be one of the guard's notes), and `destinations` the folders a note goes to
+/// (x-coredata:// ids, identifiers, or paths), which must not be inside a forbidden folder either.
+static NSDictionary *actionScopeCheck(NSDictionary *args) {
+    NSDictionary *scope = [args[@"scopeGuard"] isKindOfClass:[NSDictionary class]] ? args[@"scopeGuard"] : nil;
+    if (!scope) fail(@"invalid_request", @"The scope guard is malformed.");
+    NSArray *ids = [args[@"ids"] isKindOfClass:[NSArray class]] ? args[@"ids"] : @[];
+    NSArray *destinationNames = [args[@"destinations"] isKindOfClass:[NSArray class]] ? args[@"destinations"] : @[];
+    NSArray *forbidden = [scope[@"forbiddenFolderIdentifiers"] isKindOfClass:[NSArray class]] ? scope[@"forbiddenFolderIdentifiers"] : @[];
+    BOOL requireNamed = [args[@"requireNamed"] boolValue];
+    NSManagedObjectContext *f = freshContext();
+    return onContext(f, ^id {
+        f.stalenessInterval = 0;
+        NSMutableArray *changing = [NSMutableArray array];
+        for (NSString *ident in ids) {
+            id note = findNoteIn(f, ident);
+            requireFolderChain(safeValue(note, @"folder"), forbidden, [NSString stringWithFormat:@"Note %@", ident]);
+            [changing addObject:[note objectID]];
+        }
+        NSMutableArray *destinations = [NSMutableArray array];
+        for (NSString *ident in destinationNames) [destinations addObject:findFolder(f, ident, nil)];
+        checkScopeIn(f, scope, requireNamed ? changing : @[], destinations);
+        return @{ @"ok" : @YES };
     });
 }
 
@@ -619,6 +661,20 @@ static id findFolder(NSManagedObjectContext *moc, NSString *path, NSString *acco
             return found;
         }
         fail(@"folder_not_found", [NSString stringWithFormat:@"No folder named %@%@.", path, accountNameFilter.length ? [@" in account " stringByAppendingString:accountNameFilter] : @""]);
+    }
+    // An account's own folders have a stored identifier that is not a UUID (DefaultFolder-CloudKit, as
+    // notes_folders reports it), so an exact identifier match comes before the path rules. Each account
+    // can have one, so several matches are refused unless the account filter leaves one.
+    if ([path rangeOfString:@"/"].location == NSNotFound) {
+        NSFetchRequest *byID = [NSFetchRequest fetchRequestWithEntityName:@"ICFolder"];
+        byID.predicate = [NSPredicate predicateWithFormat:@"identifier == %@ AND markedForDeletion == NO", path];
+        NSMutableArray *matches = [NSMutableArray array];
+        for (id f in [moc executeFetchRequest:byID error:nil] ?: @[]) {
+            if (accountNameFilter.length && ![[accountName(f) lowercaseString] isEqualToString:[accountNameFilter lowercaseString]]) continue;
+            [matches addObject:f];
+        }
+        if (matches.count == 1) return matches[0];
+        if (matches.count > 1) fail(@"folder_ambiguous", [NSString stringWithFormat:@"\"%@\" is the identifier of a folder in more than one account. Pass account, or use the folder's x-coredata:// id.", path]);
     }
     NSFetchRequest *r = [NSFetchRequest fetchRequestWithEntityName:@"ICFolder"];
     r.predicate = [NSPredicate predicateWithFormat:@"markedForDeletion == NO"];
@@ -7510,6 +7566,7 @@ static NSDictionary *actionDebug(NSString *action, NSDictionary *args) {
     if ([action isEqualToString:@"edit_apply"]) return actionEditApply(args);
     if ([action isEqualToString:@"edit_object"]) return actionEditObject(args);
     if ([action isEqualToString:@"guard_note"]) return actionGuardNote(args);
+    if ([action isEqualToString:@"scope.check"]) return actionScopeCheck(args);
     if ([action isEqualToString:@"append"]) return actionAppend(args);
     if ([action isEqualToString:@"create_markdown"]) return actionCreateMarkdown(args);
     if ([action isEqualToString:@"smartfolder.create"]) return actionSmartFolderCreate(args);

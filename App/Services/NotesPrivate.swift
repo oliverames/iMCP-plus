@@ -123,7 +123,9 @@ enum NotesPrivate {
 
     // MARK: - Tags
 
-    static let maxTagLength = 64
+    /// The longest tag, in UTF-16 units as Notes counts them. Notes itself keeps longer tags than it shows, so an
+    /// existing long tag can still be removed or renamed.
+    static let maxTagLength = 1024
 
     /// A tag as Notes stores it: no leading `#`, no whitespace.
     static func cleanTag(_ raw: Any) throws -> String {
@@ -131,7 +133,7 @@ enum NotesPrivate {
         var tag = text.trimmingCharacters(in: .whitespacesAndNewlines)
         while tag.hasPrefix("#") { tag.removeFirst() }
         guard !tag.isEmpty else { throw fail("invalid_tags", "A tag must not be empty.") }
-        guard tag.count <= maxTagLength else {
+        guard tag.utf16.count <= maxTagLength else {
             throw fail("invalid_tags", "A tag can be at most \(maxTagLength) characters.")
         }
         guard tag.rangeOfCharacter(from: .whitespacesAndNewlines) == nil else {
@@ -2514,8 +2516,22 @@ enum NotesPrivate {
         if let cardNote { result["cardNote"] = cardNote }
         if tool == "notes_structure" { result["cloudSync"] = cloudSync(from: result["cloudSync"]) }
         if tool == "notes_list_drawings" { result = drawingsWithSVG(result) }
-        return shape(result, isWrite: write)
+        var shaped = shape(result, isWrite: write)
+        if write, folderWriteActions.contains(request.action), request.args["dryRun"] as? Bool != true,
+            await syncPushEnvironment.isNotesRunning()
+        {
+            shaped["notesRunning"] = true
+            shaped["warning"] = [shaped["warning"] as? String, folderWriteNotice].compactMap { $0 }
+                .joined(separator: " ")
+        }
+        return shaped
     }
+
+    /// The folder changes written straight into the Notes database, which a running Notes doesn't see.
+    static let folderWriteActions: Set<String> = ["smartfolder.create", "smartfolder.delete", "folder.delete"]
+
+    static let folderWriteNotice =
+        "Notes is open, so it may keep showing the folders as they were and not upload this change until it relaunches. Run notes_sync_push to relaunch Notes in the background."
 }
 
 // MARK: - Link cards

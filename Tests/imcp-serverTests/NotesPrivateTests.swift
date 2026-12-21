@@ -1055,7 +1055,11 @@ final class NotesPrivateTests: XCTestCase {
         XCTAssertEqual(try NotesPrivate.cleanTag("  ##a  "), "a")
         XCTAssertThrowsError(try NotesPrivate.cleanTag("two words"))
         XCTAssertThrowsError(try NotesPrivate.cleanTag("#"))
-        XCTAssertThrowsError(try NotesPrivate.cleanTag(String(repeating: "x", count: 65)))
+        // An existing long tag can still be named, up to 1,024 UTF-16 units.
+        XCTAssertNoThrow(try NotesPrivate.cleanTag(String(repeating: "x", count: 65)))
+        XCTAssertNoThrow(try NotesPrivate.cleanTag(String(repeating: "x", count: 1024)))
+        XCTAssertThrowsError(try NotesPrivate.cleanTag(String(repeating: "x", count: 1025)))
+        XCTAssertThrowsError(try NotesPrivate.cleanTag(String(repeating: "😀", count: 513)))
         XCTAssertThrowsError(try NotesPrivate.cleanTag(5))
     }
 
@@ -3260,6 +3264,33 @@ final class NotesPrivateTests: XCTestCase {
         XCTAssertEqual(seen.last?.action, "smartfolder.create")
         XCTAssertEqual(created["verified"] as? Bool, false)
         XCTAssertNotNil(created["warning"] as? String, "an unverified write read back warns")
+    }
+
+    func testAFolderWriteSaysWhenARunningNotesMayNotShowIt() async throws {
+        let defaults = suite()
+        defaults.set(true, forKey: NotesPrivate.settingKey)
+        NotesWriteTools.setWritesEnabled(true, in: defaults)
+        let bridge: NotesPrivate.Bridge = { _ in ["identifier": "FOLDER-UUID", "verified": true] }
+        func environment(running: Bool) -> NotesSyncPush.Environment {
+            .init(
+                isNotesRunning: { running },
+                quitNotes: {},
+                launchNotes: {},
+                syncStatus: { [:] },
+                sleep: { _ in }
+            )
+        }
+        for running in [true, false] {
+            let created = try await NotesPrivate.run(
+                tool: "notes_create_smart_folder",
+                arguments: ["title": "Coding", "queryJSON": smartQueryText],
+                defaults: defaults,
+                bridge: bridge,
+                syncPushEnvironment: environment(running: running)
+            )
+            XCTAssertEqual(created["notesRunning"] as? Bool, running ? true : nil)
+            XCTAssertEqual((created["warning"] as? String)?.contains("notes_sync_push"), running ? true : nil)
+        }
     }
 
     func testSmartFolderToolAnnotationsFollowTheWritesSwitch() throws {

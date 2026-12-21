@@ -27,7 +27,8 @@ extension NotesService {
             + NotesWriteTools.tools(
                 runner: AppleNotesScriptRunner(),
                 mapper: idMapper,
-                rich: .live(attachmentGuard: attachmentGuard)
+                rich: .live(attachmentGuard: attachmentGuard),
+                folderTree: folderTreeReader
             )
             + NotesOrganizeTools.tools(
                 isEnabled: { NotesWriteTools.isEnabledInSettings },
@@ -44,6 +45,7 @@ extension NotesService {
                 attachmentGuard: attachmentGuard,
                 recovery: LiveNotesRecovery(runner: AppleNotesScriptRunner(), attachmentGuard: attachmentGuard),
                 rich: .live(attachmentGuard: attachmentGuard),
+                folderTree: folderTreeReader,
                 guardLookup: { id in
                     guard NotesPrivate.isEnabled(defaults: .standard) else {
                         throw NotesWriteError.invalid(

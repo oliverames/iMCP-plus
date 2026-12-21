@@ -727,7 +727,7 @@ final class NotesService: NSObject, Service, NSOpenSavePanelDelegate {
         Tool(
             name: "notes_stats",
             description:
-                "Summarize the notes in the Notes app: how many there are in total, by account, pinned, locked, and in Recently Deleted, and when the oldest and newest were last edited, with how many accounts, folders, smart folders, tags, attachments, media files, and notes with a checklist the library holds. Reads metadata only, so it is quick. With sync: true it also adds syncStatus: per account, how many notes wait to upload to iCloud (uploadPending, from the note's own change or an attachment) as Notes holds it on this Mac, read only and never forcing a sync, with the engine sync-status fields (state, pendingUpload, unclassifiedCloudStates, secondsSinceLocalChange, recentLocalActivity, warnings) over the same totals. That part needs Private Notes features and reads every note, so it is slower; without them syncStatus says it is unavailable.",
+                "Summarize the notes in the Notes app: how many there are in total, by account, pinned, locked, and in Recently Deleted, and when the oldest and newest were last edited, with how many accounts, folders, smart folders, tags, attachments, media files, and notes with a checklist the library holds. Reads metadata only, so it is quick. With sync: true it also adds syncStatus, read only and never forcing a sync: the engine sync-status fields (state, pendingUpload, unclassifiedCloudStates, secondsSinceLocalChange, recentLocalActivity, warnings) counted over every cloud object in the Notes database, so pending folder and smart folder changes count too (pendingByKind, foldersPending), and, with Private Notes features on, per account how many notes wait to upload to iCloud (uploadPending, from the note's own change or an attachment) as Notes holds it on this Mac. The per-account part reads every note, so it is slower; without Private Notes features, accountsUnavailable says why.",
             inputSchema: .object(
                 properties: [
                     "sync": .boolean(
@@ -2998,23 +2998,50 @@ final class NotesService: NSObject, Service, NSOpenSavePanelDelegate {
     /// database files' modification times, so a client that read those fields from the
     /// engine reads them here. `unclassifiedCloudStates` counts the notes whose upload
     /// state could not be read, which is what the bridge's `unknown` counts.
+    ///
+    /// The engine fields come from the database's cloud state rows when they can be read, which count every
+    /// kind of object (folders and smart folders as well as notes) and need no Private Notes features. The
+    /// per-account counts need Private Notes features; without them `accountsUnavailable` says why.
     private func syncStatusValue() async -> Value {
+        let objects: NotesCloudStateCounts?
+        var objectsError: Error?
+        do {
+            objects = try await cloudStateCounts()
+        } catch {
+            objects = nil
+            objectsError = error
+        }
+        var object: [String: Value] = [:]
+        var total: [String: Int]?
         do {
             let status = try await NotesPrivate.syncStatus()
-            var value = try NotesPrivateArguments.value(status)
-            guard case .object(var object) = value else { return value }
-            let total = status["total"] as? [String: Int]
-            let seconds = try? await databaseActivitySeconds()
-            object.merge(Self.alignedSyncFields(total: total, secondsSinceLocalChange: seconds)) { current, _ in
-                current
-            }
-            value = .object(object)
-            return value
+            if case .object(let shaped) = try NotesPrivateArguments.value(status) { object = shaped }
+            total = status["total"] as? [String: Int]
         } catch {
-            return .object([
-                "available": false,
-                "reason": .string(error.localizedDescription),
-            ])
+            guard objects != nil else {
+                let reasons = [objectsError, error].compactMap { $0?.localizedDescription }
+                return .object([
+                    "available": false,
+                    "reason": .string(reasons.joined(separator: " ")),
+                ])
+            }
+            object["accountsUnavailable"] = .string(error.localizedDescription)
+        }
+        let seconds = try? await databaseActivitySeconds()
+        object.merge(Self.alignedSyncFields(total: total, objects: objects, secondsSinceLocalChange: seconds)) {
+            current,
+            _ in current
+        }
+        return .object(object)
+    }
+
+    /// The cloud objects that wait to upload, by kind, from the database.
+    private func cloudStateCounts() async throws -> NotesCloudStateCounts {
+        try checkDatabaseAccess()
+        return try await withNotesFolder { folder in
+            try NotesIDTable.cloudStateCounts(
+                databaseAt: folder.appendingPathComponent(NotesIDTable.databaseFileName)
+            )
         }
     }
 
@@ -3031,11 +3058,16 @@ final class NotesService: NSObject, Service, NSOpenSavePanelDelegate {
         }
     }
 
-    /// The engine `sync-status` fields over a `syncStatus()` total. Pure, so tests can
-    /// check the alignment without a database or the bridge.
-    static func alignedSyncFields(total: [String: Int]?, secondsSinceLocalChange: Double?) -> [String: Value] {
-        let pending = total?["uploadPending"] ?? 0
-        let unclassified = total?["unknown"] ?? 0
+    /// The engine `sync-status` fields over the database's cloud object counts, or over a `syncStatus()` total
+    /// when those can't be read. Pure, so tests can check the alignment without a database or the bridge.
+    static func alignedSyncFields(
+        total: [String: Int]?,
+        objects: NotesCloudStateCounts? = nil,
+        secondsSinceLocalChange: Double?
+    ) -> [String: Value] {
+        let pending = objects?.pendingTotal ?? total?["uploadPending"] ?? 0
+        let unclassified = objects?.unknownTotal ?? total?["unknown"] ?? 0
+        let what = objects == nil ? "notes" : "cloud objects"
         let recent = secondsSinceLocalChange.map { $0 < 5 }
         let state: String
         if pending > 0 {
@@ -3051,10 +3083,10 @@ final class NotesService: NSObject, Service, NSOpenSavePanelDelegate {
         }
         var warnings: [Value] = []
         if pending > 0 {
-            warnings.append(.string("\(pending) notes have changes pending upload."))
+            warnings.append(.string("\(pending) \(what) have changes pending upload."))
         }
         if unclassified > 0 {
-            warnings.append(.string("\(unclassified) notes' upload state could not be read."))
+            warnings.append(.string("\(unclassified) \(what)' upload state could not be read."))
         }
         if secondsSinceLocalChange == nil {
             warnings.append(.string("Local database activity could not be inspected."))
@@ -3068,7 +3100,15 @@ final class NotesService: NSObject, Service, NSOpenSavePanelDelegate {
             "uploadVerified": .bool(false),
             "downloadVerified": .bool(false),
             "warnings": .array(warnings),
+            "source": .string(objects == nil ? "private" : "database"),
         ]
+        if let objects {
+            let kinds = ["notes", "folders", "attachments", "other"]
+            fields["pendingByKind"] = .object(
+                Dictionary(uniqueKeysWithValues: kinds.map { ($0, Value.int(objects.pending[$0] ?? 0)) })
+            )
+            fields["foldersPending"] = .int(objects.pending["folders"] ?? 0)
+        }
         if let secondsSinceLocalChange {
             fields["secondsSinceLocalChange"] = .double((secondsSinceLocalChange * 1000).rounded() / 1000)
             fields["recentLocalActivity"] = .bool(secondsSinceLocalChange < 5)

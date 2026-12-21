@@ -15,6 +15,11 @@ struct NotesLocatedAttachment: Sendable {
 /// attachment alone, as the Notes engine's `notes_save_to_downloads` took it.
 typealias NotesAttachmentLocator = @Sendable (String) async throws -> NotesLocatedAttachment?
 
+/// Checks a `scopeGuard` in a fresh read of the Notes store, through the NotesShared bridge's `scope.check`, and
+/// throws when it does not hold. Takes the bridge's arguments: the guard, the notes being changed (`ids`), whether
+/// the guard must name them (`requireNamed`), and the folders a note goes to (`destinations`).
+typealias NotesScopeCheck = @Sendable (_ args: [String: Any]) async throws -> Void
+
 /// The tools that find, edit, organize, export, and attach files to notes through the Notes app.
 ///
 /// A note is named by either of its two ids: the database UUID that the tools reading the database call `@id`
@@ -22,9 +27,6 @@ typealias NotesAttachmentLocator = @Sendable (String) async throws -> NotesLocat
 /// `x-coredata://…/ICNote/p12` (returned as `scriptIdentifier`). A UUID is turned into the Notes app's id
 /// before the script runs, through `NotesIDMapping`.
 enum NotesOrganizeTools {
-    static let deleteTokenPrefix = "imcp-notes-delete-v1:"
-    static let lockedDeleteToken = deleteTokenPrefix + "locked"
-
     /// The tools that change something, and so are offered only while the person allows changes.
     static let writeToolNames: Set<String> = [
         "notes_update", "notes_append", "notes_delete", "notes_move", "notes_rename_folder",
@@ -90,6 +92,8 @@ enum NotesOrganizeTools {
         attachmentGuard: NotesAttachmentGuard = .unreadable,
         recovery: any NotesRecovering = NotesRecoveryUnavailable(),
         rich: NotesRichRewrite? = nil,
+        folderTree: any NotesFolderTreeReading = NoNotesFolderTree(),
+        scopeCheck: @escaping NotesScopeCheck = NotesOrganizeTools.liveScopeCheck,
         guardLookup: NotesGuardLookup? = nil
     ) -> [Tool] {
         let savedSearches = NotesSavedSearchStore(file: savedSearchFile)
@@ -117,6 +121,8 @@ enum NotesOrganizeTools {
                 attachmentGuard: attachmentGuard,
                 recovery: recovery,
                 rich: rich,
+                folderTree: folderTree,
+                scopeCheck: scopeCheck,
                 guardLookup: guardLookup
             )
     }
@@ -1028,6 +1034,8 @@ enum NotesOrganizeTools {
         attachmentGuard: NotesAttachmentGuard = .unreadable,
         recovery: any NotesRecovering = NotesRecoveryUnavailable(),
         rich: NotesRichRewrite? = nil,
+        folderTree: any NotesFolderTreeReading = NoNotesFolderTree(),
+        scopeCheck: @escaping NotesScopeCheck = NotesOrganizeTools.liveScopeCheck,
         guardLookup: NotesGuardLookup? = nil
     ) -> [Tool] {
         let formatValue: JSONSchema =
@@ -1220,7 +1228,7 @@ enum NotesOrganizeTools {
             Tool(
                 name: "notes_delete",
                 description:
-                    "Move a note to Recently Deleted in the Notes app, from which it can be restored for about 30 days. Nothing is erased for good. It is refused unless expectedContentHash is the contentHash of the note's current text; only a note locked with a password, which has none, is deleted without it. With dryRun, nothing is deleted: the result carries revisionBefore, and passing it back deletes the note only if it still has that text (and is still in folderIdentifier, when given) — the guarded two-step the Notes engine's notes_preview_trash and notes_trash take. When the note was copied into another one first, name that note so that the delete is refused unless it is still there: guardIdentifier (with ifGuardRevision from the dry run) also needs it unchanged and without attachments, and activeGuardIdentifier only needs it active and editable. Neither can tell whether the other note holds the copied text, so read it first. \(changesNotice)\(dryRunOnlyNotice)",
+                    "Move a note to Recently Deleted in the Notes app, from which it can be restored for about 30 days. Nothing is erased for good: a note already in Recently Deleted is refused, and so is a shared note, or one in a shared folder (do that in Notes). It is refused unless expectedContentHash is the contentHash of the note's current text; only a note locked with a password, which has none, is deleted without it. With dryRun, nothing is deleted: the result says whether the note is shared and carries revisionBefore, and passing it back deletes the note only if it is still in the same folder with the same text and attachments (and is still in folderIdentifier, when given). This is the guarded two-step the Notes engine's notes_preview_trash and notes_trash take. Afterwards the note is looked for in Recently Deleted: verified is false, with a warning, when it wasn't seen there yet, because Notes can take minutes to save a delete; check the note with notes_get before deleting it again. When the note was copied into another one first, name that note so that the delete is refused unless it is still there: guardIdentifier (with ifGuardRevision from the dry run) also needs it unchanged and without attachments, and activeGuardIdentifier only needs it active and editable. Neither can tell whether the other note holds the copied text, so read it first. \(changesNotice)\(dryRunOnlyNotice)",
                 inputSchema: .object(
                     properties: [
                         "id": idValue,
@@ -1264,6 +1272,7 @@ enum NotesOrganizeTools {
                         "revision_before": .string(
                             description: "The same token, under the spelling the Notes engine took."
                         ),
+                        "scopeGuard": scopeGuardValue,
                     ],
                     required: ["id"],
                     additionalProperties: false
@@ -1289,7 +1298,8 @@ enum NotesOrganizeTools {
                     active: try string("activeGuardIdentifier", in: arguments),
                     dryRun: dryRun
                 )
-                var expected = expectedArgument
+                let scope = try scopeGuard(in: arguments)
+                var expected = DeleteExpectation.hash(expectedArgument)
                 if dryRun || revisionText != nil || folderIdentifier != nil {
                     let current = try await fetchNote(id, runner: runner)
                     if let folderIdentifier,
@@ -1309,14 +1319,29 @@ enum NotesOrganizeTools {
                                 "dryRun takes no revisionBefore or expectedContentHash"
                             )
                         }
+                        try await NotesRelocationGuard.requireNotTrashed(current, reader: attachmentGuard.reader)
+                        try await checkScope(
+                            scope,
+                            notes: [id],
+                            requireNamed: true,
+                            destinations: [],
+                            check: scopeCheck
+                        )
                         var object: [String: Value] = [
                             "name": .string(current.title),
                             "dryRun": .bool(true),
-                            "revisionBefore": .string(
-                                Self.deleteTokenPrefix
-                                    + (current.isPasswordProtected ? "locked" : current.contentHash)
-                            ),
+                            "shared": .bool(current.isShared),
                         ]
+                        do {
+                            try await NotesRelocationGuard.requireUnshared(current, folderTree: folderTree)
+                            object["shared"] = false
+                            object["revisionBefore"] = .string(
+                                await deleteToken(current, attachmentGuard: attachmentGuard)
+                            )
+                        } catch let refusal as NotesWriteError {
+                            object["shared"] = true
+                            object["refused"] = .string(refusal.localizedDescription)
+                        }
                         if let secondNote {
                             object.merge(try await secondNote.check(deleting: id, lookup: guardLookup).fields) { $1 }
                         }
@@ -1330,48 +1355,40 @@ enum NotesOrganizeTools {
                         return Value.object(object)
                     }
                     if let revisionText {
-                        guard revisionText.hasPrefix(Self.deleteTokenPrefix) else {
-                            throw NotesWriteError.invalid(
-                                "revisionBefore is not a token from a dry-run delete; run it with dryRun first"
-                            )
+                        if let expectedArgument {
+                            guard !current.isPasswordProtected, expectedArgument == current.contentHash else {
+                                throw NotesWriteError.invalid(
+                                    "Pass revisionBefore or expectedContentHash, not both unless they agree"
+                                )
+                            }
                         }
-                        let tokenHash: String? =
-                            revisionText == Self.lockedDeleteToken
-                            ? nil
-                            : String(revisionText.dropFirst(Self.deleteTokenPrefix.count))
-                        if revisionText == Self.lockedDeleteToken,
-                            !current.isPasswordProtected
-                        {
-                            throw NotesWriteError.stale
-                        }
-                        if let expectedArgument, expectedArgument != tokenHash {
-                            throw NotesWriteError.invalid(
-                                "Pass revisionBefore or expectedContentHash, not both unless they agree"
-                            )
-                        }
-                        expected = tokenHash
+                        expected = .token(revisionText, argument: "revisionBefore")
                     }
                 }
+                try await checkScope(scope, notes: [id], requireNamed: true, destinations: [], check: scopeCheck)
                 let guarded = try await secondNote?.hold(deleting: id, lookup: guardLookup) {
                     try await fetchNote($0, runner: runner)
                 }
-                let (fields, snapshot) = try await deleteReviewedNote(
+                let trashed = try await deleteReviewedNote(
                     id,
                     expected: expected,
                     whileKept: guarded?.kept,
                     runner: runner,
-                    attachmentGuard: attachmentGuard
+                    attachmentGuard: attachmentGuard,
+                    folderTree: folderTree
                 )
-                var object: [String: Value] = ["deleted": .string(id), "name": .string(fields.dropFirst().first ?? "")]
+                var object: [String: Value] = [
+                    "deleted": .string(id), "name": .string(trashed.fields.dropFirst().first ?? ""),
+                ]
                 object.merge(await identifiers(id, known: resolved, mapper: mapper)) { $1 }
                 object.merge(guarded?.fields ?? [:]) { $1 }
-                return Value.object(backupFields(object, snapshot))
+                return Value.object(trashFields(object, trashed))
             },
 
             Tool(
                 name: "notes_move",
                 description:
-                    "Move a note into a folder that exists. The note's ids can change when it moves to another account, so use the ids in the result. A note in Recently Deleted that has attachments is taken out through Notes' own recover code (as notes_recover does, which needs Private Notes features), because Notes marks the attachments of a note that scripting moves out and removes them when it quits; that takes about 30 seconds and the destination must be in the note's own account. For any other note with attachments, their details are saved first (attachmentBackup) and checked afterwards, and an error says if one was lost. With dryRun, nothing moves: the result carries revisionBefore, and passing it back moves the note only if it is still in the same folder with the same text. folderIdentifier additionally refuses unless the note is still in that folder. Without either, the move is unguarded, as passing unguarded: true also says (the Notes engine's --unguarded); unguarded can't be combined with dryRun or revisionBefore. This is the guarded two-step the Notes engine's notes_move_reviewed takes. \(changesNotice)\(dryRunOnlyNotice)",
+                    "Move a note into a folder that exists. The note's ids can change when it moves to another account, so use the ids in the result. A shared note, a shared folder, Recently Deleted (use notes_delete), a smart folder, and a deleted folder are refused. The folder the note is in afterwards is read back: verified is false, with a warning, when it wasn't the target yet. A note in Recently Deleted that has attachments is taken out through Notes' own recover code (as notes_recover does, which needs Private Notes features), because Notes marks the attachments of a note that scripting moves out and removes them when it quits; that takes about 30 seconds and the destination must be in the note's own account. For any other note with attachments, their details are saved first (attachmentBackup) and checked afterwards, and an error says if one was lost. With dryRun, nothing moves: the result names destinationFolder, says whether the note is shared, and carries revisionBefore, and passing it back moves the note only if it is still in the same folder with the same text and the destination is the same. folderIdentifier additionally refuses unless the note is still in that folder. Without either, the move is unguarded, as passing unguarded: true also says (the Notes engine's --unguarded); unguarded can't be combined with dryRun or revisionBefore. This is the guarded two-step the Notes engine's notes_move_reviewed takes. \(changesNotice)\(dryRunOnlyNotice)",
                 inputSchema: .object(
                     properties: [
                         "id": idValue,
@@ -1409,6 +1426,7 @@ enum NotesOrganizeTools {
                                 "Move without the dryRun/revisionBefore check, as the Notes engine's --unguarded did. Can't be combined with dryRun or revisionBefore",
                             default: false
                         ),
+                        "scopeGuard": scopeGuardValue,
                     ],
                     required: ["id", "folder"],
                     additionalProperties: false
@@ -1431,6 +1449,16 @@ enum NotesOrganizeTools {
                     mapper: mapper,
                     runner: runner
                 )
+                let checked = try await NotesDestinationGuard.check(
+                    destination,
+                    account: account,
+                    purpose: .move,
+                    runner: runner,
+                    folderTree: folderTree
+                )
+                let destinationKey = NotesDestinationGuard.tokenKey(checked, path: destination.path, account: account)
+                let scope = try scopeGuard(in: arguments)
+                let scopeDestinations = [checked.folderID ?? destination.path.components.joined(separator: "/")]
                 let revisionText = try aliasedString(["revisionBefore", "revision_before"], in: arguments)
                 let folderIdentifier =
                     try aliasedString(["folderIdentifier", "folder_identifier"], in: arguments, caseInsensitive: true)
@@ -1455,59 +1483,78 @@ enum NotesOrganizeTools {
                         guard revisionText == nil else {
                             throw NotesWriteError.invalid("dryRun takes no revisionBefore")
                         }
+                        try await checkScope(
+                            scope,
+                            notes: [resolved.scriptID],
+                            requireNamed: true,
+                            destinations: scopeDestinations,
+                            check: scopeCheck
+                        )
                         var object: [String: Value] = [
                             "name": .string(current.title),
                             "dryRun": .bool(true),
-                            "revisionBefore": .string(
+                        ]
+                        do {
+                            try await NotesRelocationGuard.requireUnshared(current, folderTree: folderTree)
+                            object["shared"] = false
+                            object["revisionBefore"] = .string(
                                 encodeMoveRevision(
                                     MoveRevision(
                                         note: resolved.scriptID,
                                         folder: current.folderID,
                                         hash: current.contentHash
-                                    )
+                                    ),
+                                    extras: ["destination": destinationKey]
                                 )
-                            ),
-                        ]
+                            )
+                        } catch let refusal as NotesWriteError {
+                            object["shared"] = true
+                            object["refused"] = .string(refusal.localizedDescription)
+                        }
+                        if let folder = await destinationFolder(
+                            destination,
+                            account: account,
+                            runner: runner,
+                            mapper: mapper
+                        ) {
+                            object["destinationFolder"] = folder
+                        }
                         object.merge(await identifiers(resolved.scriptID, known: resolved, mapper: mapper)) { $1 }
                         return Value.object(object)
                     }
                     if let revisionText {
-                        let revision: MoveRevision
-                        do {
-                            revision = try decodeMoveRevision(revisionText)
-                        } catch let error as MoveRevisionError {
-                            throw NotesWriteError.invalid(error.message)
-                        }
-                        guard revision.note == resolved.scriptID else {
-                            throw NotesWriteError.invalid(
-                                "revisionBefore was issued for a different note"
-                            )
-                        }
-                        guard revision.folder == current.folderID else {
-                            throw NotesWriteError.invalid(
-                                "the note is no longer in the folder it was in for the dry run; "
-                                    + "run the move with dryRun again"
-                            )
-                        }
-                        guard revision.hash == current.contentHash else {
-                            throw NotesWriteError.stale
-                        }
+                        try requireMoveRevision(
+                            revisionText,
+                            argument: "revisionBefore",
+                            note: resolved.scriptID,
+                            current: current,
+                            destinationKey: destinationKey
+                        )
                     }
                 }
-                let (fields, snapshot) = try await guardedMove(
+                try await checkScope(
+                    scope,
+                    notes: [resolved.scriptID],
+                    requireNamed: true,
+                    destinations: scopeDestinations,
+                    check: scopeCheck
+                )
+                let moved = try await guardedMove(
                     resolved,
                     destination: destination,
                     account: account,
                     runner: runner,
                     attachmentGuard: attachmentGuard,
-                    recovery: recovery
+                    recovery: recovery,
+                    folderTree: folderTree
                 )
+                let fields = moved.fields
                 guard fields.count >= 3 else {
                     throw NotesWriteError.scriptFailed("Notes returned an unexpected answer")
                 }
                 var object: [String: Value] = ["name": .string(fields[1]), "folder": .string(fields[2])]
                 object.merge(await identifiers(fields[0], known: resolved, mapper: mapper)) { $1 }
-                return Value.object(backupFields(object, snapshot))
+                return Value.object(moveFields(object, moved))
             },
 
             Tool(
@@ -1516,7 +1563,10 @@ enum NotesOrganizeTools {
                     "Rename a folder in the Notes app. It is an error if a folder beside it has the new name. \(changesNotice)",
                 inputSchema: .object(
                     properties: [
-                        "folder": .string(description: "The folder, written as Parent/Child"),
+                        "folder": .string(
+                            description:
+                                "The folder, written as Parent/Child, or its @id (UUID, or a stored identifier such as DefaultFolder-CloudKit) or x-coredata:// id from notes_folders"
+                        ),
                         "newName": .string(
                             description:
                                 "The new name, up to \(NotesFolderPath.maximumNameLength) characters, without \"/\""
@@ -1534,13 +1584,19 @@ enum NotesOrganizeTools {
                 )
             ) { arguments in
                 try NotesWriteTools.requireEnabled(isEnabled())
-                let givenPath = try NotesOrganizeInput.requiredFolderPath(try requiredString("folder", in: arguments))
+                let target = try NotesOrganizeInput.moveTarget(try requiredString("folder", in: arguments))
                 let newName = try NotesWriteInput.validatedFolderName(try requiredString("newName", in: arguments))
                 let account = try string("account", in: arguments).map(NotesWriteInput.validatedAccount)
-                let path = try await NotesFolderResolver.resolvedPath(givenPath, account: account, runner: runner)
+                let folder = try await NotesOrganizeInput.resolvedMove(
+                    target,
+                    account: account,
+                    mapper: mapper,
+                    runner: runner
+                )
                 let fields = try await runner.run(
                     NotesOrganizeScripts.source,
-                    calling: NotesOrganizeScripts.renameFolder(account: account, folder: path, newName: newName)
+                    calling: folder.folderID.map { NotesOrganizeScripts.renameFolder(folderID: $0, newName: newName) }
+                        ?? NotesOrganizeScripts.renameFolder(account: account, folder: folder.path, newName: newName)
                 )
                 var object: [String: Value] = ["name": .string(fields.dropFirst().first ?? "")]
                 object.merge(await identifiers(fields.first ?? "", mapper: mapper)) { $1 }
@@ -1550,7 +1606,7 @@ enum NotesOrganizeTools {
             Tool(
                 name: "notes_batch_delete",
                 description:
-                    "Move up to \(NotesOrganizeInput.maximumBatch) notes to Recently Deleted, from which they can be restored for about 30 days. One call is guarded on its own: each note needs the contentHash of its current text in expectedContentHashes (a note locked with a password has none), and expectedFolders can also name the folder each note must still be in. Each note has its own result, so one that fails or changed since it was read doesn't stop the others. A dry run is optional, for when a person should see the plan first: with dryRun nothing is deleted, the result carries items, each with ifRevision and ifFolderIdentifier, and passing those items back deletes each note only if it still matches. \(changesNotice)\(dryRunOnlyNotice)",
+                    "Move up to \(NotesOrganizeInput.maximumBatch) notes to Recently Deleted, from which they can be restored for about 30 days. One call is guarded on its own: each note needs the contentHash of its current text in expectedContentHashes (a note locked with a password has none), and expectedFolders can also name the folder each note must still be in. A note named twice is refused, and so are a note already in Recently Deleted and a shared note. Each note has its own result, so one that is refused or changed since it was read doesn't stop the others; a failure whose outcome is unclear stops the batch, and the notes after it are reported as skipped. A note not yet seen in Recently Deleted afterwards has verified false and counts under unconfirmed; check it with notes_get before deleting it again. A dry run is optional, for when a person should see the plan first: with dryRun nothing is deleted, the result carries items, each with ifRevision and ifFolderIdentifier, and the notes that can't be deleted under errors; passing the items back deletes each note only if it is still in the same folder with the same text and attachments. \(changesNotice)\(dryRunOnlyNotice)",
                 inputSchema: .object(
                     properties: [
                         "ids": .array(description: "The notes' UUIDs or x-coredata:// ids", items: .string()),
@@ -1588,6 +1644,7 @@ enum NotesOrganizeTools {
                             description: "The same switch as dryRun, under the spelling the Notes engine took.",
                             default: false
                         ),
+                        "scopeGuard": scopeGuardValue,
                     ],
                     required: [],
                     additionalProperties: false
@@ -1620,37 +1677,40 @@ enum NotesOrganizeTools {
                     )
                 }
                 try requireGuardsNameListedNotes("expectedFolders", keys: folders.keys, references: references)
+                let scope = try scopeGuard(in: arguments)
                 let resolved = await mapper.resolve(references, kind: .note)
+                try NotesOrganizeInput.requireDistinct(resolved, references: references)
                 if dryRun {
                     if !hashes.isEmpty || !folders.isEmpty {
                         throw NotesWriteError.invalid("dryRun takes no expectedContentHashes or expectedFolders")
                     }
                     var items: [Value] = []
+                    var errors: [Value] = []
                     for (reference, outcome) in zip(references, resolved) {
                         do {
                             let note = try outcome.get()
                             let current = try await fetchNote(note.scriptID, runner: runner)
-                            let token =
-                                Self.deleteTokenPrefix
-                                + (current.isPasswordProtected ? "locked" : current.contentHash)
+                            try await requireDeletable(current, attachmentGuard: attachmentGuard, folderTree: folderTree)
+                            try await checkScope(
+                                scope,
+                                notes: [note.scriptID],
+                                requireNamed: false,
+                                destinations: [],
+                                check: scopeCheck
+                            )
                             items.append(
                                 await batchDryItem(
                                     resolved: note,
                                     current: current,
-                                    token: token,
+                                    token: await deleteToken(current, attachmentGuard: attachmentGuard),
                                     mapper: mapper
                                 )
                             )
                         } catch {
-                            items.append(
-                                .object([
-                                    "id": .string(reference.text),
-                                    "error": .string(error.localizedDescription),
-                                ])
-                            )
+                            errors.append(["id": .string(reference.text), "error": .string(error.localizedDescription)])
                         }
                     }
-                    return Value.object(["dryRun": .bool(true), "items": .array(items)])
+                    return Value.object(["dryRun": .bool(true), "items": .array(items), "errors": .array(errors)])
                 }
                 var results: [Value] = []
                 for index in references.indices {
@@ -1658,7 +1718,7 @@ enum NotesOrganizeTools {
                     let outcome = resolved[index]
                     do {
                         let note = try outcome.get()
-                        let expected: String?
+                        let expected: DeleteExpectation
                         if let guardItems {
                             let item = guardItems[index]
                             let current = try await fetchNote(note.scriptID, runner: runner)
@@ -1673,12 +1733,7 @@ enum NotesOrganizeTools {
                                     "the note is not in folder \(item.ifFolderIdentifier) anymore"
                                 )
                             }
-                            if item.ifRevision == Self.lockedDeleteToken,
-                                !current.isPasswordProtected
-                            {
-                                throw NotesWriteError.stale
-                            }
-                            expected = try trashTokenHash(item.ifRevision)
+                            expected = .token(item.ifRevision, argument: "ifRevision")
                         } else {
                             if let folder = folders[reference.text] {
                                 let current = try await fetchNote(note.scriptID, runner: runner)
@@ -1692,21 +1747,33 @@ enum NotesOrganizeTools {
                                     throw NotesWriteError.invalid("the note is not in folder \(folder) anymore")
                                 }
                             }
-                            expected = hashes[reference.text]
+                            expected = .hash(hashes[reference.text])
                         }
-                        let (_, snapshot) = try await deleteReviewedNote(
+                        try await checkScope(
+                            scope,
+                            notes: [note.scriptID],
+                            requireNamed: false,
+                            destinations: [],
+                            check: scopeCheck
+                        )
+                        let trashed = try await deleteReviewedNote(
                             note.scriptID,
                             expected: expected,
                             runner: runner,
-                            attachmentGuard: attachmentGuard
+                            attachmentGuard: attachmentGuard,
+                            folderTree: folderTree
                         )
                         var object: [String: Value] = ["id": .string(reference.text), "ok": true]
                         object.merge(await identifiers(note.scriptID, known: note, mapper: mapper)) { $1 }
-                        results.append(.object(backupFields(object, snapshot)))
+                        results.append(.object(trashFields(object, trashed)))
                     } catch {
                         results.append(
                             ["id": .string(reference.text), "ok": false, "error": .string(error.localizedDescription)]
                         )
+                        if isUnclear(error) {
+                            results += references[(index + 1)...].map { skippedItem($0.text) }
+                            break
+                        }
                     }
                 }
                 return batch(results)
@@ -1715,7 +1782,7 @@ enum NotesOrganizeTools {
             Tool(
                 name: "notes_batch_move",
                 description:
-                    "Move up to \(NotesOrganizeInput.maximumBatch) notes into a folder that exists. A move can be undone by moving the note back, so one call is enough: pass ids, and to guard it in the same call add expectedFolders (the folder each note must still be in) or expectedContentHashes (the contentHash of each note's current text), keyed by note id. A note that no longer matches is refused and the others still move. Each note has its own result, and the result names the folder they went to in destinationFolder. A dry run is optional, for when a person should see the plan first: with dryRun nothing moves, the result carries destinationFolder and items, each with ifRevision and ifFolderIdentifier, and passing those items back moves each note only if it still matches. A note in Recently Deleted that has attachments is taken out through Notes' own recover code (see notes_recover; it needs Private Notes features, takes about 30 seconds per note, and the folder must be in the note's own account), because Notes loses the attachments of a note that scripting moves out. \(changesNotice)\(dryRunOnlyNotice)",
+                    "Move up to \(NotesOrganizeInput.maximumBatch) notes into a folder that exists. A move can be undone by moving the note back, so one call is enough: pass ids, and to guard it in the same call add expectedFolders (the folder each note must still be in) or expectedContentHashes (the contentHash of each note's current text), keyed by note id. A note that no longer matches is refused and the others still move; a failure whose outcome is unclear stops the batch, and the notes after it are reported as skipped. A note named twice is refused, and so are a shared note, a shared folder, Recently Deleted (use notes_batch_delete), a smart folder, and a deleted folder. Each note has its own result, with verified false when it wasn't read back in the folder yet (counted under unconfirmed), and the result names the folder they went to in destinationFolder. A dry run is optional, for when a person should see the plan first: with dryRun nothing moves, the result carries destinationFolder, items, each with ifRevision and ifFolderIdentifier, and the notes that can't be moved under errors; passing the items back moves each note only if it still matches and the destination is the same. A note in Recently Deleted that has attachments is taken out through Notes' own recover code (see notes_recover; it needs Private Notes features, takes about 30 seconds per note, and the folder must be in the note's own account), because Notes loses the attachments of a note that scripting moves out. \(changesNotice)\(dryRunOnlyNotice)",
                 inputSchema: .object(
                     properties: [
                         "ids": .array(description: "The notes' UUIDs or x-coredata:// ids", items: .string()),
@@ -1757,6 +1824,7 @@ enum NotesOrganizeTools {
                             description: "The same switch as dryRun, under the spelling the Notes engine took.",
                             default: false
                         ),
+                        "scopeGuard": scopeGuardValue,
                     ],
                     required: ["folder"],
                     additionalProperties: false
@@ -1802,22 +1870,43 @@ enum NotesOrganizeTools {
                     keys: hashes.keys,
                     references: references
                 )
+                let checked = try await NotesDestinationGuard.check(
+                    destination,
+                    account: account,
+                    purpose: .move,
+                    runner: runner,
+                    folderTree: folderTree
+                )
+                let destinationKey = NotesDestinationGuard.tokenKey(checked, path: destination.path, account: account)
+                let scope = try scopeGuard(in: arguments)
+                let scopeDestinations = [checked.folderID ?? destination.path.components.joined(separator: "/")]
                 let destinationField: [String: Value] =
                     await destinationFolder(destination, account: account, runner: runner, mapper: mapper)
                     .map { ["destinationFolder": $0] } ?? [:]
                 let resolved = await mapper.resolve(references, kind: .note)
+                try NotesOrganizeInput.requireDistinct(resolved, references: references)
                 if dryRun {
                     var items: [Value] = []
+                    var errors: [Value] = []
                     for (reference, outcome) in zip(references, resolved) {
                         do {
                             let note = try outcome.get()
                             let current = try await fetchNote(note.scriptID, runner: runner)
+                            try await NotesRelocationGuard.requireUnshared(current, folderTree: folderTree)
+                            try await checkScope(
+                                scope,
+                                notes: [note.scriptID],
+                                requireNamed: false,
+                                destinations: scopeDestinations,
+                                check: scopeCheck
+                            )
                             let token = encodeMoveRevision(
                                 MoveRevision(
                                     note: note.scriptID,
                                     folder: current.folderID,
                                     hash: current.contentHash
-                                )
+                                ),
+                                extras: ["destination": destinationKey]
                             )
                             items.append(
                                 await batchDryItem(
@@ -1828,16 +1917,12 @@ enum NotesOrganizeTools {
                                 )
                             )
                         } catch {
-                            items.append(
-                                .object([
-                                    "id": .string(reference.text),
-                                    "error": .string(error.localizedDescription),
-                                ])
-                            )
+                            errors.append(["id": .string(reference.text), "error": .string(error.localizedDescription)])
                         }
                     }
                     return Value.object(
-                        ["dryRun": .bool(true), "items": .array(items)].merging(destinationField) { $1 }
+                        ["dryRun": .bool(true), "items": .array(items), "errors": .array(errors)]
+                            .merging(destinationField) { $1 }
                     )
                 }
                 var results: [Value] = []
@@ -1866,25 +1951,13 @@ enum NotesOrganizeTools {
                         if let guardItems {
                             let item = guardItems[index]
                             let current = try await fetchNote(note.scriptID, runner: runner)
-                            let revision: MoveRevision
-                            do {
-                                revision = try decodeMoveRevision(item.ifRevision)
-                            } catch let error as MoveRevisionError {
-                                throw NotesWriteError.invalid(error.message)
-                            }
-                            guard revision.note == note.scriptID else {
-                                throw NotesWriteError.invalid(
-                                    "ifRevision was issued for a different note"
-                                )
-                            }
-                            guard revision.folder == current.folderID else {
-                                throw NotesWriteError.invalid(
-                                    "the note is no longer in the folder it was in for the dry run"
-                                )
-                            }
-                            guard revision.hash == current.contentHash else {
-                                throw NotesWriteError.stale
-                            }
+                            try requireMoveRevision(
+                                item.ifRevision,
+                                argument: "ifRevision",
+                                note: note.scriptID,
+                                current: current,
+                                destinationKey: destinationKey
+                            )
                             guard
                                 await moveFolderMatches(
                                     item.ifFolderIdentifier,
@@ -1897,23 +1970,35 @@ enum NotesOrganizeTools {
                                 )
                             }
                         }
-                        let (fields, snapshot) = try await guardedMove(
+                        try await checkScope(
+                            scope,
+                            notes: [note.scriptID],
+                            requireNamed: false,
+                            destinations: scopeDestinations,
+                            check: scopeCheck
+                        )
+                        let moved = try await guardedMove(
                             note,
                             destination: destination,
                             account: account,
                             runner: runner,
                             attachmentGuard: attachmentGuard,
-                            recovery: recovery
+                            recovery: recovery,
+                            folderTree: folderTree
                         )
                         var object: [String: Value] = ["id": .string(reference.text), "ok": true]
-                        object.merge(await identifiers(fields.first ?? note.scriptID, known: note, mapper: mapper)) {
-                            $1
-                        }
-                        results.append(.object(backupFields(object, snapshot)))
+                        object.merge(
+                            await identifiers(moved.fields.first ?? note.scriptID, known: note, mapper: mapper)
+                        ) { $1 }
+                        results.append(.object(moveFields(object, moved)))
                     } catch {
                         results.append(
                             ["id": .string(reference.text), "ok": false, "error": .string(error.localizedDescription)]
                         )
+                        if isUnclear(error) {
+                            results += references[(index + 1)...].map { skippedItem($0.text) }
+                            break
+                        }
                     }
                 }
                 return batch(results, adding: destinationField)
@@ -2485,6 +2570,78 @@ enum NotesOrganizeTools {
         ]
     }
 
+    // MARK: - Scope guards
+
+    /// The `scopeGuard` argument that notes_move, notes_delete, notes_create, and the batch tools take, as
+    /// notes_edit takes it, except that a guard of forbidden folders alone is enough.
+    static let scopeGuardValue: JSONSchema = .object(
+        description:
+            "Refuse the change unless the named notes and folders are where you expect, and unless no note being changed, and no destination folder, is inside a forbidden folder at any depth. It is checked in a fresh read of the Notes store just before Notes makes the change, which needs Private Notes features. A single-note tool needs the note in notes",
+        properties: [
+            "notes": .array(
+                description: "Notes that must each be in the folder given",
+                items: .object(
+                    properties: [
+                        "identifier": .string(description: "The note's id or UUID"),
+                        "expectedFolderIdentifier": .string(description: "The identifier of the folder it must be in"),
+                    ],
+                    required: ["identifier", "expectedFolderIdentifier"],
+                    additionalProperties: false
+                )
+            ),
+            "folders": .array(description: "Folders that must still exist", items: .string()),
+            "forbiddenFolderIdentifiers": .array(
+                description: "Folders that none of the notes, folders, and destinations may be in, at any depth",
+                items: .string()
+            ),
+        ],
+        additionalProperties: false
+    )
+
+    /// The checked `scopeGuard` argument, or nil when there is none.
+    static func scopeGuard(in arguments: [String: Value]) throws -> NotesEdit.ScopeGuard? {
+        guard let raw = arguments["scopeGuard"], !raw.isNull else { return nil }
+        do {
+            return try NotesEdit.scopeGuard(
+                try NotesPrivateArguments.plain(["scopeGuard": raw])["scopeGuard"],
+                requireTarget: false
+            )
+        } catch let failure as NotesPrivate.Failure {
+            throw NotesWriteError.invalid(failure.message)
+        }
+    }
+
+    /// The scope check through the bridge, which needs Private Notes features; without them a guard is refused,
+    /// so a change that asked for one is never made without it.
+    static let liveScopeCheck: NotesScopeCheck = { args in
+        guard NotesPrivate.isEnabled(defaults: .standard) else {
+            throw NotesWriteError.invalid(
+                "scopeGuard needs \"Private Notes features\" in iMCP+'s Notes settings, which read where notes and folders are. Nothing was changed."
+            )
+        }
+        do {
+            _ = try await NotesPrivate.perform(NotesPrivate.Request(action: "scope.check", args: args))
+        } catch let failure as NotesPrivate.Failure {
+            throw NotesWriteError.invalid(failure.message)
+        }
+    }
+
+    /// Runs `check` for `scope`, when there is one: `notes` are the notes being changed (which a single-note tool's
+    /// guard must name), and `destinations` the folders a note goes to.
+    static func checkScope(
+        _ scope: NotesEdit.ScopeGuard?,
+        notes: [String],
+        requireNamed: Bool,
+        destinations: [String],
+        check: NotesScopeCheck
+    ) async throws {
+        guard let scope else { return }
+        try await check([
+            "scopeGuard": scope.bridgeObject, "ids": notes, "requireNamed": requireNamed,
+            "destinations": destinations,
+        ])
+    }
+
     // MARK: - Results
 
     static func fetchNote(_ id: String, runner: any NotesScriptRunning) async throws -> NotesScriptNote {
@@ -2492,19 +2649,73 @@ enum NotesOrganizeTools {
         return try NotesScriptNote(fields: fields)
     }
 
-    /// Deletes a note only while it still holds the text behind the caller's hash. The note is read
-    /// to compare the hash, and the script compares the text again in the run that deletes it.
+    /// What a delete must still find: the hash of the text the caller read (nil for a locked note), or the
+    /// token of a dry run, which also binds the note, its folder, and its attachments.
+    enum DeleteExpectation: Sendable {
+        case hash(String?)
+        case token(String, argument: String)
+    }
+
+    /// What a delete did: the script's fields, the attachment snapshot, and whether the note was seen in
+    /// Recently Deleted afterwards.
+    struct Trashed: Sendable {
+        var fields: [String]
+        var snapshot: NotesAttachmentSnapshot?
+        var outcome: NotesTrashCheck.Outcome
+        var title: String
+    }
+
+    /// The checks a delete makes on the note before anything changes, which its dry run makes too: a shared
+    /// note, or one already in Recently Deleted, is refused.
+    static func requireDeletable(
+        _ note: NotesScriptNote,
+        attachmentGuard: NotesAttachmentGuard,
+        folderTree: any NotesFolderTreeReading
+    ) async throws {
+        try await NotesRelocationGuard.requireUnshared(note, folderTree: folderTree)
+        try await NotesRelocationGuard.requireNotTrashed(note, reader: attachmentGuard.reader)
+    }
+
+    /// The token a delete dry run returns for `note`.
+    static func deleteToken(_ note: NotesScriptNote, attachmentGuard: NotesAttachmentGuard) async -> String {
+        NotesDeleteToken.make(
+            note,
+            attachments: await NotesAttachmentFingerprint.current(
+                scriptID: note.id,
+                scriptCount: note.attachmentCount,
+                reader: attachmentGuard.reader
+            )
+        )
+    }
+
+    /// Deletes a note only while it still holds the text behind the caller's hash or token. The note is read
+    /// to compare them, and the script compares the text again in the run that deletes it. A shared note, and
+    /// a note already in Recently Deleted, are refused first.
     /// A note with attachments has them saved first and read again afterwards, and a background watch
     /// then clears any mark Notes puts on them while the note sits in Recently Deleted.
     static func deleteReviewedNote(
         _ id: String,
-        expected: String?,
+        expected: DeleteExpectation,
         whileKept guardNote: NotesKeptNote? = nil,
         runner: any NotesScriptRunning,
-        attachmentGuard: NotesAttachmentGuard
-    ) async throws -> ([String], NotesAttachmentSnapshot?) {
+        attachmentGuard: NotesAttachmentGuard,
+        folderTree: any NotesFolderTreeReading
+    ) async throws -> Trashed {
         let note = try await fetchNote(id, runner: runner)
-        let text = try NotesContentHash.requireCurrentForDelete(note, expected: expected)
+        try await requireDeletable(note, attachmentGuard: attachmentGuard, folderTree: folderTree)
+        let text: String?
+        switch expected {
+        case .hash(let hash):
+            text = try NotesContentHash.requireCurrentForDelete(note, expected: hash)
+        case .token(let token, let argument):
+            let attachments = await NotesAttachmentFingerprint.current(
+                scriptID: note.id,
+                scriptCount: note.attachmentCount,
+                reader: attachmentGuard.reader
+            )
+            _ = try NotesDeleteToken.expectedHash(token, argument: argument, note: note, attachments: attachments)
+            text = note.isPasswordProtected ? nil : note.plainText
+        }
         let saved = try await attachmentGuard.snapshot(
             scriptID: id,
             title: note.title,
@@ -2523,8 +2734,8 @@ enum NotesOrganizeTools {
     }
 
     /// Moves a note to Recently Deleted with Notes' own delete while its plain text is still `expectedPlainText`
-    /// (nil for a note locked with a password, which has none), then reads its attachments in `saved` again and
-    /// starts the background watch that clears any mark Notes puts on them.
+    /// (nil for a note locked with a password, which has none), then looks for it in Recently Deleted, reads its
+    /// attachments in `saved` again, and starts the background watch that clears any mark Notes puts on them.
     static func trashNote(
         _ id: String,
         title: String,
@@ -2533,33 +2744,61 @@ enum NotesOrganizeTools {
         saved: NotesAttachmentSnapshot?,
         runner: any NotesScriptRunning,
         attachmentGuard: NotesAttachmentGuard
-    ) async throws -> ([String], NotesAttachmentSnapshot?) {
+    ) async throws -> Trashed {
         let fields = try await runner.run(
             NotesOrganizeScripts.source,
             calling: NotesOrganizeScripts.deleteNote(id, expectedPlainText: expectedPlainText, whileKept: guardNote)
         )
-        guard var snapshot = saved else { return (fields, nil) }
+        let outcome = await NotesTrashCheck.outcome(
+            scriptID: id,
+            folderBefore: fields.count > 2 ? fields[2] : "",
+            folderAfter: fields.count > 3 ? fields[3] : "",
+            attachmentGuard: attachmentGuard
+        )
+        guard var snapshot = saved else { return Trashed(fields: fields, outcome: outcome, title: title) }
         snapshot = attachmentGuard.startTrashWatch(snapshot, title: title)
         snapshot.warning = try await attachmentGuard.verify(
             snapshot,
             title: title,
             action: "Moving to Recently Deleted"
         )
-        return (fields, snapshot)
+        return Trashed(fields: fields, snapshot: snapshot, outcome: outcome, title: title)
     }
 
-    /// Moves a note. A note in Recently Deleted that has attachments leaves it through `NotesRecover`, because
-    /// Notes marks the attachments of a note that scripting moves out. Any other note with attachments has them
-    /// saved first and read again afterwards.
+    /// The fields a delete result carries: `verified`, and a warning when the note wasn't seen in Recently Deleted.
+    static func trashFields(_ object: [String: Value], _ trashed: Trashed) -> [String: Value] {
+        var copy = backupFields(object, trashed.snapshot)
+        copy["verified"] = .bool(trashed.outcome == .confirmed)
+        if trashed.outcome == .unconfirmed {
+            let notice = NotesTrashCheck.warning(trashed.title)
+            copy["warning"] = .string([copy["warning"]?.stringValue, notice].compactMap { $0 }.joined(separator: " "))
+        }
+        return copy
+    }
+
+    /// What a move did: the script's fields (new id, name, folder name) and the attachment snapshot, and
+    /// whether the note was seen in the target folder afterwards.
+    struct Moved: Sendable {
+        var fields: [String]
+        var snapshot: NotesAttachmentSnapshot?
+        var verified: Bool
+    }
+
+    /// Moves a note. A shared note is refused. A note in Recently Deleted that has attachments leaves it through
+    /// `NotesRecover`, because Notes marks the attachments of a note that scripting moves out. Any other note with
+    /// attachments has them saved first and read again afterwards. The folder the note is in afterwards is read
+    /// back and compared with the target.
     static func guardedMove(
         _ note: NotesResolved,
         destination: (path: NotesFolderPath, folderID: String?),
         account: String?,
         runner: any NotesScriptRunning,
         attachmentGuard: NotesAttachmentGuard,
-        recovery: any NotesRecovering
-    ) async throws -> ([String], NotesAttachmentSnapshot?) {
+        recovery: any NotesRecovering,
+        folderTree: any NotesFolderTreeReading
+    ) async throws -> Moved {
         let current = try? await fetchNote(note.scriptID, runner: runner)
+        if let current { try await NotesRelocationGuard.requireUnshared(current, folderTree: folderTree) }
         let title = current?.title ?? note.scriptID
         if try await attachmentGuard.attachmentsLeavingRecentlyDeleted(
             scriptID: note.scriptID,
@@ -2576,7 +2815,12 @@ enum NotesOrganizeTools {
                     account: account
                 )
             )
-            return ([outcome.scriptID, outcome.title, outcome.folder], outcome.snapshot)
+            // The recover route reads the note back in its new folder itself.
+            return Moved(
+                fields: [outcome.scriptID, outcome.title, outcome.folder],
+                snapshot: outcome.snapshot,
+                verified: true
+            )
         }
         let saved = try await attachmentGuard.snapshot(
             scriptID: note.scriptID,
@@ -2593,14 +2837,45 @@ enum NotesOrganizeTools {
                 folderID: destination.folderID
             )
         )
-        guard var snapshot = saved else { return (fields, nil) }
+        let verified = fields.count >= 5 && !fields[4].isEmpty && fields[3] == fields[4]
+        guard var snapshot = saved else { return Moved(fields: fields, verified: verified) }
         snapshot.warning = try await attachmentGuard.verify(
             snapshot,
             scriptID: fields.first,
             title: title,
             action: "Moving"
         )
-        return (fields, snapshot)
+        return Moved(fields: fields, snapshot: snapshot, verified: verified)
+    }
+
+    /// The fields a move result carries: `verified`, and a warning when the note wasn't seen in the target folder.
+    static func moveFields(_ object: [String: Value], _ moved: Moved) -> [String: Value] {
+        var copy = backupFields(object, moved.snapshot)
+        copy["verified"] = .bool(moved.verified)
+        if !moved.verified {
+            let notice =
+                "Notes accepted the move, but reading the note back did not show it in the target folder yet. Check it with notes_get before moving it again."
+            copy["warning"] = .string([copy["warning"]?.stringValue, notice].compactMap { $0 }.joined(separator: " "))
+        }
+        return copy
+    }
+
+    /// Whether a batch should stop after this error: a failure whose outcome is unclear (Notes may have made the
+    /// change, or an attachment check found a problem), as opposed to a refusal made before anything changed.
+    static func isUnclear(_ error: Error) -> Bool {
+        switch error {
+        case NotesWriteError.scriptFailed(_): true
+        case is NotesWriteError, is NotesScriptRefusal, is NotesIDMapperError, is MoveRevisionError: false
+        default: true
+        }
+    }
+
+    /// A batch item that was not attempted because an earlier item's outcome was unclear.
+    static func skippedItem(_ id: String) -> Value {
+        [
+            "id": .string(id), "ok": false, "skipped": true,
+            "error": "Not attempted, because the outcome of an earlier note is unclear. Check that note, then run the batch again for the rest.",
+        ]
     }
 
     /// The result of an update or append that went through `notes_edit`: its own result, the route, and both ids.
@@ -2683,11 +2958,21 @@ enum NotesOrganizeTools {
         ]
     }
 
+    /// A batch result: how many notes succeeded, failed, and were skipped, and how many of the ones that
+    /// succeeded were not confirmed by reading them back.
     private static func batch(_ results: [Value], adding extra: [String: Value] = [:]) -> Value {
-        let failed = results.filter { $0.objectValue?["ok"]?.boolValue == false }.count
+        let objects = results.compactMap(\.objectValue)
+        let skipped = objects.filter { $0["skipped"]?.boolValue == true }.count
+        let failed = objects.filter { $0["ok"]?.boolValue == false }.count - skipped
+        let unconfirmed = objects.filter { $0["ok"]?.boolValue == true && $0["verified"]?.boolValue == false }.count
         var object: [String: Value] = [
-            "succeeded": .int(results.count - failed), "failed": .int(failed), "results": .array(results),
+            "succeeded": .int(results.count - failed - skipped), "failed": .int(failed), "results": .array(results),
         ]
+        if skipped > 0 {
+            object["skipped"] = .int(skipped)
+            object["stopped"] = true
+        }
+        if unconfirmed > 0 { object["unconfirmed"] = .int(unconfirmed) }
         object.merge(extra) { current, _ in current }
         return .object(object)
     }
@@ -2782,6 +3067,44 @@ enum NotesOrganizeTools {
         return .object(object)
     }
 
+    /// Refuses a move unless `token` is the revision a move dry run issued for this note, to this destination, while
+    /// the note was in the same folder with the same text. A token from before the destination was recorded is refused.
+    private static func requireMoveRevision(
+        _ token: String,
+        argument: String,
+        note: String,
+        current: NotesScriptNote,
+        destinationKey: String
+    ) throws {
+        let revision: MoveRevision
+        do {
+            revision = try decodeMoveRevision(token)
+        } catch let error as MoveRevisionError {
+            throw NotesWriteError.invalid(error.message)
+        }
+        guard revision.note == note else {
+            throw NotesWriteError.invalid("\(argument) was issued for a different note")
+        }
+        guard let destination = moveTokenExtras(token)["destination"] else {
+            throw NotesWriteError.invalid(
+                "\(argument) is from an earlier version of iMCP+ whose token did not name the destination; run the move with dryRun again"
+            )
+        }
+        guard destination == destinationKey else {
+            throw NotesWriteError.invalid(
+                "\(argument) was issued for a move to a different folder; run the move with dryRun again"
+            )
+        }
+        guard revision.folder == current.folderID else {
+            throw NotesWriteError.invalid(
+                "the note is no longer in the folder it was in for the dry run; run the move with dryRun again"
+            )
+        }
+        guard revision.hash == current.contentHash else {
+            throw NotesWriteError.stale
+        }
+    }
+
     /// One reviewed batch item, as a dry run returns it and an apply takes it back.
     private struct BatchGuardItem {
         var identifier: String
@@ -2812,18 +3135,6 @@ enum NotesOrganizeTools {
             }
             return BatchGuardItem(identifier: identifier, ifRevision: revision, ifFolderIdentifier: folder)
         }
-    }
-
-    /// The hash a delete token carries, or `nil` for a locked note's token.
-    private static func trashTokenHash(_ token: String) throws -> String? {
-        guard token.hasPrefix(Self.deleteTokenPrefix) else {
-            throw NotesWriteError.invalid(
-                "ifRevision is not a token from a dry-run delete; run it with dryRun first"
-            )
-        }
-        return token == Self.lockedDeleteToken
-            ? nil
-            : String(token.dropFirst(Self.deleteTokenPrefix.count))
     }
 
     /// One dry-run batch item: the note's identifiers and name, its folder, and its token.

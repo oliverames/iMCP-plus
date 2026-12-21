@@ -234,6 +234,21 @@ enum NotesOrganizeInput {
         return try ids.map(validatedNoteReference)
     }
 
+    /// Refuses a batch that names one note twice, once the ids are resolved, so a note is never changed twice
+    /// (a second delete would act on a note that is already in Recently Deleted).
+    static func requireDistinct(_ resolved: [Result<NotesResolved, Error>], references: [NotesReference]) throws {
+        var seen: [String: String] = [:]
+        for (reference, outcome) in zip(references, resolved) {
+            guard let note = try? outcome.get() else { continue }
+            if let earlier = seen[note.scriptID] {
+                throw NotesWriteError.invalid(
+                    "\(earlier) and \(reference.text) are the same note; name each note once"
+                )
+            }
+            seen[note.scriptID] = reference.text
+        }
+    }
+
     /// A folder that must exist: its path can't be empty.
     static func requiredFolderPath(_ text: String) throws -> NotesFolderPath {
         try NotesFolderPath.parse(text)
@@ -256,19 +271,64 @@ enum NotesOrganizeInput {
     }
 
     /// The path or the scripting id that the move script takes for `target`.
+    ///
+    /// A one-name path is first looked up as a folder's stored identifier, because an account's own folders
+    /// have one that is not a UUID (`DefaultFolder-CloudKit`, which `notes_folders` reports as the `@id`).
     static func resolvedMove(
         _ target: MoveTarget,
         account: String?,
+        allowMissingLeaves: Bool = false,
         mapper: any NotesIDMapping,
         runner: any NotesScriptRunning
     ) async throws -> (path: NotesFolderPath, folderID: String?) {
         switch target {
         case .path(let path):
-            return (try await NotesFolderResolver.resolvedPath(path, account: account, runner: runner), nil)
+            if path.components.count == 1,
+                let folderID = try await storedFolder(path.components[0], account: account, mapper: mapper, runner: runner)
+            {
+                return (NotesFolderPath(components: []), folderID)
+            }
+            return (
+                try await NotesFolderResolver.resolvedPath(
+                    path,
+                    account: account,
+                    allowMissingLeaves: allowMissingLeaves,
+                    runner: runner
+                ),
+                nil
+            )
         case .folder(let reference):
             let resolved = try await mapper.resolve(reference, kind: .folder)
             return (NotesFolderPath(components: []), resolved.scriptID)
         }
+    }
+
+    /// The scripting id of the folder whose stored identifier is exactly `text`, or nil when there is none or
+    /// the database can't be read. Each account can have its own default folder with the same identifier, so
+    /// `account` narrows the matches to the folders Notes lists for it, and several matches are refused.
+    private static func storedFolder(
+        _ text: String,
+        account: String?,
+        mapper: any NotesIDMapping,
+        runner: any NotesScriptRunning
+    ) async throws -> String? {
+        guard var matches = try? await mapper.folderScriptIDs(forStoredIdentifier: text), !matches.isEmpty else {
+            return nil
+        }
+        if account != nil {
+            let fields = try await runner.run(
+                NotesOrganizeScripts.source,
+                calling: NotesOrganizeScripts.listFolders(account: account)
+            )
+            let listed = Set(try NotesScriptFolder.list(from: fields).map(\.id))
+            matches = matches.filter(listed.contains)
+        }
+        guard matches.count <= 1 else {
+            throw NotesWriteError.invalid(
+                "\(text) is the identifier of a folder in more than one account. Pass account, or use the folder's x-coredata:// id"
+            )
+        }
+        return matches.first
     }
 
     static func validatedLimit(_ limit: Int?, default defaultLimit: Int) throws -> Int {
@@ -289,6 +349,243 @@ enum NotesOrganizeInput {
         }
         return path
     }
+}
+
+/// The checks that a move or a delete makes on the note itself before anything changes.
+enum NotesRelocationGuard {
+    static func sharedRefusal(_ title: String) -> NotesWriteError {
+        .invalid("\"\(title)\" is shared, so iMCP+ does not move or delete it. Do that in Notes.")
+    }
+
+    /// Refuses a shared note, or one in a shared folder. The database says whether a folder above the note's
+    /// folder is shared; when it can't be read, the script checks the chain again as it acts.
+    static func requireUnshared(_ note: NotesScriptNote, folderTree: any NotesFolderTreeReading) async throws {
+        if note.isShared { throw sharedRefusal(note.title) }
+        guard !note.folderID.isEmpty,
+            let folder = try? await folderTree.folderTree(ofFolder: note.folderID).first
+        else { return }
+        if folder.isShared { throw sharedRefusal(note.title) }
+    }
+
+    /// Whether the note is in Recently Deleted: by the folder's type in the database, which holds in any
+    /// language, or by the English name scripting reports when the database can't be read.
+    static func isInRecentlyDeleted(_ note: NotesScriptNote, reader: any NotesAttachmentReading) async -> Bool {
+        if NotesFolderNames.isRecentlyDeleted(note.folder) { return true }
+        return (try? await reader.state(ofNote: note.id).inRecentlyDeleted) ?? false
+    }
+
+    /// Refuses to delete a note that is already in Recently Deleted: a second delete could erase it for good.
+    static func requireNotTrashed(_ note: NotesScriptNote, reader: any NotesAttachmentReading) async throws {
+        if await isInRecentlyDeleted(note, reader: reader) {
+            throw NotesWriteError.invalid(
+                "\"\(note.title)\" is already in Recently Deleted, so nothing was done. Notes removes it from there after about 30 days; to erase it sooner, do that in Notes."
+            )
+        }
+    }
+}
+
+/// The checks on the folder that a note is moved to or created in.
+enum NotesDestinationGuard {
+    enum Purpose: Sendable { case move, create }
+
+    /// The destination as the checks found it: its scripting id and name, when they could be read.
+    struct Checked: Equatable, Sendable {
+        var folderID: String?
+        var name: String?
+    }
+
+    /// Refuses Recently Deleted (a note goes there through notes_delete, which keeps its guards), a folder
+    /// marked for deletion, and a smart folder, and for a move also a shared folder. The folder's type comes
+    /// from the database, so Recently Deleted is found in any language; when the database can't be read,
+    /// its English name is checked here and the script checks it again as it acts.
+    @discardableResult
+    static func check(
+        _ destination: (path: NotesFolderPath, folderID: String?),
+        account: String?,
+        purpose: Purpose,
+        runner: any NotesScriptRunning,
+        folderTree: any NotesFolderTreeReading
+    ) async throws -> Checked {
+        var checked = Checked(folderID: destination.folderID)
+        if let fields = try? await runner.run(
+            NotesOrganizeScripts.source,
+            calling: NotesOrganizeScripts.listFolders(account: account)
+        ),
+            let folders = try? NotesScriptFolder.list(from: fields)
+        {
+            let entries = folders.map { NotesFolderResolver.Entry(id: $0.id, name: $0.name, parentID: $0.parentID) }
+            let found =
+                destination.folderID.map { id in entries.first { $0.id == id } }
+                ?? (try? NotesFolderResolver.resolve(destination.path.components, in: entries))
+            if let found {
+                checked.folderID = found.id
+                checked.name = found.name
+            }
+        }
+        let label = checked.name.map { "\"\($0)\"" } ?? "That folder"
+        let record: NotesFolderRecord? =
+            if let id = checked.folderID { try? await folderTree.folderTree(ofFolder: id).first } else { nil }
+        if record?.folderType == 1 || (record == nil && checked.name.map(NotesFolderNames.isRecentlyDeleted) == true) {
+            throw NotesWriteError.invalid(
+                purpose == .move
+                    ? "\(label) is Recently Deleted. To move a note there, use notes_delete, which keeps its guards."
+                    : "\(label) is Recently Deleted, so a note can't be created there."
+            )
+        }
+        guard let record else { return checked }
+        if record.isMarkedForDeletion {
+            throw NotesWriteError.invalid("\(label) has been deleted.")
+        }
+        if record.isSmart {
+            throw NotesWriteError.invalid("\(label) is a smart folder, which only lists notes. Choose an ordinary folder.")
+        }
+        if purpose == .move, record.isShared {
+            throw NotesWriteError.invalid("\(label) is shared, so iMCP+ does not move notes into it. Do that in Notes.")
+        }
+        return checked
+    }
+
+    /// The key a move token binds the destination by: the folder's scripting id when it was found, or its path.
+    static func tokenKey(_ checked: Checked, path: NotesFolderPath, account: String?) -> String {
+        checked.folderID ?? "path:\(account ?? "")/\(path.components.joined(separator: "/"))"
+    }
+}
+
+/// A short code of a note's attachments, which a delete token carries so that a delete is refused when an
+/// attachment was added, removed, or changed after the dry run.
+enum NotesAttachmentFingerprint {
+    /// "none" for a note without attachments, otherwise a hash of each attachment's id, type, name, address,
+    /// and files. When the database can't be read, the number scripting counts stands in.
+    static func current(
+        scriptID: String,
+        scriptCount: Int,
+        reader: any NotesAttachmentReading
+    ) async -> String {
+        guard let rows = try? await reader.state(ofNote: scriptID).rows else {
+            return scriptCount == 0 ? "none" : "count:\(scriptCount)"
+        }
+        guard !rows.isEmpty else { return "none" }
+        let text = rows.sorted { $0.id < $1.id }.map { ([$0.id] + $0.signature).joined(separator: "\u{1F}") }
+            .joined(separator: "\u{1E}")
+        return String(NotesContentHash.hash(of: text).prefix(32))
+    }
+}
+
+/// The token a delete dry run returns: the note, its folder, the code of its text (or "locked"), and its
+/// attachments' fingerprint, so that the delete is refused when any of them changed.
+enum NotesDeleteToken {
+    static let prefix = "imcp-notes-delete-v2:"
+    static let oldPrefix = "imcp-notes-delete-v1:"
+    static let locked = "locked"
+
+    static func make(_ note: NotesScriptNote, attachments: String) -> String {
+        prefix
+            + encodeMoveRevision(
+                MoveRevision(
+                    note: note.id,
+                    folder: note.folderID.isEmpty ? "none" : note.folderID,
+                    hash: note.isPasswordProtected ? locked : note.contentHash
+                ),
+                extras: ["attachments": attachments]
+            )
+    }
+
+    /// The plain-text hash the delete must still find, or nil for a locked note, once the token matches the
+    /// note as it is now. Throws when the token is not a delete token, is for another note, or the note moved,
+    /// changed, or had its attachments changed since the dry run.
+    static func expectedHash(
+        _ token: String,
+        argument: String,
+        note: NotesScriptNote,
+        attachments: String
+    ) throws -> String? {
+        if token.hasPrefix(oldPrefix) {
+            throw NotesWriteError.invalid(
+                "\(argument) is from an earlier version of iMCP+ whose token did not name the note or its attachments; run the delete with dryRun again"
+            )
+        }
+        let refusal = NotesWriteError.invalid(
+            "\(argument) is not a token from a dry-run delete; run it with dryRun first"
+        )
+        guard token.hasPrefix(prefix) else { throw refusal }
+        let body = String(token.dropFirst(prefix.count))
+        guard let revision = try? decodeMoveRevision(body, what: "delete"),
+            let fingerprint = moveTokenExtras(body)["attachments"]
+        else { throw refusal }
+        guard revision.note == note.id else {
+            throw NotesWriteError.invalid("\(argument) was issued for a different note")
+        }
+        guard revision.folder == (note.folderID.isEmpty ? "none" : note.folderID) else {
+            throw NotesWriteError.invalid(
+                "the note is no longer in the folder it was in for the dry run; run the delete with dryRun again"
+            )
+        }
+        if revision.hash == locked {
+            guard note.isPasswordProtected else { throw NotesWriteError.stale }
+        } else if note.isPasswordProtected || revision.hash != note.contentHash {
+            throw NotesWriteError.stale
+        }
+        guard fingerprint == attachments else {
+            throw NotesWriteError.invalid(
+                "the note's attachments changed after the dry run, so nothing was deleted; run the delete with dryRun again"
+            )
+        }
+        return note.isPasswordProtected ? nil : revision.hash
+    }
+}
+
+/// The string fields a token from `encodeMoveRevision` carries beside the revision itself, such as a move's
+/// destination. Empty for text that is not such a token.
+func moveTokenExtras(_ token: String) -> [String: String] {
+    guard let data = Data(base64Encoded: token),
+        let object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+    else { return [:] }
+    return object.compactMapValues { $0 as? String }
+}
+
+/// Whether a note that was deleted is seen in Recently Deleted afterwards.
+enum NotesTrashCheck {
+    enum Outcome: Equatable, Sendable {
+        /// The note was seen in Recently Deleted, or in another folder than before when the database can't be read.
+        case confirmed
+        /// The note was not seen to move. Notes can take minutes to save a change it accepted, so this is
+        /// reported as unconfirmed, not as a failure.
+        case unconfirmed
+    }
+
+    /// Reads the note's place in the database a few times over a few seconds (the guard's `delays`, and at
+    /// least once), and falls back on the folder ids the script read before and after the delete.
+    static func outcome(
+        scriptID: String,
+        folderBefore: String,
+        folderAfter: String,
+        attachmentGuard: NotesAttachmentGuard
+    ) async -> Outcome {
+        var readable = false
+        for delay in [Duration.zero] + attachmentGuard.delays {
+            if delay > .zero { try? await Task.sleep(for: delay) }
+            guard let state = try? await attachmentGuard.reader.state(ofNote: scriptID) else { continue }
+            readable = true
+            if state.inRecentlyDeleted { return .confirmed }
+        }
+        if !readable, !folderBefore.isEmpty, !folderAfter.isEmpty, folderAfter != folderBefore {
+            return .confirmed
+        }
+        return .unconfirmed
+    }
+
+    static func warning(_ title: String) -> String {
+        "Notes accepted the delete of \"\(title)\", but iMCP+ did not see it reach Recently Deleted yet. Notes can take a few minutes to save a change. Check the note with notes_get before deleting it again."
+    }
+}
+
+/// A refusal raised by iMCP+'s own scripts before they change anything (errors 4001 to 4099, other than the
+/// stale-text 4007), so a batch can tell it from a failure whose outcome is unclear.
+struct NotesScriptRefusal: LocalizedError, Equatable {
+    var message: String
+    var errorDescription: String? { "Notes could not complete the request: \(message)" }
+
+    static let numbers = 4001 ... 4099
 }
 
 /// One saved search: a name for a Boolean query, as the Notes workspace keeps them.
@@ -1272,11 +1569,49 @@ enum NotesOrganizeScripts {
         	end tell
         end appendToNote
 
+        -- Whether a note or a folder is shared, or sits in a folder that is. A value that can't be read counts as
+        -- not shared here: iMCP+ also checks the database before the change, where it can.
+        on isSharedChain(theItem)
+        	tell application "Notes"
+        		try
+        			if shared of theItem then return true
+        		end try
+        		set walker to missing value
+        		try
+        			set walker to container of theItem
+        		end try
+        		set depth to 0
+        		repeat while walker is not missing value and depth < 20
+        			set depth to depth + 1
+        			try
+        				if (class of walker) is not folder then exit repeat
+        				if shared of walker then return true
+        				set walker to container of walker
+        			on error
+        				exit repeat
+        			end try
+        		end repeat
+        	end tell
+        	return false
+        end isSharedChain
+
         -- Moves a note to Recently Deleted, from which Notes can restore it. Nothing is erased.
         -- With checkExpected, only while the note's plain text is still expectedPlain.
+        -- A shared note is refused, and so is a note already in Recently Deleted (by its English name here;
+        -- iMCP+ checks the folder's type in the database before this runs).
+        -- It returns the note's id and name, and its folder's id before and after; the container of a note in
+        -- Recently Deleted may not resolve, so an empty id after proves nothing either way.
         on deleteNote(noteID, expectedPlain, checkExpected)
         	set theNote to my findNote(noteID)
+        	if my isSharedChain(theNote) then error "The note is shared, so iMCP+ does not move or delete it. Do that in Notes." number 4012
         	tell application "Notes"
+        		set beforeFolder to ""
+        		set folderName to ""
+        		try
+        			set beforeFolder to id of container of theNote
+        			set folderName to name of container of theNote
+        		end try
+        		if folderName is "Recently Deleted" then error "The note is already in Recently Deleted, so nothing was done." number 4013
         		if checkExpected then
         			considering case
         				set isCurrent to ((plaintext of theNote) is expectedPlain)
@@ -1285,7 +1620,11 @@ enum NotesOrganizeScripts {
         		end if
         		set theName to name of theNote
         		delete theNote
-        		return {noteID, theName}
+        		set afterFolder to ""
+        		try
+        			set afterFolder to id of container of theNote
+        		end try
+        		return {noteID, theName, beforeFolder, afterFolder}
         	end tell
         end deleteNote
 
@@ -1323,7 +1662,10 @@ enum NotesOrganizeScripts {
         end findFolder
 
         -- Moves a note into a folder, found by path (accountName and folderPath) or, when folderID is not empty, by id.
-        -- It returns the note's id, which a move to another account changes, its name, and the folder's name.
+        -- A shared note, a shared folder, and Recently Deleted (by its English name here; iMCP+ checks the folder's
+        -- type in the database before this runs) are refused.
+        -- It returns the note's id, which a move to another account changes, its name, the folder's name, the id of
+        -- the folder the note is in afterwards (empty when that can't be read), and the target folder's id.
         -- The move command's own result is not used: Notes returns nothing from it on some versions.
         on moveNote(noteID, accountName, folderPath, folderID)
         	set theNote to my findNote(noteID)
@@ -1333,7 +1675,11 @@ enum NotesOrganizeScripts {
         		if (count of folderPath) is 0 then error "A folder path is required" number 4008
         		set targetFolder to my resolveFolder(accountName, folderPath, false)
         	end if
+        	if my isSharedChain(theNote) then error "The note is shared, so iMCP+ does not move or delete it. Do that in Notes." number 4012
+        	if my isSharedChain(targetFolder) then error "The folder is shared, so iMCP+ does not move notes into it. Do that in Notes." number 4012
         	tell application "Notes"
+        		if (name of targetFolder) is "Recently Deleted" then error "The folder is Recently Deleted. Use notes_delete, which keeps its guards, to put a note there." number 4013
+        		set targetID to id of targetFolder
         		set theName to name of theNote
         		set createdAt to creation date of theNote
         		set folderName to name of targetFolder
@@ -1350,14 +1696,31 @@ enum NotesOrganizeScripts {
         				end if
         			end repeat
         		end try
-        		return {newID, theName, folderName}
+        		-- Where the note is now, read back: Notes can take a moment to update it.
+        		set observedID to ""
+        		repeat 5 times
+        			try
+        				set observedID to id of container of (note id newID)
+        			end try
+        			if observedID is targetID then exit repeat
+        			delay 0.2
+        		end repeat
+        		return {newID, theName, folderName, observedID, targetID}
         	end tell
         end moveNote
 
         -- Renames a folder, refusing a name that a sibling has.
         on renameFolder(accountName, folderPath, newName)
         	if (count of folderPath) is 0 then error "A folder path is required" number 4008
-        	set theFolder to my resolveFolder(accountName, folderPath, false)
+        	return my renameFound(my resolveFolder(accountName, folderPath, false), newName)
+        end renameFolder
+
+        -- Renames the folder with the id, refusing a name that a sibling has.
+        on renameFolderByID(folderID, newName)
+        	return my renameFound(my findFolder(folderID), newName)
+        end renameFolderByID
+
+        on renameFound(theFolder, newName)
         	tell application "Notes" to set parentRef to container of theFolder
         	set existing to my findChild(parentRef, newName)
         	if existing is not missing value then error "There is already a folder named: " & newName number 4003
@@ -1365,7 +1728,17 @@ enum NotesOrganizeScripts {
         		set name of theFolder to newName
         		return {id of theFolder, name of theFolder}
         	end tell
-        end renameFolder
+        end renameFound
+
+        -- Creates a note in the folder with the id, and returns {id, name, folder name, account name}.
+        on createNoteInFolder(folderID, noteBody)
+        	set targetFolder to my findFolder(folderID)
+        	tell application "Notes"
+        		if (name of targetFolder) is "Recently Deleted" then error "The folder is Recently Deleted, so a note can't be created there." number 4013
+        		set newNote to make new note at targetFolder with properties {body:noteBody}
+        		return {id of newNote, name of newNote, name of targetFolder, my accountNameOf(targetFolder)}
+        	end tell
+        end createNoteInFolder
 
         -- Checks a folder before it is deleted, and changes nothing: Notes' scripting delete leaves an iCloud folder in
         -- place, so the folder itself is deleted elsewhere. A folder that holds notes or folders is refused unless
@@ -1608,6 +1981,14 @@ enum NotesOrganizeScripts {
 
     static func renameFolder(account: String?, folder: NotesFolderPath, newName: String) -> NSAppleScript.Subroutine {
         call("renameFolder", [.string(account ?? ""), .strings(folder.components), .string(newName)])
+    }
+
+    static func renameFolder(folderID: String, newName: String) -> NSAppleScript.Subroutine {
+        call("renameFolderByID", [.string(folderID), .string(newName)])
+    }
+
+    static func createNote(inFolder folderID: String, bodyHTML: String) -> NSAppleScript.Subroutine {
+        call("createNoteInFolder", [.string(folderID), .string(bodyHTML)])
     }
 
     /// Checks the folder before it is deleted, and changes nothing: id, name, how many notes, how many folders.

@@ -32,6 +32,10 @@ struct AppleNotesScriptRunner: NotesScriptRunning {
             if error.number == 4007 {
                 throw NotesWriteError.stale
             }
+            // iMCP+'s own scripts raise these before they change anything.
+            if let number = error.number, NotesScriptRefusal.numbers.contains(number) {
+                throw NotesScriptRefusal(message: error.message)
+            }
             throw NotesWriteError.scriptFailed(error.message)
         }
     }
@@ -77,7 +81,9 @@ enum NotesWriteTools {
     static func tools(
         runner: any NotesScriptRunning,
         mapper: any NotesIDMapping,
-        rich: NotesRichRewrite? = nil
+        rich: NotesRichRewrite? = nil,
+        folderTree: any NotesFolderTreeReading = NoNotesFolderTree(),
+        scopeCheck: @escaping NotesScopeCheck = NotesOrganizeTools.liveScopeCheck
     ) -> [Tool] {
         [
             Tool(
@@ -102,7 +108,7 @@ enum NotesWriteTools {
                         ),
                         "folder": .string(
                             description:
-                                "The folder for the note, written as Parent/Child for a folder inside another. Folder names can't contain \"/\". Leave it out for the account's default folder"
+                                "The folder for the note, written as Parent/Child for a folder inside another, or its @id (UUID, or a stored identifier such as DefaultFolder-CloudKit) or x-coredata:// id from notes_folders. Folder names can't contain \"/\". Leave it out for the account's default folder. Recently Deleted and smart folders are refused"
                         ),
                         "account": .string(
                             description:
@@ -134,6 +140,7 @@ enum NotesWriteTools {
                             description:
                                 "The attachment's type, such as public.png, instead of the one Notes infers from the file. Needs Private Notes features"
                         ),
+                        "scopeGuard": NotesOrganizeTools.scopeGuardValue,
                     ],
                     required: ["title"],
                     additionalProperties: false
@@ -145,17 +152,61 @@ enum NotesWriteTools {
                     openWorldHint: false
                 )
             ) { arguments in
-                let request = try NotesNoteRequest(
+                let folderText = try string("folder", in: arguments)
+                let createMissing = try bool("createMissingFolders", in: arguments) ?? false
+                var request = try NotesNoteRequest(
                     title: try requiredString("title", in: arguments),
                     body: try string("body", in: arguments) ?? "",
                     format: try format(in: arguments),
-                    folder: try string("folder", in: arguments),
+                    folder: nil,
                     account: try string("account", in: arguments),
-                    createMissingFolders: try bool("createMissingFolders", in: arguments) ?? false,
+                    createMissingFolders: createMissing,
                     linkify: try bool("linkify", in: arguments) ?? true
                 )
-                let resolved = try await request.resolvingFolder(runner: runner)
-                let result = try await runner.run(NotesScripts.source, calling: NotesScripts.createNote(resolved))
+                let account = request.account
+                // A folder named by an identifier is created in through its scripting id, which a path can't
+                // name when folder names repeat or contain "/".
+                var destination: (path: NotesFolderPath, folderID: String?) = (NotesFolderPath(components: []), nil)
+                if let folderText {
+                    destination = try await NotesOrganizeInput.resolvedMove(
+                        try NotesOrganizeInput.moveTarget(folderText),
+                        account: account,
+                        allowMissingLeaves: createMissing,
+                        mapper: mapper,
+                        runner: runner
+                    )
+                    if destination.folderID != nil, createMissing {
+                        throw NotesWriteError.invalid("createMissingFolders can't be used with a folder id")
+                    }
+                    request.folder = destination.path
+                }
+                var checked = NotesDestinationGuard.Checked()
+                if folderText != nil {
+                    checked = try await NotesDestinationGuard.check(
+                        destination,
+                        account: account,
+                        purpose: .create,
+                        runner: runner,
+                        folderTree: folderTree
+                    )
+                }
+                try await NotesOrganizeTools.checkScope(
+                    try NotesOrganizeTools.scopeGuard(in: arguments),
+                    notes: [],
+                    requireNamed: false,
+                    destinations: folderText == nil
+                        ? [] : [checked.folderID ?? destination.path.components.joined(separator: "/")],
+                    check: scopeCheck
+                )
+                let result: [String]
+                if let folderID = destination.folderID {
+                    result = try await runner.run(
+                        NotesOrganizeScripts.source,
+                        calling: NotesOrganizeScripts.createNote(inFolder: folderID, bodyHTML: request.bodyHTML)
+                    )
+                } else {
+                    result = try await runner.run(NotesScripts.source, calling: NotesScripts.createNote(request))
+                }
                 guard result.count >= 4 else {
                     throw NotesWriteError.scriptFailed("Notes returned an unexpected answer")
                 }

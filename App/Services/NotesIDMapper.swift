@@ -98,6 +98,11 @@ protocol NotesIDMapping: Sendable {
     /// The identifiers of the rows with these numeric keys (`Z_PK`), keyed by key. A key that no row of
     /// the kind has is left out. Throws when the keys can't be translated.
     func resolvedPrimaryKeys(_ keys: [Int64], kind: NotesIDKind) async throws -> [Int64: NotesResolved]
+
+    /// The scripting ids of every folder whose stored identifier is exactly `identifier`. An account's own
+    /// folders have one that is not a UUID (`DefaultFolder-CloudKit`), and each account can have its own,
+    /// so there can be more than one. Throws when the database can't be read.
+    func folderScriptIDs(forStoredIdentifier identifier: String) async throws -> [String]
 }
 
 extension NotesIDMapping {
@@ -111,6 +116,12 @@ extension NotesIDMapping {
     /// them. A mapper that can't says so, as `NoNotesIDMapper` does for every translation.
     func resolvedPrimaryKeys(_ keys: [Int64], kind: NotesIDKind) async throws -> [Int64: NotesResolved] {
         throw NotesIDMapperError.unavailable("numeric ids can't be translated here")
+    }
+
+    /// Through `scriptIDs`, which finds one folder at most, so a mapper that reads the database answers itself.
+    func folderScriptIDs(forStoredIdentifier identifier: String) async throws -> [String] {
+        let found = try await scriptIDs(forUUIDs: [identifier], kind: .folder)
+        return found[identifier.uppercased()].map { [$0] } ?? []
     }
 }
 
@@ -171,6 +182,18 @@ struct NotesDatabaseIDMapper: NotesIDMapping {
         }
         return found
     }
+
+    func folderScriptIDs(forStoredIdentifier identifier: String) async throws -> [String] {
+        guard !identifier.isEmpty else { return [] }
+        let found = try await access { folder in
+            let ids = try NotesIDTable.folderScriptIDs(
+                databaseAt: folder.appendingPathComponent(NotesIDTable.databaseFileName),
+                storedIdentifier: identifier
+            )
+            return Dictionary(uniqueKeysWithValues: ids.enumerated().map { (String($0.offset), $0.element) })
+        }
+        return found.sorted { (Int($0.key) ?? 0) < (Int($1.key) ?? 0) }.map(\.value)
+    }
 }
 
 /// The queries of the translation, against one database file, opened read-only.
@@ -194,6 +217,30 @@ enum NotesIDTable {
                     let key = sqlite3_column_int64(statement, 0)
                     found[uuid.uppercased()] = NotesScriptID(storeUUID: store, kind: kind, primaryKey: key).description
                 }
+            }
+            return found
+        }
+    }
+
+    /// The scripting ids of the folders, not marked for deletion, whose stored identifier is exactly `storedIdentifier`.
+    static func folderScriptIDs(databaseAt url: URL, storedIdentifier: String) throws -> [String] {
+        try withConnection(url) { connection in
+            guard let store = try storeUUID(connection),
+                let entity = try entity(named: NotesIDKind.folder.entityName, connection)
+            else { return [] }
+            var found: [String] = []
+            try run(
+                connection,
+                """
+                SELECT Z_PK FROM ZICCLOUDSYNCINGOBJECT
+                WHERE Z_ENT = ? AND ZIDENTIFIER = ? AND IFNULL(ZMARKEDFORDELETION, 0) = 0 ORDER BY Z_PK
+                """,
+                [.integer(entity), .text(storedIdentifier)]
+            ) { statement in
+                found.append(
+                    NotesScriptID(storeUUID: store, kind: .folder, primaryKey: sqlite3_column_int64(statement, 0))
+                        .description
+                )
             }
             return found
         }
@@ -738,6 +785,43 @@ enum NotesIDTable {
         }
     }
 
+    /// How many cloud objects (notes, folders, smart folders, attachments, and the rest) have local changes
+    /// that wait to upload, read from the cloud state rows: an object waits while its current local version is
+    /// ahead of the version last synced to iCloud. A state whose counters can't be compared is counted as
+    /// unknown. Preview images are left out, because Notes uploads one inside its attachment's record and their
+    /// counters never catch up. The query follows NotesCTL's `sync_status` (MIT). Throws when the database
+    /// has no such counters.
+    static func cloudStateCounts(databaseAt url: URL) throws -> NotesCloudStateCounts {
+        try withConnection(url) { connection in
+            var counts = NotesCloudStateCounts()
+            try run(
+                connection,
+                """
+                SELECT entity.Z_NAME,
+                    SUM(CASE WHEN comparable AND state.ZCURRENTLOCALVERSION > state.ZLATESTVERSIONSYNCEDTOCLOUD
+                        THEN 1 ELSE 0 END),
+                    SUM(CASE WHEN comparable THEN 0 ELSE 1 END)
+                FROM (
+                    SELECT state.*, (typeof(state.ZCURRENTLOCALVERSION) IN ('integer', 'real')
+                        AND typeof(state.ZLATESTVERSIONSYNCEDTOCLOUD) IN ('integer', 'real')
+                        AND state.ZCURRENTLOCALVERSION >= 0 AND state.ZLATESTVERSIONSYNCEDTOCLOUD >= 0) AS comparable
+                    FROM ZICCLOUDSTATE state
+                ) state
+                JOIN ZICCLOUDSYNCINGOBJECT object ON object.ZCLOUDSTATE = state.Z_PK
+                LEFT JOIN Z_PRIMARYKEY entity ON entity.Z_ENT = object.Z_ENT
+                WHERE entity.Z_NAME IS NULL OR entity.Z_NAME != 'ICAttachmentPreviewImage'
+                GROUP BY entity.Z_NAME
+                """,
+                []
+            ) { statement in
+                let kind = NotesCloudStateCounts.kind(ofEntity: text(statement, 0))
+                counts.pending[kind, default: 0] += Int(sqlite3_column_int64(statement, 1))
+                counts.unknown[kind, default: 0] += Int(sqlite3_column_int64(statement, 2))
+            }
+            return counts
+        }
+    }
+
     // MARK: SQLite
 
     private enum Binding {
@@ -953,6 +1037,14 @@ struct FallbackNotesIDMapper: NotesIDMapping {
             do { return try await fallback.resolvedPrimaryKeys(keys, kind: kind) } catch { throw first }
         }
     }
+
+    func folderScriptIDs(forStoredIdentifier identifier: String) async throws -> [String] {
+        do {
+            return try await primary.folderScriptIDs(forStoredIdentifier: identifier)
+        } catch let first {
+            do { return try await fallback.folderScriptIDs(forStoredIdentifier: identifier) } catch { throw first }
+        }
+    }
 }
 
 /// Translates nothing, for a service that can't read the database.
@@ -965,6 +1057,28 @@ struct NoNotesIDMapper: NotesIDMapping {
     }
     func resolvedPrimaryKeys(_ keys: [Int64], kind: NotesIDKind) async throws -> [Int64: NotesResolved] {
         throw NotesIDMapperError.unavailable("no database is available")
+    }
+}
+
+// MARK: - Cloud state
+
+/// The cloud objects that wait to upload, and those whose upload state can't be read, by kind
+/// (`notes`, `folders`, `attachments`, `other`), as `NotesIDTable.cloudStateCounts` reads them.
+struct NotesCloudStateCounts: Equatable, Sendable {
+    var pending: [String: Int] = [:]
+    var unknown: [String: Int] = [:]
+
+    var pendingTotal: Int { pending.values.reduce(0, +) }
+    var unknownTotal: Int { unknown.values.reduce(0, +) }
+
+    /// The kind an entity name counts under. A smart folder is a folder.
+    static func kind(ofEntity name: String?) -> String {
+        switch name {
+        case "ICNote": "notes"
+        case "ICFolder": "folders"
+        case "ICAttachment": "attachments"
+        default: "other"
+        }
     }
 }
 
