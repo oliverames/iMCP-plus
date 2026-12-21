@@ -40,6 +40,7 @@
 		5A1F00000000000000000041 /* ISO8601DateTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A1F00000000000000000011 /* ISO8601DateTests.swift */; };
 		5A1F00000000000000000042 /* PhoneTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A1F00000000000000000012 /* PhoneTests.swift */; };
 		5A1F00000000000000000043 /* ../../Shared/Services/ToolArguments.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A1F00000000000000000013 /* ../../Shared/Services/ToolArguments.swift */; };
+		544F4F000000000000000026 /* ../../Shared/Services/CoordinateArguments.swift in Sources */ = {isa = PBXBuildFile; fileRef = 544F4F000000000000000016 /* ../../Shared/Services/CoordinateArguments.swift */; };
 		5A1F00000000000000000044 /* ../../App/Shared/PhoneNumberMatch.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A1F00000000000000000014 /* ../../App/Shared/PhoneNumberMatch.swift */; };
 		5A1F00000000000000000045 /* ../../App/Services/Phone.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A1F00000000000000000015 /* ../../App/Services/Phone.swift */; };
 		5A1F00000000000000000046 /* ../../Shared/Services/Calendar.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A1F00000000000000000016 /* ../../Shared/Services/Calendar.swift */; };
@@ -421,6 +422,7 @@
 		5A1F00000000000000000011 /* ISO8601DateTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ISO8601DateTests.swift; sourceTree = "<group>"; };
 		5A1F00000000000000000012 /* PhoneTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhoneTests.swift; sourceTree = "<group>"; };
 		5A1F00000000000000000013 /* ../../Shared/Services/ToolArguments.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../Shared/Services/ToolArguments.swift; sourceTree = "<group>"; };
+		544F4F000000000000000016 /* ../../Shared/Services/CoordinateArguments.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../Shared/Services/CoordinateArguments.swift; sourceTree = "<group>"; };
 		5A1F00000000000000000014 /* ../../App/Shared/PhoneNumberMatch.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../App/Shared/PhoneNumberMatch.swift; sourceTree = "<group>"; };
 		5A1F00000000000000000015 /* ../../App/Services/Phone.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../App/Services/Phone.swift; sourceTree = "<group>"; };
 		5A1F00000000000000000016 /* ../../Shared/Services/Calendar.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../Shared/Services/Calendar.swift; sourceTree = "<group>"; };
@@ -708,6 +710,7 @@
 				Services/CalendarSelection.swift,
 				Services/Contacts.swift,
 				Services/ContactsExtensions.swift,
+				Services/CoordinateArguments.swift,
 				Services/EventKitExtensions.swift,
 				Services/Home.swift,
 				Services/HomeHelperLocator.swift,
@@ -958,6 +961,7 @@
 				5A1F00000000000000000011 /* ISO8601DateTests.swift */,
 				5A1F00000000000000000012 /* PhoneTests.swift */,
 				5A1F00000000000000000013 /* ../../Shared/Services/ToolArguments.swift */,
+				544F4F000000000000000016 /* ../../Shared/Services/CoordinateArguments.swift */,
 				5A1F00000000000000000014 /* ../../App/Shared/PhoneNumberMatch.swift */,
 				5A1F00000000000000000015 /* ../../App/Services/Phone.swift */,
 				5A1F00000000000000000016 /* ../../Shared/Services/Calendar.swift */,
@@ -1663,6 +1667,7 @@
 				5A1F00000000000000000041 /* ISO8601DateTests.swift in Sources */,
 				5A1F00000000000000000042 /* PhoneTests.swift in Sources */,
 				5A1F00000000000000000043 /* ../../Shared/Services/ToolArguments.swift in Sources */,
+				544F4F000000000000000026 /* ../../Shared/Services/CoordinateArguments.swift in Sources */,
 				5A1F00000000000000000044 /* ../../App/Shared/PhoneNumberMatch.swift in Sources */,
 				5A1F00000000000000000045 /* ../../App/Services/Phone.swift in Sources */,
 				5A1F00000000000000000046 /* ../../Shared/Services/Calendar.swift in Sources */,

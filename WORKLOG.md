@@ -1,3 +1,17 @@
+## 2026-12-21 - Upstream merge, Mattt's review fixes, and a Maps crash
+
+**What changed**
+
+- Merged `mattt/iMCP` #464, #430 and #432. Upstream's capture and shortcut confirmations replace the fork's own.
+- Ported the review fixes from mattt/iMCP#440, #465, #431, #444 and #447: Music changes stop when cancelled or turned off, a Home change shows every part before it asks, a noted contact keeps its entries until the new ones are added, and each file is checked again before its tags change. `files_tags` still reports Finder's real colors through iMCP+ Helper, unlike the upstream pull request.
+- Maps tools take whole-number coordinates (`44`, not only `44.5`). `CoordinateArguments.swift` reads them. The fork already refused the regions that make MapKit raise an exception and end the app; upstream doesn't.
+
+**Verified**: all 2,625 tests in `imcp-serverTests` on the merge, then `ToolArgumentsTests`, `ServerSkillsTests` and `ListedToolsShapeTests` after the Maps change. The Mac and iOS apps build.
+
+**Not verified**: no build with these changes has run as an app. The Home window, a change to a noted card, Music writes and Finder tags need a live check (#13).
+
+---
+
 ## 2026-12-21 - iMCP+ serves skills for every service; Swift MCP SDK 1.0
 
 **What changed**
