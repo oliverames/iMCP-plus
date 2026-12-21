@@ -11,9 +11,15 @@ Still refused by name: `noteLink` runs, as in NotesCTL, and attachment blocks fr
 
 **Difference from NotesCTL**: it also puts guarded notes and folders into the save, so a move made between the check and the save conflicts. Here they are only read just before the write.
 
-**Verified**: 260 tests across the Notes edit, private Notes, selector probe, engine and tool-shape classes, and swift-format lint. The bridge compiles without warnings and the Mac app links; the full build still stops at the cloudflared pin (#125).
+**Verified**: 260 tests across the Notes edit, private Notes, selector probe, engine and tool-shape classes, 152 in `NotesOrganizeTests` and `NotesWriteTests`, and swift-format lint. Build 109 is installed on the MacBook Pro and home-server.
 
-**Not verified**: nothing is installed, and the new bridge code has not run against a live Notes store.
+**Live checks** (build 108 and 109, MacBook Pro, throwaway iCloud items): color, formatted runs, divider, a table with empty cells, a file, a link card and a quote in one edit read back as `verified: true` and show correctly in Notes. A file and a table replaced with blocks stay gone after Notes relaunches. Blank heading delete, `trim_line_breaks_before`, `requireNonSystemPaper` and `scopeGuard` behave. `notes_delete_folder` refuses a folder with a note, a smart folder and the default folder, and a deleted folder stays out of the sidebar after a relaunch.
+
+**Found and fixed**: Notes scripting lists a deleted subfolder under its parent until Notes purges it, and only its own id fails to resolve. `notes_folder_tree` failed for the whole account because of it. `childFolders` and `findChild` now check the resolved reference.
+
+**cloudflared**: pinned to 2026.12.2 (#125). Homebrew's bottle has a valid build attestation from homebrew-core, the installed binary matches the one in the bottle, and the formula's source hash matches Cloudflare's 2026.12.2 tag.
+
+**Left off at**: #124 keeps what needs another device or access to iMCP+'s container.
 
 ---
 

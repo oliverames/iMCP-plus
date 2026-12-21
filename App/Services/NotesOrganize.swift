@@ -1090,14 +1090,18 @@ enum NotesOrganizeScripts {
         end accountNameOf
 
         -- The folders directly inside an account or a folder.
-        -- A folder deleted moments ago can still be listed while none of its properties can be read; it is skipped.
+        -- A deleted folder stays listed under its parent, and answers there, until Notes purges it.
+        -- Only its own id no longer resolves, so that is what is checked, and the folder is skipped.
         on childFolders(parentRef)
         	set found to {}
         	tell application "Notes"
         		set parentID to id of parentRef
         		repeat with candidate in (folders of parentRef)
         			try
-        				if (id of (container of candidate)) is parentID then set end of found to contents of candidate
+        				if (id of (container of candidate)) is parentID then
+        					set resolved to contents of candidate
+        					if exists resolved then set end of found to resolved
+        				end if
         			end try
         		end repeat
         	end tell
