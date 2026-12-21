@@ -403,6 +403,21 @@ final class NotesEditTests: XCTestCase {
         XCTAssertEqual(resolveCode([trim(4, 1, style: "subheading")], on: note), "selector_conflict")
         XCTAssertEqual(operationCode([trim(1, 2)], extra: ["dryRun": true]), "invalid_lineBreaksBefore")
         XCTAssertEqual(operationCode([trim(4, 1)]), "missing_revisionBefore")
+
+        // The count a read reports for the heading is the count the trim expects.
+        let content = TopoText.Note.Content(
+            paragraphs: note.map { style, text in
+                TopoText.Note.Paragraph(
+                    style: .init(kind: style == "title" ? .title : style == "heading" ? .heading : .body),
+                    runs: text.isEmpty ? [] : [TopoText.Note.TextRun(text: text)]
+                )
+            }
+        )
+        let reported = try XCTUnwrap(
+            noteBlocks(in: content, identifier: nil, folderIdentifier: nil).last?.objectValue?["lineBreaksBefore"]?
+                .intValue
+        )
+        XCTAssertEqual(try applied([trim(reported, 1)], on: note), ["Trip", "text", "Links"])
     }
 
     func testRunsKeepTheirFormattingWhereTheEditsLeaveThem() throws {

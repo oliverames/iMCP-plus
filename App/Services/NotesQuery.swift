@@ -1894,7 +1894,8 @@ private func noteBlockRunValue(_ run: TopoText.Note.TextRun) -> (value: Value, t
 /// A note's paragraphs as blocks, shaped as the engine's `notes_show` shapes them:
 /// style, text, runs, layout, and checklist items stamped with their 0-based index
 /// (counting empty items, which get no stamp) plus the note and folder identifiers.
-/// Empty body paragraphs are not blocks; they count into the next block's `lineBreaksBefore`.
+/// Empty body paragraphs are not blocks. A block's `lineBreaksBefore` counts the line breaks before it, as
+/// the engine counts newlines: the end of the line above, plus one for each empty body paragraph between.
 func noteBlocks(
     in content: TopoText.Note.Content,
     identifier: String?,
@@ -1921,7 +1922,7 @@ func noteBlocks(
         var block: [String: Value] = [
             "style": .string(styleName),
             "text": .string(text),
-            "lineBreaksBefore": .int(blocks.isEmpty ? 0 : pendingBreaks),
+            "lineBreaksBefore": .int(blocks.isEmpty ? 0 : pendingBreaks + 1),
             "alignment": .string(noteAlignmentName(paragraph.style.alignment)),
             "indent": .int(paragraph.style.indent),
             "blockQuote": .bool(paragraph.style.isBlockQuote),
