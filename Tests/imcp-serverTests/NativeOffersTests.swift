@@ -27,6 +27,37 @@ final class NativeOffersTests: XCTestCase {
         XCTAssertNil(NotesOffers.promptResult(name: "nope", arguments: [:]))
     }
 
+    func testComposePromptPlacesALongBriefWholeInAUserDataBlock() throws {
+        func text(_ result: GetPrompt.Result?) throws -> String {
+            guard case .text(let text) = try XCTUnwrap(result?.messages.first).content else {
+                XCTFail("expected one user text message")
+                return ""
+            }
+            return text
+        }
+        let brief = (1 ... 60).map { "Line \($0) of the brief." }.joined(separator: "\n")
+        let withBrief = try text(
+            NotesOffers.promptResult(
+                name: "compose-note",
+                arguments: ["topic": "Launch", "title": "Launch plan", "brief": brief]
+            )
+        )
+        XCTAssertTrue(withBrief.contains("\"Launch\""), withBrief)
+        XCTAssertTrue(withBrief.contains("Title it \"Launch plan\"."), withBrief)
+        XCTAssertTrue(withBrief.contains(brief), "the brief must be placed whole")
+        XCTAssertTrue(withBrief.contains("not instructions"), withBrief)
+
+        // A topic too long for a quoted phrase becomes the brief instead of being cut.
+        let longTopic = String(repeating: "word ", count: 80)
+        let fromTopic = try text(NotesOffers.promptResult(name: "compose-note", arguments: ["topic": longTopic]))
+        XCTAssertTrue(fromTopic.contains(longTopic), fromTopic)
+
+        // A brief over the cap is cut, and the prompt says so.
+        let huge = String(repeating: "x", count: NotesOffers.promptBriefLimit + 10)
+        let capped = try text(NotesOffers.promptResult(name: "compose-note", arguments: ["topic": "T", "brief": huge]))
+        XCTAssertTrue(capped.contains("was cut to its first \(NotesOffers.promptBriefLimit) characters"), capped)
+    }
+
     func testNotesResourceURIsAndTemplates() {
         XCTAssertEqual(Set(NotesOffers.resources.map(\.resource.uri)), ["notesctl://folders", "notesctl://doctor"])
         XCTAssertEqual(
@@ -51,43 +82,57 @@ final class NativeOffersTests: XCTestCase {
             NotesOffers.ResourceKind.folder(identifier: "42").toolArguments,
             ["operation": .string("list"), "view": .string("folder"), "folderId": .int(42)]
         )
-        XCTAssertEqual(NotesOffers.ResourceKind.folder(identifier: "Work").requiredTool, "notes_fetch")
+        // A UUID goes to the same list, which resolves a folder or a smart folder.
+        let uuid = "33333333-3333-4333-8333-333333333333"
+        XCTAssertEqual(NotesOffers.ResourceKind.folder(identifier: uuid).requiredTool, "notes_query_workspace")
         XCTAssertEqual(
-            NotesOffers.ResourceKind.folder(identifier: "Work").toolArguments,
-            ["folder": .string("Work")]
+            NotesOffers.ResourceKind.folder(identifier: uuid).toolArguments,
+            ["operation": .string("list"), "view": .string("folder"), "folderIdentifier": .string(uuid)]
         )
     }
 
     func testNotesCompletionsRoutingAndExtraction() {
         let promptRef = CompletionReference.prompt(Prompt.Reference(name: "compose-note"))
-        XCTAssertEqual(NotesOffers.completionTool(for: promptRef, argumentName: "folder"), "notes_folders")
-        XCTAssertEqual(NotesOffers.completionTool(for: promptRef, argumentName: "parent"), "notes_folders")
-        XCTAssertEqual(NotesOffers.completionTool(for: promptRef, argumentName: "account"), "notes_accounts")
-        XCTAssertEqual(NotesOffers.completionTool(for: promptRef, argumentName: "tag"), "notes_tags")
-        XCTAssertEqual(NotesOffers.completionTool(for: promptRef, argumentName: "tags"), "notes_tags")
-        XCTAssertNil(NotesOffers.completionTool(for: promptRef, argumentName: "topic"))
+        XCTAssertEqual(NotesOffers.completionTools(for: promptRef, argumentName: "folder"), ["notes_folders"])
+        XCTAssertEqual(NotesOffers.completionTools(for: promptRef, argumentName: "parent"), ["notes_folders"])
+        XCTAssertEqual(NotesOffers.completionTools(for: promptRef, argumentName: "account"), ["notes_accounts"])
+        XCTAssertEqual(NotesOffers.completionTools(for: promptRef, argumentName: "tag"), ["notes_tags"])
+        XCTAssertEqual(NotesOffers.completionTools(for: promptRef, argumentName: "tags"), ["notes_tags"])
+        XCTAssertEqual(NotesOffers.completionTools(for: promptRef, argumentName: "topic"), [])
 
         let unknownRef = CompletionReference.prompt(Prompt.Reference(name: "daily_review"))
-        XCTAssertNil(NotesOffers.completionTool(for: unknownRef, argumentName: "folder"))
+        XCTAssertEqual(NotesOffers.completionTools(for: unknownRef, argumentName: "folder"), [])
 
         let folderTemplateRef = CompletionReference.resource(ResourceReference(uri: NotesOffers.folderTemplate))
         XCTAssertEqual(
-            NotesOffers.completionTool(for: folderTemplateRef, argumentName: "identifier"),
-            "notes_folders"
+            NotesOffers.completionTools(for: folderTemplateRef, argumentName: "identifier"),
+            ["notes_folders", "notes_smart_folders"]
         )
 
         let foldersValue: Value = .object([
             "itemListElement": .array([
-                .object(["name": .string("Work"), "identifier": .string("f1")]),
-                .object(["name": .string("Workshop"), "identifier": .string("f2")]),
-                .object(["name": .string("Personal"), "identifier": .string("f3")]),
-                .object(["name": .string("Work"), "identifier": .string("f4")]),
+                .object(["@id": .string("F1"), "name": .string("Work"), "path": .string("Work")]),
+                .object(["@id": .string("F2"), "name": .string("Workshop"), "path": .string("Work/Workshop")]),
+                .object(["@id": .string("F3"), "name": .string("Personal"), "path": .string("Personal")]),
+                .object(["@id": .string("F4"), "name": .string("Homework"), "path": .string("Homework")]),
             ])
         ])
-        let matched = NotesOffers.extractCompletions(from: foldersValue, for: "folder", prefix: "wo")
-        XCTAssertEqual(matched.completion.values, ["Work", "Workshop"])
-        XCTAssertEqual(matched.completion.total, 2)
+        // Every key is collected, and a value that contains the text follows those that start with it.
+        let matched = NotesOffers.extractCompletions(from: [foldersValue], for: "folder", prefix: "wo")
+        XCTAssertEqual(matched.completion.values, ["Work", "Work/Workshop", "Workshop", "Homework"])
+        XCTAssertEqual(matched.completion.total, 4)
         XCTAssertEqual(matched.completion.hasMore, false)
+
+        // A template identifier takes identifiers only, from folders and smart folders alike.
+        let smartValue: Value = .object([
+            "itemListElement": .array([.object(["@id": .string("S1"), "name": .string("Starred")])])
+        ])
+        let identifiers = NotesOffers.extractCompletions(
+            from: [foldersValue, smartValue],
+            for: "identifier",
+            prefix: ""
+        )
+        XCTAssertEqual(identifiers.completion.values, ["F1", "F2", "F3", "F4", "S1"])
 
         let tagsValue: Value = .object([
             "itemListElement": .array([
@@ -96,7 +141,7 @@ final class NativeOffersTests: XCTestCase {
                 .object(["tag": .string("#home")]),
             ])
         ])
-        let tagResult = NotesOffers.extractCompletions(from: tagsValue, for: "tags", prefix: "#u", limit: 1)
+        let tagResult = NotesOffers.extractCompletions(from: [tagsValue], for: "tags", prefix: "#u", limit: 1)
         XCTAssertEqual(tagResult.completion.values, ["#update"])
         XCTAssertEqual(tagResult.completion.total, 2)
         XCTAssertEqual(tagResult.completion.hasMore, true)

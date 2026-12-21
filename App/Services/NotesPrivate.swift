@@ -1613,9 +1613,15 @@ enum NotesPrivate {
 
     /// The bridge's status check shaped as the engine's doctor and capabilities reports shaped theirs,
     /// so the widget draws `notes_status` the way it drew those. Pure.
-    static func statusReport(_ bridge: [String: Any], privateEnabled: Bool, notesAppAccess: String = "not-checked")
-        -> [String: Any]
-    {
+    /// - Parameters:
+    ///   - notesAppAccess: Whether iMCP+ may control the Notes app.
+    ///   - speechRecognition: The Speech Recognition grant `notes_transcribe_audio` needs.
+    static func statusReport(
+        _ bridge: [String: Any],
+        privateEnabled: Bool,
+        notesAppAccess: String = "not-checked",
+        speechRecognition: String = "not-checked"
+    ) -> [String: Any] {
         let missing = bridge["missingSelectors"] as? [String] ?? []
         let storeOpen = bridge["storeOpen"] as? Bool ?? false
         let ready = storeOpen && missing.isEmpty
@@ -1639,7 +1645,10 @@ enum NotesPrivate {
             "features": [
                 "coreDeepWrites": feature(privateEnabled && ready, privateReason ?? bridgeReason),
                 "nativeTags": feature(privateEnabled && ready, privateReason ?? bridgeReason),
-                "smartFolders": feature(true),
+                // Creating, changing, and deleting smart folders goes through the private bridge;
+                // listing them reads the database and needs nothing.
+                "smartFolders": feature(privateEnabled && ready, privateReason ?? bridgeReason),
+                "smartFolderRead": feature(true),
                 "paragraphLinks": feature(privateEnabled && ready, privateReason ?? bridgeReason),
                 "sectionLinkChips": feature(privateEnabled && ready, privateReason ?? bridgeReason),
                 // insert_drawing writes with PencilKit and Notes' Paper/classic drawing
@@ -1662,6 +1671,7 @@ enum NotesPrivate {
             "mac": Host.current().localizedName ?? "Mac",
             // Most Notes tools work through the Notes app, which the store being readable says nothing about.
             "notesAppAccess": notesAppAccess,
+            "speechRecognition": speechRecognition,
             "notes": bridge["notes"] ?? 0,
             "missingSelectors": missing,
         ]

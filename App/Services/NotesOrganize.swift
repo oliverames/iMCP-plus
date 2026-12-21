@@ -857,7 +857,9 @@ final class NotesTemplateStore: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         let fm = FileManager.default
-        guard (try? directory.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory == true else {
+        guard !directoryIsSymbolicLink,
+            (try? directory.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory == true
+        else {
             return []
         }
         secureDirectory()
@@ -933,10 +935,15 @@ final class NotesTemplateStore: @unchecked Sendable {
             try data.write(to: temporary)
             try? fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: temporary.path)
             if force {
-                if existed {
-                    try fm.removeItem(at: destination)
+                // rename(2) puts the new template in place in one step, so the old one is never
+                // lost to a failure part way through.
+                guard rename(temporary.path, destination.path) == 0 else {
+                    throw NSError(
+                        domain: NSPOSIXErrorDomain,
+                        code: Int(errno),
+                        userInfo: [NSLocalizedDescriptionKey: String(cString: strerror(errno))]
+                    )
                 }
-                try fm.moveItem(at: temporary, to: destination)
             } else {
                 try fm.linkItem(at: temporary, to: destination)
                 try? fm.removeItem(at: temporary)
@@ -1022,7 +1029,16 @@ final class NotesTemplateStore: @unchecked Sendable {
         guard NotesTemplates.validName(name) != nil else {
             throw NotesWriteError.invalid("template name must match [a-z0-9][a-z0-9_-]{0,63}")
         }
+        guard !directoryIsSymbolicLink else {
+            throw NotesWriteError.invalid("the templates folder is a symbolic link, so it is not used")
+        }
         return directory.appendingPathComponent("\(name).json")
+    }
+
+    /// Whether the templates folder itself is a symbolic link, which could send templates elsewhere.
+    private var directoryIsSymbolicLink: Bool {
+        var info = stat()
+        return lstat(directory.path, &info) == 0 && info.st_mode & S_IFMT == S_IFLNK
     }
 
     private func fileExists(_ url: URL) -> Bool {
@@ -1038,6 +1054,7 @@ final class NotesTemplateStore: @unchecked Sendable {
     }
 
     private func secureDirectory() {
+        guard !directoryIsSymbolicLink else { return }
         let fm = FileManager.default
         if ((try? directory.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory) != true {
             try? fm.createDirectory(

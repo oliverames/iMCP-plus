@@ -474,7 +474,7 @@ enum NotesOrganizeTools {
             Tool(
                 name: "notes_export",
                 description:
-                    "Export notes as JSON, Markdown, or HTML, returned as text. Name the notes by id (UUID, x-coredata:// id, or the numeric id the Notes engine's export took), or give a folder or folderId to export its notes, newest first. Markdown notes start with front matter; JSON keeps each note's HTML and plain text. With template (a saved template's name, or standard-markdown), the export renders Markdown with that template, as the Notes engine's export --template did, and format must be markdown or omitted: the result carries the template name and any rendering warnings. A templated body is built from each note's database record — its blocks, runs, tags, and attachment placement — with tables decoded to rows and drawings decoded to SVG assets; a table or drawing that can't be decoded is omitted with a table_decode_failed or drawing_decode_failed warning, and an attachment with no readable file is omitted with a missing_asset warning naming it. A note whose record can't be read falls back to its scripting Markdown body. Without a template, notes are read through scripting as before.",
+                    "Export notes as JSON, Markdown, or HTML, returned as text. Name the notes by id (UUID, x-coredata:// id, or the numeric id the Notes engine's export took), or give a folder or folderId to export its notes, newest first. Markdown notes start with front matter; JSON keeps each note's HTML and plain text. With template (a saved template's name, or standard-markdown), the export renders Markdown with that template, as the Notes engine's export --template did, and format must be markdown or omitted: the result carries the template name and any rendering warnings. A templated body is built from each note's database record (its blocks, runs, tags, and attachment placement), with tables decoded to rows and drawings decoded to SVG assets; a drawing with no decoded strokes uses its fallback image with a drawing_raster_fallback warning, and a table or drawing with neither is omitted with a table_decode_failed or drawing_decode_failed warning, and an attachment with no readable file is omitted with a missing_asset warning naming it. A note whose record can't be read falls back to its scripting Markdown body. Without a template, each note is also written from its database record: JSON adds its blocks, tags, token runs, links, attachments (without file paths), checklistTotal, checklistDone, and hasDrawing to the scripting fields; Markdown keeps checklist state; HTML is rendered from the note's blocks, with checklist state, highlights, tables, link cards, and links limited to safe schemes. HTML returned as text holds no attachment files and names each one in notEmbeddedAttachments. A note whose record can't be read is written from what scripting reports and named in readThroughScripting.",
                 inputSchema: .object(
                     properties: [
                         "format": .string(
@@ -553,11 +553,23 @@ enum NotesOrganizeTools {
                     }
                     return Value.object(result)
                 }
-                return [
+                let records = await exportRecords(for: selection.items, lookup: templateRecordLookup)
+                let exported = try NotesExporter.text(selection.items, as: format, records: records)
+                var result: [String: Value] = [
                     "format": .string(format.rawValue),
                     "numberOfItems": .int(selection.items.count),
-                    "text": .string(try NotesExporter.export(selection.items, as: format)),
-                ] as Value
+                    "text": .string(exported.content),
+                ]
+                if !exported.notEmbeddedAttachments.isEmpty {
+                    result["notEmbeddedAttachments"] = .array(exported.notEmbeddedAttachments.map(Value.string))
+                    result["attachmentsNote"] = .string(
+                        "HTML returned as text holds no attachment files. notes_export_to_downloads embeds them or saves them beside the page."
+                    )
+                }
+                if templateRecordLookup != nil, !exported.scriptingFallbackNotes.isEmpty {
+                    result["readThroughScripting"] = .array(exported.scriptingFallbackNotes.map(Value.string))
+                }
+                return Value.object(result)
             },
 
             Tool(
@@ -603,7 +615,7 @@ enum NotesOrganizeTools {
             Tool(
                 name: "notes_validate_template",
                 description:
-                    "Validate a Markdown export template without saving it: pass either a saved template's name (or standard-markdown) or the template itself as an object. The result carries the normalized template — the standard template with the overrides filled in — and its schema version. A template is data only: rules name the Markdown each block becomes, with {{placeholder}} tokens from a fixed set, and an unknown placeholder, rule, or mode is refused with the paths that failed.",
+                    "Validate a Markdown export template without saving it: pass either a saved template's name (or standard-markdown) or the template itself as an object. The result carries the normalized template (the standard template with the overrides filled in) and its schema version; with preview, it also carries the Markdown the template makes of a sample note. A template is data only: rules name the Markdown each block becomes, with {{placeholder}} tokens from a fixed set, and an unknown placeholder, rule, or mode is refused with the paths that failed.",
                 inputSchema: .object(
                     properties: [
                         "name": .string(
@@ -617,6 +629,11 @@ enum NotesOrganizeTools {
                                 "The template to validate, as an object (schemaVersion 1, optional rule overrides extending standard-markdown), instead of a saved name",
                             properties: [:],
                             additionalProperties: true
+                        ),
+                        "preview": .boolean(
+                            description:
+                                "Also render a built-in sample note with the template and return its Markdown as preview",
+                            default: false
                         ),
                     ],
                     additionalProperties: false
@@ -637,13 +654,19 @@ enum NotesOrganizeTools {
                     raw = NSNull()
                 }
                 let normalized = try NotesTemplates.validated(raw)
-                return Value.object([
+                var result: [String: Value] = [
                     "status": .string("ok"),
                     "valid": .bool(true),
                     "schemaVersion": .int(NotesTemplates.schemaVersion),
                     "warnings": .array([]),
                     "template": templateValue(normalized),
-                ])
+                ]
+                if try bool("preview", in: arguments) == true {
+                    let sample = try NotesTemplateExporter.sample(template: normalized)
+                    result["preview"] = .string(sample.markdown)
+                    result["warnings"] = templateWarningsValue(sample.warnings)
+                }
+                return Value.object(result)
             },
         ]
     }
@@ -701,6 +724,20 @@ enum NotesOrganizeTools {
         return fileRules.contains { ruleID in
             ((rules[ruleID] as? [String: Any])?["mode"] as? String) != "omit"
         }
+    }
+
+    /// The database records of the notes an export writes, by scripting id. A locked note, or one
+    /// the lookup can't read, has none and is written from what scripting reports.
+    private static func exportRecords(
+        for items: [NotesExportItem],
+        lookup: NotesTemplateRecordLookup?
+    ) async -> [String: [String: Any]] {
+        guard let lookup else { return [:] }
+        var records: [String: [String: Any]] = [:]
+        for item in items where !item.isPasswordProtected {
+            if let record = try? await lookup(item.id) { records[item.id] = record }
+        }
+        return records
     }
 
     /// The records a templated export renders, item by item: the database
@@ -2127,7 +2164,7 @@ enum NotesOrganizeTools {
             Tool(
                 name: "notes_export_to_downloads",
                 description:
-                    "Export notes to a new Markdown, HTML, or JSON file in the person's real Downloads folder (\(downloadsGrant.expectedFolder.path)), up to \(NotesExportLimits.maximumNotes) notes, and never replace a file: a name that is taken gets \" 2\", \" 3\", and so on. The write goes through the Downloads folder grant in iMCP+ Settings (Notes), and is refused while there is none; it never falls back to iMCP+'s own container. The file's contents take the Notes engine's export shapes: Markdown headed by each note's title, id, folder, and modified date, JSON as a format/count/notes envelope, and HTML with each note's attachment files embedded as data (a file that is missing or too large keeps its reference and is named in notEmbeddedAttachments). With template (a saved template's name, or standard-markdown), the Markdown is rendered with that template instead, as the Notes engine's export --template rendered it: format must be markdown or omitted, the file keeps the usual title naming with a .md suffix, attachment files the template copies (assets mode copy, the default) are written beside it in the template's assets folder (\"<file stem>.assets\" by default), and the result carries the template name, the asset paths, and any rendering warnings. A templated body is built from each note's database record — its blocks, runs, tags, and attachment placement — with tables decoded to rows and drawings decoded to SVG asset files; a table or drawing that can't be decoded is omitted with a table_decode_failed or drawing_decode_failed warning, and an attachment whose file this export could not read is omitted with a missing_asset warning naming it. A note whose record can't be read falls back to its scripting Markdown body, with its attachment files fetched as before. Name the notes by id (UUID, x-coredata:// id, or the numeric id the engine's export took), or give a folder or folderId to export its notes, newest first. One note names the file for its title, several notes name it Notes Export, and a folder names it for the folder. This is iMCP+'s own answer to the Notes engine's notes_export_notes tool, which it replaces. \(changesNotice)",
+                    "Export notes to a new Markdown, HTML, or JSON file in the person's real Downloads folder (\(downloadsGrant.expectedFolder.path)), up to \(NotesExportLimits.maximumNotes) notes, and never replace a file: a name that is taken gets \" 2\", \" 3\", and so on. The write goes through the Downloads folder grant in iMCP+ Settings (Notes), and is refused while there is none; it never falls back to iMCP+'s own container. The file's contents take the Notes engine's export shapes: Markdown headed by each note's title, id, folder, and modified date, JSON as a format/count/notes envelope, and HTML with each note's attachment files embedded as data (a file that is missing or too large keeps its reference and is named in notEmbeddedAttachments), or, with embedAssets false, copied into a \"<file stem>.assets\" folder beside the page and listed in assets. Without a template, each note is written from its database record, as notes_export writes it: JSON with its structure, Markdown with checklist state, and HTML rendered from its blocks with checklist state, tables, link cards, drawings, gallery pages, and every attachment in its place. A note whose record can't be read is written from what scripting reports and named in readThroughScripting. With template (a saved template's name, or standard-markdown), the Markdown is rendered with that template instead, as the Notes engine's export --template rendered it: format must be markdown or omitted, the file keeps the usual title naming with a .md suffix, attachment files the template copies (assets mode copy, the default) are written beside it in the template's assets folder (\"<file stem>.assets\" by default), and the result carries the template name, the asset paths, and any rendering warnings. A templated body is built from each note's database record (its blocks, runs, tags, and attachment placement), with tables decoded to rows and drawings decoded to SVG asset files; a drawing with no decoded strokes uses its fallback image with a drawing_raster_fallback warning, and a table or drawing with neither is omitted with a table_decode_failed or drawing_decode_failed warning, and an attachment whose file this export could not read is omitted with a missing_asset warning naming it. A note whose record can't be read falls back to its scripting Markdown body, with its attachment files fetched as before. Name the notes by id (UUID, x-coredata:// id, or the numeric id the engine's export took), or give a folder or folderId to export its notes, newest first. One note names the file for its title, several notes name it Notes Export, and a folder names it for the folder. This is iMCP+'s own answer to the Notes engine's notes_export_notes tool, which it replaces. \(changesNotice)",
                 inputSchema: .object(
                     properties: [
                         "format": .string(
@@ -2141,6 +2178,11 @@ enum NotesOrganizeTools {
                             maxLength: 64
                         ),
                         "templateDefinition": templateDefinitionValue,
+                        "embedAssets": .boolean(
+                            description:
+                                "HTML only: embed attachment files in the page (the default), or set false to copy them into a \"<file stem>.assets\" folder beside it, linked by relative path, which has no size cap",
+                            default: true
+                        ),
                         "ids": .array(
                             description:
                                 "Notes to export, by UUID, x-coredata:// id, or numeric id, at most \(NotesExportLimits.maximumNotes)",
@@ -2180,6 +2222,10 @@ enum NotesOrganizeTools {
                 )
                 let format =
                     exportTemplate.template != nil ? NotesExportFormat.markdown : try exportFormat(in: arguments)
+                let embedAssets = try bool("embedAssets", in: arguments) ?? true
+                guard embedAssets || format == .html else {
+                    throw NotesWriteError.invalid("embedAssets applies only to HTML exports")
+                }
                 let selection = try await exportItems(
                     from: arguments,
                     runner: runner,
@@ -2187,10 +2233,15 @@ enum NotesOrganizeTools {
                     maximum: NotesExportLimits.maximumNotes,
                     folderLimitDefault: NotesExportLimits.maximumNotes
                 )
+                let records =
+                    exportTemplate.template == nil
+                    ? await exportRecords(for: selection.items, lookup: templateRecordLookup) : [:]
                 var assetsByNoteID: [String: [NotesExportAsset]] = [:]
                 var notEmbedded: [String] = []
                 if format == .html, let exportAssetLookup {
-                    for item in selection.items where !item.isPasswordProtected && item.attachmentCount > 0 {
+                    // A note with a record carries its own files; scripting assets serve the rest.
+                    for item in selection.items
+                    where !item.isPasswordProtected && item.attachmentCount > 0 && records[item.id] == nil {
                         do {
                             assetsByNoteID[item.id] = try await exportAssetLookup(item.id)
                         } catch {
@@ -2253,31 +2304,54 @@ enum NotesOrganizeTools {
                     if !warnings.isEmpty { result["warnings"] = templateWarningsValue(warnings) }
                     return Value.object(result)
                 }
-                let exported = try NotesExporter.downloadsExport(
-                    selection.items,
-                    as: format,
-                    title: selection.baseTitle,
-                    assetsByNoteID: assetsByNoteID
-                )
-                for name in exported.notEmbeddedAttachments where !notEmbedded.contains(name) {
-                    notEmbedded.append(name)
-                }
-                let content = exported.content
-                guard content.utf8.count <= NotesExportLimits.maximumBytes else {
-                    throw NotesWriteError.invalid("This export is larger than 96 MiB; export fewer notes at a time.")
-                }
                 let filename = NotesExportFilename.fileName(baseTitle: selection.baseTitle, format: format)
                 let written = try await withDownloadsGrant(downloadsGrant) { folder in
-                    try NotesDownloadsWriter(directory: folder).write(Data(content.utf8), named: filename)
+                    let writer = NotesDownloadsWriter(directory: folder)
+                    let planned = writer.availableURL(named: filename)
+                    let stem = NotesExportFilename.split(planned.lastPathComponent).stem
+                    let assets = NotesHTMLAssets(
+                        mode: embedAssets
+                            ? .embed : .sidecar(directory: folder.appendingPathComponent("\(stem).assets"))
+                    )
+                    do {
+                        let exported = try NotesExporter.downloadsExport(
+                            selection.items,
+                            as: format,
+                            title: selection.baseTitle,
+                            records: records,
+                            assets: assets,
+                            assetsByNoteID: assetsByNoteID
+                        )
+                        guard exported.content.utf8.count <= NotesExportLimits.maximumBytes else {
+                            throw NotesWriteError.invalid(
+                                "This export is larger than 96 MiB; export fewer notes at a time."
+                            )
+                        }
+                        let url = try writer.write(Data(exported.content.utf8), named: planned.lastPathComponent)
+                        return (url, exported, assets.writtenFiles)
+                    } catch {
+                        // Nothing is left behind for a page that was not written.
+                        assets.removeWrittenFiles()
+                        throw error
+                    }
+                }
+                for name in written.1.notEmbeddedAttachments where !notEmbedded.contains(name) {
+                    notEmbedded.append(name)
                 }
                 var result: [String: Value] = [
-                    "path": .string(written.path),
-                    "filename": .string(written.lastPathComponent),
+                    "path": .string(written.0.path),
+                    "filename": .string(written.0.lastPathComponent),
                     "format": .string(format.rawValue),
                     "count": .int(selection.items.count),
                 ]
                 if !notEmbedded.isEmpty {
                     result["notEmbeddedAttachments"] = .array(notEmbedded.map(Value.string))
+                }
+                if !written.2.isEmpty {
+                    result["assets"] = .array(written.2.map { .string($0.path) })
+                }
+                if templateRecordLookup != nil, !written.1.scriptingFallbackNotes.isEmpty {
+                    result["readThroughScripting"] = .array(written.1.scriptingFallbackNotes.map(Value.string))
                 }
                 return Value.object(result)
             },

@@ -1099,7 +1099,9 @@ final class NotesTests: XCTestCase {
         XCTAssertEqual(blocks[2]["identifier"]?.stringValue, "NOTE-1")
         XCTAssertEqual(blocks[2]["folderIdentifier"]?.stringValue, "FOLD-1")
         XCTAssertEqual(blocks[2]["folder_identifier"]?.stringValue, "FOLD-1")
-        XCTAssertEqual(blocks[2]["lineBreaksBefore"]?.intValue, 2)
+        // Each line break counts, as the Notes engine counts them: the end of the line above, then each blank line.
+        XCTAssertEqual(blocks[1]["lineBreaksBefore"]?.intValue, 1)
+        XCTAssertEqual(blocks[2]["lineBreaksBefore"]?.intValue, 3)
         XCTAssertEqual(blocks[3]["text"]?.stringValue, "")
         XCTAssertNil(blocks[3]["index"])
         XCTAssertEqual(blocks[4]["index"]?.intValue, 2)

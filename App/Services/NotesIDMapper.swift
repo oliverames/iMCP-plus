@@ -411,6 +411,255 @@ enum NotesIDTable {
         }
     }
 
+    /// The uppercased UUIDs of the shared folders: those that carry a share of their own, and every
+    /// folder inside one, at any depth. A folder that only holds a shared note is not shared.
+    static func sharedFolderUUIDs(databaseAt url: URL) throws -> Set<String> {
+        try withConnection(url) { connection in
+            guard let folder = try entity(named: NotesIDKind.folder.entityName, connection) else {
+                throw NotesIDMapperError.unavailable("the Notes database has an unexpected layout")
+            }
+            var found: Set<String> = []
+            // UNION, not UNION ALL, so that folders whose parents form a loop end the recursion.
+            try run(
+                connection,
+                """
+                WITH RECURSIVE shared(folder) AS (
+                    SELECT Z_PK FROM ZICCLOUDSYNCINGOBJECT WHERE Z_ENT = ?1 AND ZSERVERSHAREDATA IS NOT NULL
+                    UNION
+                    SELECT child.Z_PK FROM ZICCLOUDSYNCINGOBJECT child
+                    JOIN shared ON child.ZPARENT = shared.folder WHERE child.Z_ENT = ?1
+                )
+                SELECT ZIDENTIFIER FROM ZICCLOUDSYNCINGOBJECT
+                WHERE Z_PK IN (SELECT folder FROM shared) AND ZIDENTIFIER IS NOT NULL
+                """,
+                [.integer(folder)]
+            ) { statement in
+                if let uuid = text(statement, 0) { found.insert(uuid.uppercased()) }
+            }
+            return found
+        }
+    }
+
+    /// The notes and folders that TopoText lists but Notes itself hides, as Notes' own visible-note
+    /// predicate leaves them out: notes still waiting for their first iCloud download, notes that Math
+    /// Notes, Phone (call recordings), or Calculator keep, and hidden note containers (folder type 3).
+    /// `uncountedNotesByFolder` also counts the Quick Notes in each folder outside Recently Deleted, which
+    /// Notes shows only in their own view. A column this Notes version lacks hides nothing.
+    static func visibility(databaseAt url: URL) throws -> NotesVisibility {
+        try withConnection(url) { connection in
+            guard let note = try entity(named: NotesIDKind.note.entityName, connection),
+                let folder = try entity(named: NotesIDKind.folder.entityName, connection)
+            else {
+                throw NotesIDMapperError.unavailable("the Notes database has an unexpected layout")
+            }
+            let has = try columns(connection)
+            let hidden = hiddenNoteCondition(has)
+            let quick = has.contains("ZISSYSTEMPAPER") ? "COALESCE(n.ZISSYSTEMPAPER, 0) = 1" : "0"
+            var result = NotesVisibility()
+            // The same rows TopoText counts in a folder: an identifier, a title, a folder, not marked.
+            try run(
+                connection,
+                """
+                SELECT n.ZIDENTIFIER, f.ZIDENTIFIER, \(hidden),
+                    (COALESCE(f.ZFOLDERTYPE, 0) = 1 OR COALESCE(f.ZIDENTIFIER, '') LIKE 'TrashFolder%')
+                FROM ZICCLOUDSYNCINGOBJECT n
+                JOIN ZICCLOUDSYNCINGOBJECT f ON f.Z_PK = n.ZFOLDER
+                WHERE n.Z_ENT = ? AND n.ZIDENTIFIER IS NOT NULL AND COALESCE(n.ZMARKEDFORDELETION, 0) = 0
+                    AND n.ZTITLE1 IS NOT NULL AND (\(hidden) OR \(quick))
+                """,
+                [.integer(note)]
+            ) { statement in
+                guard let uuid = text(statement, 0) else { return }
+                let isHidden = sqlite3_column_int64(statement, 2) != 0
+                let inTrash = sqlite3_column_int64(statement, 3) != 0
+                if isHidden { result.hiddenNotes.insert(uuid.uppercased()) }
+                if isHidden || !inTrash, let folderUUID = text(statement, 1) {
+                    result.uncountedNotesByFolder[folderUUID.uppercased(), default: 0] += 1
+                }
+            }
+            try run(
+                connection,
+                """
+                SELECT ZIDENTIFIER FROM ZICCLOUDSYNCINGOBJECT
+                WHERE Z_ENT = ? AND ZIDENTIFIER IS NOT NULL AND COALESCE(ZFOLDERTYPE, 0) = 3
+                """,
+                [.integer(folder)]
+            ) { statement in
+                if let uuid = text(statement, 0) { result.hiddenFolders.insert(uuid.uppercased()) }
+            }
+            return result
+        }
+    }
+
+    /// The attachment rows of notes that Notes has not marked for deletion, each note's in row order
+    /// (creation order), keyed by the note's uppercased UUID. Unlike a note's body, the rows include the
+    /// children of a container: the images of a gallery or scan, whose `parentIdentifier` names it.
+    /// - Parameter noteUUIDs: The notes to read, or nil for every note.
+    static func attachmentRecords(
+        databaseAt url: URL,
+        noteUUIDs: Set<String>?
+    ) throws -> [String: [NotesAttachmentRecord]] {
+        try withConnection(url) { connection in
+            guard let note = try entity(named: NotesIDKind.note.entityName, connection),
+                let attachment = try entity(named: NotesIDKind.attachment.entityName, connection)
+            else {
+                throw NotesIDMapperError.unavailable("the Notes database has an unexpected layout")
+            }
+            let hasParent = try columns(connection).contains("ZPARENTATTACHMENT")
+            let parentJoin =
+                hasParent
+                ? "LEFT JOIN ZICCLOUDSYNCINGOBJECT p ON p.Z_PK = a.ZPARENTATTACHMENT AND p.Z_ENT = ?2" : ""
+            let sql = """
+                SELECT a.Z_PK, a.ZIDENTIFIER, a.ZTYPEUTI, \(hasParent ? "p.ZIDENTIFIER" : "NULL"), n.ZIDENTIFIER
+                FROM ZICCLOUDSYNCINGOBJECT a
+                JOIN ZICCLOUDSYNCINGOBJECT n ON n.Z_PK = a.ZNOTE AND n.Z_ENT = ?1
+                \(parentJoin)
+                WHERE a.Z_ENT = ?2 AND a.ZIDENTIFIER IS NOT NULL AND COALESCE(a.ZMARKEDFORDELETION, 0) = 0
+                """
+            var found: [String: [NotesAttachmentRecord]] = [:]
+            func collect(_ statement: OpaquePointer) {
+                guard let identifier = text(statement, 1), let noteUUID = text(statement, 4) else { return }
+                found[noteUUID.uppercased(), default: []].append(
+                    NotesAttachmentRecord(
+                        identifier: identifier,
+                        primaryKey: sqlite3_column_int64(statement, 0),
+                        typeIdentifier: text(statement, 2),
+                        parentIdentifier: text(statement, 3)
+                    )
+                )
+            }
+            let entities: [Binding] = [.integer(note), .integer(attachment)]
+            if let noteUUIDs {
+                for chunk in Array(noteUUIDs).chunked(into: chunkSize) {
+                    let marks = Array(repeating: "?", count: chunk.count).joined(separator: ",")
+                    try run(
+                        connection,
+                        sql + " AND UPPER(n.ZIDENTIFIER) IN (\(marks)) ORDER BY a.Z_PK",
+                        entities + chunk.map { .text($0.uppercased()) },
+                        row: collect
+                    )
+                }
+            } else {
+                try run(connection, sql + " ORDER BY a.Z_PK", entities, row: collect)
+            }
+            return found
+        }
+    }
+
+    /// The password hints of the locked notes that have one, by the note's uppercased UUID.
+    static func passwordHints(databaseAt url: URL) throws -> [String: String] {
+        try withConnection(url) { connection in
+            guard let note = try entity(named: NotesIDKind.note.entityName, connection) else {
+                throw NotesIDMapperError.unavailable("the Notes database has an unexpected layout")
+            }
+            var found: [String: String] = [:]
+            try run(
+                connection,
+                """
+                SELECT ZIDENTIFIER, ZPASSWORDHINT FROM ZICCLOUDSYNCINGOBJECT
+                WHERE Z_ENT = ? AND ZIDENTIFIER IS NOT NULL AND COALESCE(ZISPASSWORDPROTECTED, 0) = 1
+                """,
+                [.integer(note)]
+            ) { statement in
+                if let uuid = text(statement, 0), let hint = nonEmpty(text(statement, 1)) {
+                    found[uuid.uppercased()] = hint
+                }
+            }
+            return found
+        }
+    }
+
+    /// Library totals that no listing gives: attachments as Notes shows them (rows not marked for deletion,
+    /// in a note that is not, children of a gallery or recording left out), media files, and notes with a
+    /// checklist outside Recently Deleted (nil when this Notes version has no checklist flag).
+    static func libraryTotals(databaseAt url: URL) throws -> NotesLibraryTotals {
+        try withConnection(url) { connection in
+            guard let note = try entity(named: NotesIDKind.note.entityName, connection),
+                let attachment = try entity(named: NotesIDKind.attachment.entityName, connection)
+            else {
+                throw NotesIDMapperError.unavailable("the Notes database has an unexpected layout")
+            }
+            let has = try columns(connection)
+            var totals = NotesLibraryTotals()
+            let topLevel = has.contains("ZPARENTATTACHMENT") ? "AND a.ZPARENTATTACHMENT IS NULL" : ""
+            try run(
+                connection,
+                """
+                SELECT COUNT(*) FROM ZICCLOUDSYNCINGOBJECT a
+                JOIN ZICCLOUDSYNCINGOBJECT n ON n.Z_PK = a.ZNOTE AND n.Z_ENT = ?1
+                WHERE a.Z_ENT = ?2 AND COALESCE(a.ZMARKEDFORDELETION, 0) = 0
+                    AND COALESCE(n.ZMARKEDFORDELETION, 0) = 0 \(topLevel)
+                """,
+                [.integer(note), .integer(attachment)]
+            ) { totals.attachments = Int(sqlite3_column_int64($0, 0)) }
+            if let media = try entity(named: "ICMedia", connection) {
+                try run(
+                    connection,
+                    "SELECT COUNT(*) FROM ZICCLOUDSYNCINGOBJECT WHERE Z_ENT = ? AND COALESCE(ZMARKEDFORDELETION, 0) = 0",
+                    [.integer(media)]
+                ) { totals.mediaFiles = Int(sqlite3_column_int64($0, 0)) }
+            }
+            if has.contains("ZHASCHECKLIST") {
+                try run(
+                    connection,
+                    """
+                    SELECT COUNT(*) FROM ZICCLOUDSYNCINGOBJECT n
+                    JOIN ZICCLOUDSYNCINGOBJECT f ON f.Z_PK = n.ZFOLDER
+                    WHERE n.Z_ENT = ? AND n.ZIDENTIFIER IS NOT NULL AND COALESCE(n.ZMARKEDFORDELETION, 0) = 0
+                        AND n.ZTITLE1 IS NOT NULL AND COALESCE(n.ZHASCHECKLIST, 0) = 1
+                        AND NOT (COALESCE(f.ZFOLDERTYPE, 0) = 1 OR COALESCE(f.ZIDENTIFIER, '') LIKE 'TrashFolder%')
+                    """,
+                    [.integer(note)]
+                ) { totals.checklistNotes = Int(sqlite3_column_int64($0, 0)) }
+            }
+            return totals
+        }
+    }
+
+    /// The notes in a folder that have no stored title, newest first: Notes has not computed one,
+    /// so TopoText, which lists only titled notes, never reaches them. Hidden notes (see `visibility`)
+    /// and rows marked for deletion are left out. Throws when the database has no such columns.
+    static func untitledNotes(databaseAt url: URL) throws -> [NotesUntitledNote] {
+        try withConnection(url) { connection in
+            guard let note = try entity(named: NotesIDKind.note.entityName, connection) else {
+                throw NotesIDMapperError.unavailable("the Notes database has an unexpected layout")
+            }
+            let has = try columns(connection)
+            let hidden = hiddenNoteCondition(has)
+            var found: [NotesUntitledNote] = []
+            try run(
+                connection,
+                """
+                SELECT n.ZIDENTIFIER, n.ZFALLBACKTITLE, n.ZSNIPPET, n.ZCREATIONDATE3, n.ZMODIFICATIONDATE1,
+                    f.ZIDENTIFIER, f.ZTITLE2, COALESCE(n.ZISPASSWORDPROTECTED, 0),
+                    (COALESCE(f.ZFOLDERTYPE, 0) = 1 OR COALESCE(f.ZIDENTIFIER, '') LIKE 'TrashFolder%')
+                FROM ZICCLOUDSYNCINGOBJECT n
+                JOIN ZICCLOUDSYNCINGOBJECT f ON f.Z_PK = n.ZFOLDER
+                WHERE n.Z_ENT = ? AND n.ZIDENTIFIER IS NOT NULL AND COALESCE(n.ZMARKEDFORDELETION, 0) = 0
+                    AND n.ZTITLE1 IS NULL AND NOT \(hidden)
+                ORDER BY n.ZMODIFICATIONDATE1 DESC
+                """,
+                [.integer(note)]
+            ) { statement in
+                guard let uuid = text(statement, 0) else { return }
+                found.append(
+                    NotesUntitledNote(
+                        identifier: uuid,
+                        title: nonEmpty(text(statement, 1)) ?? "",
+                        snippet: nonEmpty(text(statement, 2)),
+                        created: date(statement, 3),
+                        modified: date(statement, 4),
+                        folderIdentifier: text(statement, 5),
+                        folderTitle: nonEmpty(text(statement, 6)),
+                        isLocked: sqlite3_column_int64(statement, 7) != 0,
+                        isRecentlyDeleted: sqlite3_column_int64(statement, 8) != 0
+                    )
+                )
+            }
+            return found
+        }
+    }
+
     private static func nonEmpty(_ text: String?) -> String? {
         guard let text, !text.isEmpty else { return nil }
         return text
@@ -509,6 +758,26 @@ enum NotesIDTable {
             number = sqlite3_column_int64($0, 0)
         }
         return number
+    }
+
+    /// The SQL condition, over a note row `n`, for a note Notes hides: one still waiting for its first
+    /// iCloud download, or one that Math Notes, Phone (call recordings), or Calculator keeps. A column
+    /// this Notes version lacks hides nothing.
+    private static func hiddenNoteCondition(_ columns: Set<String>) -> String {
+        let fetch =
+            columns.contains("ZNEEDSINITIALFETCHFROMCLOUD") ? "COALESCE(n.ZNEEDSINITIALFETCHFROMCLOUD, 0) = 1" : "0"
+        let apps = "'com.apple.greyparrot', 'com.apple.calculator', 'com.apple.mobilephone'"
+        let host = columns.contains("ZHOSTAPPLICATIONIDENTIFIER") ? "n.ZHOSTAPPLICATIONIDENTIFIER IN (\(apps))" : "0"
+        return "(\(fetch) OR \(host))"
+    }
+
+    /// The columns of the object table, so a query can leave out one this Notes version lacks.
+    private static func columns(_ connection: OpaquePointer) throws -> Set<String> {
+        var names: Set<String> = []
+        try run(connection, "PRAGMA table_info(ZICCLOUDSYNCINGOBJECT)", []) { statement in
+            if let name = text(statement, 1) { names.insert(name.uppercased()) }
+        }
+        return names
     }
 
     private static func text(_ statement: OpaquePointer, _ column: Int32) -> String? {
@@ -726,6 +995,56 @@ struct NotesTombstonedNote: Equatable, Sendable {
     var folderTitle: String?
     /// Whether the note is locked with a password.
     var isLocked: Bool
+}
+
+/// What Notes hides of what TopoText lists, by uppercased UUID.
+struct NotesVisibility: Equatable, Sendable {
+    /// Notes waiting for their first iCloud download, and notes that Math Notes, Phone, or Calculator keep.
+    var hiddenNotes: Set<String> = []
+    /// Hidden note containers (folder type 3).
+    var hiddenFolders: Set<String> = []
+    /// For each folder, how many of the notes TopoText counts in it Notes does not show there:
+    /// its hidden notes, and its Quick Notes unless the folder is Recently Deleted.
+    var uncountedNotesByFolder: [String: Int] = [:]
+
+    /// The number of notes Notes shows in a folder that TopoText counts `noteCount` in.
+    func noteCount(_ noteCount: Int, inFolder uuid: String) -> Int {
+        max(0, noteCount - (uncountedNotesByFolder[uuid.uppercased()] ?? 0))
+    }
+}
+
+/// One attachment row of a note, as the Notes database records it. Gallery and scan images,
+/// and the parts of a recording, are rows of their own whose `parentIdentifier` names the container.
+struct NotesAttachmentRecord: Equatable, Sendable {
+    /// The attachment's UUID as the database stores it (`ZIDENTIFIER`).
+    var identifier: String
+    /// The row's key (`Z_PK`), which orders rows by creation.
+    var primaryKey: Int64
+    var typeIdentifier: String?
+    /// The UUID of the attachment that contains this one, or nil for an attachment in the note's body.
+    var parentIdentifier: String?
+}
+
+/// Library totals from the database's own rows, for `notes_stats`.
+struct NotesLibraryTotals: Equatable, Sendable {
+    var attachments = 0
+    var mediaFiles = 0
+    var checklistNotes: Int?
+}
+
+/// One note in a folder with no stored title, as the Notes database records it.
+struct NotesUntitledNote: Equatable, Sendable {
+    /// The note's UUID as the database stores it (`ZIDENTIFIER`).
+    var identifier: String
+    /// Its fallback title, or empty when it has none.
+    var title: String
+    var snippet: String?
+    var created: Date?
+    var modified: Date?
+    var folderIdentifier: String?
+    var folderTitle: String?
+    var isLocked: Bool
+    var isRecentlyDeleted: Bool
 }
 
 /// One folder as the Notes database records it, for deleting it.

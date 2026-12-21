@@ -1668,8 +1668,12 @@ final class NotesWorkspaceTests: XCTestCase {
         var e = candidate("E", pk: 5)
         e.isShared = true
         e.isQuick = true
-        let counts = workspaceCounts(candidates: [a, b, c, d, e], today: today)
-        XCTAssertEqual(counts["all"]?.intValue, 4)
+        // A note Notes hides (a Math Note, say) counts nowhere.
+        var f = candidate("F", pk: 6, modified: today, pinned: true)
+        f.isHidden = true
+        let counts = workspaceCounts(candidates: [a, b, c, d, e, f], today: today)
+        // A Quick Note counts in quick only, as Notes lists it only there.
+        XCTAssertEqual(counts["all"]?.intValue, 3)
         XCTAssertEqual(counts["pinned"]?.intValue, 1)
         XCTAssertEqual(counts["today"]?.intValue, 1)
         XCTAssertEqual(counts["week"]?.intValue, 2)
@@ -1678,7 +1682,29 @@ final class NotesWorkspaceTests: XCTestCase {
         XCTAssertEqual(counts["locked"]?.intValue, 1)
         XCTAssertEqual(counts["deleted"]?.intValue, 1)
         XCTAssertEqual(counts["quick"]?.intValue, 1)
-        XCTAssertEqual(counts["shared"]?.intValue, 2)
+        XCTAssertEqual(counts["shared"]?.intValue, 1)
+    }
+
+    func testWorkspaceActivityGridCountsCalendarDaysAcrossDaylightSavingChanges() throws {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = try XCTUnwrap(TimeZone(identifier: "America/New_York"))
+        func local(_ year: Int, _ month: Int, _ dayOfMonth: Int, _ hour: Int = 0) -> Date {
+            calendar.date(from: DateComponents(year: year, month: month, day: dayOfMonth, hour: hour))!
+        }
+        // A winter grid holds summer days, an hour shorter from its start than whole days.
+        let activity = workspaceActivity(
+            dates: [(created: local(2025, 7, 1), modified: local(2025, 7, 1, 23))],
+            today: local(2026, 1, 15, 12),
+            calendar: calendar
+        )
+        func day(at index: Int?) -> DateComponents? {
+            index.flatMap { calendar.date(byAdding: .day, value: $0, to: activity.start) }
+                .map { calendar.dateComponents([.month, .day], from: $0) }
+        }
+        // Midnight and late evening of July 1 both land on July 1, not June 30.
+        XCTAssertEqual(day(at: activity.created.firstIndex(of: 1)), DateComponents(month: 7, day: 1))
+        XCTAssertEqual(day(at: activity.modified.firstIndex(of: 1)), DateComponents(month: 7, day: 1))
+        XCTAssertEqual(day(at: activity.created.count - 1), DateComponents(month: 1, day: 15))
     }
 
     func testWorkspaceActivityGridEndsTodayFromAMonday() {

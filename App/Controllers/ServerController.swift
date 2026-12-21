@@ -2586,9 +2586,10 @@ actor ServerNetworkManager {
         }
 
         await server.setApprovedHandler(for: Complete.self, gate: gate) { [weak self] params, _ in
-            if let toolName = NotesOffers.completionTool(for: params.reference, argumentName: params.argument.name) {
+            let toolNames = NotesOffers.completionTools(for: params.reference, argumentName: params.argument.name)
+            if !toolNames.isEmpty {
                 return await self?.nativeNotesCompletion(
-                    toolName: toolName,
+                    toolNames: toolNames,
                     argumentName: params.argument.name,
                     prefix: params.argument.value,
                     isToolAllowed: isToolAllowed
@@ -3065,17 +3066,19 @@ actor ServerNetworkManager {
 
     /// Completes a Notes prompt/resource argument from its backing native Notes tool.
     private func nativeNotesCompletion(
-        toolName: String,
+        toolNames: [String],
         argumentName: String,
         prefix: String,
         isToolAllowed: (@Sendable (Tool) async -> Bool)?
     ) async -> Complete.Result {
-        let empty = Complete.Result(completion: .init(values: []))
-        guard
-            let tool = await offeredTools(isToolAllowed).first(where: { $0.name == toolName }),
-            let value = try? await tool([:])
-        else { return empty }
-        return NotesOffers.extractCompletions(from: value, for: argumentName, prefix: prefix)
+        let tools = await offeredTools(isToolAllowed)
+        var values: [Value] = []
+        for toolName in toolNames {
+            if let tool = tools.first(where: { $0.name == toolName }), let value = try? await tool([:]) {
+                values.append(value)
+            }
+        }
+        return NotesOffers.extractCompletions(from: values, for: argumentName, prefix: prefix)
     }
 
     /// One native Reminders resource's contents, or the usual not-found error.

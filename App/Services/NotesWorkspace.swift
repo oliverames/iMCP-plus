@@ -470,6 +470,9 @@ struct WorkspaceCandidate: Sendable {
     var isRecentlyDeleted = false
     var isShared = false
     var isQuick = false
+    /// Whether Notes hides the note: still downloading from iCloud, or kept by Math Notes,
+    /// Phone, or Calculator.
+    var isHidden = false
     var hasChecklist: Bool?
     var hasAttachment: Bool?
     var attachmentCount: Int?
@@ -484,6 +487,10 @@ struct WorkspaceCandidate: Sendable {
     var bodyKnown = true
     /// The note as a Boolean query reads it, for search and smart views.
     var view: BooleanNoteView?
+
+    /// Whether the note is one Notes lists among all notes: not in Recently Deleted, not hidden,
+    /// and not a Quick Note, which Notes lists only in its own view.
+    var isActive: Bool { !isRecentlyDeleted && !isHidden && !isQuick }
 }
 
 /// The pointer a workspace result carries for a note's row key: the `pN` of
@@ -521,12 +528,12 @@ func workspacePreview(_ text: String) -> String {
 
 // MARK: - Bootstrap counts and activity
 
-/// The sidebar counts over candidate metadata, as the engine counts them:
-/// active notes (not in Recently Deleted) for `all`, plus pinned, today's
-/// and this week's modifications, checklists, and attachments (from read
-/// contents; `nil` traits count as absent), locked, and shared; deleted and
-/// quick notes counted over every candidate, as the engine counts quick
-/// notes over the active-plus-quick scope.
+/// The sidebar counts over candidate metadata, as Notes counts them:
+/// active notes (see `WorkspaceCandidate.isActive`) for `all`, plus pinned,
+/// today's and this week's modifications, checklists, and attachments (from
+/// read contents; `nil` traits count as absent), locked, and shared; Quick
+/// Notes outside Recently Deleted for `quick`, and Recently Deleted for
+/// `deleted`. Notes that Notes hides count nowhere.
 func workspaceCounts(candidates: [WorkspaceCandidate], today: Date) -> [String: Value] {
     let calendar = Calendar.current
     let todayStart = calendar.startOfDay(for: today)
@@ -536,9 +543,13 @@ func workspaceCounts(candidates: [WorkspaceCandidate], today: Date) -> [String: 
             "all", "pinned", "today", "week", "checklists", "attachments", "locked", "deleted", "quick", "shared",
         ].map { ($0, 0) }
     )
-    for candidate in candidates {
+    for candidate in candidates where !candidate.isHidden {
         if candidate.isRecentlyDeleted {
             counts["deleted"] = (counts["deleted"] ?? 0) + 1
+            continue
+        }
+        if candidate.isQuick {
+            counts["quick"] = (counts["quick"] ?? 0) + 1
             continue
         }
         counts["all"] = (counts["all"] ?? 0) + 1
@@ -551,7 +562,6 @@ func workspaceCounts(candidates: [WorkspaceCandidate], today: Date) -> [String: 
         if candidate.hasAttachment == true { counts["attachments"] = (counts["attachments"] ?? 0) + 1 }
         if candidate.isLocked { counts["locked"] = (counts["locked"] ?? 0) + 1 }
         if candidate.isShared { counts["shared"] = (counts["shared"] ?? 0) + 1 }
-        if candidate.isQuick { counts["quick"] = (counts["quick"] ?? 0) + 1 }
     }
     return counts.mapValues { .int($0) }
 }
@@ -569,14 +579,17 @@ func workspaceActivity(
     let daysSinceMonday = (weekday + 5) % 7
     let firstMonday = calendar.date(byAdding: .day, value: -daysSinceMonday, to: end) ?? end
     let start = calendar.date(byAdding: .day, value: -52 * 7, to: firstMonday) ?? firstMonday
-    let days = Int((end.timeIntervalSince(start) / 86_400).rounded(.down)) + 1
+    // Days are counted in calendar days, not 24-hour spans, so a daylight saving change
+    // inside the grid neither drops the last day nor shifts dates into the day before.
+    let days = (calendar.dateComponents([.day], from: start, to: end).day ?? 0) + 1
     var created = Array(repeating: 0, count: max(0, days))
     var modified = Array(repeating: 0, count: max(0, days))
     func bucket(_ date: Date?) -> Int? {
         guard let date else { return nil }
         let day = calendar.startOfDay(for: date)
-        let index = Int((day.timeIntervalSince(start) / 86_400).rounded(.down))
-        guard created.indices.contains(index) else { return nil }
+        guard let index = calendar.dateComponents([.day], from: start, to: day).day,
+            created.indices.contains(index)
+        else { return nil }
         return index
     }
     for entry in dates {
@@ -904,29 +917,6 @@ func workspaceQueryPage(
     return (matches.prefix(max(0, limit)).map(\.candidate), nextCursor, coverage)
 }
 
-/// The folders that are shared, from the folders shared notes sit in and
-/// their ancestors: a folder holding a shared note, and every folder above
-/// it, is shared. Empty shared folders are not seen this way.
-func workspaceSharedFolderIDs(
-    folders: [(id: String, parentID: String?)],
-    sharedNoteFolderIDs: Set<String>
-) -> Set<String> {
-    let parents: [String: String?] = Dictionary(
-        folders.map { ($0.id, $0.parentID) },
-        uniquingKeysWith: { first, _ in first }
-    )
-    var shared = sharedNoteFolderIDs
-    for folderID in sharedNoteFolderIDs {
-        var visited: Set<String> = [folderID]
-        var parent: String? = parents[folderID] ?? nil
-        while let id = parent, visited.insert(id).inserted {
-            shared.insert(id)
-            parent = parents[id] ?? nil
-        }
-    }
-    return shared
-}
-
 // MARK: - List items
 
 /// One workspace list row, shaped as the engine shapes its rows where the
@@ -1028,6 +1018,9 @@ let workspaceMaxImageIdentifiers = 24
 let workspaceImageResponseBudget = 6 * 1024 * 1024
 /// The largest original file one images answer reads for a large preview.
 let workspaceMaxImageFileBytes = 8 * 1024 * 1024
+
+/// The shorter side, in pixels, of the smallest preview a thumbnail is drawn from.
+let workspaceSmallImageMinimumSide = 160
 /// The web-displayable image types an images answer returns as-is.
 let workspaceWebImageTypes: Set<String> = ["image/png", "image/jpeg", "image/gif", "image/webp"]
 

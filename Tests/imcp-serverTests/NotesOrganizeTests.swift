@@ -733,10 +733,15 @@ final class NotesOrganizeTests: XCTestCase {
         XCTAssertThrowsError(try store.save(name: "editorial", template: editorial)) { error in
             XCTAssertTrue((error as? NotesWriteError)?.description.contains("already exists") == true, "\(error)")
         }
+        var revised = editorial
+        revised["description"] = "Revised"
         XCTAssertEqual(
-            try store.save(name: "editorial", template: editorial, force: true)["status"] as? String,
+            try store.save(name: "editorial", template: revised, force: true)["status"] as? String,
             "updated"
         )
+        // The replacement takes the old file's place in one step, leaving no temporary file.
+        XCTAssertEqual(try store.load("editorial")["description"] as? String, "Revised")
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: directory.path), ["editorial.json"])
         XCTAssertThrowsError(try store.save(name: "standard-markdown", template: editorial, force: true)) { error in
             XCTAssertTrue((error as? NotesWriteError)?.description.contains("built in") == true, "\(error)")
         }
@@ -756,6 +761,42 @@ final class NotesOrganizeTests: XCTestCase {
         XCTAssertThrowsError(try store.load("editorial")) { error in
             XCTAssertTrue((error as? NotesWriteError)?.description.contains("not found") == true, "\(error)")
         }
+    }
+
+    func testTemplateStoreRefusesASymlinkedFolder() throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("imcp-templates-link-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let elsewhere = root.appendingPathComponent("elsewhere")
+        try FileManager.default.createDirectory(at: elsewhere, withIntermediateDirectories: true)
+        try Data(#"{"schemaVersion":1}"#.utf8).write(to: elsewhere.appendingPathComponent("planted.json"))
+        let link = root.appendingPathComponent("Templates")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: elsewhere)
+
+        let store = NotesTemplateStore(directory: link)
+        XCTAssertEqual(store.list(), [])
+        XCTAssertThrowsError(try store.load("planted")) { error in
+            XCTAssertTrue((error as? NotesWriteError)?.description.contains("symbolic link") == true, "\(error)")
+        }
+        XCTAssertThrowsError(try store.save(name: "mine", template: ["schemaVersion": 1])) { error in
+            XCTAssertTrue((error as? NotesWriteError)?.description.contains("symbolic link") == true, "\(error)")
+        }
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: elsewhere.path), ["planted.json"])
+    }
+
+    func testValidateTemplatePreviewsASampleNote() async throws {
+        let all = tools()
+        let plain = try await all["notes_validate_template"]!(["name": "standard-markdown"]).objectValue
+        XCTAssertNil(plain?["preview"])
+        let previewed = try await all["notes_validate_template"]!([
+            "name": "standard-markdown", "preview": true,
+        ]).objectValue
+        let preview = try XCTUnwrap(previewed?["preview"]?.stringValue)
+        XCTAssertEqual(
+            preview,
+            try NotesTemplateExporter.sample(template: NotesTemplates.standardTemplate()).markdown
+        )
+        XCTAssertTrue(preview.contains("Template Preview"), preview)
     }
 
     func testTemplateValueConversionRoundTrips() {
@@ -1479,7 +1520,9 @@ final class NotesOrganizeTests: XCTestCase {
         _ paragraphs: [Paragraph],
         fileURLs: [String: URL] = [:],
         attachmentNumericIDs: [String: Int64] = [:],
-        drawingSVG: [String: String] = [:]
+        drawingSVG: [String: String] = [:],
+        children: [String: [NotesExportChildAttachment]] = [:],
+        linkedNoteTitles: [String: String] = [:]
     ) -> [String: Any] {
         NotesTemplateExporter.topoRecord(
             identifier: noteUUID,
@@ -1494,7 +1537,9 @@ final class NotesOrganizeTests: XCTestCase {
             content: Content(paragraphs: paragraphs),
             fileURLs: fileURLs,
             attachmentNumericIDs: attachmentNumericIDs,
-            drawingSVG: drawingSVG
+            drawingSVG: drawingSVG,
+            children: children,
+            linkedNoteTitles: linkedNoteTitles
         )
     }
 
@@ -1841,6 +1886,293 @@ final class NotesOrganizeTests: XCTestCase {
         XCTAssertTrue(twoRange.lowerBound < linkRange.lowerBound, written)
         let assets = exported?["assets"]?.arrayValue?.compactMap(\.stringValue) ?? []
         XCTAssertEqual(assets.count, 2, "\(assets)")
+    }
+
+    /// A note with a gallery of two pages, a drawing with only its fallback image, a missing
+    /// image, a link to another note, checklists, a nested list, and two links, one unsafe.
+    private func richTopoRecord(in root: URL) throws -> [String: Any] {
+        let one = root.appendingPathComponent("one.png")
+        let two = root.appendingPathComponent("two.png")
+        let drawing = root.appendingPathComponent("FallbackImages").appendingPathComponent("sketch.png")
+        try FileManager.default.createDirectory(
+            at: drawing.deletingLastPathComponent(),
+            withIntermediateDirectories: true
+        )
+        try Data("ONE".utf8).write(to: one)
+        try Data("TWO".utf8).write(to: two)
+        try Data("DRAW".utf8).write(to: drawing)
+        let linked = "7C1D2E3F-1111-2222-3333-444455556666"
+        let noteLink = Run(
+            text: "\u{FFFC}",
+            attachment: TopoText.Note.Attachment(
+                id: TopoText.Note.Attachment.ID("N1")!,
+                typeIdentifier: "com.apple.notes.inlinetextattachment.link",
+                displayText: "Old title",
+                tokenIdentifier: "applenotes:note/\(linked)"
+            )
+        )
+        return topoRecord(
+            [
+                Paragraph(style: .init(kind: .title), runs: [Run(text: "Plan")]),
+                Paragraph(style: .init(kind: .heading), runs: [Run(text: "Links <b>")]),
+                Paragraph(runs: [
+                    Run(text: "Go "),
+                    Run(text: "here", link: "java\tscript:alert(1)"),
+                    Run(text: " or "),
+                    Run(text: "site", isBold: true, link: "https://example.com/?a=1&b=<2>"),
+                ]),
+                Paragraph(runs: [Run(text: "See "), noteLink]),
+                Paragraph(style: .init(kind: .checklist, isChecked: true), runs: [Run(text: "Passport")]),
+                Paragraph(style: .init(kind: .checklist), runs: [Run(text: "Visa")]),
+                Paragraph(style: .init(kind: .bulletedList), runs: [Run(text: "a")]),
+                Paragraph(style: .init(kind: .bulletedList, indent: 1), runs: [Run(text: "b")]),
+                Paragraph(runs: [topoRun("GAL", type: "com.apple.notes.gallery")]),
+                Paragraph(runs: [topoRun("D1", type: "com.apple.paper", fileName: "sketch")]),
+                Paragraph(runs: [topoRun("M1", type: "public.png", fileName: "gone.png")]),
+            ],
+            fileURLs: ["D1": drawing],
+            attachmentNumericIDs: ["GAL": 20, "D1": 30, "M1": 40],
+            children: [
+                "GAL": [
+                    NotesExportChildAttachment(
+                        identifier: "G2",
+                        primaryKey: 22,
+                        typeIdentifier: "public.png",
+                        fileURL: two
+                    ),
+                    NotesExportChildAttachment(
+                        identifier: "G1",
+                        primaryKey: 21,
+                        typeIdentifier: "public.png",
+                        fileURL: one
+                    ),
+                ]
+            ],
+            linkedNoteTitles: ["N1": "New title"]
+        )
+    }
+
+    func testTopoRecordCarriesGalleryPagesNoteLinkTitlesAndCounts() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("imcp-rich-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let record = try richTopoRecord(in: root)
+
+        let token = try XCTUnwrap((record["tokenRuns"] as? [[String: Any]])?.first)
+        XCTAssertEqual(token["displayText"] as? String, "New title")
+        XCTAssertEqual(token["altText"] as? String, "Old title")
+        XCTAssertEqual(
+            token["tokenContentIdentifier"] as? String,
+            "applenotes:note/7C1D2E3F-1111-2222-3333-444455556666",
+            "a note link's target is its link, never its label"
+        )
+        XCTAssertEqual((record["checklistTotal"] as? NSNumber)?.intValue, 2)
+        XCTAssertEqual((record["checklistDone"] as? NSNumber)?.intValue, 1)
+        XCTAssertEqual(record["hasDrawing"] as? Bool, true)
+        let links = (record["links"] as? [[String: Any]] ?? []).compactMap { $0["url"] as? String }
+        XCTAssertEqual(links, ["java\tscript:alert(1)", "https://example.com/?a=1&b=<2>"])
+        let gallery = try XCTUnwrap(
+            (record["attachments"] as? [[String: Any]])?.first { $0["identifier"] as? String == "GAL" }
+        )
+        let pages = gallery["children"] as? [[String: Any]] ?? []
+        XCTAssertEqual(pages.map { $0["identifier"] as? String }, ["G2", "G1"])
+        XCTAssertEqual(pages.map { $0["kind"] as? String }, ["image", "image"])
+
+        // The template renders both pages in creation order, and the drawing's fallback image
+        // with a warning instead of leaving it out.
+        let rendered = try NotesTemplateExporter.render(
+            template: NotesTemplates.standardTemplate(),
+            records: [record],
+            outputParent: root
+        )
+        let first = try XCTUnwrap(rendered.markdown.range(of: "![one.png]("), rendered.markdown)
+        let second = try XCTUnwrap(rendered.markdown.range(of: "![two.png]("), rendered.markdown)
+        XCTAssertTrue(first.lowerBound < second.lowerBound, rendered.markdown)
+        XCTAssertTrue(rendered.warnings.map(\.code).contains("drawing_raster_fallback"), "\(rendered.warnings)")
+        XCTAssertFalse(rendered.warnings.map(\.code).contains("drawing_decode_failed"), "\(rendered.warnings)")
+        XCTAssertTrue(
+            rendered.assets.contains { ($0 as NSString).lastPathComponent.hasPrefix("sketch") },
+            "\(rendered.assets)"
+        )
+    }
+
+    func testHTMLFromARecordKeepsStructureEscapesAndChecksLinks() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("imcp-rich-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let record = try richTopoRecord(in: root)
+        let assets = NotesHTMLAssets(mode: .embed)
+        let html = NotesHTMLRenderer(assets: assets).body(of: record)
+
+        XCTAssertTrue(html.contains("<h1>Plan</h1>"), html)
+        XCTAssertTrue(html.contains("<h2>Links &lt;b&gt;</h2>"), html)
+        XCTAssertFalse(html.lowercased().contains("script:"), html)
+        XCTAssertTrue(html.contains("Go here or "), html)
+        XCTAssertTrue(
+            html.contains(
+                "<a href=\"https://example.com/?a=1&amp;b=&lt;2&gt;\" rel=\"noopener noreferrer\"><strong>site</strong></a>"
+            ),
+            html
+        )
+        XCTAssertTrue(
+            html.contains(
+                "<a href=\"applenotes:note/7C1D2E3F-1111-2222-3333-444455556666\" rel=\"noopener noreferrer\">New title</a>"
+            ),
+            html
+        )
+        XCTAssertFalse(html.contains("Old title"), html)
+        XCTAssertTrue(
+            html.contains("<input type=\"checkbox\" disabled checked> <span class=\"checklist-text\">Passport"),
+            html
+        )
+        XCTAssertTrue(html.contains("<input type=\"checkbox\" disabled> <span class=\"checklist-text\">Visa"), html)
+        XCTAssertTrue(
+            html.contains("<ul class=\"note-list\"><li>a<ul class=\"note-list\"><li>b</li></ul></li></ul>"),
+            html
+        )
+        // The gallery's pages, in creation order, inside the gallery.
+        let gallery = try XCTUnwrap(html.range(of: "<div class=\"attachment gallery\">"), html)
+        let one = try XCTUnwrap(html.range(of: Data("ONE".utf8).base64EncodedString()), html)
+        let two = try XCTUnwrap(html.range(of: Data("TWO".utf8).base64EncodedString()), html)
+        XCTAssertTrue(gallery.lowerBound < one.lowerBound && one.lowerBound < two.lowerBound, html)
+        XCTAssertTrue(html.contains(Data("DRAW".utf8).base64EncodedString()), html)
+        XCTAssertEqual(assets.notIncluded, ["gone.png"])
+
+        // As text, the page holds no files and names each one.
+        let item = NotesExportItem(try NotesScriptNote(fields: noteFields()), uuid: noteUUID)
+        let text = try NotesExporter.text([item], as: .html, records: [item.id: record])
+        XCTAssertFalse(text.content.contains("base64"), text.content)
+        XCTAssertEqual(text.notEmbeddedAttachments.count, 4, "\(text.notEmbeddedAttachments)")
+        XCTAssertTrue(
+            Set(text.notEmbeddedAttachments).isSuperset(of: ["one.png", "two.png", "gone.png"]),
+            "\(text.notEmbeddedAttachments)"
+        )
+        XCTAssertEqual(text.scriptingFallbackNotes, [])
+        XCTAssertEqual(try NotesExporter.text([item], as: .html).scriptingFallbackNotes, ["Plan"])
+    }
+
+    func testScriptingHTMLLosesUnsafeLinksAndScripts() {
+        let filtered = NotesHTMLLinks.filtered(
+            #"<div><a href="jav&#x61;script:x" onclick="y">t</a><img src="data:text/html,x">"#
+                + #"<img src="data:image/png;base64,AA"><script>bad()</script>"#
+                + #"<a href=" https://ok.example/">ok</a><a href='mailto:a@b.c'>m</a></div>"#
+        )
+        XCTAssertEqual(
+            filtered,
+            #"<div><a>t</a><img><img src="data:image/png;base64,AA">"#
+                + #"<a href=" https://ok.example/">ok</a><a href='mailto:a@b.c'>m</a></div>"#
+        )
+        for unsafe in ["javascript:x", " JaVa\tScRiPt:x", "vbscript:x", "data:text/html,x", "java&#58;script:x"] {
+            XCTAssertNil(NotesHTMLLinks.safeHref(unsafe), unsafe)
+        }
+        for safe in [
+            "https://a.b/c", "mailto:a@b.c", "applenotes:note/X", "x-coredata://A/ICNote/p1", "#top", "rel/path",
+        ] {
+            XCTAssertNotNil(NotesHTMLLinks.safeHref(safe), safe)
+        }
+    }
+
+    func testJSONAndMarkdownExportsUseTheRecord() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("imcp-rich-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let record = try richTopoRecord(in: root)
+        let item = NotesExportItem(try NotesScriptNote(fields: noteFields()), uuid: noteUUID)
+
+        let json = try NotesExporter.json([item], records: [item.id: record])
+        XCTAssertFalse(json.contains(root.path), "no file paths on this Mac")
+        let entry = try XCTUnwrap((try JSONSerialization.jsonObject(with: Data(json.utf8)) as? [[String: Any]])?.first)
+        for key in ["identifier", "scriptIdentifier", "title", "folder", "account", "plainText", "html", "locked"] {
+            XCTAssertNotNil(entry[key], key)
+        }
+        XCTAssertEqual(entry["checklistTotal"] as? Int, 2)
+        XCTAssertEqual(entry["checklistDone"] as? Int, 1)
+        XCTAssertEqual(entry["hasDrawing"] as? Bool, true)
+        XCTAssertEqual((entry["blocks"] as? [Any])?.count, 11)
+        XCTAssertEqual((entry["tags"] as? [String]), ["travel"])
+        XCTAssertNotNil(entry["links"])
+        let attachments = entry["attachments"] as? [[String: Any]] ?? []
+        XCTAssertEqual(attachments.map { $0["identifier"] as? String }, ["GAL", "D1", "M1"])
+        XCTAssertNil(attachments[1]["paths"])
+
+        let markdown = NotesExporter.markdown([item], records: [item.id: record])
+        XCTAssertTrue(markdown.contains("- [x] Passport"), markdown)
+        XCTAssertEqual(NotesExporter.markdown(item, record: record), record["markdown"] as? String)
+        // Without a record the scripting body is converted, as before.
+        XCTAssertFalse(NotesExporter.markdown([item]).contains("Passport"))
+    }
+
+    func testTopoRecordLineBreaksKeepCaptionsAndSeparateCodeBlocks() throws {
+        let image = TopoText.Note.Attachment(
+            id: TopoText.Note.Attachment.ID("W1")!,
+            typeIdentifier: "public.url",
+            title: "Pic",
+            url: URL(string: "https://example.com/pic.png")
+        )
+        let record = topoRecord([
+            Paragraph(style: .init(kind: .title), runs: [Run(text: "Plan")]),
+            Paragraph(runs: [Run(text: "\u{FFFC}", attachment: image)]),
+            Paragraph(runs: [Run(text: "A view", isItalic: true)]),
+            Paragraph(style: .init(kind: .monospaced), runs: [Run(text: "let a")]),
+            Paragraph(style: .init(kind: .monospaced), runs: [Run(text: "let b")]),
+            Paragraph(runs: []),
+            Paragraph(style: .init(kind: .monospaced), runs: [Run(text: "let c")]),
+        ])
+        let blocks = record["blocks"] as? [[String: Any]] ?? []
+        XCTAssertEqual(blocks.map { ($0["lineBreaksBefore"] as? NSNumber)?.intValue }, [0, 1, 1, 1, 1, 2])
+
+        var template = NotesTemplates.standardTemplate()
+        template["options"] = ["richLinkImages": true, "richLinkImageCaption": "followingItalicParagraph"]
+        let rendered = try NotesTemplateExporter.render(template: template, records: [record])
+        XCTAssertTrue(rendered.markdown.contains("A view](https://example.com/pic.png)"), rendered.markdown)
+        XCTAssertEqual(rendered.markdown.components(separatedBy: "A view").count, 2, rendered.markdown)
+        XCTAssertTrue(rendered.markdown.contains("let a\nlet b\n"), rendered.markdown)
+        XCTAssertEqual(rendered.markdown.components(separatedBy: "```").count, 5, rendered.markdown)
+    }
+
+    func testExportToDownloadsSavesFilesBesideThePage() async throws {
+        let (root, _, _) = try makeFolder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let downloads = root.appendingPathComponent("Downloads")
+        let photo = root.appendingPathComponent("photo.png")
+        try Data("PNGDATA".utf8).write(to: photo)
+        let record = topoRecord(
+            [
+                Paragraph(style: .init(kind: .title), runs: [Run(text: "Plan")]),
+                Paragraph(runs: [topoRun("I1", type: "public.png", fileName: "photo.png")]),
+            ],
+            fileURLs: ["I1": photo]
+        )
+        let all = tools(
+            runner: FakeRunner(attachmentCount: 1),
+            downloadsGrant: try downloadsGrant(at: downloads),
+            templateRecordLookup: recordLookup(record)
+        )
+        do {
+            _ = try await all["notes_export_to_downloads"]!([
+                "format": "json", "embedAssets": false, "ids": [.string(noteUUID)],
+            ])
+            XCTFail("embedAssets is refused for JSON")
+        } catch {
+            XCTAssertTrue("\(error)".contains("embedAssets applies only to HTML"), "\(error)")
+        }
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: downloads.path), [])
+
+        let exported = try await all["notes_export_to_downloads"]!([
+            "format": "html", "embedAssets": false, "ids": [.string(noteUUID)],
+        ]).objectValue
+        let page = try XCTUnwrap(exported?["path"]?.stringValue)
+        let stem = ((page as NSString).lastPathComponent as NSString).deletingPathExtension
+        let assets = exported?["assets"]?.arrayValue?.compactMap(\.stringValue) ?? []
+        XCTAssertEqual(assets, [downloads.appendingPathComponent("\(stem).assets/photo.png").path])
+        XCTAssertEqual(try String(contentsOfFile: assets[0], encoding: .utf8), "PNGDATA")
+        let html = try String(contentsOfFile: page, encoding: .utf8)
+        let encoded = try XCTUnwrap(
+            "\(stem).assets/photo.png".addingPercentEncoding(withAllowedCharacters: .urlPathAllowed)
+        )
+        XCTAssertTrue(html.contains("src=\"\(encoded)\""), html)
+        XCTAssertFalse(html.contains("base64"), html)
+        XCTAssertNil(exported?["notEmbeddedAttachments"])
     }
 
     // MARK: - Tools

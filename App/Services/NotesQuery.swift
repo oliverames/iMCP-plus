@@ -1088,6 +1088,75 @@ func firstImageIndex(kinds: [String]) -> Int? {
     return kinds.firstIndex { ["scannedDocument", "scan", "drawing"].contains($0) }
 }
 
+/// The index of a note's first PDF or link card among its attachment kind labels, in body order:
+/// the lead visual of a note with no image, scan, or drawing, when Notes has drawn a preview of it.
+func firstDocumentIndex(kinds: [String]) -> Int? {
+    kinds.firstIndex { ["pdf", "webLink", "url"].contains($0) }
+}
+
+/// A note's attachment list with the rows each attachment contains (a gallery's or scan's pages, in
+/// creation order) placed after it, each marked with its container's `parentAttachmentId`. A contained
+/// row's `kind` is the facet kind of its type (`image`, `video`, and so on).
+/// - Parameter fileSize: The size of a contained row's file here, when it has one.
+func attachmentValuesWithChildren(
+    _ values: [Value],
+    records: [NotesAttachmentRecord],
+    fileSize: (String) -> Int? = { _ in nil }
+) -> [Value] {
+    let children = Dictionary(grouping: records.filter { $0.parentIdentifier != nil }) {
+        $0.parentIdentifier!.uppercased()
+    }
+    guard !children.isEmpty else { return values }
+    var result: [Value] = []
+    for value in values {
+        result.append(value)
+        guard let parent = value.objectValue?["@id"]?.stringValue else { continue }
+        for child in children[parent.uppercased()] ?? [] {
+            var object: [String: Value] = [
+                "@id": .string(child.identifier),
+                "@type": "MediaObject",
+                "kind": .string(attachmentFacetKind(forUTI: child.typeIdentifier)),
+                "parentAttachmentId": .string(parent),
+            ]
+            if let type = child.typeIdentifier {
+                object["encodingFormat"] = .string(type)
+            }
+            if let size = fileSize(child.identifier) {
+                object["contentSize"] = .int(size)
+            }
+            result.append(.object(object))
+        }
+    }
+    return result
+}
+
+/// The full title of a note whose stored title Notes cut off. Notes stores a computed title longer than
+/// 67 characters as its first 67 characters and an ellipsis; the body's first non-empty line holds all
+/// of it. Any other title, or a body whose first line doesn't start with the stored part, is kept.
+func completedNoteTitle(_ title: String, body: String) -> String {
+    guard isCutOffNoteTitle(title) else { return title }
+    let line =
+        body.split(whereSeparator: \.isNewline).lazy
+        .map { $0.trimmingCharacters(in: .whitespaces) }
+        .first { !$0.isEmpty }
+    guard let line, line.count > title.count - 1, line.hasPrefix(title.dropLast()) else { return title }
+    return line
+}
+
+/// `completedNoteTitle(_:body:)` over a note's decoded contents.
+func completedNoteTitle(_ title: String, content: TopoText.Note.Content) -> String {
+    guard isCutOffNoteTitle(title) else { return title }
+    let line = content.paragraphs.lazy.map(\.text).first {
+        !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+    return completedNoteTitle(title, body: line ?? "")
+}
+
+/// Whether a stored note title is one Notes cut off: 67 characters and an ellipsis.
+func isCutOffNoteTitle(_ title: String) -> Bool {
+    title.count == 68 && title.hasSuffix("\u{2026}")
+}
+
 /// How many checklist items a note holds and how many of them are checked.
 func checklistCounts(in content: TopoText.Note.Content) -> (total: Int, done: Int) {
     var total = 0
@@ -1178,6 +1247,18 @@ indirect enum BooleanNoteQuery: Equatable, Sendable {
             return child.usesField(field)
         case .term(let term):
             return term.field == field
+        }
+    }
+
+    /// Whether any term reads an attachment kind (`has:image`, `has:video`, and so on).
+    var usesAttachmentKinds: Bool {
+        switch self {
+        case .and(let left, let right), .or(let left, let right):
+            return left.usesAttachmentKinds || right.usesAttachmentKinds
+        case .not(let child):
+            return child.usesAttachmentKinds
+        case .term(let term):
+            return term.field.hasPrefix("has_")
         }
     }
 
@@ -1813,7 +1894,8 @@ private func noteBlockRunValue(_ run: TopoText.Note.TextRun) -> (value: Value, t
 /// A note's paragraphs as blocks, shaped as the engine's `notes_show` shapes them:
 /// style, text, runs, layout, and checklist items stamped with their 0-based index
 /// (counting empty items, which get no stamp) plus the note and folder identifiers.
-/// Empty body paragraphs are not blocks; they count into the next block's `lineBreaksBefore`.
+/// Empty body paragraphs are not blocks. A block's `lineBreaksBefore` counts the line breaks before it, as
+/// the engine counts newlines: the end of the line above, plus one for each empty body paragraph between.
 func noteBlocks(
     in content: TopoText.Note.Content,
     identifier: String?,
@@ -1840,7 +1922,7 @@ func noteBlocks(
         var block: [String: Value] = [
             "style": .string(styleName),
             "text": .string(text),
-            "lineBreaksBefore": .int(blocks.isEmpty ? 0 : pendingBreaks),
+            "lineBreaksBefore": .int(blocks.isEmpty ? 0 : pendingBreaks + 1),
             "alignment": .string(noteAlignmentName(paragraph.style.alignment)),
             "indent": .int(paragraph.style.indent),
             "blockQuote": .bool(paragraph.style.isBlockQuote),
@@ -2088,6 +2170,28 @@ struct NoteAttachmentPreviews {
             .compactMap { Self.picture(at: $0.url) }.first
     }
 
+    /// The smallest preview of the attachment whose shorter side is at least `minimumSide` pixels,
+    /// for a thumbnail; nil when no preview names a size that large.
+    func smallFile(for identifier: String, minimumSide: Int) -> URL? {
+        let sized = (entries[identifier.uppercased()] ?? []).compactMap { url -> (url: URL, area: Int)? in
+            guard let size = Self.size(url.lastPathComponent), min(size.width, size.height) >= minimumSide
+            else { return nil }
+            return (url, size.width * size.height)
+        }
+        return sized.sorted { ($0.area, $0.url.path) < ($1.area, $1.url.path) }.lazy
+            .compactMap { Self.picture(at: $0.url) }.first
+    }
+
+    /// Whether the attachment has any preview picture here.
+    func hasFile(for identifier: String) -> Bool {
+        file(for: identifier) != nil
+    }
+
+    /// Whether a file is a picture by its extension, as previews are recognized.
+    static func isImageFile(_ url: URL) -> Bool {
+        imageExtensions.contains(url.pathExtension.lowercased())
+    }
+
     /// The entries with a `previewPath` for each attachment, named under `key`, that has a preview.
     func adding(to values: [Value], key: String) -> [Value] {
         values.map { value in
@@ -2101,10 +2205,15 @@ struct NoteAttachmentPreviews {
 
     /// The pixels that the last `<width>x<height>` in the name comes to.
     static func area(_ name: String) -> Int {
+        size(name).map { $0.width * $0.height } ?? 0
+    }
+
+    /// The last `<width>x<height>` in the name.
+    static func size(_ name: String) -> (width: Int, height: Int)? {
         guard let size = name.matches(of: /-(\d{1,6})x(\d{1,6})(?=-|\.|$)/).last,
             let width = Int(size.1), let height = Int(size.2)
-        else { return 0 }
-        return width * height
+        else { return nil }
+        return (width, height)
     }
 
     private static func children(of folder: URL) -> [URL] {
