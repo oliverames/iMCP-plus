@@ -111,22 +111,30 @@ final class ServiceWritesTests: XCTestCase {
     func testMusicWritesAreOffForNewInstallsOnly() {
         let music = MusicService.shared
         XCTAssertFalse(music.writesEnabledByDefault)
-        ServiceWrites.keepEarlierDefault(true, serviceID: music.serviceID, ifSet: "musicEnabled", defaults: defaults)
+        ServiceWrites.keepEarlierDefault(true, serviceID: music.serviceID, ifOn: "musicEnabled", defaults: defaults)
         XCTAssertFalse(music.areWritesEnabled(defaults: defaults))
 
         defaults.removePersistentDomain(forName: suiteName)
         defaults.set(true, forKey: "musicEnabled")
-        ServiceWrites.keepEarlierDefault(true, serviceID: music.serviceID, ifSet: "musicEnabled", defaults: defaults)
+        ServiceWrites.keepEarlierDefault(true, serviceID: music.serviceID, ifOn: "musicEnabled", defaults: defaults)
         XCTAssertTrue(music.areWritesEnabled(defaults: defaults))
+
+        // Someone who has Music off gets the new default, also when they turn it on later.
+        defaults.removePersistentDomain(forName: suiteName)
+        defaults.set(false, forKey: "musicEnabled")
+        ServiceWrites.keepEarlierDefault(true, serviceID: music.serviceID, ifOn: "musicEnabled", defaults: defaults)
+        defaults.set(true, forKey: "musicEnabled")
+        ServiceWrites.keepEarlierDefault(true, serviceID: music.serviceID, ifOn: "musicEnabled", defaults: defaults)
+        XCTAssertFalse(music.areWritesEnabled(defaults: defaults))
 
         // A choice the person made is kept, and the step runs once.
         defaults.removePersistentDomain(forName: suiteName)
         defaults.set(true, forKey: "musicEnabled")
         ServiceWrites.setEnabled(false, serviceID: music.serviceID, defaults: defaults)
-        ServiceWrites.keepEarlierDefault(true, serviceID: music.serviceID, ifSet: "musicEnabled", defaults: defaults)
+        ServiceWrites.keepEarlierDefault(true, serviceID: music.serviceID, ifOn: "musicEnabled", defaults: defaults)
         XCTAssertFalse(music.areWritesEnabled(defaults: defaults))
         defaults.removeObject(forKey: ServiceWrites.settingKey(forService: music.serviceID))
-        ServiceWrites.keepEarlierDefault(true, serviceID: music.serviceID, ifSet: "musicEnabled", defaults: defaults)
+        ServiceWrites.keepEarlierDefault(true, serviceID: music.serviceID, ifOn: "musicEnabled", defaults: defaults)
         XCTAssertFalse(music.areWritesEnabled(defaults: defaults))
     }
 
