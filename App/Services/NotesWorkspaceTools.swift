@@ -20,7 +20,7 @@ extension NotesService {
         Tool(
             name: "notes_query_workspace",
             description:
-                "Answer one workspace read about the Notes app: operation bootstrap (accounts, folders with row-key ids, tags, sidebar counts, and a 53-week activity grid), smartCounts (each smart folder's note count, or null when its stored rules can't be translated), list (one page for view all, pinned, today, week, checklists, attachments, folder, smart, tag, search, day, deleted, quick, locked, or shared; folder and smart take folderId, the row-key id from bootstrap; smart lists what the smart folder's rules match), detail (one note by identifier: its UUID, scripting id, or row-key id, with blocks, outline, checklist items, tables, link cards, backlinks, and a revisionHint), images (batched attachment previews by identifier, at most 24, with omitted reasons), and mentions (notes and folders to link to, title prefix matches first). Counts for checklists and attachments read note contents, so locked notes' contents are not counted. This is iMCP+'s own answer to the Notes engine's notes_workspace_query tool, which it replaces.",
+                "Answer one workspace read about the Notes app: operation bootstrap (accounts, folders with row-key ids, tags, sidebar counts, and a 53-week activity grid), smartCounts (each smart folder's note count, or null when its stored rules can't be translated), list (one page for view all, pinned, today, week, checklists, attachments, folder, smart, tag, search, day, deleted, quick, locked, or shared; folder and smart take folderId, the row-key id from bootstrap, or folderIdentifier, the folder's UUID, and answer with a folder summary; smart lists what the smart folder's rules match), detail (one note by identifier: its UUID, scripting id, or row-key id, with blocks, outline, checklist items, tables, link cards, backlinks, and a revisionHint), images (batched attachment previews by identifier, at most 24, with omitted reasons), and mentions (notes and folders to link to, title prefix matches first). Counts for checklists and attachments read note contents, so locked notes' contents are not counted. This is iMCP+'s own answer to the Notes engine's notes_workspace_query tool, which it replaces.",
             inputSchema: .object(
                 properties: [
                     "operation": .string(
@@ -37,6 +37,10 @@ extension NotesService {
                         description:
                             "For list with view folder or smart: the folder's row-key id, as bootstrap returns it",
                         minimum: 0
+                    ),
+                    "folderIdentifier": .string(
+                        description: "For list with view folder or smart: the folder's UUID, in place of folderId",
+                        maxLength: 128
                     ),
                     "tag": .string(
                         description: "For list with view tag: the tag name, with or without #",
@@ -94,7 +98,9 @@ extension NotesService {
         let operationKeys: [String: Set<String>] = [
             "bootstrap": [],
             "smartCounts": [],
-            "list": ["view", "folderId", "tag", "query", "day", "field", "sort", "limit", "cursor"],
+            "list": [
+                "view", "folderId", "folderIdentifier", "tag", "query", "day", "field", "sort", "limit", "cursor",
+            ],
             "detail": ["identifier"],
             "images": ["identifiers", "size"],
             "mentions": ["query"],
@@ -184,6 +190,13 @@ extension NotesService {
         /// Tag names (without `#`) by uppercased note UUID.
         var tagsByID: [String: [String]] = [:]
         var truncated = false
+        /// What Notes hides of the listing, or nil when the database can't say.
+        var visibility: NotesVisibility?
+        /// The shared folders' uppercased UUIDs, or nil when the database can't say.
+        var sharedFolderIDs: Set<String>?
+        /// Every note's attachment rows by uppercased note UUID, gallery and scan pages included;
+        /// empty when the database can't say.
+        var attachmentRecords: [String: [NotesAttachmentRecord]] = [:]
     }
 
     private func workspaceLoad(in snapshot: TopoText.Store.Snapshot) throws -> WorkspaceLoad {
@@ -264,6 +277,7 @@ extension NotesService {
                 isRecentlyDeleted: note.isRecentlyDeleted,
                 isShared: sharedIDs.contains(note.id.description.uppercased()),
                 isQuick: quickIDs.contains(note.id.description.uppercased()),
+                isHidden: load.visibility?.hiddenNotes.contains(note.id.description.uppercased()) ?? false,
                 tags: load.tagsByID[note.id.description.uppercased()] ?? []
             )
             candidate.bodyKnown = !note.isLocked
@@ -287,6 +301,7 @@ extension NotesService {
             return
         }
         candidate.bodyKnown = true
+        candidate.title = completedNoteTitle(candidate.title, content: content)
         let traits = NoteTraits(content: content)
         candidate.hasChecklist = traits.features.contains(.checklist)
         candidate.hasAttachment = traits.features.contains(.attachment)
@@ -335,12 +350,17 @@ extension NotesService {
             counts.removeValue(forKey: "quick")
             caveats.append("Quick Notes could not be read, so the quick count is omitted.")
         }
-        let activeDates = candidates.filter { !$0.isRecentlyDeleted }.map {
+        if load.visibility == nil {
+            caveats.append(
+                "Which notes Notes hides could not be read, so counts and folder note counts include Math Notes, call recordings, and notes still downloading from iCloud."
+            )
+        }
+        let activeDates = candidates.filter(\.isActive).map {
             (created: $0.created, modified: $0.modified)
         }
         let activity = workspaceActivity(dates: activeDates, today: Date())
-        let folderValues = workspaceFolderValues(load: load, primaryKeys: keys, sharedIDs: sharedIDs)
-        let tags: [Value] = workspaceTagCounts(load)
+        let folderValues = workspaceFolderValues(load: load, primaryKeys: keys)
+        let tags: [Value] = workspaceTagCounts(candidates)
         var object: [String: Value] = [
             "accounts": .array(
                 load.accounts.map { account in
@@ -370,13 +390,13 @@ extension NotesService {
         return .object(object)
     }
 
-    private func workspaceTagCounts(_ load: WorkspaceLoad) -> [Value] {
+    private func workspaceTagCounts(_ candidates: [WorkspaceCandidate]) -> [Value] {
         // Tag counts from the loaded tag records: notes per tag over the
-        // active notes, as `notes_tags` counts them.
+        // active notes, as the All Notes view lists them.
         var counts: [String: Int] = [:]
         var names: [String: String] = [:]
-        for note in load.notes where !note.isRecentlyDeleted {
-            for tag in load.tagsByID[note.id.description.uppercased()] ?? [] {
+        for candidate in candidates where candidate.isActive {
+            for tag in candidate.tags {
                 let key = tag.lowercased()
                 counts[key, default: 0] += 1
                 if names[key] == nil { names[key] = tag }
@@ -387,20 +407,12 @@ extension NotesService {
         }
     }
 
+    /// The folder rows: each folder's note count as Notes counts it, and `isShared` for a folder
+    /// shared itself or inside one (omitted when the database can't say). Hidden folders are left out.
     private func workspaceFolderValues(
         load: WorkspaceLoad,
-        primaryKeys: [String: Int],
-        sharedIDs: Set<String>?
+        primaryKeys: [String: Int]
     ) -> [Value] {
-        let folderTuples = load.folders.map { (id: $0.id.description, parentID: $0.parentID?.description) }
-        let sharedFolderIDs: Set<String> = {
-            guard let sharedIDs else { return [] }
-            let sharedNoteFolders = Set(
-                load.notes.filter { sharedIDs.contains($0.id.description.uppercased()) }
-                    .compactMap { $0.folderID?.description }
-            )
-            return workspaceSharedFolderIDs(folders: folderTuples, sharedNoteFolderIDs: sharedNoteFolders)
-        }()
         struct Row {
             var folderType: Int
             var name: String
@@ -408,7 +420,8 @@ extension NotesService {
         }
         var rows: [Row] = []
         let namesByID = Dictionary(load.folders.map { ($0.id.description, $0.name) }, uniquingKeysWith: { $1 })
-        for folder in load.folders {
+        for folder in load.folders
+        where !(load.visibility?.hiddenFolders.contains(folder.id.description.uppercased()) ?? false) {
             var value: [String: Value] = [:]
             if let pk = primaryKeys[folder.id.description.uppercased()] { value["id"] = .int(pk) }
             value["identifier"] = .string(folder.id.description)
@@ -426,7 +439,9 @@ extension NotesService {
             }
             value["accountIdentifier"] = folder.account.map { .string($0.id.description) } ?? .null
             value["account"] = .string(folder.account?.name ?? "iCloud")
-            value["noteCount"] = .int(folder.noteCount)
+            value["noteCount"] = .int(
+                load.visibility?.noteCount(folder.noteCount, inFolder: folder.id.description) ?? folder.noteCount
+            )
             value["path"] =
                 folderPath(
                     of: folder.id,
@@ -439,7 +454,9 @@ extension NotesService {
                         )
                     }
                 ).map { .string($0) } ?? .null
-            value["isShared"] = .bool(sharedFolderIDs.contains(folder.id.description))
+            if let shared = load.sharedFolderIDs {
+                value["isShared"] = .bool(shared.contains(folder.id.description.uppercased()))
+            }
             rows.append(Row(folderType: folder.isRecentlyDeleted ? 1 : 0, name: folder.name, value: value))
         }
         for smart in load.smartFolders {
@@ -524,9 +541,9 @@ extension NotesService {
             planned.append((folderID, parsed))
         }
         let needsShared = planned.contains { $0.query?.usesField("shared") == true }
-        let needsQuick = planned.contains { $0.query?.usesField("quicknote") == true }
         let sharedIDs = needsShared ? await workspaceSharedIDs() : []
-        let quickIDs = needsQuick ? await workspaceQuickIDs() : []
+        // Read even when no rule names it: Quick Notes are not among the notes a smart folder counts.
+        let quickIDs = await workspaceQuickIDs()
         let candidates = try await withStore { store in
             try await store.withSnapshot { snapshot in
                 var all = workspaceCandidates(
@@ -538,7 +555,7 @@ extension NotesService {
                     in: snapshot
                 )
                 let linksByID = workspaceLinksMap(in: snapshot, ids: all.map(\.identifier))
-                for index in all.indices where !all[index].isRecentlyDeleted {
+                for index in all.indices where all[index].isActive {
                     fillWorkspaceBooleanView(
                         &all[index],
                         load: load,
@@ -549,7 +566,7 @@ extension NotesService {
                 return all
             }
         }
-        let active = candidates.filter { !$0.isRecentlyDeleted }
+        let active = candidates.filter(\.isActive)
         let items: [Value] = planned.map { entry in
             var item: [String: Value] = [:]
             if let folderID = entry.folderID { item["folderId"] = .int(folderID) }
@@ -590,7 +607,7 @@ extension NotesService {
 
     /// Loads metadata and row keys for one query operation.
     private func workspaceLoadForQuery() async throws -> (load: WorkspaceLoad, keys: [String: Int]) {
-        let load = try await withStore { store in
+        var load = try await withStore { store in
             try await store.withSnapshot { snapshot in
                 try workspaceLoad(in: snapshot)
             }
@@ -599,6 +616,9 @@ extension NotesService {
             forUUIDs: load.notes.map(\.id.description) + load.folders.map(\.id.description)
                 + load.smartFolders.map(\.id.description)
         )
+        load.visibility = try? await visibility()
+        load.sharedFolderIDs = try? await sharedFolderUUIDs()
+        load.attachmentRecords = (try? await attachmentRecords(ofNotes: nil)) ?? [:]
         return (load, keys)
     }
 
@@ -637,6 +657,8 @@ extension NotesService {
             return
         }
         candidate.bodyKnown = true
+        candidate.title = completedNoteTitle(candidate.title, content: content)
+        view.title = candidate.title
         let traits = NoteTraits(content: content)
         candidate.hasChecklist = traits.features.contains(.checklist)
         candidate.hasAttachment = traits.features.contains(.attachment)
@@ -664,6 +686,12 @@ extension NotesService {
                 view.attachmentKinds.insert(attachmentFacetKind(forUTI: attachment.typeIdentifier))
             }
         }
+        // A gallery's or scan's pages are rows the body never names; they add their own kinds.
+        let bodyIDs = Set(seen.map { $0.description.uppercased() })
+        for record in load.attachmentRecords[candidate.identifier.uppercased()] ?? [] {
+            guard let parent = record.parentIdentifier, bodyIDs.contains(parent.uppercased()) else { continue }
+            view.attachmentKinds.insert(attachmentFacetKind(forUTI: record.typeIdentifier))
+        }
         view.hasLink = hasLink
         candidate.view = view
     }
@@ -681,7 +709,8 @@ extension NotesService {
             )
         }
         let viewKeys: [String: Set<String>] = [
-            "folder": ["folderId"], "smart": ["folderId"], "tag": ["tag"], "search": ["query"],
+            "folder": ["folderId", "folderIdentifier"], "smart": ["folderId", "folderIdentifier"], "tag": ["tag"],
+            "search": ["query"],
             "day": ["day", "field"],
         ]
         var allowed: Set<String> = ["view", "sort", "limit", "cursor"]
@@ -706,7 +735,8 @@ extension NotesService {
         // Resolve the view's scope over metadata first; contents are read
         // afterwards for the views and queries that need them.
         let sharedIDs = (view == "shared") ? await workspaceSharedIDs() : []
-        let quickIDs = (view == "quick") ? await workspaceQuickIDs() : []
+        // Every view reads them: Quick Notes are listed only in their own view.
+        let quickIDs = await workspaceQuickIDs()
         if view == "shared", sharedIDs == nil {
             throw WorkspaceQueryError(
                 code: "unavailable",
@@ -719,6 +749,8 @@ extension NotesService {
                 message: "Quick Notes could not be read from the Notes database."
             )
         }
+        // The lead visuals of the returned rows look inside galleries and at previews.
+        let previews = try await withNotesFolder { NoteAttachmentPreviews(notesFolder: $0) }
         return try await withStore { store in
             try await store.withSnapshot { snapshot -> Value in
                 var candidates = workspaceCandidates(
@@ -730,22 +762,28 @@ extension NotesService {
                     in: snapshot
                 )
                 var queryText: String?
+                var folderSummary: [String: Value]?
                 var deleted = false
                 let today = Date()
                 let calendar = Calendar.current
-                func active() -> [WorkspaceCandidate] { candidates.filter { !$0.isRecentlyDeleted } }
+                func active() -> [WorkspaceCandidate] { candidates.filter(\.isActive) }
                 switch view {
                 case "folder", "smart":
-                    guard
-                        let folderID = try workspaceInt(
-                            "folderId",
-                            in: arguments,
-                            minimum: 0,
-                            maximum: 9_007_199_254_740_992
+                    let folderID = try workspaceInt(
+                        "folderId",
+                        in: arguments,
+                        minimum: 0,
+                        maximum: 9_007_199_254_740_992
+                    )
+                    let folderIdentifier = try workspaceString("folderIdentifier", in: arguments, maxLength: 128)
+                    guard (folderID == nil) != (folderIdentifier == nil) else {
+                        throw WorkspaceQueryError(
+                            code: "invalid_request",
+                            message: folderID == nil
+                                ? "folderId is required" : "pass folderId or folderIdentifier, not both"
                         )
-                    else {
-                        throw WorkspaceQueryError(code: "invalid_request", message: "folderId is required")
                     }
+                    let folderReference = folderID.map(String.init) ?? folderIdentifier ?? ""
                     // Row keys are unique across the store's rows, and the
                     // folder keys are looked up among folders only.
                     let folderRowsByUUID = Dictionary(
@@ -757,10 +795,29 @@ extension NotesService {
                         uniquingKeysWith: { first, _ in first }
                     )
                     let folderUUIDs = Set(folderRowsByUUID.keys).union(smartRowsByUUID.keys)
-                    let resolvedUUID = keys.first {
-                        $0.value == folderID && folderUUIDs.contains($0.key)
-                    }?.key
+                    let resolvedUUID: String?
+                    if let folderID {
+                        resolvedUUID = keys.first { $0.value == folderID && folderUUIDs.contains($0.key) }?.key
+                    } else {
+                        let wanted = (folderIdentifier ?? "").uppercased()
+                        resolvedUUID = folderUUIDs.contains(wanted) ? wanted : nil
+                    }
+                    func summary(identifier: String, name: String, kind: String, account: String?) -> [String: Value] {
+                        [
+                            "id": keys[identifier.uppercased()].map { .int($0) } ?? .null,
+                            "identifier": .string(identifier),
+                            "name": .string(name),
+                            "kind": .string(kind),
+                            "account": .string(account ?? "iCloud"),
+                        ]
+                    }
                     if let resolvedUUID, let smart = smartRowsByUUID[resolvedUUID] {
+                        folderSummary = summary(
+                            identifier: smart.id.description,
+                            name: smart.name,
+                            kind: "smartFolder",
+                            account: smart.account?.name
+                        )
                         queryText = try workspaceSmartFolderBooleanQuery(
                             queryText: smart.query,
                             accountName: smart.account?.name,
@@ -772,23 +829,31 @@ extension NotesService {
                             folderNames: load.folders.map(\.name)
                         )
                         candidates = active()
-                    } else if let resolvedUUID, let folder = folderRowsByUUID[resolvedUUID] {
+                    } else if let resolvedUUID, let folder = folderRowsByUUID[resolvedUUID],
+                        !(load.visibility?.hiddenFolders.contains(resolvedUUID) ?? false)
+                    {
+                        folderSummary = summary(
+                            identifier: folder.id.description,
+                            name: folder.name,
+                            kind: folder.isRecentlyDeleted ? "trash" : "folder",
+                            account: folder.account?.name
+                        )
                         if folder.isRecentlyDeleted {
                             guard view != "smart" else {
                                 throw WorkspaceQueryError(
                                     code: "not_smart_folder",
-                                    message: "Folder \(folderID) is not a smart folder"
+                                    message: "Folder \(folderReference) is not a smart folder"
                                 )
                             }
                             deleted = true
                             candidates = candidates.filter {
-                                $0.isRecentlyDeleted && $0.folderIdentifier == folder.id.description
+                                $0.isRecentlyDeleted && !$0.isHidden && $0.folderIdentifier == folder.id.description
                             }
                         } else {
                             guard view != "smart" else {
                                 throw WorkspaceQueryError(
                                     code: "not_smart_folder",
-                                    message: "Folder \(folderID) is not a smart folder"
+                                    message: "Folder \(folderReference) is not a smart folder"
                                 )
                             }
                             candidates = active().filter { $0.folderIdentifier == folder.id.description }
@@ -796,7 +861,7 @@ extension NotesService {
                     } else {
                         throw WorkspaceQueryError(
                             code: "folder_not_found",
-                            message: "No folder has id \(folderID)"
+                            message: "No folder has id \(folderReference)"
                         )
                     }
                 case "tag":
@@ -849,7 +914,7 @@ extension NotesService {
                     }
                 case "deleted":
                     deleted = true
-                    candidates = candidates.filter(\.isRecentlyDeleted)
+                    candidates = candidates.filter { $0.isRecentlyDeleted && !$0.isHidden }
                 case "pinned":
                     candidates = active().filter(\.isPinned)
                 case "today", "week":
@@ -871,7 +936,7 @@ extension NotesService {
                         candidates = candidates.filter { $0.hasAttachment == true }
                     }
                 case "quick":
-                    candidates = active().filter(\.isQuick)
+                    candidates = candidates.filter { $0.isQuick && !$0.isRecentlyDeleted && !$0.isHidden }
                 case "locked":
                     candidates = active().filter(\.isLocked)
                 case "shared":
@@ -908,7 +973,12 @@ extension NotesService {
                     )
                     var page = result.items
                     for index in page.indices {
-                        workspaceEnrichPageItem(&page[index], in: snapshot)
+                        workspaceEnrichPageItem(
+                            &page[index],
+                            records: load.attachmentRecords,
+                            previews: previews,
+                            in: snapshot
+                        )
                     }
                     var object: [String: Value] = [
                         "items": .array(page.map { workspaceListItem($0, deleted: deleted) }),
@@ -918,17 +988,25 @@ extension NotesService {
                     if view == "smart" || view == "folder" {
                         object["query"] = .string(queryText)
                     }
+                    if let folderSummary { object["folder"] = .object(folderSummary) }
                     return .object(object)
                 }
                 let result = try workspaceListPage(sorted: sorted, sort: sort, cursor: cursor, limit: limit)
                 var page = result.items
                 for index in page.indices {
-                    workspaceEnrichPageItem(&page[index], in: snapshot)
+                    workspaceEnrichPageItem(
+                        &page[index],
+                        records: load.attachmentRecords,
+                        previews: previews,
+                        in: snapshot
+                    )
                 }
-                return .object([
+                var object: [String: Value] = [
                     "items": .array(page.map { workspaceListItem($0, deleted: deleted) }),
                     "nextCursor": result.nextCursor.map { .string($0) } ?? .null,
-                ])
+                ]
+                if let folderSummary { object["folder"] = .object(folderSummary) }
+                return .object(object)
             }
         }
     }
@@ -949,11 +1027,14 @@ extension NotesService {
         return Calendar.current.startOfDay(for: date)
     }
 
-    /// Whether an attachment identifier has a file in the snapshot.
+    /// Whether an attachment identifier has a picture to show here: a file of its own in the snapshot,
+    /// or a preview Notes drew of it.
     private func workspaceAttachmentHasFile(
         _ identifier: String,
+        previews: NoteAttachmentPreviews,
         in snapshot: TopoText.Store.Snapshot
     ) -> Bool {
+        if previews.hasFile(for: identifier) { return true }
         guard let attachment = TopoText.Note.Attachment.ID(identifier) else { return false }
         do {
             return try snapshot.fileURL(for: attachment) != nil
@@ -964,8 +1045,12 @@ extension NotesService {
 
     /// Reads a returned page note's contents for its checklist progress,
     /// attachment count, preview, and lead visual, when not already read.
+    /// The lead visual is the first image (a gallery's images in its place), else
+    /// the first scan or drawing, else the first PDF or link card, with a picture here.
     private func workspaceEnrichPageItem(
         _ candidate: inout WorkspaceCandidate,
+        records: [String: [NotesAttachmentRecord]],
+        previews: NoteAttachmentPreviews,
         in snapshot: TopoText.Store.Snapshot
     ) {
         guard candidate.checklistTotal == nil, let id = TopoText.Note.ID(candidate.identifier) else { return }
@@ -974,6 +1059,7 @@ extension NotesService {
             return
         }
         candidate.bodyKnown = true
+        candidate.title = completedNoteTitle(candidate.title, content: content)
         candidate.bodyPreview = content.plainText()
         let traits = NoteTraits(content: content)
         candidate.hasChecklist = traits.features.contains(.checklist)
@@ -983,12 +1069,18 @@ extension NotesService {
         candidate.checklistTotal = counts.total
         let attachments = attachmentValues(in: content) { _ in nil }.values
         candidate.attachmentCount = attachments.count
-        let kinds = attachments.map { $0.objectValue?["kind"]?.stringValue ?? "" }
-        if let index = firstImageIndex(kinds: kinds),
-            let attachmentID = attachments[index].objectValue?["@id"]?.stringValue,
-            workspaceAttachmentHasFile(attachmentID, in: snapshot)
-        {
-            candidate.thumb = attachmentID
+        let expanded = attachmentValuesWithChildren(
+            attachments,
+            records: records[candidate.identifier.uppercased()] ?? []
+        )
+        let kinds = expanded.map { $0.objectValue?["kind"]?.stringValue ?? "" }
+        for index in [firstImageIndex(kinds: kinds), firstDocumentIndex(kinds: kinds)].compactMap({ $0 }) {
+            if let attachmentID = expanded[index].objectValue?["@id"]?.stringValue,
+                workspaceAttachmentHasFile(attachmentID, previews: previews, in: snapshot)
+            {
+                candidate.thumb = attachmentID
+                return
+            }
         }
     }
 
@@ -1066,6 +1158,7 @@ extension NotesService {
         let keys = precomputedKeys
         let sharedIDs = await workspaceSharedIDs()
         let quickIDs = await workspaceQuickIDs()
+        let previews = try await withNotesFolder { NoteAttachmentPreviews(notesFolder: $0) }
         return try await withStore { store in
             try await store.withSnapshot { snapshot -> Value in
                 let note: TopoText.Note
@@ -1137,7 +1230,9 @@ extension NotesService {
                     var entry: [String: Value] = [
                         "url": .string(card.url),
                         "title": .string(card.title ?? card.url),
-                        "hasPreview": .bool(workspaceAttachmentHasFile(card.id, in: snapshot)),
+                        "hasPreview": .bool(
+                            workspaceAttachmentHasFile(card.id, previews: previews, in: snapshot)
+                        ),
                     ]
                     if let summary = card.summary { entry["summary"] = .string(summary) }
                     cards[card.id] = .object(entry)
@@ -1220,6 +1315,7 @@ extension NotesService {
                 maxLength: 8,
                 choices: ["small", "large"]
             ) ?? "small"
+        let previews = try await withNotesFolder { NoteAttachmentPreviews(notesFolder: $0) }
         // Attachment scripting ids name no UUID through the mapper (which
         // translates notes and folders), so they are omitted below.
         return try await withStore { store in
@@ -1257,44 +1353,66 @@ extension NotesService {
                         }
                         if locked { break }
                     }
+                    // A locked note's attachment is refused before any preview is looked at.
                     if locked {
                         omittedReasons[identifier] = "locked"
                         continue
                     }
-                    guard let url else {
+                    // The pictures to try in order: for a thumbnail the smallest preview that is big
+                    // enough, then the file itself, then the largest preview; for a large image the file
+                    // itself, then the largest preview (a PDF or link card has only previews).
+                    var files: [URL] = []
+                    if size == "small",
+                        let small = previews.smallFile(for: identifier, minimumSide: workspaceSmallImageMinimumSide)
+                    {
+                        files.append(small)
+                    }
+                    if let url { files.append(url) }
+                    if let largest = previews.file(for: identifier), !files.contains(largest) {
+                        files.append(largest)
+                    }
+                    guard !files.isEmpty else {
                         omittedReasons[identifier] = "not_found"
                         continue
                     }
-                    let fileSize = try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize
-                    guard let fileSize, fileSize <= 25 * 1024 * 1024 else {
-                        omittedReasons[identifier] = fileSize == nil ? "unreadable" : "too_large"
-                        continue
-                    }
-                    guard let data = try? Data(contentsOf: url) else {
-                        omittedReasons[identifier] = "unreadable"
-                        continue
-                    }
-                    let mime = sniffImageMimeType(data)
-                    let payload: (data: Data, mimeType: String, width: Int?, height: Int?)
-                    switch workspaceImageDecision(fileBytes: fileSize, mimeType: mime, size: size) {
-                    case .omit(let reason):
-                        omittedReasons[identifier] = reason
-                        continue
-                    case .passthrough:
-                        let dimensions = workspaceImageDimensions(data)
-                        payload = (data, mime ?? "image/jpeg", dimensions?.0, dimensions?.1)
-                    case .downscale(let maxDimension):
-                        guard
-                            let scaled = ImageDownscale.scaled(
-                                data,
-                                maxDimension: maxDimension,
-                                mimeType: mime
-                            )
-                        else {
-                            omittedReasons[identifier] = "unreadable_image"
+                    var payload: (data: Data, mimeType: String, width: Int?, height: Int?)?
+                    var reason = "not_found"
+                    for file in files {
+                        let fileSize = try? file.resourceValues(forKeys: [.fileSizeKey]).fileSize
+                        guard let fileSize, fileSize <= 25 * 1024 * 1024 else {
+                            reason = fileSize == nil ? "unreadable" : "too_large"
                             continue
                         }
-                        payload = (scaled.data, scaled.mimeType, scaled.width, scaled.height)
+                        guard let data = try? Data(contentsOf: file) else {
+                            reason = "unreadable"
+                            continue
+                        }
+                        let mime = sniffImageMimeType(data)
+                        switch workspaceImageDecision(fileBytes: fileSize, mimeType: mime, size: size) {
+                        case .omit(let omitted):
+                            reason = omitted
+                            continue
+                        case .passthrough:
+                            let dimensions = workspaceImageDimensions(data)
+                            payload = (data, mime ?? "image/jpeg", dimensions?.0, dimensions?.1)
+                        case .downscale(let maxDimension):
+                            guard
+                                let scaled = ImageDownscale.scaled(
+                                    data,
+                                    maxDimension: maxDimension,
+                                    mimeType: mime
+                                )
+                            else {
+                                reason = "unreadable_image"
+                                continue
+                            }
+                            payload = (scaled.data, scaled.mimeType, scaled.width, scaled.height)
+                        }
+                        break
+                    }
+                    guard let payload else {
+                        omittedReasons[identifier] = reason
+                        continue
                     }
                     // Charge the budget by the encoded length (4 chars per 3
                     // bytes) before encoding; encode exactly once, only for
@@ -1347,12 +1465,16 @@ extension NotesService {
                 try workspaceLoad(in: snapshot)
             }
         }
+        let visibility = try? await visibility()
         let folderNames = Dictionary(
             load.folders.map { ($0.id.description, $0.name) },
             uniquingKeysWith: { first, _ in first }
         )
         let notes = load.notes
-            .filter { !$0.isRecentlyDeleted }
+            .filter {
+                !$0.isRecentlyDeleted
+                    && !(visibility?.hiddenNotes.contains($0.id.description.uppercased()) ?? false)
+            }
             .map { note in
                 WorkspaceMentionNote(
                     identifier: note.id.description,
@@ -1362,7 +1484,9 @@ extension NotesService {
                 )
             }
         let folders =
-            load.folders.map {
+            load.folders.filter {
+                !(visibility?.hiddenFolders.contains($0.id.description.uppercased()) ?? false)
+            }.map {
                 WorkspaceMentionFolder(identifier: $0.id.description, name: $0.name, kind: "folder")
             }
             + load.smartFolders.map {

@@ -51,6 +51,8 @@ struct NotesFixtureNote {
     var passwordHint: String? = nil
     var systemPaper: Bool = false
     var markedForDeletion: Bool = false
+    /// The app that keeps the note (`ZHOSTAPPLICATIONIDENTIFIER`), such as Math Notes' `com.apple.greyparrot`.
+    var hostApplication: String? = nil
     var runs: [NotesFixtureRun] = []
 }
 
@@ -91,6 +93,8 @@ struct NotesFixtureAttachment {
     var tableCells: [[String]]? = nil
     var fallbackImageGeneration: String? = nil
     var fallbackPDFGeneration: String? = nil
+    /// The row key of the attachment that contains this one (`ZPARENTATTACHMENT`), as a gallery holds its images.
+    var parentKey: Int64? = nil
     /// Bytes written as the attachment's fallback preview image
     /// (`FallbackImages/<identifier>.png`), where TopoText looks for a
     /// drawing's viewable form. A drawing row with only this file has no
@@ -221,8 +225,8 @@ final class NotesFixtureStore {
             """
             INSERT INTO ZICCLOUDSYNCINGOBJECT (Z_PK, Z_ENT, ZIDENTIFIER, ZTITLE1, ZFALLBACKTITLE, ZSNIPPET, ZFOLDER,
                 ZCREATIONDATE1, ZCREATIONDATE3, ZMODIFICATIONDATE1, ZISPINNED, ZISPASSWORDPROTECTED,
-                ZPASSWORDHINT, ZMARKEDFORDELETION, ZISSYSTEMPAPER)
-            VALUES (?, 12, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ZPASSWORDHINT, ZMARKEDFORDELETION, ZISSYSTEMPAPER, ZHOSTAPPLICATIONIDENTIFIER)
+            VALUES (?, 12, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             [
                 .int(note.primaryKey), .text(note.identifier), .textOrNull(note.title),
@@ -232,6 +236,7 @@ final class NotesFixtureStore {
                 .int(note.locked ? 1 : 0), .textOrNull(note.passwordHint),
                 .int(note.markedForDeletion ? 1 : 0),
                 .int(note.systemPaper ? 1 : 0),
+                .textOrNull(note.hostApplication),
             ]
         )
     }
@@ -255,8 +260,8 @@ final class NotesFixtureStore {
                 """
                 INSERT INTO ZICCLOUDSYNCINGOBJECT (Z_PK, Z_ENT, ZIDENTIFIER, ZTYPEUTI, ZTITLE, ZURLSTRING,
                     ZSUMMARY, ZOCRSUMMARY, ZHANDWRITINGSUMMARY, ZMERGEABLEDATA1, ZMEDIA, ZNOTE,
-                    ZFALLBACKIMAGEGENERATION, ZFALLBACKPDFGENERATION, ZMARKEDFORDELETION)
-                VALUES (?, 5, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ZFALLBACKIMAGEGENERATION, ZFALLBACKPDFGENERATION, ZMARKEDFORDELETION, ZPARENTATTACHMENT)
+                VALUES (?, 5, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 [
                     .int(attachment.primaryKey), .text(attachment.identifier), .text(attachment.typeUTI),
@@ -268,6 +273,7 @@ final class NotesFixtureStore {
                     .textOrNull(attachment.fallbackImageGeneration),
                     .textOrNull(attachment.fallbackPDFGeneration),
                     .int(attachment.markedForDeletion ? 1 : 0),
+                    .intOrNull(attachment.parentKey),
                 ]
             )
         case .inline:
@@ -377,7 +383,8 @@ final class NotesFixtureStore {
     }
 
     /// The current store's tables and columns, as TopoText 0.4.1 reads them,
-    /// plus `ZSERVERSHAREDATA`, which iMCP's own shared-note lookup reads.
+    /// plus the columns iMCP's own reads use: `ZSERVERSHAREDATA` (shared notes and folders),
+    /// `ZHOSTAPPLICATIONIDENTIFIER` (hidden notes), and `ZPARENTATTACHMENT` (gallery pages).
     private static var schemaSQL: String {
         """
         CREATE TABLE Z_PRIMARYKEY (Z_ENT INTEGER PRIMARY KEY, Z_NAME VARCHAR, Z_SUPER INTEGER, Z_MAX INTEGER);
@@ -396,7 +403,8 @@ final class NotesFixtureStore {
             ZUSERTITLE VARCHAR, ZURLSTRING VARCHAR, ZSUMMARY VARCHAR, ZOCRSUMMARY VARCHAR, ZHANDWRITINGSUMMARY VARCHAR,
             ZMEDIA INTEGER, ZFILENAME VARCHAR, ZGENERATION1 VARCHAR,
             ZFALLBACKIMAGEGENERATION VARCHAR, ZFALLBACKPDFGENERATION VARCHAR,
-            ZMERGEABLEDATA BLOB, ZMERGEABLEDATA1 BLOB, ZNOTE INTEGER, ZNOTE1 INTEGER
+            ZMERGEABLEDATA BLOB, ZMERGEABLEDATA1 BLOB, ZNOTE INTEGER, ZNOTE1 INTEGER,
+            ZHOSTAPPLICATIONIDENTIFIER VARCHAR, ZPARENTATTACHMENT INTEGER
         );
         CREATE TABLE ZICNOTEDATA (Z_PK INTEGER PRIMARY KEY, Z_ENT INTEGER, ZNOTE INTEGER, ZDATA BLOB);
         """
@@ -890,6 +898,26 @@ final class NotesFixtureIntegrationTests: XCTestCase {
         )
         // The trashed note changed last of all, but Recently Deleted is left out.
         XCTAssertEqual(resultIDs(second), [Self.tripID])
+    }
+
+    func testStructuredSearchThatStopsAtTheLimitDoesNotClaimToBeComplete() async throws {
+        // Two notes have an open checklist; one page holds both, and the limit stops after the first.
+        let stopped = try await call("notes_fetch", ["structuredQuery": "checklist:open", "limit": 1])
+        XCTAssertEqual(resultIDs(stopped).count, 1)
+        let caveat = try XCTUnwrap(stopped.objectValue?["description"]?.stringValue)
+        XCTAssertTrue(caveat.contains("result_limit"), caveat)
+
+        let whole = try await call("notes_fetch", ["structuredQuery": "checklist:open", "limit": 5])
+        XCTAssertEqual(Set(resultIDs(whole)), [Self.groceriesID, Self.tripID])
+        XCTAssertNil(whole.objectValue?["description"])
+    }
+
+    func testRecentChangesCanIncludeRecentlyDeletedInCursorOrder() async throws {
+        let result = try await call(
+            "notes_recent_changes",
+            ["changedAfter": "start", "limit": 10, "includeRecentlyDeleted": true]
+        )
+        XCTAssertEqual(resultIDs(result), [Self.groceriesID, Self.pieID, Self.tripID, Self.trashedID])
     }
 
     func testListLinksResolvesNoteAndInlineLinks() async throws {
@@ -1895,6 +1923,183 @@ final class NotesFixtureMutateTests: XCTestCase {
         XCTAssertEqual(
             tools.received["notes_link"]?.last?["afterMatch"]?.stringValue,
             "Mix the flour"
+        )
+    }
+}
+
+// MARK: - Gallery pages, hidden notes, and long titles
+
+/// A store for what Notes keeps outside a note's body or hides from its lists: a gallery whose
+/// images are rows of their own, a Quick Note and a Math Note beside an ordinary note, and a
+/// note whose stored title Notes cut off.
+final class NotesFixtureVisibilityTests: XCTestCase {
+    static let galleryNoteID = "A1A1A1A1-A1A1-4A1A-8A1A-A1A1A1A1A1A1"
+    static let galleryID = "B2B2B2B2-B2B2-4B2B-8B2B-B2B2B2B2B2B2"
+    static let pageID = "C3C3C3C3-C3C3-4C3C-8C3C-C3C3C3C3C3C3"
+    static let quickID = "D4D4D4D4-D4D4-4D4D-8D4D-D4D4D4D4D4D4"
+    static let mathID = "E5E5E5E5-E5E5-4E5E-8E5E-E5E5E5E5E5E5"
+    static let longID = "F6F6F6F6-F6F6-4F6F-8F6F-F6F6F6F6F6F6"
+    static let longLine =
+        "A very long first line that Notes cuts off when it stores the title of this note for lists"
+
+    private var fixture: NotesFixtureStore!
+    private var service: NotesService!
+
+    override func setUpWithError() throws {
+        let storedTitle = String(Self.longLine.prefix(67)) + "\u{2026}"
+        fixture = try NotesFixtureStore.makeStore(
+            notes: [
+                NotesFixtureNote(
+                    primaryKey: 20,
+                    identifier: Self.galleryNoteID,
+                    title: "Trip photos",
+                    folderKey: 2,
+                    modificationDate: Date(timeIntervalSinceReferenceDate: 800_000_000),
+                    runs: [
+                        NotesFixtureRun(text: "Trip photos\n", style: 0),
+                        NotesFixtureRun(
+                            text: "\u{FFFC}",
+                            attachmentID: Self.galleryID,
+                            attachmentType: "com.apple.notes.gallery"
+                        ),
+                    ]
+                ),
+                NotesFixtureNote(
+                    primaryKey: 21,
+                    identifier: Self.quickID,
+                    title: "Quick thought",
+                    folderKey: 2,
+                    modificationDate: Date(timeIntervalSinceReferenceDate: 800_000_100),
+                    systemPaper: true,
+                    runs: [NotesFixtureRun(text: "Quick thought")]
+                ),
+                NotesFixtureNote(
+                    primaryKey: 22,
+                    identifier: Self.mathID,
+                    title: "Sums",
+                    folderKey: 2,
+                    modificationDate: Date(timeIntervalSinceReferenceDate: 800_000_200),
+                    hostApplication: "com.apple.greyparrot",
+                    runs: [NotesFixtureRun(text: "Sums")]
+                ),
+                NotesFixtureNote(
+                    primaryKey: 23,
+                    identifier: Self.longID,
+                    title: storedTitle,
+                    folderKey: 2,
+                    modificationDate: Date(timeIntervalSinceReferenceDate: 800_000_300),
+                    runs: [NotesFixtureRun(text: Self.longLine + "\nMore text")]
+                ),
+            ],
+            folders: [NotesFixtureFolder(primaryKey: 2, identifier: "DefaultFolder-CloudKit", name: "Notes")],
+            attachments: [
+                NotesFixtureAttachment(
+                    primaryKey: 30,
+                    identifier: Self.galleryID,
+                    noteKey: 20,
+                    typeUTI: "com.apple.notes.gallery"
+                ),
+                NotesFixtureAttachment(
+                    primaryKey: 31,
+                    identifier: Self.pageID,
+                    noteKey: 20,
+                    typeUTI: "public.jpeg",
+                    media: NotesFixtureMedia(
+                        primaryKey: 32,
+                        identifier: "C4C4C4C4-C4C4-4C4C-8C4C-C4C4C4C4C4C4",
+                        fileName: "page.jpeg",
+                        fileData: Data([0xFF, 0xD8, 0xFF, 0x00, 0x01])
+                    ),
+                    parentKey: 30
+                ),
+            ]
+        )
+        service = fixture.service()
+    }
+
+    override func tearDown() {
+        service = nil
+        fixture = nil
+    }
+
+    private func call(_ tool: String, _ arguments: [String: Value] = [:]) async throws -> Value {
+        let result = try await service.call(tool: tool, with: arguments)
+        return try XCTUnwrap(result, "No tool is named \(tool).")
+    }
+
+    private func ids(_ result: Value, key: String = "itemListElement", field: String = "@id") -> [String] {
+        (result.objectValue?[key]?.arrayValue ?? []).compactMap { $0.objectValue?[field]?.stringValue }
+    }
+
+    func testAGallerysImagesCountAsImagesAndCanBeFetched() async throws {
+        let found = try await call("notes_fetch", ["structuredQuery": "has:image"])
+        XCTAssertEqual(ids(found), [Self.galleryNoteID])
+
+        let listed = try await call("notes_attachments", ["id": .string(Self.galleryNoteID)])
+        let rows = try XCTUnwrap(listed.objectValue?["itemListElement"]?.arrayValue?.compactMap(\.objectValue))
+        XCTAssertEqual(rows.map { $0["@id"]?.stringValue }, [Self.galleryID, Self.pageID])
+        XCTAssertEqual(rows.last?["parentAttachmentId"], .string(Self.galleryID))
+        XCTAssertEqual(rows.last?["kind"], .string("image"))
+
+        let first = try await call("notes_attachments", ["id": .string(Self.galleryNoteID), "firstImage": true])
+        XCTAssertEqual(ids(first), [Self.pageID])
+
+        let bytes = try await call(
+            "notes_attachment_bytes",
+            ["id": .string(Self.galleryNoteID), "attachmentId": .string(Self.pageID)]
+        )
+        XCTAssertEqual(bytes.objectValue?["status"], .string("ok"))
+        XCTAssertEqual(bytes.objectValue?["bytes"], .int(5))
+
+        // A page is fetched only through the note that holds it.
+        do {
+            _ = try await call(
+                "notes_attachment_bytes",
+                ["id": .string(Self.quickID), "attachmentId": .string(Self.pageID)]
+            )
+            XCTFail("another note's gallery page must not be found")
+        } catch {
+            XCTAssertTrue(String(describing: error).contains("no attachment has the id"), "\(error)")
+        }
+    }
+
+    func testFolderCountsAndTheAllViewLeaveOutQuickAndHiddenNotes() async throws {
+        let folders = try await call("notes_folders")
+        let notes = try XCTUnwrap(folders.objectValue?["itemListElement"]?.arrayValue?.first?.objectValue)
+        // TopoText counts four; Notes shows the gallery note and the long-titled one.
+        XCTAssertEqual(notes["numberOfItems"], .int(2))
+        XCTAssertEqual(notes["isShared"], .bool(false))
+
+        let bootstrap = try await call("notes_query_workspace", ["operation": "bootstrap"])
+        let counts = try XCTUnwrap(bootstrap.objectValue?["counts"]?.objectValue)
+        XCTAssertEqual(counts["all"], .int(2))
+        XCTAssertEqual(counts["quick"], .int(1))
+
+        let all = try await call("notes_query_workspace", ["operation": "list", "view": "all"])
+        XCTAssertEqual(Set(ids(all, key: "items", field: "identifier")), [Self.galleryNoteID, Self.longID])
+        let quick = try await call("notes_query_workspace", ["operation": "list", "view": "quick"])
+        XCTAssertEqual(ids(quick, key: "items", field: "identifier"), [Self.quickID])
+    }
+
+    func testACutOffTitleIsCompletedFromTheBody() async throws {
+        let read = try await call("notes_read", ["id": .string(Self.longID)])
+        XCTAssertEqual(read.objectValue?["name"], .string(Self.longLine))
+
+        let fetched = try await call("notes_fetch", ["query": "Notes cuts off"])
+        let row = fetched.objectValue?["itemListElement"]?.arrayValue?.first?.objectValue
+        XCTAssertEqual(row?["name"], .string(Self.longLine))
+    }
+
+    func testTheFolderResourceListsAFolderByItsUUIDWithItsSummary() async throws {
+        let result = try await call(
+            "notes_query_workspace",
+            NotesOffers.ResourceKind.folder(identifier: "DefaultFolder-CloudKit").toolArguments
+        )
+        XCTAssertEqual(result.objectValue?["folder"]?.objectValue?["name"], .string("Notes"))
+        XCTAssertEqual(result.objectValue?["folder"]?.objectValue?["kind"], .string("folder"))
+        XCTAssertEqual(
+            Set(ids(result, key: "items", field: "identifier")),
+            [Self.galleryNoteID, Self.longID]
         )
     }
 }

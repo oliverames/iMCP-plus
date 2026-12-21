@@ -69,7 +69,7 @@ final class NotesService: NSObject, Service, NSOpenSavePanelDelegate {
         Tool(
             name: "notes_folders",
             description:
-                "List every folder in the Notes app, nested ones included, with each folder's path (such as Personal/Tattoos), account, and how many notes it holds. Any tool that takes a folder accepts its plain name when only one folder has it, its path, or its name without leading emoji. Folders that were deleted and are kept in Recently Deleted are left out unless includeRecentlyDeleted is true.",
+                "List every folder in the Notes app, nested ones included, with each folder's path (such as Personal/Tattoos), account, how many notes it holds as Notes counts them (Quick Notes, Math Notes, call recordings, and notes not yet downloaded from iCloud are not counted), and isShared, which is true for a shared folder and every folder inside one. Any tool that takes a folder accepts its plain name when only one folder has it, its path, or its name without leading emoji. Folders that were deleted and are kept in Recently Deleted are left out unless includeRecentlyDeleted is true.",
             inputSchema: .object(
                 properties: [
                     "includeRecentlyDeleted": .boolean(
@@ -87,7 +87,12 @@ final class NotesService: NSObject, Service, NSOpenSavePanelDelegate {
         ) { arguments in
             try self.checkDatabaseAccess()
             let includesDeleted = try self.argument("includeRecentlyDeleted", in: arguments, as: \.boolValue) ?? false
-            let all = try await self.withStore { try await $0.folders() }
+            // A database that can't supply these still lists the folders, with TopoText's counts.
+            let visibility = try? await self.visibility()
+            let sharedFolders = try? await self.sharedFolderUUIDs()
+            let all = try await self.withStore { try await $0.folders() }.filter {
+                !(visibility?.hiddenFolders.contains($0.id.description.uppercased()) ?? false)
+            }
             let nodes = all.map {
                 FolderNode(
                     id: $0.id,
@@ -105,7 +110,9 @@ final class NotesService: NSObject, Service, NSOpenSavePanelDelegate {
                 "@type": "ItemList",
                 "name": "Note Folders",
                 "numberOfItems": .int(folders.count),
-                "itemListElement": Value.array(folders.map { $0.value(in: folders) }),
+                "itemListElement": Value.array(
+                    folders.map { $0.value(in: folders, visibility: visibility, sharedFolders: sharedFolders) }
+                ),
             ]
             return await self.withScriptIdentifiers(list)
         }
@@ -282,7 +289,7 @@ final class NotesService: NSObject, Service, NSOpenSavePanelDelegate {
                 )
             }
             let metadataScanLimit = scanLimitArgument ?? Self.metadataScanLimit
-            let (page, folders, tags, links, matches) = try await self.withStore { store in
+            let (page, folders, tags, links, matches, fullTitles) = try await self.withStore { store in
                 // The folders and the notes come from one snapshot, so they agree.
                 try await store.withSnapshot { snapshot in
                     let folders = try snapshot.folders()
@@ -325,7 +332,18 @@ final class NotesService: NSObject, Service, NSOpenSavePanelDelegate {
                             if content != nil || !fields.isEmpty { matches[note.id] = fields }
                         }
                     }
-                    return (page, folders, tags, links, NoteMatches(fields: matches, uncheckedCount: unchecked))
+                    // Notes stores a long title cut off; the body's first line holds all of it.
+                    var fullTitles: [TopoText.Note.ID: String] = [:]
+                    for note in page.notes where isCutOffNoteTitle(note.title) && !note.isLocked {
+                        guard let content = page.contents[note.id] ?? (try? snapshot.content(for: note.id))
+                        else { continue }
+                        let title = completedNoteTitle(note.title, content: content)
+                        if title != note.title { fullTitles[note.id] = title }
+                    }
+                    return (
+                        page, folders, tags, links, NoteMatches(fields: matches, uncheckedCount: unchecked),
+                        fullTitles
+                    )
                 }
             }
             let result = page
@@ -366,15 +384,35 @@ final class NotesService: NSObject, Service, NSOpenSavePanelDelegate {
                     .filter { filter.isLocked != true || $0.isLocked }
                     .map(Self.tombstonedProperties)
             }
+            // Notes that TopoText lists only once they have a title are listed after the last page
+            // of an unfiltered, unscoped fetch, from the database's rows.
+            var untitledRows: [[String: Value]] = []
+            if result.nextCursor == nil, folderArgument == nil, accountArgument == nil, request.query == nil,
+                request.startDate == nil, request.endDate == nil, filter.isEmpty || filter.isLocked == true
+            {
+                let untitled = (try? await self.untitledNotes()) ?? []
+                untitledRows =
+                    untitled
+                    .filter { request.includesRecentlyDeleted || !$0.isRecentlyDeleted }
+                    .filter { filter.isLocked != true || $0.isLocked }
+                    .map(Self.untitledProperties)
+            }
+            let passwordHints =
+                page.notes.contains(where: \.isLocked) ? ((try? await self.passwordHints()) ?? [:]) : [:]
             let elements: [Value] =
                 page.notes.map { note in
                     var object = note.properties(in: folders, tags: tags, links: links)
                     object.merge(page.traits[note.id]?.properties ?? [:]) { current, _ in current }
+                    if let title = fullTitles[note.id] { object["name"] = .string(title) }
+                    if note.isLocked, let hint = passwordHints[note.id.description.uppercased()] {
+                        object["passwordHint"] = .string(hint)
+                    }
                     if let fields = matches.fields[note.id] {
                         object["matchedIn"] = .array(fields.map { .string($0.rawValue) })
                     }
                     return Value.object(object)
                 } + folderlessRows.map { Value.object($0) } + tombstonedRows.map { Value.object($0) }
+                + untitledRows.map { Value.object($0) }
             var list: [String: Value] = [
                 "@context": "https://schema.org",
                 "@type": "ItemList",
@@ -420,6 +458,11 @@ final class NotesService: NSObject, Service, NSOpenSavePanelDelegate {
             if !tombstonedRows.isEmpty {
                 caveats.append(
                     "\(tombstonedRows.count) tombstoned notes (marked for deletion, pending permanent deletion) were listed from the database after the page, marked tombstoned."
+                )
+            }
+            if !untitledRows.isEmpty {
+                caveats.append(
+                    "\(untitledRows.count) notes that Notes has not given a title yet were listed from the database after the page, marked untitled; folder note counts leave them out."
                 )
             }
             if !caveats.isEmpty {
@@ -505,6 +548,9 @@ final class NotesService: NSObject, Service, NSOpenSavePanelDelegate {
             let (note, content) = (context.note, context.content)
 
             var object = note.properties(in: context.folders)
+            if isCutOffNoteTitle(note.title) {
+                object["name"] = .string(completedNoteTitle(note.title, content: content))
+            }
             object["@context"] = "https://schema.org"
             object["@type"] = "NoteDigitalDocument"
             object["encodingFormat"] = .string(
@@ -547,7 +593,7 @@ final class NotesService: NSObject, Service, NSOpenSavePanelDelegate {
         Tool(
             name: "notes_attachments",
             description:
-                "List the attachments of a note in the Notes app, such as images, drawings, tables, PDFs, and link cards, with each one's name, kind, type, and size in bytes, and previewPath where Notes has drawn a preview picture of it. Returns what Notes records about them, not the files' contents, except that an image or scan with text Notes recognized in it has that text as recognizedText (not note text; it can be wrong, and a long one is cut, with recognizedTextTruncated), and a drawing with handwriting Notes recognized has it as handwritingText (the same caveats, cut with handwritingTextTruncated). Recognized and handwriting text across the whole list is also capped, with recognizedTextTruncated on the result when text is left out. With firstImage, only the note's lead visual is listed: the first image in body order, or when there is none the first scan or drawing, or no attachments when the note holds none. Notes locked with a password can't be read.",
+                "List the attachments of a note in the Notes app, such as images, drawings, tables, PDFs, and link cards, with each one's name, kind, type, and size in bytes, and previewPath where Notes has drawn a preview picture of it. Returns what Notes records about them, not the files' contents, except that an image or scan with text Notes recognized in it has that text as recognizedText (not note text; it can be wrong, and a long one is cut, with recognizedTextTruncated), and a drawing with handwriting Notes recognized has it as handwritingText (the same caveats, cut with handwritingTextTruncated). Recognized and handwriting text across the whole list is also capped, with recognizedTextTruncated on the result when text is left out. The images inside a gallery or scan follow it, each with parentAttachmentId; notes_attachment_image and notes_attachment_bytes accept their ids. With firstImage, only the note's lead visual is listed: the first image in body order (a gallery's images in its place), or when there is none the first scan or drawing, or no attachments when the note holds none. Notes locked with a password can't be read.",
             inputSchema: .object(
                 properties: [
                     "id": .string(
@@ -617,7 +663,7 @@ final class NotesService: NSObject, Service, NSOpenSavePanelDelegate {
         Tool(
             name: "notes_recent_changes",
             description:
-                "List notes by when they changed, for bringing a collection up to date. By default, notes newest first. With since (an ISO date, or a modifiedCheckpoint from a prior result), only notes changed strictly after it, newest first. With changedAfter, oldest first strictly after the bound: start for the beginning, a prior result's changeCursor to page (every row in those results carries one), or a modifiedCheckpoint or ISO date. Each result carries modifiedCheckpoint. Notes in Recently Deleted are left out.",
+                "List notes by when they changed, for bringing a collection up to date. By default, notes newest first. With since (an ISO date, or a modifiedCheckpoint from a prior result), only notes changed strictly after it, newest first. With changedAfter, oldest first strictly after the bound: start for the beginning, a prior result's changeCursor to page (every row in those results carries one), or a modifiedCheckpoint or ISO date. Each result carries modifiedCheckpoint. Notes in Recently Deleted are left out unless includeRecentlyDeleted is true, which with no folder or account also lists tombstoned notes (marked for deletion), so a sync can see deletions.",
             inputSchema: .object(
                 properties: [
                     "limit": .integer(
@@ -644,6 +690,10 @@ final class NotesService: NSObject, Service, NSOpenSavePanelDelegate {
                     ),
                     "changed_after": .string(
                         description: "The same bound as changedAfter, under the spelling the Notes engine took."
+                    ),
+                    "includeRecentlyDeleted": .boolean(
+                        description: "Whether notes in Recently Deleted, and tombstoned notes, are listed",
+                        default: false
                     ),
                 ],
                 additionalProperties: false
@@ -677,7 +727,7 @@ final class NotesService: NSObject, Service, NSOpenSavePanelDelegate {
         Tool(
             name: "notes_stats",
             description:
-                "Summarize the notes in the Notes app: how many there are in total, by account, pinned, locked, and in Recently Deleted, and when the oldest and newest were last edited. Reads note metadata only, so it is quick. With sync: true it also adds syncStatus: per account, how many notes wait to upload to iCloud (uploadPending, from the note's own change or an attachment) as Notes holds it on this Mac, read only and never forcing a sync, with the engine sync-status fields (state, pendingUpload, unclassifiedCloudStates, secondsSinceLocalChange, recentLocalActivity, warnings) over the same totals. That part needs Private Notes features and reads every note, so it is slower; without them syncStatus says it is unavailable.",
+                "Summarize the notes in the Notes app: how many there are in total, by account, pinned, locked, and in Recently Deleted, and when the oldest and newest were last edited, with how many accounts, folders, smart folders, tags, attachments, media files, and notes with a checklist the library holds. Reads metadata only, so it is quick. With sync: true it also adds syncStatus: per account, how many notes wait to upload to iCloud (uploadPending, from the note's own change or an attachment) as Notes holds it on this Mac, read only and never forcing a sync, with the engine sync-status fields (state, pendingUpload, unclassifiedCloudStates, secondsSinceLocalChange, recentLocalActivity, warnings) over the same totals. That part needs Private Notes features and reads every note, so it is slower; without them syncStatus says it is unavailable.",
             inputSchema: .object(
                 properties: [
                     "sync": .boolean(
@@ -1395,6 +1445,49 @@ final class NotesService: NSObject, Service, NSOpenSavePanelDelegate {
         }
     }
 
+    /// The shared folders, read from the database's own rows: a folder with a share of its own, and every
+    /// folder inside one.
+    func sharedFolderUUIDs() async throws -> Set<String> {
+        try await withNotesFolder { folder in
+            try NotesIDTable.sharedFolderUUIDs(
+                databaseAt: folder.appendingPathComponent(NotesIDTable.databaseFileName)
+            )
+        }
+    }
+
+    /// The notes and folders that Notes hides although TopoText lists them, read from the database's own rows.
+    func visibility() async throws -> NotesVisibility {
+        try await withNotesFolder { folder in
+            try NotesIDTable.visibility(databaseAt: folder.appendingPathComponent(NotesIDTable.databaseFileName))
+        }
+    }
+
+    /// Every attachment row of the notes (nil for every note), gallery and scan pages included, by
+    /// uppercased note UUID. TopoText reads only the attachments a note's body names, so the pages
+    /// inside a gallery are found here.
+    func attachmentRecords(ofNotes uuids: [String]?) async throws -> [String: [NotesAttachmentRecord]] {
+        try await withNotesFolder { folder in
+            try NotesIDTable.attachmentRecords(
+                databaseAt: folder.appendingPathComponent(NotesIDTable.databaseFileName),
+                noteUUIDs: uuids.map { Set($0.map { $0.uppercased() }) }
+            )
+        }
+    }
+
+    /// The password hints of the locked notes, by uppercased UUID.
+    func passwordHints() async throws -> [String: String] {
+        try await withNotesFolder { folder in
+            try NotesIDTable.passwordHints(databaseAt: folder.appendingPathComponent(NotesIDTable.databaseFileName))
+        }
+    }
+
+    /// The notes in a folder with no stored title, which TopoText's listing leaves out.
+    func untitledNotes() async throws -> [NotesUntitledNote] {
+        try await withNotesFolder { folder in
+            try NotesIDTable.untitledNotes(databaseAt: folder.appendingPathComponent(NotesIDTable.databaseFileName))
+        }
+    }
+
     /// When a note was last opened in Notes, from the database's own rows, because TopoText doesn't expose it.
     private func lastViewed(_ uuid: String) async throws -> Date? {
         try await withNotesFolder { folder in
@@ -1451,6 +1544,38 @@ final class NotesService: NSObject, Service, NSOpenSavePanelDelegate {
         }
         if let folderTitle = note.folderTitle {
             object["folder"] = .string(folderTitle)
+        }
+        return object
+    }
+
+    /// One note with no stored title as a fetch row, in the shape `notes_fetch` rows take,
+    /// marked `untitled`. Internal so tests can check the shape.
+    static func untitledProperties(_ note: NotesUntitledNote) -> [String: Value] {
+        var object: [String: Value] = [
+            "@id": .string(note.identifier),
+            "name": .string(note.title.isEmpty ? "New Note" : note.title),
+            "untitled": .bool(true),
+        ]
+        if let id = TopoText.Note.ID(note.identifier) {
+            object["url"] = .string(noteURL(for: id))
+        }
+        if let snippet = note.snippet {
+            object["abstract"] = .string(snippet)
+        }
+        if let created = note.created {
+            object["dateCreated"] = .string(created.formatted(.iso8601))
+        }
+        if let modified = note.modified {
+            object["dateModified"] = .string(modified.formatted(.iso8601))
+        }
+        if let folderTitle = note.folderTitle {
+            object["folder"] = .string(folderTitle)
+        }
+        if note.isLocked {
+            object["isLocked"] = .bool(true)
+        }
+        if note.isRecentlyDeleted {
+            object["deleted"] = .bool(true)
         }
         return object
     }
@@ -1711,21 +1836,29 @@ final class NotesService: NSObject, Service, NSOpenSavePanelDelegate {
         let id = try await self.noteID(from: arguments)
 
         try self.checkDatabaseAccess()
-        let attachments = try await self.withStore { store in
+        // The images inside a gallery or scan are rows of their own, listed after their container.
+        // A database that can't supply them still lists the body's attachments.
+        let records = (try? await self.attachmentRecords(ofNotes: [id.description]))?[id.description.uppercased()] ?? []
+        let marked = await markedAttachmentIDs(ofNote: id)
+        let (attachments, kept, hidden) = try await self.withStore { store in
             try await store.withSnapshot { snapshot in
                 let content = try snapshot.content(for: id)
-                return attachmentValues(in: content) { attachment in
+                func size(_ url: URL?) -> Int? {
                     // A missing file is normal: Notes keeps some attachments only in iCloud.
-                    guard let url = try? snapshot.fileURL(for: attachment.id) else { return nil }
-                    return try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize
+                    url.flatMap { try? $0.resourceValues(forKeys: [.fileSizeKey]).fileSize }
                 }
+                let attachments = attachmentValues(in: content) { attachment in
+                    size(try? snapshot.fileURL(for: attachment.id))
+                }
+                // Notes hides an attachment that it has marked for deletion, and removes it when it quits.
+                // notes_get and the scripting count don't see it, so it is left out here too, and said to be left out.
+                let (kept, hidden) = withoutMarkedAttachments(attachments.values, markedIDs: marked)
+                let expanded = attachmentValuesWithChildren(kept, records: records) { identifier in
+                    TopoText.Note.Attachment.ID(identifier).flatMap { size(try? snapshot.fileURL(for: $0)) }
+                }
+                return (attachments, expanded, hidden)
             }
         }
-
-        // Notes hides an attachment that it has marked for deletion, and removes it when it quits. notes_get and
-        // the scripting count don't see it, so it is left out here too, and said to be left out.
-        let marked = await markedAttachmentIDs(ofNote: id)
-        let (kept, hidden) = withoutMarkedAttachments(attachments.values, markedIDs: marked)
         // The lead visual is picked from what is shown, so an attachment Notes has marked
         // for deletion is never handed back as the note's first image.
         let shown: [Value]
@@ -1799,8 +1932,11 @@ final class NotesService: NSObject, Service, NSOpenSavePanelDelegate {
         // then saying no (the chunked pattern notes_attachment_bytes uses).
         let limit = noteImageByteLimit(original: original, requested: maxBytesRequested)
         let previews = try await self.withNotesFolder { NoteAttachmentPreviews(notesFolder: $0) }
-        let (kind, data, attachmentID) = try await self.withStore { store in
-            try await store.withSnapshot { snapshot -> (TopoText.Note.Attachment.Kind, Data, String) in
+        // The images inside a gallery or scan are rows of their own that the body never names.
+        let records = (try? await self.attachmentRecords(ofNotes: [id.description]))?[id.description.uppercased()] ?? []
+        let (kind, data, attachmentID, scanPage) = try await self.withStore { store in
+            try await store.withSnapshot {
+                snapshot -> (TopoText.Note.Attachment.Kind, Data, String, (page: Int, count: Int)?) in
                 let content = try snapshot.content(for: id)
                 var found: TopoText.Note.Attachment?
                 var seen: Set<TopoText.Note.Attachment.ID> = []
@@ -1814,26 +1950,83 @@ final class NotesService: NSObject, Service, NSOpenSavePanelDelegate {
                         }
                     }
                 }
-                guard let attachment = found else {
-                    throw ArgumentError.invalid(
-                        "no attachment has the id \(attachmentText); use notes_attachments to list them"
-                    )
+                let bodyIDs = Set(seen.map { $0.description.uppercased() })
+                // The image rows inside one of the note's own attachments, in page order.
+                func childImages(of parent: String) -> [NotesAttachmentRecord] {
+                    records.filter {
+                        $0.parentIdentifier?.uppercased() == parent.uppercased()
+                            && attachmentFacetKind(forUTI: $0.typeIdentifier) == "image"
+                    }
                 }
+                var resolvedKind: TopoText.Note.Attachment.Kind
+                var resolvedID: String
+                var scanPage: (page: Int, count: Int)?
                 let url: URL
-                if attachment.kind == .image || attachment.kind == .scannedDocument {
-                    guard let file = try snapshot.fileURL(for: attachment.id) else {
+                if let attachment = found {
+                    resolvedKind = attachment.kind
+                    resolvedID = attachment.id.description
+                    if attachment.kind == .image || attachment.kind == .scannedDocument {
+                        if let file = try snapshot.fileURL(for: attachment.id) {
+                            url = file
+                        } else if attachment.kind == .scannedDocument,
+                            case let pages = childImages(of: attachment.id.description), !pages.isEmpty
+                        {
+                            // A scan with no PDF here still has its page images.
+                            guard page <= pages.count,
+                                let pageID = TopoText.Note.Attachment.ID(pages[page - 1].identifier),
+                                let file = try snapshot.fileURL(for: pageID)
+                            else {
+                                throw ArgumentError.invalid(
+                                    page > pages.count
+                                        ? "page \(page) is beyond the scan's \(pages.count) pages"
+                                        : "that scan page is not downloaded to this Mac; save it with notes_save_attachment"
+                                )
+                            }
+                            url = file
+                            resolvedKind = .image
+                            scanPage = (page, pages.count)
+                        } else {
+                            throw ArgumentError.invalid(
+                                "that attachment is not downloaded to this Mac; save it with notes_save_attachment"
+                            )
+                        }
+                    } else if attachment.kind == .drawing,
+                        let file = try? snapshot.fileURL(for: attachment.id),
+                        NoteAttachmentPreviews.isImageFile(file)
+                    {
+                        // A drawing's rendered image from the note's own files, before any preview.
+                        url = file
+                    } else {
+                        guard let preview = previews.file(for: attachment.id.description) else {
+                            throw ArgumentError.invalid(
+                                "that attachment is not an image, and Notes has no preview picture of it on this Mac"
+                            )
+                        }
+                        url = preview
+                    }
+                } else if let child = records.first(where: {
+                    $0.identifier.caseInsensitiveCompare(wanted) == .orderedSame
+                }), let parent = child.parentIdentifier, bodyIDs.contains(parent.uppercased()) {
+                    // An image inside a gallery or scan of this note.
+                    guard attachmentFacetKind(forUTI: child.typeIdentifier) == "image" else {
+                        throw ArgumentError.invalid(
+                            "that attachment is not an image; save it with notes_save_attachment"
+                        )
+                    }
+                    guard let childID = TopoText.Note.Attachment.ID(child.identifier),
+                        let file = try snapshot.fileURL(for: childID)
+                    else {
                         throw ArgumentError.invalid(
                             "that attachment is not downloaded to this Mac; save it with notes_save_attachment"
                         )
                     }
                     url = file
+                    resolvedKind = .image
+                    resolvedID = child.identifier
                 } else {
-                    guard let preview = previews.file(for: attachment.id.description) else {
-                        throw ArgumentError.invalid(
-                            "that attachment is not an image, and Notes has no preview picture of it on this Mac"
-                        )
-                    }
-                    url = preview
+                    throw ArgumentError.invalid(
+                        "no attachment has the id \(attachmentText); use notes_attachments to list them"
+                    )
                 }
                 if let fileSize = (try? FileManager.default.attributesOfItem(atPath: url.path))?[.size] as? Int,
                     fileSize > limit
@@ -1864,7 +2057,7 @@ final class NotesService: NSObject, Service, NSOpenSavePanelDelegate {
                         "could not read that attachment: \(error.localizedDescription)"
                     )
                 }
-                return (attachment.kind, data, attachment.id.description)
+                return (resolvedKind, data, resolvedID, scanPage)
             }
         }
         guard data.count <= limit else {
@@ -1883,6 +2076,10 @@ final class NotesService: NSObject, Service, NSOpenSavePanelDelegate {
         let returned: Data
         let block: Value
         if kind != .image, kind != .scannedDocument { structured["isPreview"] = true }
+        if let scanPage {
+            structured["page"] = .int(scanPage.page)
+            structured["pageCount"] = .int(scanPage.count)
+        }
         if kind == .scannedDocument {
             guard let pdf = PDFDocument(data: data) else {
                 throw ArgumentError.invalid("could not read that scanned document")
@@ -2011,6 +2208,8 @@ final class NotesService: NSObject, Service, NSOpenSavePanelDelegate {
             wanted = attachmentText
         }
         try self.checkDatabaseAccess()
+        // The images inside a gallery or scan are rows of their own that the body never names.
+        let records = (try? await self.attachmentRecords(ofNotes: [id.description]))?[id.description.uppercased()] ?? []
         let (kind, uti, filename, url) = try await self.withStore { store in
             try await store.withSnapshot {
                 snapshot
@@ -2029,8 +2228,26 @@ final class NotesService: NSObject, Service, NSOpenSavePanelDelegate {
                     }
                 }
                 guard let attachment = found else {
-                    throw ArgumentError.invalid(
-                        "no attachment has the id \(attachmentText); use notes_attachments to list them"
+                    // A row inside one of this note's own galleries or scans.
+                    let bodyIDs = Set(seen.map { $0.description.uppercased() })
+                    guard
+                        let child = records.first(where: {
+                            $0.identifier.caseInsensitiveCompare(wanted) == .orderedSame
+                        }), let parent = child.parentIdentifier, bodyIDs.contains(parent.uppercased()),
+                        let childID = TopoText.Note.Attachment.ID(child.identifier)
+                    else {
+                        throw ArgumentError.invalid(
+                            "no attachment has the id \(attachmentText); use notes_attachments to list them"
+                        )
+                    }
+                    guard let url = try snapshot.fileURL(for: childID) else {
+                        throw ArgumentError.invalid(
+                            "that attachment is not downloaded to this Mac; save it with notes_save_attachment"
+                        )
+                    }
+                    return (
+                        attachmentFacetKind(forUTI: child.typeIdentifier), child.typeIdentifier,
+                        url.lastPathComponent, url
                     )
                 }
                 guard !attachment.kind.isInline else {
@@ -2111,8 +2328,16 @@ final class NotesService: NSObject, Service, NSOpenSavePanelDelegate {
 
     private func accountsResult() async throws -> Value {
         try self.checkDatabaseAccess()
-        let (accounts, folders) = try await self.withStore { store in
+        // Counted as Notes counts them; a database that can't say keeps TopoText's counts.
+        let visibility = try? await self.visibility()
+        let (accounts, allFolders) = try await self.withStore { store in
             try await store.withSnapshot { (try $0.accounts(), try $0.folders()) }
+        }
+        let folders = allFolders.filter {
+            !(visibility?.hiddenFolders.contains($0.id.description.uppercased()) ?? false)
+        }
+        func shown(_ folder: TopoText.Folder) -> Int {
+            visibility?.noteCount(folder.noteCount, inFolder: folder.id.description) ?? folder.noteCount
         }
 
         let items = accounts.map { account -> Value in
@@ -2122,9 +2347,9 @@ final class NotesService: NSObject, Service, NSOpenSavePanelDelegate {
                 "@id": .string(account.id.description),
                 "name": .string(account.name ?? "Unnamed Account"),
                 "numberOfFolders": .int(live.count),
-                "numberOfItems": .int(live.reduce(0) { $0 + $1.noteCount }),
+                "numberOfItems": .int(live.reduce(0) { $0 + shown($1) }),
             ]
-            let deleted = own.filter(\.isRecentlyDeleted).reduce(0) { $0 + $1.noteCount }
+            let deleted = own.filter(\.isRecentlyDeleted).reduce(0) { $0 + shown($1) }
             if deleted > 0 {
                 object["numberOfRecentlyDeletedItems"] = .int(deleted)
             }
@@ -2169,10 +2394,20 @@ final class NotesService: NSObject, Service, NSOpenSavePanelDelegate {
             folderArgument = nil
         }
         let accountArgument = try self.argument("account", in: arguments, as: \.stringValue)
+        let includesRecentlyDeleted =
+            try self.argument("includeRecentlyDeleted", in: arguments, as: \.boolValue) ?? false
 
         try self.checkDatabaseAccess()
+        // Tombstoned notes are in no folder's listing, so only an unscoped read lists them. They join the
+        // rows before paging, so the change cursor orders them with the rest.
+        let tombstoned =
+            includesRecentlyDeleted && folderArgument == nil && accountArgument == nil
+            ? ((try? await self.tombstonedNotes()) ?? []) : []
+        // Each row of the page is a listed note or a tombstoned one, in page order.
+        typealias ChangedNote = (note: TopoText.Note?, tombstoned: NotesTombstonedNote?)
         let (pageNotes, folders, truncated) = try await self.withStore { store in
-            try await store.withSnapshot { snapshot -> ([TopoText.Note], [TopoText.Folder], Bool) in
+            try await store.withSnapshot {
+                snapshot -> ([ChangedNote], [TopoText.Folder], Bool) in
                 let folders = try snapshot.folders()
                 let scope = try Self.scopedFolderIDs(
                     folderArgument: folderArgument,
@@ -2194,8 +2429,12 @@ final class NotesService: NSObject, Service, NSOpenSavePanelDelegate {
                     if pageIndex == NoteStatistics.pageLimit - 1 { truncated = true }
                     request.cursor = next
                 }
-                let live = notes.filter { !$0.isRecentlyDeleted }
-                let rows = live.map { RecentChangeRow(id: $0.id.description, modified: $0.modificationDate) }
+                let live = includesRecentlyDeleted ? notes : notes.filter { !$0.isRecentlyDeleted }
+                let listed = Set(live.map { $0.id.description.uppercased() })
+                let extra = tombstoned.filter { !listed.contains($0.identifier.uppercased()) }
+                let rows =
+                    live.map { RecentChangeRow(id: $0.id.description, modified: $0.modificationDate) }
+                    + extra.map { RecentChangeRow(id: $0.identifier, modified: $0.modified) }
                 let page: [RecentChangeRow]
                 do {
                     page = try recentChangePage(
@@ -2208,7 +2447,12 @@ final class NotesService: NSObject, Service, NSOpenSavePanelDelegate {
                     throw ArgumentError.invalid(error.message)
                 }
                 let byID = Dictionary(live.map { ($0.id.description, $0) }, uniquingKeysWith: { first, _ in first })
-                return (page.compactMap { byID[$0.id] }, folders, truncated)
+                let extraByID = Dictionary(extra.map { ($0.identifier, $0) }, uniquingKeysWith: { first, _ in first })
+                let changed = page.compactMap { row -> ChangedNote? in
+                    if let note = byID[row.id] { return (note, nil) }
+                    return extraByID[row.id].map { (nil, $0) }
+                }
+                return (changed, folders, truncated)
             }
         }
 
@@ -2218,16 +2462,27 @@ final class NotesService: NSObject, Service, NSOpenSavePanelDelegate {
             "name": "Recent Changes",
             "numberOfItems": .int(pageNotes.count),
             "itemListElement": .array(
-                pageNotes.map { note in
-                    var object = note.properties(in: folders)
-                    object["identifier"] = .string(note.id.description)
-                    if let checkpoint = appleCheckpointToken(for: note.modificationDate) {
+                pageNotes.map { entry in
+                    var object: [String: Value]
+                    let identifier: String
+                    let modified: Date?
+                    if let note = entry.note {
+                        object = note.properties(in: folders)
+                        identifier = note.id.description
+                        modified = note.modificationDate
+                    } else if let tombstoned = entry.tombstoned {
+                        object = Self.tombstonedProperties(tombstoned)
+                        identifier = tombstoned.identifier
+                        modified = tombstoned.modified
+                    } else {
+                        return .null
+                    }
+                    object["identifier"] = .string(identifier)
+                    if let checkpoint = appleCheckpointToken(for: modified) {
                         object["modifiedCheckpoint"] = .string(checkpoint)
                     }
                     if changedAfter != nil {
-                        object["changeCursor"] = .string(
-                            changeCursorToken(id: note.id.description, modified: note.modificationDate)
-                        )
+                        object["changeCursor"] = .string(changeCursorToken(id: identifier, modified: modified))
                     }
                     return .object(object)
                 }
@@ -2437,8 +2692,11 @@ final class NotesService: NSObject, Service, NSOpenSavePanelDelegate {
         } else {
             quickNoteIDs = []
         }
+        // The pages of a gallery or scan are rows of their own that the body never names,
+        // so attachment-kind terms also read the notes' attachment rows.
+        let attachmentRecords = query.usesAttachmentKinds ? try await self.attachmentRecords(ofNotes: nil) : [:]
         typealias MatchedNote = (note: TopoText.Note, traits: NoteTraits?)
-        let (matched, folders, tagsByID, linksByID, scanned, stopReason, unreadableIDs) =
+        let (matched, folders, tagsByID, linksByID, scanned, stopReason, unreadableIDs, fullTitles) =
             try await self.withStore { store in
                 try await store.withSnapshot {
                     snapshot -> (
@@ -2448,7 +2706,8 @@ final class NotesService: NSObject, Service, NSOpenSavePanelDelegate {
                         [TopoText.Note.ID: [TopoText.Note.Link]],
                         Int,
                         String,
-                        [TopoText.Note.ID]
+                        [TopoText.Note.ID],
+                        [TopoText.Note.ID: String]
                     ) in
                     let folders = try snapshot.folders()
                     let scope = try Self.scopedFolderIDs(
@@ -2466,12 +2725,12 @@ final class NotesService: NSObject, Service, NSOpenSavePanelDelegate {
                     var tagsByID: [TopoText.Note.ID: [TopoText.Note.Tag]] = [:]
                     var linksByID: [TopoText.Note.ID: [TopoText.Note.Link]] = [:]
                     var unreadableIDs: [TopoText.Note.ID] = []
+                    var fullTitles: [TopoText.Note.ID: String] = [:]
                     var scanned = 0
                     var stopReason = "scan_limit"
                     while scanned < scanLimit {
                         request.limit = min(TopoText.Note.FetchRequest.maximumLimit, scanLimit - scanned)
                         let result = try snapshot.search(request)
-                        scanned += result.scannedNoteCount > 0 ? result.scannedNoteCount : result.notes.count
                         let pageTags = try readIfSupported {
                             try snapshot.tags(for: result.notes.map(\.id))
                         }
@@ -2484,8 +2743,10 @@ final class NotesService: NSObject, Service, NSOpenSavePanelDelegate {
                                 try snapshot.links(from: result.notes.map(\.id))
                             } ?? [:]
                         linksByID.merge(pageLinks) { $1 }
+                        var examined = 0
                         for note in result.notes {
                             if matched.count >= limit { break }
+                            examined += 1
                             let folder = note.folderID.flatMap { id in
                                 folders.first { $0.id == id }
                             }
@@ -2517,6 +2778,7 @@ final class NotesService: NSObject, Service, NSOpenSavePanelDelegate {
                                 let traits = NoteTraits(content: content)
                                 matchedTraits = traits
                                 view.body = NoteSearchTexts(content: content).text
+                                view.title = completedNoteTitle(note.title, body: view.body)
                                 view.words = traits.wordCount
                                 view.hasChecklist = traits.features.contains(.checklist)
                                 let counts = checklistCounts(in: content)
@@ -2544,14 +2806,26 @@ final class NotesService: NSObject, Service, NSOpenSavePanelDelegate {
                                         )
                                     }
                                 }
+                                let bodyIDs = Set(seenAttachments.map { $0.description.uppercased() })
+                                for record in attachmentRecords[note.id.description.uppercased()] ?? [] {
+                                    guard let parent = record.parentIdentifier, bodyIDs.contains(parent.uppercased())
+                                    else { continue }
+                                    view.attachmentKinds.insert(attachmentFacetKind(forUTI: record.typeIdentifier))
+                                }
                                 view.hasLink = hasLink
                             }
+                            if view.title != note.title { fullTitles[note.id] = view.title }
                             if query.evaluate(view: view) {
                                 matched.append((note, matchedTraits))
                             }
                         }
+                        scanned +=
+                            examined < result.notes.count
+                            ? examined : max(result.scannedNoteCount, result.notes.count)
                         if matched.count >= limit {
-                            stopReason = result.nextCursor == nil ? "complete" : "result_limit"
+                            // Complete only when this page was examined to its end and there is no other page.
+                            stopReason =
+                                examined == result.notes.count && result.nextCursor == nil ? "complete" : "result_limit"
                             break
                         }
                         guard let next = result.nextCursor else {
@@ -2560,7 +2834,7 @@ final class NotesService: NSObject, Service, NSOpenSavePanelDelegate {
                         }
                         request.cursor = next
                     }
-                    return (matched, folders, tagsByID, linksByID, scanned, stopReason, unreadableIDs)
+                    return (matched, folders, tagsByID, linksByID, scanned, stopReason, unreadableIDs, fullTitles)
                 }
             }
 
@@ -2579,6 +2853,7 @@ final class NotesService: NSObject, Service, NSOpenSavePanelDelegate {
                     if let traits = entry.traits {
                         object.merge(traits.properties) { current, _ in current }
                     }
+                    if let title = fullTitles[entry.note.id] { object["name"] = .string(title) }
                     return .object(object)
                 }
             ),
@@ -2605,9 +2880,18 @@ final class NotesService: NSObject, Service, NSOpenSavePanelDelegate {
 
     private func statisticsResult(includingSync: Bool = false) async throws -> Value {
         try self.checkDatabaseAccess()
-        let statistics = try await self.withStore { store in
-            try await store.withSnapshot { snapshot in
+        let (statistics, libraryCounts) = try await self.withStore { store in
+            try await store.withSnapshot { snapshot -> (NoteStatistics, [String: Value]) in
                 let folders = try snapshot.folders()
+                // Counts no note listing gives; a database that can't supply one leaves it out.
+                var libraryCounts: [String: Value] = [:]
+                if let accounts = try? snapshot.accounts() {
+                    libraryCounts["numberOfAccounts"] = .int(accounts.count)
+                }
+                libraryCounts["numberOfFolders"] = .int(folders.filter { !$0.isRecentlyDeleted }.count)
+                if let smartFolders = try? snapshot.smartFolders() {
+                    libraryCounts["numberOfSmartFolders"] = .int(smartFolders.count)
+                }
                 var statistics = NoteStatistics()
                 var request = TopoText.Note.FetchRequest(
                     includesRecentlyDeleted: true,
@@ -2625,15 +2909,30 @@ final class NotesService: NSObject, Service, NSOpenSavePanelDelegate {
                             modificationDate: note.modificationDate
                         )
                     }
-                    guard let next = result.nextCursor else { return statistics }
+                    guard let next = result.nextCursor else { return (statistics, libraryCounts) }
                     request.cursor = next
                 }
                 statistics.isTruncated = true
-                return statistics
+                return (statistics, libraryCounts)
             }
         }
-        guard includingSync, case .object(var object) = statistics.value else { return statistics.value }
-        object["syncStatus"] = await syncStatusValue()
+        guard case .object(var object) = statistics.value else { return statistics.value }
+        object.merge(libraryCounts) { current, _ in current }
+        if let totals = try? await self.withNotesFolder({ folder in
+            try NotesIDTable.libraryTotals(databaseAt: folder.appendingPathComponent(NotesIDTable.databaseFileName))
+        }) {
+            object["numberOfAttachments"] = .int(totals.attachments)
+            object["numberOfMediaFiles"] = .int(totals.mediaFiles)
+            if let checklistNotes = totals.checklistNotes {
+                object["numberOfNotesWithChecklists"] = .int(checklistNotes)
+            }
+        }
+        if let tags = try? await self.tagsResult([:]), let count = tags.objectValue?["numberOfItems"]?.intValue {
+            object["numberOfTags"] = .int(count)
+        }
+        if includingSync {
+            object["syncStatus"] = await syncStatusValue()
+        }
         return .object(object)
     }
 
@@ -3140,12 +3439,22 @@ extension TopoText.Folder {
     }
 
     /// The folder as a JSON object for tool output.
-    fileprivate func value(in folders: [TopoText.Folder]) -> Value {
+    /// - Parameters:
+    ///   - visibility: What Notes hides, to count the notes as Notes counts them; nil keeps TopoText's count.
+    ///   - sharedFolders: The shared folders' uppercased UUIDs; nil leaves `isShared` out.
+    fileprivate func value(
+        in folders: [TopoText.Folder],
+        visibility: NotesVisibility? = nil,
+        sharedFolders: Set<String>? = nil
+    ) -> Value {
         var object: [String: Value] = [
             "@id": .string(id.description),
             "name": .string(name),
-            "numberOfItems": .int(noteCount),
+            "numberOfItems": .int(visibility?.noteCount(noteCount, inFolder: id.description) ?? noteCount),
         ]
+        if let sharedFolders {
+            object["isShared"] = .bool(sharedFolders.contains(id.description.uppercased()))
+        }
         if let path = folderPath(
             of: id,
             in: folders.map { FolderNode(id: $0.id, name: $0.name, parentID: $0.parentID) }

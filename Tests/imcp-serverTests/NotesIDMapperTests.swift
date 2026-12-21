@@ -307,6 +307,135 @@ final class NotesIDMapperTests: XCTestCase {
         XCTAssertThrowsError(try NotesIDTable.sharedNoteUUIDs(databaseAt: url))
     }
 
+    /// A database at a fresh folder built from the statements.
+    private func makeDatabase(statements: [String]) throws -> URL {
+        let url = try makeFolder().appendingPathComponent(NotesIDTable.databaseFileName)
+        var connection: OpaquePointer?
+        XCTAssertEqual(sqlite3_open(url.path, &connection), SQLITE_OK)
+        defer { sqlite3_close(connection) }
+        for statement in statements {
+            XCTAssertEqual(sqlite3_exec(connection, statement, nil, nil, nil), SQLITE_OK, statement)
+        }
+        return url
+    }
+
+    func testVisibilityHidesWhatNotesHidesAndCountsQuickNotesOnlyInRecentlyDeleted() throws {
+        let url = try makeDatabase(statements: [
+            "CREATE TABLE Z_PRIMARYKEY (Z_ENT INTEGER PRIMARY KEY, Z_NAME VARCHAR, Z_SUPER INTEGER, Z_MAX INTEGER)",
+            "INSERT INTO Z_PRIMARYKEY (Z_ENT, Z_NAME) VALUES (11, 'ICFolder'), (12, 'ICNote')",
+            """
+            CREATE TABLE ZICCLOUDSYNCINGOBJECT (Z_PK INTEGER PRIMARY KEY, Z_ENT INTEGER, ZIDENTIFIER VARCHAR,
+                ZTITLE1 VARCHAR, ZFOLDER INTEGER, ZMARKEDFORDELETION INTEGER, ZISSYSTEMPAPER INTEGER,
+                ZNEEDSINITIALFETCHFROMCLOUD INTEGER, ZHOSTAPPLICATIONIDENTIFIER VARCHAR, ZFOLDERTYPE INTEGER)
+            """,
+            "INSERT INTO ZICCLOUDSYNCINGOBJECT VALUES (1, 11, 'notes', NULL, NULL, 0, NULL, 0, NULL, 0)",
+            "INSERT INTO ZICCLOUDSYNCINGOBJECT VALUES (2, 11, 'TrashFolder-1', NULL, NULL, 0, NULL, 0, NULL, 1)",
+            "INSERT INTO ZICCLOUDSYNCINGOBJECT VALUES (3, 11, 'hidden-folder', NULL, NULL, 0, NULL, 0, NULL, 3)",
+            "INSERT INTO ZICCLOUDSYNCINGOBJECT VALUES (10, 12, 'plain', 'Plain', 1, 0, 0, 0, NULL, NULL)",
+            "INSERT INTO ZICCLOUDSYNCINGOBJECT VALUES (11, 12, 'quick', 'Quick', 1, 0, 1, 0, NULL, NULL)",
+            "INSERT INTO ZICCLOUDSYNCINGOBJECT VALUES (12, 12, 'math', 'Math', 1, 0, 0, 0, 'com.apple.greyparrot', NULL)",
+            "INSERT INTO ZICCLOUDSYNCINGOBJECT VALUES (13, 12, 'call', 'Call', 1, 0, 0, 0, 'com.apple.mobilephone', NULL)",
+            "INSERT INTO ZICCLOUDSYNCINGOBJECT VALUES (14, 12, 'pending', 'Pending', 1, 0, 0, 1, NULL, NULL)",
+            "INSERT INTO ZICCLOUDSYNCINGOBJECT VALUES (15, 12, 'trashed-quick', 'TQ', 2, 0, 1, 0, NULL, NULL)",
+            // A row TopoText doesn't count (no title) changes no count.
+            "INSERT INTO ZICCLOUDSYNCINGOBJECT VALUES (16, 12, 'untitled-quick', NULL, 1, 0, 1, 0, NULL, NULL)",
+        ])
+        let visibility = try NotesIDTable.visibility(databaseAt: url)
+        XCTAssertEqual(visibility.hiddenNotes, ["MATH", "CALL", "PENDING"])
+        XCTAssertEqual(visibility.hiddenFolders, ["HIDDEN-FOLDER"])
+        // The plain note is all Notes shows in the folder; the trashed Quick Note still counts in the trash.
+        XCTAssertEqual(visibility.noteCount(5, inFolder: "notes"), 1)
+        XCTAssertEqual(visibility.noteCount(1, inFolder: "TrashFolder-1"), 1)
+    }
+
+    func testVisibilityOfAnOlderDatabaseWithoutTheColumnsHidesNothing() throws {
+        let url = try makeDatabase(statements: [
+            "CREATE TABLE Z_PRIMARYKEY (Z_ENT INTEGER PRIMARY KEY, Z_NAME VARCHAR, Z_SUPER INTEGER, Z_MAX INTEGER)",
+            "INSERT INTO Z_PRIMARYKEY (Z_ENT, Z_NAME) VALUES (11, 'ICFolder'), (12, 'ICNote')",
+            """
+            CREATE TABLE ZICCLOUDSYNCINGOBJECT (Z_PK INTEGER PRIMARY KEY, Z_ENT INTEGER, ZIDENTIFIER VARCHAR,
+                ZTITLE1 VARCHAR, ZFOLDER INTEGER, ZMARKEDFORDELETION INTEGER, ZFOLDERTYPE INTEGER)
+            """,
+            "INSERT INTO ZICCLOUDSYNCINGOBJECT VALUES (1, 11, 'notes', NULL, NULL, 0, 0)",
+            "INSERT INTO ZICCLOUDSYNCINGOBJECT VALUES (10, 12, 'plain', 'Plain', 1, 0, NULL)",
+        ])
+        XCTAssertEqual(try NotesIDTable.visibility(databaseAt: url), NotesVisibility())
+    }
+
+    func testSharedFoldersAreThoseSharedThemselvesAndEveryFolderInside() throws {
+        let url = try makeDatabase(statements: [
+            "CREATE TABLE Z_PRIMARYKEY (Z_ENT INTEGER PRIMARY KEY, Z_NAME VARCHAR, Z_SUPER INTEGER, Z_MAX INTEGER)",
+            "INSERT INTO Z_PRIMARYKEY (Z_ENT, Z_NAME) VALUES (11, 'ICFolder'), (12, 'ICNote')",
+            "CREATE TABLE ZICCLOUDSYNCINGOBJECT (Z_PK INTEGER PRIMARY KEY, Z_ENT INTEGER, ZIDENTIFIER VARCHAR, ZFOLDER INTEGER, ZPARENT INTEGER, ZSERVERSHAREDATA BLOB)",
+            "INSERT INTO ZICCLOUDSYNCINGOBJECT VALUES (1, 11, 'shared', NULL, NULL, x'01')",
+            "INSERT INTO ZICCLOUDSYNCINGOBJECT VALUES (2, 11, 'inner', NULL, 1, NULL)",
+            // A folder that only holds a shared note is not a shared folder, nor is its parent.
+            "INSERT INTO ZICCLOUDSYNCINGOBJECT VALUES (3, 11, 'parent', NULL, NULL, NULL)",
+            "INSERT INTO ZICCLOUDSYNCINGOBJECT VALUES (4, 11, 'holder', NULL, 3, NULL)",
+            "INSERT INTO ZICCLOUDSYNCINGOBJECT VALUES (10, 12, 'note', 4, NULL, x'01')",
+        ])
+        XCTAssertEqual(try NotesIDTable.sharedFolderUUIDs(databaseAt: url), ["SHARED", "INNER"])
+    }
+
+    func testAttachmentRecordsIncludeGalleryChildrenAndLeaveOutMarkedRows() throws {
+        let url = try makeDatabase(statements: [
+            "CREATE TABLE Z_PRIMARYKEY (Z_ENT INTEGER PRIMARY KEY, Z_NAME VARCHAR, Z_SUPER INTEGER, Z_MAX INTEGER)",
+            "INSERT INTO Z_PRIMARYKEY (Z_ENT, Z_NAME) VALUES (5, 'ICAttachment'), (11, 'ICFolder'), (12, 'ICNote')",
+            """
+            CREATE TABLE ZICCLOUDSYNCINGOBJECT (Z_PK INTEGER PRIMARY KEY, Z_ENT INTEGER, ZIDENTIFIER VARCHAR,
+                ZTYPEUTI VARCHAR, ZNOTE INTEGER, ZPARENTATTACHMENT INTEGER, ZMARKEDFORDELETION INTEGER)
+            """,
+            "INSERT INTO ZICCLOUDSYNCINGOBJECT VALUES (10, 12, 'note-a', NULL, NULL, NULL, 0)",
+            "INSERT INTO ZICCLOUDSYNCINGOBJECT VALUES (11, 12, 'note-b', NULL, NULL, NULL, 0)",
+            "INSERT INTO ZICCLOUDSYNCINGOBJECT VALUES (20, 5, 'GALLERY', 'com.apple.notes.gallery', 10, NULL, 0)",
+            "INSERT INTO ZICCLOUDSYNCINGOBJECT VALUES (22, 5, 'PAGE-2', 'public.jpeg', 10, 20, 0)",
+            "INSERT INTO ZICCLOUDSYNCINGOBJECT VALUES (21, 5, 'PAGE-1', 'public.jpeg', 10, 20, 0)",
+            "INSERT INTO ZICCLOUDSYNCINGOBJECT VALUES (23, 5, 'GONE', 'public.jpeg', 10, 20, 1)",
+            "INSERT INTO ZICCLOUDSYNCINGOBJECT VALUES (30, 5, 'OTHER', 'public.png', 11, NULL, 0)",
+        ])
+        let records = try NotesIDTable.attachmentRecords(databaseAt: url, noteUUIDs: ["NOTE-A"])
+        XCTAssertEqual(Array(records.keys), ["NOTE-A"])
+        XCTAssertEqual(records["NOTE-A"]?.map(\.identifier), ["GALLERY", "PAGE-1", "PAGE-2"])
+        XCTAssertEqual(records["NOTE-A"]?.map(\.parentIdentifier), [nil, "GALLERY", "GALLERY"])
+        XCTAssertEqual(try NotesIDTable.attachmentRecords(databaseAt: url, noteUUIDs: nil).count, 2)
+
+        // The gallery's pages follow it in a listing, and the first image is a page.
+        let listed = attachmentValuesWithChildren(
+            [.object(["@id": "GALLERY", "kind": "scannedDocument"])],
+            records: records["NOTE-A"] ?? []
+        )
+        let kinds = listed.map { $0.objectValue?["kind"]?.stringValue ?? "" }
+        XCTAssertEqual(kinds, ["scannedDocument", "image", "image"])
+        XCTAssertEqual(listed[1].objectValue?["parentAttachmentId"], "GALLERY")
+        XCTAssertEqual(firstImageIndex(kinds: kinds), 1)
+    }
+
+    func testUntitledNotesAreTheFolderRowsWithNoStoredTitle() throws {
+        let url = try makeDatabase(statements: [
+            "CREATE TABLE Z_PRIMARYKEY (Z_ENT INTEGER PRIMARY KEY, Z_NAME VARCHAR, Z_SUPER INTEGER, Z_MAX INTEGER)",
+            "INSERT INTO Z_PRIMARYKEY (Z_ENT, Z_NAME) VALUES (11, 'ICFolder'), (12, 'ICNote')",
+            """
+            CREATE TABLE ZICCLOUDSYNCINGOBJECT (Z_PK INTEGER PRIMARY KEY, Z_ENT INTEGER, ZIDENTIFIER VARCHAR,
+                ZTITLE1 VARCHAR, ZFALLBACKTITLE VARCHAR, ZSNIPPET VARCHAR, ZCREATIONDATE3 REAL,
+                ZMODIFICATIONDATE1 REAL, ZFOLDER INTEGER, ZISPASSWORDPROTECTED INTEGER, ZMARKEDFORDELETION INTEGER,
+                ZTITLE2 VARCHAR, ZFOLDERTYPE INTEGER, ZNEEDSINITIALFETCHFROMCLOUD INTEGER)
+            """,
+            "INSERT INTO ZICCLOUDSYNCINGOBJECT VALUES (1, 11, 'notes', NULL, NULL, NULL, NULL, NULL, NULL, 0, 0, 'Notes', 0, 0)",
+            "INSERT INTO ZICCLOUDSYNCINGOBJECT VALUES (10, 12, 'UNTITLED', NULL, 'Draft', 'body', 0, 100, 1, 0, 0, NULL, NULL, 0)",
+            // Titled, folderless, marked, and still-downloading rows are not listed.
+            "INSERT INTO ZICCLOUDSYNCINGOBJECT VALUES (11, 12, 'TITLED', 'Titled', NULL, NULL, 0, 50, 1, 0, 0, NULL, NULL, 0)",
+            "INSERT INTO ZICCLOUDSYNCINGOBJECT VALUES (12, 12, 'LOOSE', NULL, NULL, NULL, 0, 50, NULL, 0, 0, NULL, NULL, 0)",
+            "INSERT INTO ZICCLOUDSYNCINGOBJECT VALUES (13, 12, 'MARKED', NULL, NULL, NULL, 0, 50, 1, 0, 1, NULL, NULL, 0)",
+            "INSERT INTO ZICCLOUDSYNCINGOBJECT VALUES (14, 12, 'PENDING', NULL, NULL, NULL, 0, 50, 1, 0, 0, NULL, NULL, 1)",
+        ])
+        let notes = try NotesIDTable.untitledNotes(databaseAt: url)
+        XCTAssertEqual(notes.map(\.identifier), ["UNTITLED"])
+        XCTAssertEqual(notes.first?.title, "Draft")
+        XCTAssertEqual(notes.first?.folderTitle, "Notes")
+        XCTAssertEqual(notes.first?.isRecentlyDeleted, false)
+        XCTAssertEqual(NotesService.untitledProperties(notes[0])["untitled"], .bool(true))
+    }
+
     private func makeFolder() throws -> URL {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("imcp-ids-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
