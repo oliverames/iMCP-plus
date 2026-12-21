@@ -139,6 +139,11 @@ final class NotesOrganizeTests: XCTestCase {
             NotesOrganizeScripts.getNote("x"), NotesOrganizeScripts.selectedNotes, NotesOrganizeScripts.defaultLocation,
             NotesOrganizeScripts.listFolders(account: nil),
             NotesOrganizeScripts.deleteNote("x", expectedPlainText: nil),
+            NotesOrganizeScripts.deleteNote(
+                "x",
+                expectedPlainText: nil,
+                whileKept: NotesKeptNote(scriptID: "y", folderID: "z", plainText: nil)
+            ),
             NotesOrganizeScripts.showAccount(nil),
             NotesOrganizeScripts.showAttachment(id: "x", attachmentID: "y"),
             NotesOrganizeScripts.showNote("x"), NotesOrganizeScripts.listAttachments("x"),
@@ -1883,7 +1888,7 @@ final class NotesOrganizeTests: XCTestCase {
                     String(attachmentCount), "iCloud",
                 ]
             case "updateNote", "appendToNote": return ["x-coredata://ABC/ICNote/p12", "Plan", "2026-11-17T11:00:00"]
-            case "deleteNote": return ["x-coredata://ABC/ICNote/p12", "Plan"]
+            case "deleteNote", "deleteGuardedNote": return ["x-coredata://ABC/ICNote/p12", "Plan"]
             case "moveNote": return ["x-coredata://ABC/ICNote/p13", "Plan", "Archive"]
             case "folderNoteTree": return ["x-coredata://ABC/ICNote/p12", "Plan", String(attachmentCount)]
             case "folderToDelete": return ["x-coredata://ABC/ICFolder/p3", "Work", "1", "0"]
@@ -2149,23 +2154,28 @@ final class NotesOrganizeTests: XCTestCase {
         let other = "x-coredata://1/ICNote/p99"
         let good = NotesGuardState(scriptID: other, identifier: "OTHER", revision: "r1")
         func deleting(_ state: NotesGuardState, _ arguments: [String: Value]) async throws -> (
-            [String: Value], [String]
+            [String: Value], [NSAppleScript.Subroutine]
         ) {
             let runner = FakeRunner(plain: "Plan\nline")
             let delete = try XCTUnwrap(tools(runner: runner, guardLookup: { _ in state })["notes_delete"])
             let result = try await delete(["id": .string(noteID)].merging(arguments) { $1 })
-            return (result.objectValue ?? [:], runner.recorded.map(\.name))
+            return (result.objectValue ?? [:], runner.recorded)
         }
         let (plan, planned) = try await deleting(good, ["dryRun": true, "guardIdentifier": .string(other)])
         XCTAssertEqual(plan["guardRevisionBefore"], "r1")
-        XCTAssertFalse(planned.contains("deleteNote"))
+        XCTAssertFalse(planned.contains { $0.name.hasPrefix("delete") })
         let token = try XCTUnwrap(plan["revisionBefore"])
         let apply: [String: Value] = [
             "revisionBefore": token, "guardIdentifier": .string(other), "ifGuardRevision": "r1",
         ]
         let (done, calls) = try await deleting(good, apply)
         XCTAssertEqual(done["guardActive"], true)
-        XCTAssertEqual(calls.last, "deleteNote")
+        // The script is given the guard note's folder and text to compare again in the run that deletes.
+        XCTAssertEqual(calls.last?.name, "deleteGuardedNote")
+        XCTAssertEqual(
+            calls.last?.parameters.suffix(4),
+            [.string(other), .string("x-coredata://ABC/ICFolder/p3"), .string("Plan\nline"), .boolean(true)]
+        )
 
         func refused(_ state: NotesGuardState, _ arguments: [String: Value]) async -> Bool {
             do {
@@ -2192,8 +2202,9 @@ final class NotesOrganizeTests: XCTestCase {
         state.attachments = 1
         wasRefused = await refused(state, apply)
         XCTAssertTrue(wasRefused)
-        let (kept, _) = try await deleting(state, active)
+        let (kept, keptCalls) = try await deleting(state, active)
         XCTAssertEqual(kept["activeGuardActive"], true)
+        XCTAssertEqual(keptCalls.last?.parameters.last, .boolean(false), "an active guard's text may change")
         for arguments: [String: Value] in [
             ["revisionBefore": token, "guardIdentifier": .string(other)],
             ["revisionBefore": token, "ifGuardRevision": "r1"],

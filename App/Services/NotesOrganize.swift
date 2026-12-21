@@ -1272,6 +1272,25 @@ enum NotesOrganizeScripts {
         	end tell
         end deleteNote
 
+        -- Deletes a note only while another note is still in the folder, and has the text, that the caller read.
+        on deleteGuardedNote(noteID, expectedPlain, checkExpected, guardID, guardFolderID, guardPlain, checkGuardText)
+        	set theGuard to my findNote(guardID)
+        	set guardHolds to false
+        	tell application "Notes"
+        		-- The container of a note in Recently Deleted may not resolve.
+        		try
+        			set guardHolds to ((id of container of theGuard) is guardFolderID)
+        		end try
+        		if guardHolds and checkGuardText then
+        			considering case
+        				set guardHolds to ((plaintext of theGuard) is guardPlain)
+        			end considering
+        		end if
+        	end tell
+        	if not guardHolds then error "The guard note changed after it was read. Nothing was deleted." number 4011
+        	return my deleteNote(noteID, expectedPlain, checkExpected)
+        end deleteGuardedNote
+
         -- The folder with the id, which is the id that Notes gives it.
         on findFolder(folderID)
         	tell application "Notes"
@@ -1545,10 +1564,21 @@ enum NotesOrganizeScripts {
         )
     }
 
-    static func deleteNote(_ id: String, expectedPlainText: String?) -> NSAppleScript.Subroutine {
-        call(
-            "deleteNote",
-            [.string(id), .string(expectedPlainText ?? ""), .boolean(expectedPlainText != nil)]
+    static func deleteNote(
+        _ id: String,
+        expectedPlainText: String?,
+        whileKept guardNote: NotesKeptNote? = nil
+    ) -> NSAppleScript.Subroutine {
+        let own: [NSAppleScript.Subroutine.Parameter] = [
+            .string(id), .string(expectedPlainText ?? ""), .boolean(expectedPlainText != nil),
+        ]
+        guard let guardNote else { return call("deleteNote", own) }
+        return call(
+            "deleteGuardedNote",
+            own + [
+                .string(guardNote.scriptID), .string(guardNote.folderID), .string(guardNote.plainText ?? ""),
+                .boolean(guardNote.plainText != nil),
+            ]
         )
     }
 
@@ -1773,6 +1803,14 @@ struct NotesGuardState: Sendable, Equatable {
     }
 }
 
+/// The guard note as Notes showed it just before the delete, which the deleting script compares again.
+struct NotesKeptNote: Equatable, Sendable {
+    let scriptID: String
+    let folderID: String
+    /// Nil when only its place matters.
+    let plainText: String?
+}
+
 typealias NotesGuardLookup = @Sendable (_ id: String) async throws -> NotesGuardState
 
 /// The second note of a guarded delete, for a caller that copied one note into another and now deletes the first.
@@ -1808,8 +1846,27 @@ enum NotesDeleteGuard: Equatable, Sendable {
         }
     }
 
-    /// Reads the other note and refuses unless it can stand in for the one to delete. Returns the result's fields.
-    func check(deleting scriptID: String, lookup: NotesGuardLookup?) async throws -> [String: Value] {
+    /// Checks the other note, and reads it for the deleting script to compare. The second check covers a change made
+    /// while it was read.
+    func hold(
+        deleting scriptID: String,
+        lookup: NotesGuardLookup?,
+        read: (_ scriptID: String) async throws -> NotesScriptNote
+    ) async throws -> (fields: [String: Value], kept: NotesKeptNote) {
+        let guardID = try await check(deleting: scriptID, lookup: lookup).scriptID
+        let note = try await read(guardID)
+        let fields = try await check(deleting: scriptID, lookup: lookup).fields
+        var text: String?
+        if case .unchanged = self { text = note.plainText }
+        return (fields, NotesKeptNote(scriptID: guardID, folderID: note.folderID, plainText: text))
+    }
+
+    /// Reads the other note's state and refuses unless it can stand in for the one to delete. Returns the result's
+    /// fields and the note's scripting id.
+    func check(
+        deleting scriptID: String,
+        lookup: NotesGuardLookup?
+    ) async throws -> (fields: [String: Value], scriptID: String) {
         guard let lookup else {
             throw NotesWriteError.invalid(
                 "a guard note needs \"Private Notes features\" in iMCP+'s Notes settings, which read its state. Nothing was deleted."
@@ -1830,16 +1887,20 @@ enum NotesDeleteGuard: Equatable, Sendable {
         if let problem = state.bodyProblem { throw refuse("isn't fully on this Mac: \(problem)") }
         switch self {
         case .active:
-            return ["activeGuardIdentifier": .string(state.identifier), "activeGuardActive": .bool(true)]
+            return (
+                ["activeGuardIdentifier": .string(state.identifier), "activeGuardActive": .bool(true)], state.scriptID
+            )
         case .unchanged(_, let revision):
             guard state.attachments == 0 else {
                 throw refuse("has attachments, which its revision doesn't cover; use activeGuardIdentifier")
             }
             if let revision, revision != state.revision { throw refuse("changed since the dry run") }
-            return [
-                "guardIdentifier": .string(state.identifier), "guardRevisionBefore": .string(state.revision),
-                "guardActive": .bool(true),
-            ]
+            return (
+                [
+                    "guardIdentifier": .string(state.identifier), "guardRevisionBefore": .string(state.revision),
+                    "guardActive": .bool(true),
+                ], state.scriptID
+            )
         }
     }
 }

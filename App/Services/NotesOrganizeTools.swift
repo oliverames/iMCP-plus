@@ -1282,7 +1282,7 @@ enum NotesOrganizeTools {
                             ),
                         ]
                         if let secondNote {
-                            object.merge(try await secondNote.check(deleting: id, lookup: guardLookup)) { $1 }
+                            object.merge(try await secondNote.check(deleting: id, lookup: guardLookup).fields) { $1 }
                         }
                         object.merge(await identifiers(id, known: resolved, mapper: mapper)) { $1 }
                         if !current.folderID.isEmpty {
@@ -1316,17 +1316,19 @@ enum NotesOrganizeTools {
                         expected = tokenHash
                     }
                 }
-                // Last before the delete, so that little time passes in between.
-                let guarded = try await secondNote?.check(deleting: id, lookup: guardLookup) ?? [:]
+                let guarded = try await secondNote?.hold(deleting: id, lookup: guardLookup) {
+                    try await fetchNote($0, runner: runner)
+                }
                 let (fields, snapshot) = try await deleteReviewedNote(
                     id,
                     expected: expected,
+                    whileKept: guarded?.kept,
                     runner: runner,
                     attachmentGuard: attachmentGuard
                 )
                 var object: [String: Value] = ["deleted": .string(id), "name": .string(fields.dropFirst().first ?? "")]
                 object.merge(await identifiers(id, known: resolved, mapper: mapper)) { $1 }
-                object.merge(guarded) { $1 }
+                object.merge(guarded?.fields ?? [:]) { $1 }
                 return Value.object(backupFields(object, snapshot))
             },
 
@@ -2424,6 +2426,7 @@ enum NotesOrganizeTools {
     static func deleteReviewedNote(
         _ id: String,
         expected: String?,
+        whileKept guardNote: NotesKeptNote? = nil,
         runner: any NotesScriptRunning,
         attachmentGuard: NotesAttachmentGuard
     ) async throws -> ([String], NotesAttachmentSnapshot?) {
@@ -2439,6 +2442,7 @@ enum NotesOrganizeTools {
             id,
             title: note.title,
             expectedPlainText: text,
+            whileKept: guardNote,
             saved: saved,
             runner: runner,
             attachmentGuard: attachmentGuard
@@ -2452,13 +2456,14 @@ enum NotesOrganizeTools {
         _ id: String,
         title: String,
         expectedPlainText: String?,
+        whileKept guardNote: NotesKeptNote? = nil,
         saved: NotesAttachmentSnapshot?,
         runner: any NotesScriptRunning,
         attachmentGuard: NotesAttachmentGuard
     ) async throws -> ([String], NotesAttachmentSnapshot?) {
         let fields = try await runner.run(
             NotesOrganizeScripts.source,
-            calling: NotesOrganizeScripts.deleteNote(id, expectedPlainText: expectedPlainText)
+            calling: NotesOrganizeScripts.deleteNote(id, expectedPlainText: expectedPlainText, whileKept: guardNote)
         )
         guard var snapshot = saved else { return (fields, nil) }
         snapshot = attachmentGuard.startTrashWatch(snapshot, title: title)

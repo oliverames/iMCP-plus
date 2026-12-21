@@ -1541,4 +1541,32 @@ final class NotesTests: XCTestCase {
         let crlf = "Hello world\r\n\tHelo world\r\nSecond line\r\n\tSecnd line\r\n"
         XCTAssertEqual(firstReadings(of: crlf), "Hello world\nSecond line")
     }
+
+    func testTheLargestPreviewPictureIsFoundInEitherLayout() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let (card, flat, other) = (UUID().uuidString, UUID().uuidString, UUID().uuidString)
+        for path in [
+            "\(card)-1-200x200-0/0_A/Preview.png", "\(card)-1-1024x576-0/0_B/Preview.png",
+            "\(card)-1-4096x4096-0/0_C/Preview.json", "\(flat)-1-64x64-0", "\(other)-1-64x64-0.plist",
+        ] {
+            let url = root.appendingPathComponent("Accounts/A/Previews/\(path)")
+            try FileManager.default.createDirectory(
+                at: url.deletingLastPathComponent(),
+                withIntermediateDirectories: true
+            )
+            try Data("x".utf8).write(to: url)
+        }
+        let previews = NoteAttachmentPreviews(notesFolder: root)
+        let found = previews.file(for: card.lowercased())?.path ?? ""
+        XCTAssertTrue(found.hasSuffix("1024x576-0/0_B/Preview.png"), found)
+        XCTAssertNotNil(previews.file(for: flat))
+        XCTAssertNil(previews.file(for: other))
+        let entries = previews.adding(
+            to: [["attachmentIdentifier": .string(card)], ["kind": "inline"]],
+            key: "attachmentIdentifier"
+        )
+        XCTAssertEqual(entries[0].objectValue?["previewPath"]?.stringValue, found)
+        XCTAssertNil(entries[1].objectValue?["previewPath"])
+    }
 }

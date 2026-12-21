@@ -2059,6 +2059,79 @@ func isNoteAttachmentFallback(_ url: URL) -> Bool {
     url.pathComponents.contains { $0 == "FallbackImages" || $0 == "FallbackPDFs" }
 }
 
+/// The preview pictures that Notes draws for link cards and some documents, by attachment.
+///
+/// Notes keeps several sizes of each under `Accounts/<account>/Previews`, named
+/// `<attachment id>-<n>-<width>x<height>-<n>`: usually a folder that holds `<n>_<UUID>/Preview.png`, sometimes the
+/// picture itself. A preview shows the attachment; it is never the attachment's own file.
+struct NoteAttachmentPreviews {
+    private static let identifierLength = 36
+    private static let imageExtensions: Set<String> = ["png", "jpg", "jpeg", "heic", "gif", "tiff", "webp"]
+    private var entries: [String: [URL]] = [:]
+
+    /// Lists the previews in a Notes folder. The pictures are looked for only when one is asked for.
+    init(notesFolder: URL) {
+        let accounts = notesFolder.appendingPathComponent("Accounts", isDirectory: true)
+        for account in Self.children(of: accounts) {
+            for entry in Self.children(of: account.appendingPathComponent("Previews", isDirectory: true)) {
+                let identifier = String(entry.lastPathComponent.prefix(Self.identifierLength))
+                guard UUID(uuidString: identifier) != nil else { continue }
+                entries[identifier.uppercased(), default: []].append(entry)
+            }
+        }
+    }
+
+    /// The largest preview of the attachment.
+    func file(for identifier: String) -> URL? {
+        let sized = (entries[identifier.uppercased()] ?? []).map { (url: $0, area: Self.area($0.lastPathComponent)) }
+        return sized.sorted { ($1.area, $0.url.path) < ($0.area, $1.url.path) }.lazy
+            .compactMap { Self.picture(at: $0.url) }.first
+    }
+
+    /// The entries with a `previewPath` for each attachment, named under `key`, that has a preview.
+    func adding(to values: [Value], key: String) -> [Value] {
+        values.map { value in
+            guard var object = value.objectValue, let identifier = object[key]?.stringValue,
+                let file = file(for: identifier)
+            else { return value }
+            object["previewPath"] = .string(file.path)
+            return .object(object)
+        }
+    }
+
+    /// The pixels that the last `<width>x<height>` in the name comes to.
+    static func area(_ name: String) -> Int {
+        guard let size = name.matches(of: /-(\d{1,6})x(\d{1,6})(?=-|\.|$)/).last,
+            let width = Int(size.1), let height = Int(size.2)
+        else { return 0 }
+        return width * height
+    }
+
+    private static func children(of folder: URL) -> [URL] {
+        let found = try? FileManager.default.contentsOfDirectory(
+            at: folder,
+            includingPropertiesForKeys: [.isRegularFileKey, .isDirectoryKey]
+        )
+        return (found ?? []).sorted { $0.path < $1.path }
+    }
+
+    /// Links are not followed: neither key is set for one.
+    private static func picture(at url: URL) -> URL? {
+        func kind(_ url: URL) -> URLResourceValues? {
+            try? url.resourceValues(forKeys: [.isRegularFileKey, .isDirectoryKey])
+        }
+        func isPicture(_ url: URL) -> Bool {
+            kind(url)?.isRegularFile == true
+                && (url.pathExtension.isEmpty || imageExtensions.contains(url.pathExtension.lowercased()))
+        }
+        if isPicture(url) { return url }
+        guard kind(url)?.isDirectory == true else { return nil }
+        let files = children(of: url).flatMap { kind($0)?.isDirectory == true ? children(of: $0) : [$0] }
+            .filter { isPicture($0) && !$0.pathExtension.isEmpty }
+        return files.first { $0.lastPathComponent == "Preview.png" } ?? files.first
+    }
+}
+
 /// The `notes_attachment_bytes` result: one attachment's original bytes as
 /// base64 with its size and SHA-256, in the shape the Notes engine's
 /// `fetch-attachment` answers.

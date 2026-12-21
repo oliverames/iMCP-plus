@@ -320,13 +320,45 @@ static void editUnsaved(id note, void (^edit)(void)) {
     @try { edit(); } @finally { tHoldingSave = before; }
 }
 
+/// The notes and folders that a scope guard names. The save fails when another process changed one after it was read.
+static NSMutableSet *gHeldObjects;
+
+/// Reads an object again and holds the save to that reading. Read before the check it backs, so that a change made
+/// in between fails the save too.
+static void holdForSave(id object, BOOL reread) {
+    if (![object isKindOfClass:[NSManagedObject class]] || [(NSManagedObject *)object managedObjectContext] != gMOC || [gHeldObjects containsObject:object]) return;
+    if (reread) {
+        NSTimeInterval staleness = gMOC.stalenessInterval;
+        gMOC.stalenessInterval = 0;
+        @try {
+            [gMOC refreshObject:object mergeChanges:NO];
+            [object willAccessValueForKey:nil];
+        } @finally { gMOC.stalenessInterval = staleness; }
+    }
+    [gHeldObjects addObject:object];
+}
+
 static void saveContext(NSManagedObjectContext *moc) {
     for (id note in gEditedNotes) [IMCPNotesRules recordSharedWriterOfNote:note];
     NSError *e = nil;
-    // Notes' own save first, as its edit methods would have made it.
-    BOOL saved = !gNotesSave || moc != gMOC || gNotesSave(gContextClass, SEL_(save:), &e);
-    if (!saved || ![moc save:&e]) {
+    BOOL held = moc == gMOC && gHeldObjects.count > 0, saved = NO;
+    id policy = moc.mergePolicy;
+    if (held) {
+        // Notes' own policy settles conflicts by merging, which would let the edit through.
+        moc.mergePolicy = NSErrorMergePolicy;
+        for (NSManagedObject *object in gHeldObjects) [moc detectConflictsForObject:object];
+    }
+    @try {
+        // Notes' own save first, as its edit methods would have made it.
+        saved = (!gNotesSave || moc != gMOC || gNotesSave(gContextClass, SEL_(save:), &e)) && [moc save:&e];
+    } @finally {
+        if (held) moc.mergePolicy = policy;
+    }
+    if (!saved) {
         discardChanges(moc);
+        if (held && [e.domain isEqualToString:NSCocoaErrorDomain] && e.code == NSManagedObjectMergeError) {
+            fail(@"scope_conflict", @"The note, or a note or folder that scopeGuard names, changed while the edit was being saved, so it was not saved.");
+        }
         fail(@"save_failed", [@"Notes refused the change: " stringByAppendingString:errText(e)]);
     }
     [gTouchedNotes removeAllObjects];
@@ -462,6 +494,22 @@ static void requireScope(id note, id scope) {
     NSArray *notes = [scope[@"notes"] isKindOfClass:[NSArray class]] ? scope[@"notes"] : @[];
     NSArray *folders = [scope[@"folders"] isKindOfClass:[NSArray class]] ? scope[@"folders"] : @[];
     NSArray *forbidden = [scope[@"forbiddenFolderIdentifiers"] isKindOfClass:[NSArray class]] ? scope[@"forbiddenFolderIdentifiers"] : @[];
+    if ([note managedObjectContext] == gMOC) {
+        holdForSave(note, NO);
+        NSMutableArray *chains = [NSMutableArray array];
+        for (NSDictionary *spec in notes) {
+            id guarded = findNoteIn(gMOC, spec[@"identifier"]);
+            holdForSave(guarded, YES);
+            id folder = safeValue(guarded, @"folder");
+            if (folder) [chains addObject:folder];
+        }
+        for (id folder in [gMOC executeFetchRequest:[NSFetchRequest fetchRequestWithEntityName:@"ICFolder"] error:nil] ?: @[]) {
+            for (NSString *ident in folders) if (folderIsNamed(folder, ident)) [chains addObject:folder];
+        }
+        for (id folder in chains) {
+            for (id at = folder; at && ![gHeldObjects containsObject:at]; at = smartFolderParent(at)) holdForSave(at, YES);
+        }
+    }
     (void)readFresh(note, ^id(id edited, NSManagedObjectContext *f) {
         BOOL covered = NO;
         for (NSDictionary *spec in notes) {
@@ -2113,6 +2161,8 @@ static NSDictionary *actionTagsChange(NSDictionary *args) {
     });
 }
 
+static NSSet *storedParagraphIdentifiers(id note, NSString *key);
+
 static NSDictionary *actionParagraphList(NSDictionary *args) {
     NSManagedObjectContext *f = freshContext();
     return onContext(f, ^id {
@@ -2122,7 +2172,17 @@ static NSDictionary *actionParagraphList(NSDictionary *args) {
         NSString *key = paragraphStyleKey();
         if (!key) fail(@"notes_private_changed", @"Notes' paragraph style attribute is missing.");
         NSMutableDictionary *out = [noteSummary(note) mutableCopy];
-        out[@"paragraphs"] = paragraphsOf(bodyOf(note), key);
+        // Notes makes up a new identifier on every read for a paragraph that has none, as in old notes. A link to one
+        // would open nothing, so only stored identifiers are given, and iMCP+ assigns one where it needs it.
+        NSSet *stored = storedParagraphIdentifiers(note, key);
+        NSMutableArray *paragraphs = [NSMutableArray array];
+        for (NSDictionary *p in paragraphsOf(bodyOf(note), key)) {
+            NSMutableDictionary *kept = [p mutableCopy];
+            if (![stored containsObject:p[@"identifier"]]) kept[@"identifier"] = nn(nil);
+            kept[@"identifiers"] = [p[@"identifiers"] filteredArrayUsingPredicate:[NSPredicate predicateWithFormat:@"SELF IN %@", stored]];
+            [paragraphs addObject:kept];
+        }
+        out[@"paragraphs"] = paragraphs;
         return out;
     });
 }
@@ -7474,6 +7534,7 @@ static NSDictionary *actionDebug(NSString *action, NSDictionary *args) {
                 gRequestReplica = replicaIn(args);
                 gEditedNotes = [NSMutableSet set];
                 gTouchedNotes = [NSMutableSet set];
+                gHeldObjects = [NSMutableSet set];
                 @try {
                     out = @{ @"ok" : @YES, @"result" : [self dispatch:req[@"action"] args:args] };
                 } @catch (NSException *ex) {

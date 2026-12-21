@@ -547,7 +547,7 @@ final class NotesService: NSObject, Service, NSOpenSavePanelDelegate {
         Tool(
             name: "notes_attachments",
             description:
-                "List the attachments of a note in the Notes app, such as images, drawings, tables, PDFs, and link cards, with each one's name, kind, type, and size in bytes. Returns what Notes records about them, not the files' contents, except that an image or scan with text Notes recognized in it has that text as recognizedText (not note text; it can be wrong, and a long one is cut, with recognizedTextTruncated), and a drawing with handwriting Notes recognized has it as handwritingText (the same caveats, cut with handwritingTextTruncated). Recognized and handwriting text across the whole list is also capped, with recognizedTextTruncated on the result when text is left out. With firstImage, only the note's lead visual is listed: the first image in body order, or when there is none the first scan or drawing, or no attachments when the note holds none. Notes locked with a password can't be read.",
+                "List the attachments of a note in the Notes app, such as images, drawings, tables, PDFs, and link cards, with each one's name, kind, type, and size in bytes, and previewPath where Notes has drawn a preview picture of it. Returns what Notes records about them, not the files' contents, except that an image or scan with text Notes recognized in it has that text as recognizedText (not note text; it can be wrong, and a long one is cut, with recognizedTextTruncated), and a drawing with handwriting Notes recognized has it as handwritingText (the same caveats, cut with handwritingTextTruncated). Recognized and handwriting text across the whole list is also capped, with recognizedTextTruncated on the result when text is left out. With firstImage, only the note's lead visual is listed: the first image in body order, or when there is none the first scan or drawing, or no attachments when the note holds none. Notes locked with a password can't be read.",
             inputSchema: .object(
                 properties: [
                     "id": .string(
@@ -747,7 +747,7 @@ final class NotesService: NSObject, Service, NSOpenSavePanelDelegate {
         Tool(
             name: "notes_list_links",
             description:
-                "List the links in notes: inline text links (kind inline), link cards (kind card, with their attachmentIdentifier), and native note and section links (kind note or section, with targetNote and, for a section, paragraphId). With id, the links in that one note, inline links included. With folder or account, or neither for every note, the links across those notes newest first; inline links are included only with includeInline, because scanning every body is slower. Each link names the note it was found in (noteIdentifier, noteTitle).",
+                "List the links in notes: inline text links (kind inline), link cards (kind card, with their attachmentIdentifier and, when Notes has drawn one, the previewPath of their preview picture, which notes_attachment_image returns), and native note and section links (kind note or section, with targetNote and, for a section, paragraphId). With id, the links in that one note, inline links included. With folder or account, or neither for every note, the links across those notes newest first; inline links are included only with includeInline, because scanning every body is slower. Each link names the note it was found in (noteIdentifier, noteTitle).",
             inputSchema: .object(
                 properties: [
                     "id": .string(
@@ -906,7 +906,7 @@ final class NotesService: NSObject, Service, NSOpenSavePanelDelegate {
         Tool(
             name: "notes_attachment_image",
             description:
-                "Return one image attached to a note as image content, without writing any file. Get the attachment identifier from notes_attachments. By default the image is scaled down so its long edge is at most maxDimension pixels (2048) and sent as JPEG or PNG, so full-size camera photos and large screenshots work (originals up to 25 MiB); the structured result gives the original and returned sizes and the returned data's sha256. Pass original=true for the original bytes unchanged (at most 8 MiB; save larger ones to a file with notes_save_attachment). Refuses an attachment that isn't an image, a locked note, and an original that isn't downloaded to this Mac. A scanned document returns one page (page, 1 by default) drawn as an image; original=true returns its PDF as a resource (at most 8 MiB).",
+                "Return one image attached to a note as image content, without writing any file. Get the attachment identifier from notes_attachments. By default the image is scaled down so its long edge is at most maxDimension pixels (2048) and sent as JPEG or PNG, so full-size camera photos and large screenshots work (originals up to 25 MiB); the structured result gives the original and returned sizes and the returned data's sha256. Pass original=true for the original bytes unchanged (at most 8 MiB; save larger ones to a file with notes_save_attachment). For a link card, or another attachment that isn't an image, it returns the largest preview picture that Notes has drawn of it, with isPreview true. Refuses an attachment with neither, a locked note, and an original that isn't downloaded to this Mac. A scanned document returns one page (page, 1 by default) drawn as an image; original=true returns its PDF as a resource (at most 8 MiB).",
             inputSchema: .object(
                 properties: [
                     "id": .string(
@@ -1736,13 +1736,14 @@ final class NotesService: NSObject, Service, NSOpenSavePanelDelegate {
         } else {
             shown = firstImage ? [] : kept
         }
+        let previews = try await withNotesFolder { NoteAttachmentPreviews(notesFolder: $0) }
         var result: [String: Value] = [
             "@context": "https://schema.org",
             "@type": "ItemList",
             "name": "Note Attachments",
             "url": .string(noteURL(for: id)),
             "numberOfItems": .int(shown.count),
-            "itemListElement": .array(shown),
+            "itemListElement": .array(previews.adding(to: shown, key: "@id")),
         ]
         if attachments.recognizedTextTruncated {
             result["recognizedTextTruncated"] = true
@@ -1797,8 +1798,9 @@ final class NotesService: NSObject, Service, NSOpenSavePanelDelegate {
         // reads instead of loading a multi-gigabyte attachment whole and only
         // then saying no (the chunked pattern notes_attachment_bytes uses).
         let limit = noteImageByteLimit(original: original, requested: maxBytesRequested)
-        let (isScan, data, attachmentID) = try await self.withStore { store in
-            try await store.withSnapshot { snapshot -> (Bool, Data, String) in
+        let previews = try await self.withNotesFolder { NoteAttachmentPreviews(notesFolder: $0) }
+        let (kind, data, attachmentID) = try await self.withStore { store in
+            try await store.withSnapshot { snapshot -> (TopoText.Note.Attachment.Kind, Data, String) in
                 let content = try snapshot.content(for: id)
                 var found: TopoText.Note.Attachment?
                 var seen: Set<TopoText.Note.Attachment.ID> = []
@@ -1817,13 +1819,21 @@ final class NotesService: NSObject, Service, NSOpenSavePanelDelegate {
                         "no attachment has the id \(attachmentText); use notes_attachments to list them"
                     )
                 }
-                guard attachment.kind == .image || attachment.kind == .scannedDocument else {
-                    throw ArgumentError.invalid("that attachment is not an image")
-                }
-                guard let url = try snapshot.fileURL(for: attachment.id) else {
-                    throw ArgumentError.invalid(
-                        "that attachment is not downloaded to this Mac; save it with notes_save_attachment"
-                    )
+                let url: URL
+                if attachment.kind == .image || attachment.kind == .scannedDocument {
+                    guard let file = try snapshot.fileURL(for: attachment.id) else {
+                        throw ArgumentError.invalid(
+                            "that attachment is not downloaded to this Mac; save it with notes_save_attachment"
+                        )
+                    }
+                    url = file
+                } else {
+                    guard let preview = previews.file(for: attachment.id.description) else {
+                        throw ArgumentError.invalid(
+                            "that attachment is not an image, and Notes has no preview picture of it on this Mac"
+                        )
+                    }
+                    url = preview
                 }
                 if let fileSize = (try? FileManager.default.attributesOfItem(atPath: url.path))?[.size] as? Int,
                     fileSize > limit
@@ -1854,7 +1864,7 @@ final class NotesService: NSObject, Service, NSOpenSavePanelDelegate {
                         "could not read that attachment: \(error.localizedDescription)"
                     )
                 }
-                return (attachment.kind == .scannedDocument, data, attachment.id.description)
+                return (attachment.kind, data, attachment.id.description)
             }
         }
         guard data.count <= limit else {
@@ -1872,7 +1882,8 @@ final class NotesService: NSObject, Service, NSOpenSavePanelDelegate {
         let mime: String
         let returned: Data
         let block: Value
-        if isScan {
+        if kind != .image, kind != .scannedDocument { structured["isPreview"] = true }
+        if kind == .scannedDocument {
             guard let pdf = PDFDocument(data: data) else {
                 throw ArgumentError.invalid("could not read that scanned document")
             }
@@ -2286,7 +2297,8 @@ final class NotesService: NSObject, Service, NSOpenSavePanelDelegate {
                     return (entries, note.title)
                 }
             }
-            let titled = entries.map { entry -> Value in
+            let previews = try await self.withNotesFolder { NoteAttachmentPreviews(notesFolder: $0) }
+            let titled = previews.adding(to: entries, key: "attachmentIdentifier").map { entry -> Value in
                 guard var object = entry.objectValue else { return entry }
                 object["noteTitle"] = .string(title.isEmpty ? "New Note" : title)
                 return .object(object)
@@ -2376,12 +2388,13 @@ final class NotesService: NSObject, Service, NSOpenSavePanelDelegate {
             }
         }
 
+        let previews = try await withNotesFolder { NoteAttachmentPreviews(notesFolder: $0) }
         var list: [String: Value] = [
             "@context": "https://schema.org",
             "@type": "ItemList",
             "name": "Note Links",
             "numberOfItems": .int(entries.count),
-            "itemListElement": .array(entries),
+            "itemListElement": .array(previews.adding(to: entries, key: "attachmentIdentifier")),
         ]
         var caveats: [String] = []
         if truncated {
