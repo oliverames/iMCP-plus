@@ -24,7 +24,7 @@ actor StdioProxy {
     /// Fork-only: what outlives this connection.
     private let clientSession: ClientSession
 
-    /// Fork-only: runs if the app doesn't answer the client's first message at once.
+    /// Fork-only: runs if the app doesn't answer at once a request of the client's that needs approval.
     private let pendingNotice: DelayedNotice?
 
     /// Creates a proxy that forwards stdin to `socket` and socket data to stdout.
@@ -209,9 +209,10 @@ actor StdioProxy {
 
         do {
             for try await chunk in chunks {
-                pendingNotice?.cancel()
                 await log.debug("Received \(chunk.count) bytes from iMCP")
                 let (forClient, forApp) = await clientSession.linesFromApp(Data(chunk))
+                // iMCP can still be asking about the client after it answered `server/discover`.
+                if await clientSession.hasAnswered { pendingNotice?.cancel() }
                 if !forClient.isEmpty { try await writeToStdout(forClient) }
                 if let forApp {
                     try await write(forApp)

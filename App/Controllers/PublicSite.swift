@@ -173,14 +173,23 @@ actor IdentityTransport: TransportWrapper {
     nonisolated let wrapped: any Transport
     private let origin: String?
     private let fallbackIconDataURI: String?
+    private let gate: ConnectionApprovalGate?
 
-    init(_ wrapped: any Transport, origin: String?, fallbackIconDataURI: String? = nil) {
+    /// While `gate` waits for approval, the client doesn't get `origin`, which can be the person's own address.
+    init(
+        _ wrapped: any Transport,
+        origin: String?,
+        fallbackIconDataURI: String? = nil,
+        gate: ConnectionApprovalGate? = nil
+    ) {
         self.wrapped = wrapped
         self.origin = origin
         self.fallbackIconDataURI = fallbackIconDataURI
+        self.gate = gate
     }
 
     func send(_ data: Data, options: TransportSendOptions) async throws {
+        let origin = await gate?.isApproved ?? true ? origin : nil
         try await wrapped.send(
             ServerIdentity.decorate(data, origin: origin, fallbackIconDataURI: fallbackIconDataURI),
             options: options

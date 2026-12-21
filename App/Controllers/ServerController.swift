@@ -1720,7 +1720,7 @@ extension MCP.Server {
     /// A server for one client connection.
     ///
     /// - Parameters:
-    ///   - gate: Asks for approval when the client sends `initialize`. `nil` for a client that is already approved.
+    ///   - gate: Asks for approval on the client's first request. `nil` for a client that is already approved.
     ///   - protocolVersions: The MCP revisions that the connection can carry.
     static func iMCP(
         gate: ConnectionApprovalGate? = nil,
@@ -1770,12 +1770,11 @@ actor MCPConnectionManager {
         self.transport = SocketTransport(descriptor: descriptor)
 
         // MCP server instance for this connection.
-        // The app approves a socket connection when the client sends `initialize`,
-        // so the connection serves only the revisions that have it. A newer client falls back to one.
-        self.server = MCP.Server.iMCP(gate: approvalGate, protocolVersions: MCP.Version.handshake)
+        // The person approves it on the client's first request, whichever revision it uses.
+        self.server = MCP.Server.iMCP(gate: approvalGate)
     }
 
-    /// Starts the server and asks `approvalHandler` to approve the client's `initialize` request.
+    /// Starts the server and asks `approvalHandler` to approve the client on its first request.
     /// The handler returns how iMCP admitted the connection, or `nil` to deny it.
     func start(approvalHandler: @escaping (MCP.Implementation) async -> ClientAdmission?) async throws {
         do {
@@ -1790,13 +1789,14 @@ actor MCPConnectionManager {
                 transport: IdentityTransport(
                     transport,
                     origin: ServerIdentity.origin(forHost: publicHost),
-                    fallbackIconDataURI: ServerIdentity.bundledIconDataURI()
+                    fallbackIconDataURI: ServerIdentity.bundledIconDataURI(),
+                    gate: approvalGate
                 ),
                 gate: approvalGate,
                 admit: { [weak self] clientInfo -> ToolCallClient? in
                     guard let self = self else { return nil }
 
-                    log.info("Received initialize request from client: \(clientInfo.name)")
+                    log.info("Received the first request from client: \(clientInfo.name)")
 
                     // Request user approval for the connection.
                     let admission = await approvalHandler(clientInfo)

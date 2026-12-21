@@ -180,6 +180,58 @@ final class MCPServiceLoopTests: XCTestCase {
         XCTAssertTrue(ready)
     }
 
+    private func stateless(_ id: Int, _ method: String) -> Data {
+        line(
+            #"{"jsonrpc":"2.0","id":\#(id),"method":"\#(method)","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientInfo":{"name":"test","version":"1"},"io.modelcontextprotocol/clientCapabilities":{}}}}"#
+        )
+    }
+
+    /// A client of MCP 2026-07-28 sends no `initialize` to repeat, and iMCP closes a connection
+    /// that asks for nothing, so `imcp-server` sends a request of its own.
+    func testASessionWithoutInitializeGoesOnOverANewConnection() async throws {
+        let session = ClientSession()
+        _ = await session.beginConnection()
+        _ = try await session.framesFromClient(stateless(0, "server/discover") + stateless(1, "tools/list"))
+        _ = await session.linesFromApp(line(#"{"jsonrpc":"2.0","id":0,"result":{}}"#))
+        // iMCP answers discovery before it approves the client.
+        var canResume = await session.canResume
+        XCTAssertFalse(canResume)
+        _ = await session.linesFromApp(line(#"{"jsonrpc":"2.0","id":1,"result":{}}"#))
+        canResume = await session.canResume
+        XCTAssertTrue(canResume)
+
+        // iMCP quits twice, the second time before the client asks for anything.
+        for _ in 0 ..< 2 {
+            let sent = await session.beginConnection()
+            let request = try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(sent)) as? [String: Any])
+            let meta = (request["params"] as? [String: Any])?["_meta"] as? [String: Any]
+            XCTAssertEqual(meta?["io.modelcontextprotocol/protocolVersion"] as? String, "2026-07-28")
+            XCTAssertNotNil(meta?["io.modelcontextprotocol/clientInfo"])
+            var isReady = await session.isReady
+            XCTAssertFalse(isReady)
+
+            // The client doesn't see the answer, or a notice that it can get only on a stream.
+            let id = try XCTUnwrap(request["id"] as? String)
+            let resumed = await session.linesFromApp(line(#"{"jsonrpc":"2.0","id":"\#(id)","result":{}}"#))
+            XCTAssertTrue(resumed.forClient.isEmpty)
+            XCTAssertNil(resumed.forApp)
+            isReady = await session.isReady
+            XCTAssertTrue(isReady)
+            canResume = await session.canResume
+            XCTAssertTrue(canResume)
+        }
+    }
+
+    /// The error that a refused request gets isn't an answer to go on from.
+    func testADeniedSessionWithoutInitializeIsNotResumed() async throws {
+        let session = ClientSession()
+        _ = await session.beginConnection()
+        _ = try await session.framesFromClient(stateless(1, "tools/list"))
+        _ = await session.linesFromApp(line(#"{"jsonrpc":"2.0","id":1,"error":{"code":-32601,"message":"no"}}"#))
+        let canResume = await session.canResume
+        XCTAssertFalse(canResume)
+    }
+
     /// A client that the person turned away must not ask again by itself.
     func testAConnectionClosedWithoutAnAnswerIsNotResumed() async throws {
         let session = ClientSession()
