@@ -553,30 +553,27 @@ func moveTokenExtras(_ token: String) -> [String: String] {
 /// Whether a note that was deleted is seen in Recently Deleted afterwards.
 enum NotesTrashCheck {
     enum Outcome: Equatable, Sendable {
-        /// The note was seen in Recently Deleted, or in another folder than before when the database can't be read.
+        /// The note was seen in Recently Deleted, or Notes itself now has it in another folder than before.
         case confirmed
         /// The note was not seen to move. Notes can take minutes to save a change it accepted, so this is
         /// reported as unconfirmed, not as a failure.
         case unconfirmed
     }
 
-    /// Reads the note's place in the database a few times over a few seconds (the guard's `delays`, and at
-    /// least once), and falls back on the folder ids the script read before and after the delete.
+    /// Takes the folder ids the script read from Notes before and after the delete, when both are known and differ.
+    /// Notes can take minutes to save what it already shows, so the database is asked only otherwise, a few times
+    /// over a few seconds (the guard's `delays`, and at least once).
     static func outcome(
         scriptID: String,
         folderBefore: String,
         folderAfter: String,
         attachmentGuard: NotesAttachmentGuard
     ) async -> Outcome {
-        var readable = false
+        if !folderBefore.isEmpty, !folderAfter.isEmpty, folderAfter != folderBefore { return .confirmed }
         for delay in [Duration.zero] + attachmentGuard.delays {
             if delay > .zero { try? await Task.sleep(for: delay) }
             guard let state = try? await attachmentGuard.reader.state(ofNote: scriptID) else { continue }
-            readable = true
             if state.inRecentlyDeleted { return .confirmed }
-        }
-        if !readable, !folderBefore.isEmpty, !folderAfter.isEmpty, folderAfter != folderBefore {
-            return .confirmed
         }
         return .unconfirmed
     }
@@ -1646,8 +1643,10 @@ enum NotesOrganizeScripts {
         		set beforeFolder to ""
         		set folderName to ""
         		try
-        			set beforeFolder to id of container of theNote
-        			set folderName to name of container of theNote
+        			-- Notes can't read "id of container of theNote" in one step; it can in two.
+        			set home to container of theNote
+        			set beforeFolder to id of home
+        			set folderName to name of home
         		end try
         		if folderName is "Recently Deleted" then error "The note is already in Recently Deleted, so nothing was done." number 4013
         		if checkExpected then
@@ -1660,7 +1659,8 @@ enum NotesOrganizeScripts {
         		delete theNote
         		set afterFolder to ""
         		try
-        			set afterFolder to id of container of theNote
+        			set home to container of theNote
+        			set afterFolder to id of home
         		end try
         		return {noteID, theName, beforeFolder, afterFolder}
         	end tell
@@ -1673,7 +1673,8 @@ enum NotesOrganizeScripts {
         	tell application "Notes"
         		-- The container of a note in Recently Deleted may not resolve.
         		try
-        			set guardHolds to ((id of container of theGuard) is guardFolderID)
+        			set home to container of theGuard
+        			set guardHolds to ((id of home) is guardFolderID)
         		end try
         		if guardHolds and checkGuardText then
         			considering case
@@ -1738,7 +1739,8 @@ enum NotesOrganizeScripts {
         		set observedID to ""
         		repeat 5 times
         			try
-        				set observedID to id of container of (note id newID)
+        				set home to container of (note id newID)
+        				set observedID to id of home
         			end try
         			if observedID is targetID then exit repeat
         			delay 0.2

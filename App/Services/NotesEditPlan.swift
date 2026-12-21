@@ -3461,7 +3461,9 @@ extension NotesEdit {
             "id": parsed.id, "op": object.op, "beforeTextSHA256": textHash(before),
             "replicaID": NotesReplicaIdentity.current(in: defaults).uuidString, "linkify": parsed.linkify,
         ]
-        args["expectedRevisions"] = held.args["expectedRevisions"]
+        // A dry run holds no hash, so it is held to the revision that it just read.
+        args["expectedRevisions"] =
+            held.args["expectedRevisions"] ?? (snapshot["revision"] as? String).map { [parsed.id: $0] }
         args.merge(parsed.guardArguments) { $1 }
         var staged: [URL] = []
         defer { staged.forEach { try? FileManager.default.removeItem(at: $0) } }

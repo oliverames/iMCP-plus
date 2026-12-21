@@ -352,7 +352,7 @@ extension NotesService {
         }
         if load.visibility == nil {
             caveats.append(
-                "Which notes Notes hides could not be read, so counts and folder note counts include Math Notes, call recordings, and notes still downloading from iCloud."
+                "Which notes Notes hides could not be read, so counts and folder note counts include Math Notes and notes still downloading from iCloud."
             )
         }
         let activeDates = candidates.filter(\.isActive).map {
@@ -542,9 +542,8 @@ extension NotesService {
         }
         let needsShared = planned.contains { $0.query?.usesField("shared") == true }
         let sharedIDs = needsShared ? await workspaceSharedIDs() : []
-        // Read even when no rule names it: a smart folder counts Quick Notes only when its rules ask for them.
-        let quickIDs = await workspaceQuickIDs()
-        let queries = planned.compactMap(\.query)
+        let needsQuick = planned.contains { $0.query?.usesField("quicknote") == true }
+        let quickIDs = needsQuick ? await workspaceQuickIDs() : []
         let candidates = try await withStore { store in
             try await store.withSnapshot { snapshot in
                 var all = workspaceCandidates(
@@ -556,8 +555,7 @@ extension NotesService {
                     in: snapshot
                 )
                 let linksByID = workspaceLinksMap(in: snapshot, ids: all.map(\.identifier))
-                for index in all.indices
-                where all[index].isActive || queries.contains(where: { all[index].isSearched(by: $0) }) {
+                for index in all.indices where all[index].isActive {
                     fillWorkspaceBooleanView(
                         &all[index],
                         load: load,
@@ -579,7 +577,7 @@ extension NotesService {
                 return .object(item)
             }
             var count = 0
-            for candidate in candidates where candidate.isSearched(by: query) {
+            for candidate in candidates where candidate.isActive {
                 if let view = candidate.view, query.evaluate(view: view) { count += 1 }
             }
             item["count"] = .int(count)
@@ -736,7 +734,7 @@ extension NotesService {
         // Resolve the view's scope over metadata first; contents are read
         // afterwards for the views and queries that need them.
         let sharedIDs = (view == "shared") ? await workspaceSharedIDs() : []
-        // Every view reads them: Quick Notes are listed only in their own view.
+        // Every view reads them, because each row says whether it is a Quick Note.
         let quickIDs = await workspaceQuickIDs()
         if view == "shared", sharedIDs == nil {
             throw WorkspaceQueryError(
@@ -934,7 +932,7 @@ extension NotesService {
                         candidates = candidates.filter { $0.hasAttachment == true }
                     }
                 case "quick":
-                    candidates = candidates.filter { $0.isQuick && !$0.isRecentlyDeleted && !$0.isHidden }
+                    candidates = active().filter(\.isQuick)
                 case "locked":
                     candidates = active().filter(\.isLocked)
                 case "shared":
@@ -957,7 +955,7 @@ extension NotesService {
                         )
                     }
                     var evaluated = workspaceSortedCandidates(
-                        candidates.filter { $0.isSearched(by: parsed) },
+                        candidates.filter(\.isActive),
                         sort: sort
                     )
                     let linksByID = workspaceLinksMap(in: snapshot, ids: evaluated.map(\.identifier))
@@ -1218,7 +1216,7 @@ extension NotesService {
                     folderIdentifier: note.folderID?.description
                 )
                 object["blocks"] = .array(blocks)
-                object["markdown"] = .string(content.markdown())
+                object["markdown"] = .string(content.notesMarkdown())
                 object["body"] = .string(content.plainText())
                 object["outline"] = .array(workspaceOutline(blocks: blocks))
                 object["checklistItems"] = .array(workspaceChecklistItems(blocks: blocks))

@@ -349,7 +349,7 @@ final class NotesIDMapperTests: XCTestCase {
         return url
     }
 
-    func testVisibilityHidesWhatNotesHidesAndCountsQuickNotesOnlyInRecentlyDeleted() throws {
+    func testVisibilityHidesWhatNotesHidesAndKeepsQuickNotesAndCallRecordings() throws {
         let url = try makeDatabase(statements: [
             "CREATE TABLE Z_PRIMARYKEY (Z_ENT INTEGER PRIMARY KEY, Z_NAME VARCHAR, Z_SUPER INTEGER, Z_MAX INTEGER)",
             "INSERT INTO Z_PRIMARYKEY (Z_ENT, Z_NAME) VALUES (11, 'ICFolder'), (12, 'ICNote')",
@@ -371,10 +371,10 @@ final class NotesIDMapperTests: XCTestCase {
             "INSERT INTO ZICCLOUDSYNCINGOBJECT VALUES (16, 12, 'untitled-quick', NULL, 1, 0, 1, 0, NULL, NULL)",
         ])
         let visibility = try NotesIDTable.visibility(databaseAt: url)
-        XCTAssertEqual(visibility.hiddenNotes, ["MATH", "CALL", "PENDING"])
+        XCTAssertEqual(visibility.hiddenNotes, ["MATH", "PENDING"])
         XCTAssertEqual(visibility.hiddenFolders, ["HIDDEN-FOLDER"])
-        // The plain note is all Notes shows in the folder; the trashed Quick Note still counts in the trash.
-        XCTAssertEqual(visibility.noteCount(5, inFolder: "notes"), 1)
+        // Notes shows the plain note, the Quick Note, and the call recording in the folder.
+        XCTAssertEqual(visibility.noteCount(5, inFolder: "notes"), 3)
         XCTAssertEqual(visibility.noteCount(1, inFolder: "TrashFolder-1"), 1)
     }
 

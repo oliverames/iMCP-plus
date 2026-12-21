@@ -1175,7 +1175,7 @@ static NSDictionary *actionStatus(NSDictionary *args) {
     return onContext(m, ^id {
         NSMutableArray *missing = [NSMutableArray array];
         NSArray *checks = @[
-            @[ @"ICNote", @"attributedString", @0 ], @[ @"ICNote", @"appendAttributedString:error:", @0 ], @[ @"ICNote", @"addHashtagToNoteBody:onlyIfMissing:", @0 ],
+            @[ @"ICNote", @"attributedString", @0 ], @[ @"ICNote", @"addHashtagToNoteBody:onlyIfMissing:", @0 ],
             @[ @"ICNote", @"replaceCharactersInRange:withAttributedString:options:error:", @0 ], @[ @"ICNote", @"addTableAttachmentWithText:", @0 ],
             @[ @"ICNote", @"setIsPinned:", @0 ], @[ @"ICNote", @"newNoteWithAttributedString:inFolder:error:", @1 ], @[ @"ICHashtag", @"hashtagWithDisplayText:account:createIfNecessary:", @1 ],
             @[ @"ICInlineAttachment", @"newLinkAttachmentToNote:fromNote:parentAttachment:", @1 ], @[ @"ICInlineAttachment", @"newDividerLineAttachmentWithIdentifier:note:parentAttachment:", @1 ], @[ @"ICInlineTextAttachment", @"textAttachmentWithAttachment:", @1 ],
@@ -1184,8 +1184,7 @@ static NSDictionary *actionStatus(NSDictionary *args) {
             @[ @"ICTTParagraphStyle", @"uuid", @0 ], @[ @"ICTTParagraphStyle", @"setUuid:", @0 ],
             @[ @"ICTTMergeableStringVersionedDocument", @"initWithData:replicaID:", @0 ], @[ @"ICTTMergeableStringVersionedDocument", @"mergeableString", @0 ],
             @[ @"ICTTMergeableString", @"attributedString", @0 ], @[ @"ICNote", @"setCurrentReplicaID:", @0 ],
-            @[ @"ICTTMergeableString", @"setReplicaUUID:", @0 ], @[ @"ICTTFont", @"initWithName:size:hints:", @0 ],
-            @[ @"ICTTFont", @"fontHints", @0 ], @[ @"ICTTParagraphStyle", @"setTodo:", @0 ], @[ @"ICTTParagraphStyle", @"setStyle:", @0 ],
+            @[ @"ICTTMergeableString", @"setReplicaUUID:", @0 ], @[ @"ICTTParagraphStyle", @"setTodo:", @0 ], @[ @"ICTTParagraphStyle", @"setStyle:", @0 ],
         ];
         for (NSArray *c in checks) {
             Class k = NSClassFromString(c[0]);
@@ -2143,13 +2142,12 @@ static NSAttributedString *separatorFor(NSAttributedString *body) {
     return [[NSAttributedString alloc] initWithString:@"\n" attributes:style ? @{ paragraphStyleKey() : style } : @{}];
 }
 
+static void replaceInNote(id note, NSRange range, NSAttributedString *with);
+
+/// Puts `text` at the end of the note as it is, separator included. Notes' own appendAttributedString:error: starts a
+/// new line by itself, which left an empty line after separatorFor's.
 static void appendTo(id note, NSAttributedString *text) {
-    SEL s = SEL_(appendAttributedString:error:);
-    need(note, s);
-    __block NSError *e = nil;
-    __block BOOL done = NO;
-    editUnsaved(note, ^{ NSError *inner = nil; done = ((B1E)objc_msgSend)(note, s, text, &inner); e = inner; });
-    if (!done) fail(@"edit_failed", [@"Notes refused the edit: " stringByAppendingString:errText(e)]);
+    replaceInNote(note, NSMakeRange(bodyOf(note).length, 0), text);
 }
 
 /// Whether a request asked for web and mail addresses in its text to become links. They do unless `linkify` is false.
@@ -2186,7 +2184,6 @@ static BOOL hasTag(NSArray *tags, NSString *tag) {
     return NO;
 }
 
-static void replaceInNote(id note, NSRange range, NSAttributedString *with);
 
 /// Adds a tag to a note's body. Returns whether the tag was added (NO when already present).
 static BOOL addTagTo(id note, NSString *tag, NSManagedObjectContext *m) {
@@ -5619,9 +5616,11 @@ static NSString *attributeKeyNamed(const char *symbol, NSString *fallback) {
     void *p = dlsym(RTLD_DEFAULT, symbol);
     return p ? *(NSString *__unsafe_unretained *)p : fallback;
 }
-static NSString *fontKey(void) {
+/// Bold and italic (1 and 2) are an attribute of their own, a number. The hints inside an ICTTFont are not what Notes
+/// shows, stores as a run's weight or syncs.
+static NSString *hintsKey(void) {
     static NSString *k; static dispatch_once_t once;
-    dispatch_once(&once, ^{ k = attributeKeyNamed("ICTTAttributeNameFont", @"ICTTFont"); });
+    dispatch_once(&once, ^{ k = attributeKeyNamed("ICTTAttributeNameFontHints", @"TTHints"); });
     return k;
 }
 static NSString *underlineKey(void) {
@@ -5664,10 +5663,10 @@ static NSString *hexFromColor(id value) {
     return [NSString stringWithFormat:@"#%02lX%02lX%02lX", lround(color.redComponent * 255), lround(color.greenComponent * 255), lround(color.blueComponent * 255)];
 }
 
-/// The font hints of an attribute set's font (1 bold, 2 italic), or 0 when it has none.
+/// The bold (1) and italic (2) of an attribute set, or 0 when it has neither.
 static unsigned hintsOf(NSDictionary *attrs) {
-    id font = attrs[fontKey()];
-    return font && [font respondsToSelector:SEL_(fontHints)] ? ((U0)objc_msgSend)(font, SEL_(fontHints)) : 0;
+    id hints = attrs[hintsKey()];
+    return [hints isKindOfClass:[NSNumber class]] ? [hints unsignedIntValue] : 0;
 }
 
 /// A switch attribute (underline, strikethrough) as on or off, whatever value Notes keeps for it.
@@ -5718,21 +5717,6 @@ static id newParagraphStyle(NSString *name, BOOL checked) {
     return restyledStyle(nil, want, @(checked));
 }
 
-/// A font like `font` (or a new one) with other hints.
-static id fontWithHints(id font, unsigned hints) {
-    Class fontClass = cls(@"ICTTFont");
-    needInstance(fontClass, SEL_(initWithName:size:hints:));
-    id name = font ? send0(font, SEL_(fontName)) : nil;
-    double size = font ? ((double (*)(id, SEL))objc_msgSend)(font, SEL_(pointSize)) : 0;
-    CFTypeRef raw = ((RF0)objc_msgSend)(fontClass, SEL_(alloc));
-    id made = raw
-        ? CFBridgingRelease(((CFTypeRef (*)(CFTypeRef, SEL, id, double, unsigned))objc_msgSend)(
-            raw, SEL_(initWithName:size:hints:), name, size, hints))
-        : nil;
-    if (!made) fail(@"notes_private_changed", @"ICTTFont could not be created.");
-    return made;
-}
-
 /// The link a format asks for: an NSURL to set, NSNull to remove links, or nil when the format leaves links alone.
 static id formatLink(NSDictionary *f) {
     id v = f[@"link"];
@@ -5759,7 +5743,7 @@ static NSDictionary *formattedAttributes(NSDictionary *attrs, NSDictionary *f, i
     if ([f[@"clearBold"] boolValue]) want &= ~1u;
     if (f[@"bold"]) want = [f[@"bold"] boolValue] ? (want | 1u) : (want & ~1u);
     if (f[@"italic"]) want = [f[@"italic"] boolValue] ? (want | 2u) : (want & ~2u);
-    if (want != hints) out[fontKey()] = fontWithHints(attrs[fontKey()], want);
+    if (want != hints) { if (want) out[hintsKey()] = @(want); else [out removeObjectForKey:hintsKey()]; }
     if (f[@"underline"]) { if ([f[@"underline"] boolValue]) out[underlineKey()] = @1; else [out removeObjectForKey:underlineKey()]; }
     if (f[@"strikethrough"]) { if ([f[@"strikethrough"] boolValue]) out[strikeKey()] = @1; else [out removeObjectForKey:strikeKey()]; }
     if ([f[@"highlight"] isKindOfClass:[NSNumber class]]) out[emphasisKey()] = f[@"highlight"];

@@ -2107,7 +2107,7 @@ enum NotesTemplateExporter {
             "attachments": attachments,
             "tokenRuns": tokenRuns,
             "links": links,
-            "markdown": content.markdown(),
+            "markdown": content.notesMarkdown(),
             "checklistTotal": counts.total,
             "checklistDone": counts.done,
             "hasDrawing": hasDrawing,
@@ -3350,7 +3350,7 @@ enum NotesTemplateExporter {
             guard let root = try assetsRoot() else {
                 warn(
                     "assets_dir_required",
-                    "Generated drawing assets require --assets-dir or an output path",
+                    "Drawings are left out of an export returned as text. notes_export_to_downloads saves them as files.",
                     attachment: box.value
                 )
                 return nil

@@ -1785,6 +1785,31 @@ private func booleanNumberValue(field: String, value: String) throws -> (op: Str
 // built from what TopoText reads from the same body. TopoText does not expose a run's
 // font name or size, so blocks omit those two engine fields.
 
+extension TopoText.Note.Paragraph {
+    /// Whether the paragraph is one of Notes' own divider lines.
+    fileprivate var isDividerLine: Bool {
+        runs.count == 1
+            && runs[0].attachment?.typeIdentifier == "com.apple.notes.inlinetextattachment.dividerline"
+    }
+}
+
+extension TopoText.Note.Content {
+    /// The Markdown, with each divider line as a thematic break. TopoText writes one as escaped text (`\---`), which
+    /// reads as three hyphens. A blank line goes on both sides, or the text above would become a heading.
+    func notesMarkdown() -> String {
+        guard paragraphs.contains(where: \.isDividerLine) else { return markdown() }
+        var parts: [String] = []
+        var rest = paragraphs[...]
+        while let divider = rest.firstIndex(where: \.isDividerLine) {
+            parts.append(TopoText.Note.Content(paragraphs: Array(rest[..<divider])).markdown())
+            parts.append("---")
+            rest = rest[(divider + 1)...]
+        }
+        parts.append(TopoText.Note.Content(paragraphs: Array(rest)).markdown())
+        return parts.map { $0.trimmingCharacters(in: .newlines) }.filter { !$0.isEmpty }.joined(separator: "\n\n")
+    }
+}
+
 private func noteBlockStyleName(_ kind: TopoText.Note.ParagraphStyle.Kind) -> String {
     switch kind {
     case .body: return "body"

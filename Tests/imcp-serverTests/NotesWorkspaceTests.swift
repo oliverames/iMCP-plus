@@ -1677,8 +1677,8 @@ final class NotesWorkspaceTests: XCTestCase {
         var f = candidate("F", pk: 6, modified: today, pinned: true)
         f.isHidden = true
         let counts = workspaceCounts(candidates: [a, b, c, d, e, f], today: today)
-        // A Quick Note counts in quick only, as Notes lists it only there.
-        XCTAssertEqual(counts["all"]?.intValue, 3)
+        // A Quick Note counts in quick and, as the Notes sidebar counts it, among all and shared notes.
+        XCTAssertEqual(counts["all"]?.intValue, 4)
         XCTAssertEqual(counts["pinned"]?.intValue, 1)
         XCTAssertEqual(counts["today"]?.intValue, 1)
         XCTAssertEqual(counts["week"]?.intValue, 2)
@@ -1687,7 +1687,7 @@ final class NotesWorkspaceTests: XCTestCase {
         XCTAssertEqual(counts["locked"]?.intValue, 1)
         XCTAssertEqual(counts["deleted"]?.intValue, 1)
         XCTAssertEqual(counts["quick"]?.intValue, 1)
-        XCTAssertEqual(counts["shared"]?.intValue, 1)
+        XCTAssertEqual(counts["shared"]?.intValue, 2)
     }
 
     func testWorkspaceActivityGridCountsCalendarDaysAcrossDaylightSavingChanges() throws {

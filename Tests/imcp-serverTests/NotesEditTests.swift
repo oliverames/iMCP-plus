@@ -2658,6 +2658,10 @@ final class NotesEditObjectTests: XCTestCase {
                             "dataBase64": "", "dataSHA256": "sha", "paragraphs": paragraphs, "replicas": 2,
                         ]
                     case "edit_object":
+                        // The bridge refuses an object edit without a revision, dry run or not.
+                        guard request.args["expectedRevisions"] is [String: String] else {
+                            throw NotesPrivate.Failure(code: "invalid_request", message: "No revision")
+                        }
                         return request.args["dryRun"] as? Bool == true ? plan : applied
                     case "edit_apply": return applied
                     default: return [:]
@@ -2811,7 +2815,7 @@ final class NotesEditObjectTests: XCTestCase {
         XCTAssertEqual(request.args["dryRun"] as? Bool, true)
         XCTAssertEqual(request.args["paragraph"] as? Int, 2)
         XCTAssertEqual(request.args["after"] as? Bool, true)
-        XCTAssertNil(request.args["expectedRevisions"])
+        XCTAssertEqual(request.args["expectedRevisions"] as? [String: String], [id: "r1"])
         XCTAssertNotNil(request.args["beforeTextSHA256"] as? String)
         XCTAssertEqual(ran.result?["dryRun"] as? Bool, true)
         XCTAssertEqual(ran.result?["planner"] as? String, "object")

@@ -69,7 +69,7 @@ final class NotesService: NSObject, Service, NSOpenSavePanelDelegate {
         Tool(
             name: "notes_folders",
             description:
-                "List every folder in the Notes app, nested ones included, with each folder's path (such as Personal/Tattoos), account, how many notes it holds as Notes counts them (Quick Notes, Math Notes, call recordings, and notes not yet downloaded from iCloud are not counted), and isShared, which is true for a shared folder and every folder inside one. Any tool that takes a folder accepts its plain name when only one folder has it, its path, or its name without leading emoji. Folders that were deleted and are kept in Recently Deleted are left out unless includeRecentlyDeleted is true.",
+                "List every folder in the Notes app, nested ones included, with each folder's path (such as Personal/Tattoos), account, how many notes it holds as Notes counts them (Quick Notes and call recordings are counted; Math Notes and notes not yet downloaded from iCloud are not), and isShared, which is true for a shared folder and every folder inside one. Any tool that takes a folder accepts its plain name when only one folder has it, its path, or its name without leading emoji. Folders that were deleted and are kept in Recently Deleted are left out unless includeRecentlyDeleted is true.",
             inputSchema: .object(
                 properties: [
                     "includeRecentlyDeleted": .boolean(
@@ -562,7 +562,7 @@ final class NotesService: NSObject, Service, NSOpenSavePanelDelegate {
                 object["blocks"] = .array(
                     noteBlocks(in: content, identifier: id.description, folderIdentifier: note.folderID?.description)
                 )
-                object["markdown"] = .string(content.markdown())
+                object["markdown"] = .string(content.notesMarkdown())
                 object["identifier"] = .string(id.description)
                 if let folderID = note.folderID {
                     object["folderIdentifier"] = .string(folderID.description)
@@ -571,7 +571,7 @@ final class NotesService: NSObject, Service, NSOpenSavePanelDelegate {
                 object["checklistTotal"] = .int(counts.total)
                 object["checklistDone"] = .int(counts.done)
             } else {
-                object["text"] = .string(format == "plain" ? content.plainText() : content.markdown())
+                object["text"] = .string(format == "plain" ? content.plainText() : content.notesMarkdown())
             }
             object.merge(context.inlineProperties) { current, _ in current }
             object.merge(NoteTraits(content: content).properties) { current, _ in current }
@@ -1147,7 +1147,7 @@ final class NotesService: NSObject, Service, NSOpenSavePanelDelegate {
         let title = context.note.title
         return NoteCard.Page(
             title: title.isEmpty ? "New Note" : title,
-            markdown: NoteCard.withoutTitleLine(context.content.markdown(), title: title),
+            markdown: NoteCard.withoutTitleLine(context.content.notesMarkdown(), title: title),
             folder: place?["name"]?.stringValue,
             account: place?["account"]?.stringValue
         )

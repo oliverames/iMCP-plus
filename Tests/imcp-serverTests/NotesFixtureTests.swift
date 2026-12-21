@@ -2063,20 +2063,23 @@ final class NotesFixtureVisibilityTests: XCTestCase {
         }
     }
 
-    func testFolderCountsAndTheAllViewLeaveOutQuickAndHiddenNotes() async throws {
+    func testFolderCountsAndTheAllViewLeaveOutHiddenNotesButKeepQuickNotes() async throws {
         let folders = try await call("notes_folders")
         let notes = try XCTUnwrap(folders.objectValue?["itemListElement"]?.arrayValue?.first?.objectValue)
-        // TopoText counts four; Notes shows the gallery note and the long-titled one.
-        XCTAssertEqual(notes["numberOfItems"], .int(2))
+        // TopoText counts four; Notes shows all but the Math Note.
+        XCTAssertEqual(notes["numberOfItems"], .int(3))
         XCTAssertEqual(notes["isShared"], .bool(false))
 
         let bootstrap = try await call("notes_query_workspace", ["operation": "bootstrap"])
         let counts = try XCTUnwrap(bootstrap.objectValue?["counts"]?.objectValue)
-        XCTAssertEqual(counts["all"], .int(2))
+        XCTAssertEqual(counts["all"], .int(3))
         XCTAssertEqual(counts["quick"], .int(1))
 
         let all = try await call("notes_query_workspace", ["operation": "list", "view": "all"])
-        XCTAssertEqual(Set(ids(all, key: "items", field: "identifier")), [Self.galleryNoteID, Self.longID])
+        XCTAssertEqual(
+            Set(ids(all, key: "items", field: "identifier")),
+            [Self.galleryNoteID, Self.longID, Self.quickID]
+        )
         let quick = try await call("notes_query_workspace", ["operation": "list", "view": "quick"])
         XCTAssertEqual(ids(quick, key: "items", field: "identifier"), [Self.quickID])
     }
@@ -2099,7 +2102,7 @@ final class NotesFixtureVisibilityTests: XCTestCase {
         XCTAssertEqual(result.objectValue?["folder"]?.objectValue?["kind"], .string("folder"))
         XCTAssertEqual(
             Set(ids(result, key: "items", field: "identifier")),
-            [Self.galleryNoteID, Self.longID]
+            [Self.galleryNoteID, Self.longID, Self.quickID]
         )
     }
 }

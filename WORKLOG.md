@@ -7,17 +7,32 @@ NotesCTL 1.0.0 was compared with iMCP+ by reading its source; none of it runs in
 - Compose blocks in `notes_create_markdown` and `notes_append_rich` are built with Notes' own styles instead of going through Markdown, which dropped colors, highlights and dashed lists and read literal `**` as bold.
 - Moves and deletes check where the note ended up. Shared notes, notes already in Recently Deleted, and moves into a smart or shared folder are refused. Delete tokens are `v2` and also hold the attachments; a `v1` token is refused.
 - `scopeGuard` works on every Notes write.
-- Reading counts what Notes shows: hidden notes and Quick Notes are left out of folder counts and the workspace's `all` view, and gallery pages are listed under their gallery. A query that names `quicknote:` still finds Quick Notes.
+- Reading counts what the Notes sidebar shows. Math Notes and notes not yet downloaded are left out; Quick Notes and call recordings are counted in their folder, among all notes and in Shared. NotesCTL leaves both out, which is wrong on macOS 27.4. Gallery pages are listed under their gallery.
 - Exports come from the note's database record, with checklists, tables, link cards and gallery pages. HTML links keep only known schemes.
 - Attachment paths can be in a folder the person gave iMCP+, for local clients only, up to 64 MB.
 
 A review of the merged branches found 15 defects. The ones worth remembering: a guard checked again before each note of a batch fails on the batch's own first change; SQL `NOT (x IN (...))` drops rows where `x` is NULL; and Swift compares `Character`s, so a combining mark after a quote or colon hides it from an HTML escaper.
+
+**Found by live checks on build 113, fixed in 114**
+
+- Bold and italic from blocks and edits were lost: Notes keeps them in the `TTHints` attribute, not in the font. The write still said `verified: true`, because the check read the font it had just written.
+- Appends and block-created notes had an extra empty line. Notes' own append starts a new line by itself.
+- Every move and delete said `verified: false`. Notes answers `id of container of (note ...)` with error -1700; it has to be read in two steps. For a delete, Notes' own answer now counts before the database, which can lag by minutes.
+- Dividers read back as `\---` in Markdown.
 
 **Left out**
 
 - Paragraph links that open on another device need a new network endpoint.
 - Fonts per block in `notes_read`: TopoText 0.4.1 doesn't decode them.
 - Paper shapes come back as a PDF beside the strokes, not as vectors.
+
+**Verified**: 669 tests in the Notes, server-skill and tool-list classes. Live on the MacBook Pro with throwaway iCloud notes, builds 113 and 114: blocks, formatting, appends, edits, dividers, tables, link cards, note links, an SVG drawing, moves, deletes, guarded deletes and scope guards; folder counts match the Notes sidebar.
+
+**Not verified**: see #13. Exports to Downloads need the folder grant, and `notes_sync_push` with Notes closed was not run.
+
+**Installed**: build 114 on the MacBook Pro and home-server.
+
+**Found on build 114, fixed in 115 (not installed yet)**: a `dryRun` of `set_cell`, `insert_rows`, `delete_row`, `delete_attachment`, `move_attachment`, `insert_attachment`, `insert_drawing` or `prune_table` was always refused with "An edit needs the revision that it was planned against"; the edits themselves worked. The test's stand-in accepted a call without a revision, so it now refuses one, as the bridge does. The 140 `notes_edit` tests pass.
 
 ---
 

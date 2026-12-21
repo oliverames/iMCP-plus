@@ -487,11 +487,11 @@ enum NotesIDTable {
         }
     }
 
-    /// The notes and folders that TopoText lists but Notes itself hides, as Notes' own visible-note
-    /// predicate leaves them out: notes still waiting for their first iCloud download, notes that Math
-    /// Notes, Phone (call recordings), or Calculator keep, and hidden note containers (folder type 3).
-    /// `uncountedNotesByFolder` also counts the Quick Notes in each folder outside Recently Deleted, which
-    /// Notes shows only in their own view. A column this Notes version lacks hides nothing.
+    /// The notes and folders that TopoText lists but Notes itself hides: notes still waiting for their
+    /// first iCloud download, notes that Math Notes or Calculator keep, and hidden note containers (folder
+    /// type 3). Quick Notes and call recordings are not hidden: beside their own views, the Notes sidebar
+    /// counts them in their folder, in All iCloud, and in Shared (seen on macOS 27.4). A column this Notes
+    /// version lacks hides nothing.
     static func visibility(databaseAt url: URL) throws -> NotesVisibility {
         try withConnection(url) { connection in
             guard let note = try entity(named: NotesIDKind.note.entityName, connection),
@@ -501,26 +501,22 @@ enum NotesIDTable {
             }
             let has = try columns(connection)
             let hidden = hiddenNoteCondition(has)
-            let quick = has.contains("ZISSYSTEMPAPER") ? "COALESCE(n.ZISSYSTEMPAPER, 0) = 1" : "0"
             var result = NotesVisibility()
             // The same rows TopoText counts in a folder: an identifier, a title, a folder, not marked.
             try run(
                 connection,
                 """
-                SELECT n.ZIDENTIFIER, f.ZIDENTIFIER, \(hidden),
-                    (COALESCE(f.ZFOLDERTYPE, 0) = 1 OR COALESCE(f.ZIDENTIFIER, '') LIKE 'TrashFolder%')
+                SELECT n.ZIDENTIFIER, f.ZIDENTIFIER
                 FROM ZICCLOUDSYNCINGOBJECT n
                 JOIN ZICCLOUDSYNCINGOBJECT f ON f.Z_PK = n.ZFOLDER
                 WHERE n.Z_ENT = ? AND n.ZIDENTIFIER IS NOT NULL AND COALESCE(n.ZMARKEDFORDELETION, 0) = 0
-                    AND n.ZTITLE1 IS NOT NULL AND (\(hidden) OR \(quick))
+                    AND n.ZTITLE1 IS NOT NULL AND \(hidden)
                 """,
                 [.integer(note)]
             ) { statement in
                 guard let uuid = text(statement, 0) else { return }
-                let isHidden = sqlite3_column_int64(statement, 2) != 0
-                let inTrash = sqlite3_column_int64(statement, 3) != 0
-                if isHidden { result.hiddenNotes.insert(uuid.uppercased()) }
-                if isHidden || !inTrash, let folderUUID = text(statement, 1) {
+                result.hiddenNotes.insert(uuid.uppercased())
+                if let folderUUID = text(statement, 1) {
                     result.uncountedNotesByFolder[folderUUID.uppercased(), default: 0] += 1
                 }
             }
@@ -845,12 +841,12 @@ enum NotesIDTable {
     }
 
     /// The SQL condition, over a note row `n`, for a note Notes hides: one still waiting for its first
-    /// iCloud download, or one that Math Notes, Phone (call recordings), or Calculator keeps. A column
-    /// this Notes version lacks hides nothing. It is never NULL, so it can be negated.
+    /// iCloud download, or one that Math Notes or Calculator keeps. A column this Notes version lacks
+    /// hides nothing. It is never NULL, so it can be negated.
     private static func hiddenNoteCondition(_ columns: Set<String>) -> String {
         let fetch =
             columns.contains("ZNEEDSINITIALFETCHFROMCLOUD") ? "COALESCE(n.ZNEEDSINITIALFETCHFROMCLOUD, 0) = 1" : "0"
-        let apps = "'com.apple.greyparrot', 'com.apple.calculator', 'com.apple.mobilephone'"
+        let apps = "'com.apple.greyparrot', 'com.apple.calculator'"
         let host =
             columns.contains("ZHOSTAPPLICATIONIDENTIFIER")
             ? "COALESCE(n.ZHOSTAPPLICATIONIDENTIFIER, '') IN (\(apps))" : "0"
@@ -1115,12 +1111,11 @@ struct NotesTombstonedNote: Equatable, Sendable {
 
 /// What Notes hides of what TopoText lists, by uppercased UUID.
 struct NotesVisibility: Equatable, Sendable {
-    /// Notes waiting for their first iCloud download, and notes that Math Notes, Phone, or Calculator keep.
+    /// Notes waiting for their first iCloud download, and notes that Math Notes or Calculator keep.
     var hiddenNotes: Set<String> = []
     /// Hidden note containers (folder type 3).
     var hiddenFolders: Set<String> = []
-    /// For each folder, how many of the notes TopoText counts in it Notes does not show there:
-    /// its hidden notes, and its Quick Notes unless the folder is Recently Deleted.
+    /// For each folder, how many of the notes TopoText counts in it are hidden.
     var uncountedNotesByFolder: [String: Int] = [:]
 
     /// The number of notes Notes shows in a folder that TopoText counts `noteCount` in.

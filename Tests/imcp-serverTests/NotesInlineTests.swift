@@ -13,6 +13,25 @@ final class NotesInlineTests: XCTestCase {
         XCTAssertEqual(keywordValues(tags), ["#groceries", "#Café", "#x"])
     }
 
+    func testADividerLineIsAThematicBreakInMarkdown() throws {
+        func text(_ text: String) -> Note.Paragraph { Note.Paragraph(runs: [Note.TextRun(text: text)]) }
+        let divider = Note.Paragraph(runs: [
+            Note.TextRun(
+                text: "\u{FFFC}",
+                attachment: Note.Attachment(
+                    id: try XCTUnwrap(Note.Attachment.ID("0A000000-0000-0000-0000-000000000003")),
+                    typeIdentifier: "com.apple.notes.inlinetextattachment.dividerline",
+                    displayText: "---"
+                )
+            )
+        ])
+        let content = Note.Content(paragraphs: [text("Above"), divider, text("Below"), divider])
+        XCTAssertEqual(content.notesMarkdown(), "Above\n\n---\n\nBelow\n\n---")
+        // Typed hyphens stay text.
+        let typed = Note.Content(paragraphs: [text("Above"), text("---")])
+        XCTAssertEqual(typed.notesMarkdown(), typed.markdown())
+    }
+
     func testUnsupportedSchemaLeavesTheReadOut() throws {
         XCTAssertEqual(try readIfSupported { 1 }, 1)
         XCTAssertNil(try readIfSupported { () throws -> Int in throw NotesError.unsupportedSchema })

@@ -488,15 +488,9 @@ struct WorkspaceCandidate: Sendable {
     /// The note as a Boolean query reads it, for search and smart views.
     var view: BooleanNoteView?
 
-    /// Whether the note is one Notes lists among all notes: not in Recently Deleted, not hidden,
-    /// and not a Quick Note, which Notes lists only in its own view.
-    var isActive: Bool { !isRecentlyDeleted && !isHidden && !isQuick }
-
-    /// Whether a Boolean query looks at the note: one Notes lists among all notes, and also a Quick Note
-    /// when the query names Quick Notes.
-    func isSearched(by query: BooleanNoteQuery) -> Bool {
-        isActive || (isQuick && !isRecentlyDeleted && !isHidden && query.usesField("quicknote"))
-    }
+    /// Whether the note is one Notes lists among all notes: not in Recently Deleted and not hidden.
+    /// A Quick Note is, beside being listed in its own view.
+    var isActive: Bool { !isRecentlyDeleted && !isHidden }
 }
 
 /// The pointer a workspace result carries for a note's row key: the `pN` of
@@ -537,9 +531,8 @@ func workspacePreview(_ text: String) -> String {
 /// The sidebar counts over candidate metadata, as Notes counts them:
 /// active notes (see `WorkspaceCandidate.isActive`) for `all`, plus pinned,
 /// today's and this week's modifications, checklists, and attachments (from
-/// read contents; `nil` traits count as absent), locked, and shared; Quick
-/// Notes outside Recently Deleted for `quick`, and Recently Deleted for
-/// `deleted`. Notes that Notes hides count nowhere.
+/// read contents; `nil` traits count as absent), locked, and shared; the
+/// Quick Notes among them for `quick`, and Recently Deleted for `deleted`. Notes that Notes hides count nowhere.
 func workspaceCounts(candidates: [WorkspaceCandidate], today: Date) -> [String: Value] {
     let calendar = Calendar.current
     let todayStart = calendar.startOfDay(for: today)
@@ -556,7 +549,6 @@ func workspaceCounts(candidates: [WorkspaceCandidate], today: Date) -> [String: 
         }
         if candidate.isQuick {
             counts["quick"] = (counts["quick"] ?? 0) + 1
-            continue
         }
         counts["all"] = (counts["all"] ?? 0) + 1
         if candidate.isPinned { counts["pinned"] = (counts["pinned"] ?? 0) + 1 }

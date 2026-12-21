@@ -181,6 +181,16 @@ final class NotesOrganizeTests: XCTestCase {
         XCTAssertTrue(move.contains("return {newID, theName, folderName, observedID, targetID}"))
     }
 
+    func testANotesFolderIsReadInTwoSteps() {
+        // Notes answers `id of container of (note id …)` with error -1700, but reads the id of a container held in
+        // a variable. Read in one step, every move and delete was reported as unverified.
+        for line in NotesOrganizeScripts.source.components(separatedBy: "\n")
+        where !line.trimmingCharacters(in: .whitespaces).hasPrefix("--") {
+            XCTAssertFalse(line.contains("id of container of"), line)
+            XCTAssertFalse(line.contains("id of (container of theNote"), line)
+        }
+    }
+
     func testOnlyTheShowHandlersActivateOrRevealNotes() throws {
         let source = NotesOrganizeScripts.source
         let showing: Set<String> = ["showNote", "showFolder", "showAccount", "showAttachment"]
@@ -3085,9 +3095,9 @@ final class NotesOrganizeTests: XCTestCase {
     }
 
     func testADeleteNotSeenInRecentlyDeletedIsReportedUnconfirmedNotFailed() async throws {
-        // The database is readable but does not show the note in Recently Deleted yet.
+        // The database does not show the note in Recently Deleted yet, and Notes did not say where it went.
         let (guarded, _, _) = attachmentGuard([state(trash: false, [])])
-        let runner = FakeRunner()
+        let runner = FakeRunner(folderAfterDelete: "")
         let hash = Value.string(NotesContentHash.hash(of: "Plan\nline"))
         let all = tools(runner: runner, attachmentGuard: guarded)
         let result = try await all["notes_delete"]!(["id": .string(noteID), "expectedContentHash": hash])
@@ -3098,6 +3108,15 @@ final class NotesOrganizeTests: XCTestCase {
         ])
         XCTAssertEqual(batch.objectValue?["succeeded"]?.intValue, 1)
         XCTAssertEqual(batch.objectValue?["unconfirmed"]?.intValue, 1)
+    }
+
+    func testNotesOwnAnswerConfirmsADeleteTheDatabaseHasNotSavedYet() async throws {
+        let (guarded, _, _) = attachmentGuard([state(trash: false, [])])
+        let hash = Value.string(NotesContentHash.hash(of: "Plan\nline"))
+        let all = tools(runner: FakeRunner(), attachmentGuard: guarded)
+        let result = try await all["notes_delete"]!(["id": .string(noteID), "expectedContentHash": hash])
+        XCTAssertEqual(result.objectValue?["verified"], true)
+        XCTAssertNil(result.objectValue?["warning"])
     }
 
     func testAMoveNotReadBackInTheTargetIsReportedUnverified() async throws {
