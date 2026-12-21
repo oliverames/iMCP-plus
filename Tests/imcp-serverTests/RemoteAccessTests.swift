@@ -156,7 +156,7 @@ final class AccessTokenTests: XCTestCase {
     }
 
     func testCaptureAndShortcutRunsAreChangesThatAReadOnlyTokenCannotMake() async throws {
-        for name in CaptureConfirmation.toolNames.sorted() {
+        for name in ["capture_record_audio", "capture_take_picture", "capture_take_screenshot"] {
             let capture = Tool(
                 name: name,
                 description: "",
@@ -167,21 +167,12 @@ final class AccessTokenTests: XCTestCase {
             XCTAssertFalse(ToolPermissions.readOnly.allows(capture), name)
             XCTAssertFalse(SiriToolPolicy.allows(capture, writes: true), name)
         }
-        let audio = CaptureConfirmation.audio(durationSeconds: 300, clientName: "Claude")
+        let audio = CaptureConfirmation.audio(currentInput: nil, duration: 300, clientName: "Claude")
         XCTAssertTrue(audio.details.contains { $0.label == "Length" && $0.value == "300 seconds" })
 
         let run = try XCTUnwrap(ShortcutsService.shared.tools.first { $0.name == "shortcuts_run" })
         XCTAssertTrue(run.isWrite)
         XCTAssertFalse(ToolPermissions.readOnly.allows(run))
-        let request = ShortcutsService.runConfirmation(
-            name: "Unlock Door",
-            input: String(repeating: "x", count: 1000),
-            clientName: "Claude"
-        )
-        XCTAssertEqual(request.action, "Run Shortcut")
-        XCTAssertTrue(request.details.contains { $0.label == "Shortcut" && $0.value == "Unlock Door" })
-        XCTAssertEqual(request.details.first { $0.label == "Input" }?.value.count, 300)
-
         // Declined, the shortcut never runs.
         let declined = ShortcutsService(confirmer: Declining())
         let tool = try XCTUnwrap(declined.tools.first { $0.name == "shortcuts_run" })

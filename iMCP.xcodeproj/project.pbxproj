@@ -314,6 +314,8 @@
 		FA1100000000000000000012 /* ../../App/Controllers/PublicSite.swift in Sources */ = {isa = PBXBuildFile; fileRef = FA1100000000000000000002 /* ../../App/Controllers/PublicSite.swift */; };
 		FA1100000000000000000F12 /* MacHubTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = FA1100000000000000000F02 /* MacHubTests.swift */; };
 		NSP000000000000000000011 /* NotesSharedSelectorProbeTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = NSP000000000000000000010 /* NotesSharedSelectorProbeTests.swift */; };
+		CA7C0F000000000000000011 /* ../../App/Services/CaptureConfirmation.swift in Sources */ = {isa = PBXBuildFile; fileRef = CA7C0F000000000000000010 /* ../../App/Services/CaptureConfirmation.swift */; };
+		5C0C7A000000000000000011 /* ../../App/Services/ShortcutRunConfirmation.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5C0C7A000000000000000010 /* ../../App/Services/ShortcutRunConfirmation.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -558,6 +560,8 @@
 		C0A7E00000000000000000B1 /* ConnectionApprovalGateTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ConnectionApprovalGateTests.swift; sourceTree = "<group>"; };
 		C1E5161A0000000000000001 /* ClientSignature.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = ClientSignature.swift; path = ../../CLI/ClientSignature.swift; sourceTree = "<group>"; };
 		C1E5161A0000000000000004 /* ClientSignatureTests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = ClientSignatureTests.swift; sourceTree = "<group>"; };
+		CA7C0F000000000000000010 /* ../../App/Services/CaptureConfirmation.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../App/Services/CaptureConfirmation.swift; sourceTree = "<group>"; };
+		5C0C7A000000000000000010 /* ../../App/Services/ShortcutRunConfirmation.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../App/Services/ShortcutRunConfirmation.swift; sourceTree = "<group>"; };
 		C1E5161B0000000000000001 /* SignatureService.xpc */ = {isa = PBXFileReference; explicitFileType = "wrapper.xpc-service"; includeInIndex = 0; path = SignatureService.xpc; sourceTree = BUILT_PRODUCTS_DIR; };
 		C1E5161B0000000000000004 /* SignatureService.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = SignatureService.swift; path = ../../App/Controllers/SignatureService.swift; sourceTree = "<group>"; };
 		C1E5161B0000000000000005 /* SignatureServiceTests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = SignatureServiceTests.swift; sourceTree = "<group>"; };
@@ -1006,6 +1010,8 @@
 				B13600000000000000000030 /* OutboundConfirmationTests.swift */,
 				B13600000000000000000040 /* ../../Shared/Services/OutboundConfirmation.swift */,
 				B13600000000000000000050 /* ../../App/Views/OutboundConfirmationView.swift */,
+				CA7C0F000000000000000010 /* ../../App/Services/CaptureConfirmation.swift */,
+				5C0C7A000000000000000010 /* ../../App/Services/ShortcutRunConfirmation.swift */,
 				B13500000000000000000011 /* ../../App/Services/NotesWriting.swift */,
 				B13500000000000000000012 /* ../../App/Services/NotesWriteTools.swift */,
 				B13800000000000000000010 /* UnattendedTests.swift */,
@@ -1707,6 +1713,8 @@
 				B13600000000000000000031 /* OutboundConfirmationTests.swift in Sources */,
 				B13600000000000000000041 /* ../../Shared/Services/OutboundConfirmation.swift in Sources */,
 				B13600000000000000000051 /* ../../App/Views/OutboundConfirmationView.swift in Sources */,
+				CA7C0F000000000000000011 /* ../../App/Services/CaptureConfirmation.swift in Sources */,
+				5C0C7A000000000000000011 /* ../../App/Services/ShortcutRunConfirmation.swift in Sources */,
 				B13500000000000000000021 /* ../../App/Services/NotesWriting.swift in Sources */,
 				B13500000000000000000022 /* ../../App/Services/NotesWriteTools.swift in Sources */,
 				B13800000000000000000011 /* UnattendedTests.swift in Sources */,
