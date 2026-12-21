@@ -1,6 +1,7 @@
 import Foundation
 import MCP
 import XCTest
+import os
 
 /// These tests use temporary folders only.
 final class FilesTests: XCTestCase {
@@ -1401,6 +1402,23 @@ final class FilesTests: XCTestCase {
         )
     }
 
+    private func setTagData(_ data: Data, on url: URL) throws {
+        let result = data.withUnsafeBytes {
+            setxattr(url.path, FilesTags.tagsAttribute, $0.baseAddress, data.count, 0, 0)
+        }
+        XCTAssertEqual(result, 0)
+    }
+
+    private func setTags(_ path: String, _ names: [String], mode: FilesTags.Mode = .add) throws -> Value {
+        try FilesTags.set(
+            try access.resolve(path),
+            requests: names.map { .init(name: $0, color: 0) },
+            mode: mode,
+            catalog: [:],
+            labels: []
+        )
+    }
+
     /// The helper's lookup reads colors back from a real tagged scratch file. Explicit colors aren't in play here,
     /// so a tag that is new to Finder comes back without one, and a name that Finder can't store is refused.
     func testTheHelperReadsTagColorsBackFromTheSystem() throws {
@@ -1413,6 +1431,66 @@ final class FilesTests: XCTestCase {
         XCTAssertEqual(response.colors, [:])
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: folder.path), [])
         XCTAssertNotNil(TagColors.perform(TagColorsRequest(names: ["a\nb"]), workDirectory: folder).error)
+    }
+
+    /// Another link to the file can be outside the shared folders, and it has the same tags.
+    func testAFileWithAnotherHardLinkIsNotTagged() throws {
+        let outside = sibling.appendingPathComponent("outside.txt")
+        try Data("x".utf8).write(to: outside)
+        try FileManager.default.linkItem(at: outside, to: shared.appendingPathComponent("inside.txt"))
+        XCTAssertThrowsError(try setTags("Shared/inside.txt", ["Work"])) {
+            guard case FilesError.hardLinked = $0 else { return XCTFail("\($0)") }
+        }
+        XCTAssertEqual(getxattr(outside.path, FilesTags.tagsAttribute, nil, 0, 0, 0), -1)
+    }
+
+    func testTagsThatCannotBeReadAreLeftAlone() throws {
+        let file = shared.appendingPathComponent("a.txt")
+        try Data("x".utf8).write(to: file)
+        let damaged = Data("not a property list".utf8)
+        try setTagData(damaged, on: file)
+        XCTAssertThrowsError(try FilesTags.read(try access.resolve("Shared/a.txt")))
+        XCTAssertThrowsError(try setTags("Shared/a.txt", ["Work"]))
+        var stored = Data(count: 100)
+        let size = stored.withUnsafeMutableBytes {
+            getxattr(file.path, FilesTags.tagsAttribute, $0.baseAddress, 100, 0, 0)
+        }
+        XCTAssertEqual(stored.prefix(max(size, 0)), damaged)
+    }
+
+    func testOverlappingChangesKeepEveryTag() async throws {
+        let file = shared.appendingPathComponent("a.txt")
+        try Data("x".utf8).write(to: file)
+        try await withThrowingTaskGroup(of: Void.self) { group in
+            for index in 0 ..< 50 {
+                group.addTask { _ = try self.setTags("Shared/a.txt", ["Tag \(index)"]) }
+            }
+            try await group.waitForAll()
+        }
+        XCTAssertEqual(try FilesTags.tags(of: try access.resolve("Shared/a.txt")).count, 50)
+    }
+
+    func testABatchStopsWhenChangesAreTurnedOff() async throws {
+        for index in 0 ..< 4 { try Data("x".utf8).write(to: shared.appendingPathComponent("\(index).txt")) }
+        // On for the check at the start, the one before the batch, and the first two items.
+        let checks = OSAllocatedUnfairLock(initialState: 0)
+        let tools = FilesTools.tools(
+            provider: FixedFolders(access: access),
+            isEnabled: {
+                checks.withLock {
+                    $0 += 1; return $0 <= 4
+                }
+            }
+        )
+        let paths = (0 ..< 4).map { Value.string("Shared/\($0).txt") }
+        let result = try await XCTUnwrap(tools.first { $0.name == "files_set_tags" })(
+            ["paths": .array(paths), "tags": [["name": "Work", "color": "red"]]]
+        ).objectValue
+        XCTAssertEqual(result?["changed"], 2)
+        XCTAssertEqual(result?["items"]?.arrayValue?.count, 2)
+        XCTAssertEqual(result?["notAttempted"], .array(Array(paths.suffix(2))))
+        XCTAssertNotNil(result?["stopped"]?.stringValue)
+        XCTAssertEqual(try FilesTags.tags(of: try access.resolve("Shared/2.txt")), [])
     }
 
     // MARK: - Links swapped in after the check

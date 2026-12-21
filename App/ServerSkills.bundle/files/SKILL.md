@@ -42,6 +42,7 @@ Use `overwrite: true` only when the user wants the file replaced whatever it hol
 
 - `files_move` and `files_copy` never replace anything: the destination must not exist, and the folder that holds it must.
 - `files_search` stops at its limit or when its time runs out, and says so. No match then doesn't mean that the file isn't there.
+- `files_set_tags` refuses a file that has another hard link, and one whose tags can't be read. A batch that stops early says why in `stopped` and lists the paths it didn't get to in `notAttempted`.
 - Nothing is deleted for good. Items from iCloud Drive go to iCloud Drive's own Trash.
 - A folder that needs to be added again is for the user to fix in Files settings.
 - Before you move, rename or trash many files, show the list and wait for a yes.
