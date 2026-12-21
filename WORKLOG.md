@@ -1,3 +1,14 @@
+## 2026-12-21 - Skills on local connections (#127)
+
+**What changed**
+
+- Local `imcp-server` connections serve MCP 2026-07-28, so Claude Code gets the skills there too. A client without a session is asked about on its first request. `ApprovalTransport` holds its other messages until the decision and answers only `server/discover` before it, without the person's public address.
+- `imcp-server` carries such a session on when iMCP+ restarts, with a small `prompts/list` of its own in place of the client's `initialize`.
+- The pairing code still prints while the approval window is open: an answer to `server/discover` no longer counts as iMCP+ having let the client in.
+- The Home, Shortcuts and System skills say that these changes ask first, after the upstream merge.
+
+---
+
 ## 2026-12-21 - iMCP+ serves skills for every service; Swift MCP SDK 1.0
 
 **What changed**
