@@ -123,7 +123,9 @@ enum NotesPrivate {
 
     // MARK: - Tags
 
-    static let maxTagLength = 64
+    /// The longest tag, in UTF-16 units as Notes counts them. Notes itself keeps longer tags than it shows, so an
+    /// existing long tag can still be removed or renamed.
+    static let maxTagLength = 1024
 
     /// A tag as Notes stores it: no leading `#`, no whitespace.
     static func cleanTag(_ raw: Any) throws -> String {
@@ -131,7 +133,7 @@ enum NotesPrivate {
         var tag = text.trimmingCharacters(in: .whitespacesAndNewlines)
         while tag.hasPrefix("#") { tag.removeFirst() }
         guard !tag.isEmpty else { throw fail("invalid_tags", "A tag must not be empty.") }
-        guard tag.count <= maxTagLength else {
+        guard tag.utf16.count <= maxTagLength else {
             throw fail("invalid_tags", "A tag can be at most \(maxTagLength) characters.")
         }
         guard tag.rangeOfCharacter(from: .whitespacesAndNewlines) == nil else {

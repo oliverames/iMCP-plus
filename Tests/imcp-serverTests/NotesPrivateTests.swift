@@ -1055,7 +1055,11 @@ final class NotesPrivateTests: XCTestCase {
         XCTAssertEqual(try NotesPrivate.cleanTag("  ##a  "), "a")
         XCTAssertThrowsError(try NotesPrivate.cleanTag("two words"))
         XCTAssertThrowsError(try NotesPrivate.cleanTag("#"))
-        XCTAssertThrowsError(try NotesPrivate.cleanTag(String(repeating: "x", count: 65)))
+        // An existing long tag can still be named, up to 1,024 UTF-16 units.
+        XCTAssertNoThrow(try NotesPrivate.cleanTag(String(repeating: "x", count: 65)))
+        XCTAssertNoThrow(try NotesPrivate.cleanTag(String(repeating: "x", count: 1024)))
+        XCTAssertThrowsError(try NotesPrivate.cleanTag(String(repeating: "x", count: 1025)))
+        XCTAssertThrowsError(try NotesPrivate.cleanTag(String(repeating: "😀", count: 513)))
         XCTAssertThrowsError(try NotesPrivate.cleanTag(5))
     }
 
