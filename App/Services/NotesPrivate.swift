@@ -676,19 +676,22 @@ enum NotesPrivate {
         }
     }
 
-    /// Puts `title` first as a heading. Markdown that already opens with that same heading (a line that is exactly
-    /// `# title`, and the blank line after it) has it taken off first, so the title is not there twice. Any other
-    /// opening, a different heading included, stays as the body below the title.
+    /// Puts `title` first as a heading. Markdown that already opens with that same heading (its first line that isn't
+    /// blank is `# title`) has it and the blank line after it taken off first, so the title is not there twice. Any
+    /// other opening, a different heading included, stays as the body below the title.
     static func createMarkdownBody(title: String, markdown: String) -> String {
         let heading = "# \(title)"
-        var body = Substring(markdown)
-        if body == heading {
-            body = ""
-        } else if body.hasPrefix(heading + "\n") {
-            body = body.dropFirst(heading.count + 1)
-            if body.hasPrefix("\n") { body = body.dropFirst() }
+        let text = markdown.replacingOccurrences(of: "\r\n", with: "\n")
+        var lines = text.split(separator: "\n", omittingEmptySubsequences: false)[...]
+        func isBlank(_ line: Substring) -> Bool { line.allSatisfy(\.isWhitespace) }
+        while let first = lines.first, isBlank(first) { lines = lines.dropFirst() }
+        guard let first = lines.first else { return heading }
+        if first.trimmingCharacters(in: .whitespaces) == heading {
+            lines = lines.dropFirst()
+            if let next = lines.first, isBlank(next) { lines = lines.dropFirst() }
+            return lines.isEmpty ? heading : "\(heading)\n\n\(lines.joined(separator: "\n"))"
         }
-        return body.isEmpty ? heading : "\(heading)\n\n\(body)"
+        return "\(heading)\n\n\(text)"
     }
 
     /// A new note's compose blocks as its paragraphs, its title first. The title is `title`, or the first block when

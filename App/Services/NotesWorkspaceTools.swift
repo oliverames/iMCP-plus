@@ -542,8 +542,9 @@ extension NotesService {
         }
         let needsShared = planned.contains { $0.query?.usesField("shared") == true }
         let sharedIDs = needsShared ? await workspaceSharedIDs() : []
-        // Read even when no rule names it: Quick Notes are not among the notes a smart folder counts.
+        // Read even when no rule names it: a smart folder counts Quick Notes only when its rules ask for them.
         let quickIDs = await workspaceQuickIDs()
+        let queries = planned.compactMap(\.query)
         let candidates = try await withStore { store in
             try await store.withSnapshot { snapshot in
                 var all = workspaceCandidates(
@@ -555,7 +556,8 @@ extension NotesService {
                     in: snapshot
                 )
                 let linksByID = workspaceLinksMap(in: snapshot, ids: all.map(\.identifier))
-                for index in all.indices where all[index].isActive {
+                for index in all.indices
+                where all[index].isActive || queries.contains(where: { all[index].isSearched(by: $0) }) {
                     fillWorkspaceBooleanView(
                         &all[index],
                         load: load,
@@ -566,7 +568,6 @@ extension NotesService {
                 return all
             }
         }
-        let active = candidates.filter(\.isActive)
         let items: [Value] = planned.map { entry in
             var item: [String: Value] = [:]
             if let folderID = entry.folderID { item["folderId"] = .int(folderID) }
@@ -578,7 +579,7 @@ extension NotesService {
                 return .object(item)
             }
             var count = 0
-            for candidate in active {
+            for candidate in candidates where candidate.isSearched(by: query) {
                 if let view = candidate.view, query.evaluate(view: view) { count += 1 }
             }
             item["count"] = .int(count)
@@ -828,7 +829,6 @@ extension NotesService {
                             ),
                             folderNames: load.folders.map(\.name)
                         )
-                        candidates = active()
                     } else if let resolvedUUID, let folder = folderRowsByUUID[resolvedUUID],
                         !(load.visibility?.hiddenFolders.contains(resolvedUUID) ?? false)
                     {
@@ -877,7 +877,6 @@ extension NotesService {
                         )
                     }
                     queryText = "tag:\"\(tag)\""
-                    candidates = active()
                 case "search":
                     guard let query = try workspaceString("query", in: arguments, maxLength: 4096),
                         !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -885,7 +884,6 @@ extension NotesService {
                         throw WorkspaceQueryError(code: "invalid_request", message: "query must not be empty")
                     }
                     queryText = query
-                    candidates = active()
                 case "day":
                     guard let raw = try workspaceString("day", in: arguments, maxLength: 10) else {
                         throw WorkspaceQueryError(code: "invalid_request", message: "day is required")
@@ -945,7 +943,6 @@ extension NotesService {
                     candidates = active()
                 }
 
-                let sorted = workspaceSortedCandidates(candidates, sort: sort)
                 if let queryText {
                     let parsed: BooleanNoteQuery
                     do {
@@ -953,7 +950,16 @@ extension NotesService {
                     } catch let error as NotesSearchQueryError {
                         throw WorkspaceQueryError(code: "invalid_query", message: "invalid query: \(error.message)")
                     }
-                    var evaluated = sorted
+                    if parsed.usesField("quicknote"), quickIDs == nil {
+                        throw WorkspaceQueryError(
+                            code: "unavailable",
+                            message: "Quick Notes could not be read from the Notes database."
+                        )
+                    }
+                    var evaluated = workspaceSortedCandidates(
+                        candidates.filter { $0.isSearched(by: parsed) },
+                        sort: sort
+                    )
                     let linksByID = workspaceLinksMap(in: snapshot, ids: evaluated.map(\.identifier))
                     for index in evaluated.indices {
                         fillWorkspaceBooleanView(
@@ -991,6 +997,7 @@ extension NotesService {
                     if let folderSummary { object["folder"] = .object(folderSummary) }
                     return .object(object)
                 }
+                let sorted = workspaceSortedCandidates(candidates, sort: sort)
                 let result = try workspaceListPage(sorted: sorted, sort: sort, cursor: cursor, limit: limit)
                 var page = result.items
                 for index in page.indices {

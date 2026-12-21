@@ -42,6 +42,7 @@ Every tool takes the note's `identifier`. Tools that go through the Notes app al
 
 - Look for a note with that title first.
 - The title is the note's first line. Don't repeat it in the body.
+- For text colors, highlights, dashed lists, dividers or link cards, pass `blocks` to `notes_create_markdown` instead of Markdown. Block text is literal: `**` stays as it is, and `runs` carry the formatting.
 - `notes_create` turns checklists and numbered lists into plain lines. Use `notes_create_markdown` when they should be real.
 - Pass `folder` as `Parent/Child`. Create a folder only if the user asked for one.
 - If the call times out, look for the note before you try again. A second create makes a second note.

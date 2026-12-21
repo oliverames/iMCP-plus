@@ -11,7 +11,8 @@
 - `notes_move` moves one note, and `notes_batch_move` up to 50. The folder must exist.
 - A batch isn't all or nothing. Each note has its own result, so report the ones that didn't move.
 - To guard a batch, pass `expectedFolders` or `expectedContentHashes`.
-- An error doesn't prove that the note didn't move. Read the note's folder before you try again.
+- A shared note, or one in a shared folder, is refused, and so is a move into a shared folder, a smart folder or Recently Deleted. The user can do it in Notes.
+- `verified: false`, or an error, doesn't prove that the note didn't move. Read the note's folder before you try again. When an outcome is unclear, a batch stops and marks the rest as skipped.
 - If a nested folder isn't found by name, pass its `identifier` from `notes_folders`, or write it as `Parent/Child`.
 - For a note with attachments, compare `notes_attachments` before and after.
 
@@ -19,9 +20,9 @@
 
 - Deleting moves a note to Recently Deleted, where it stays about 30 days. iMCP+ never erases one for good.
 - Confirm with the user first, by title. `notes_delete` and `notes_batch_delete` need each note's current `contentHash`.
-- For a few minutes after a delete, `notes_fetch` can still list the note in its old folder. Look in Recently Deleted before you delete again.
+- For a few minutes after a delete, `notes_fetch` can still list the note in its old folder, and the result can say `verified: false`. Look in Recently Deleted before you delete again.
+- A note already in Recently Deleted is refused, and so is a shared one. A dry run's token holds the note, its folder and its attachments, so start again with a new dry run if any of them changed.
 - When a note may go only if another one is still there, such as after a merge, name that other note in `guardIdentifier`, first in a dry run and then with the `guardRevisionBefore` it returned as `ifGuardRevision`.
-- Deleting a note that someone else shared can take it away from the user without putting it in Recently Deleted.
 - Bring a note back with `notes_recover`. Don't write it again from its text: it would lose its attachments, dates and links. Never restore one with AppleScript: Notes then deletes its attachments.
 
 ## Attachments
@@ -36,7 +37,7 @@
 | Save to the Mac | `notes_save_attachment`, with `inDownloads: true` for the Downloads folder |
 | Remove | `notes_edit` with `delete_attachment` |
 
-Send a file as `base64` with its name. A path works only inside iMCP+'s own attachments folder.
+Send a file as `base64` with its name. A path works inside iMCP+'s own attachments folder and, for an app on this Mac, inside a folder that the user gave iMCP+: Downloads, or one of the Files folders.
 
 ## Merge or tidy notes
 
@@ -48,7 +49,7 @@ Send a file as `base64` with its name. A path works only inside iMCP+'s own atta
 
 ## Export
 
-`notes_export` returns up to 50 notes as Markdown, HTML or JSON. `notes_export_to_downloads` writes a new file and replaces nothing. An export is a copy for reading, not a backup to restore from.
+`notes_export` returns up to 50 notes as Markdown, HTML or JSON. `notes_export_to_downloads` writes a new file and replaces nothing. Its HTML holds the pictures and files inside the page, or beside it with `embedAssets: false`. An export is a copy for reading, not a backup to restore from.
 
 ## Show something in Notes
 

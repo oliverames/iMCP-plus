@@ -1,3 +1,26 @@
+## 2026-12-21 - NotesCTL 1.0.0 parity
+
+**What changed**
+
+NotesCTL 1.0.0 was compared with iMCP+ by reading its source; none of it runs in iMCP+. Of 75 confirmed gaps, 72 are closed, one is partly closed and two are left out (below).
+
+- Compose blocks in `notes_create_markdown` and `notes_append_rich` are built with Notes' own styles instead of going through Markdown, which dropped colors, highlights and dashed lists and read literal `**` as bold.
+- Moves and deletes check where the note ended up. Shared notes, notes already in Recently Deleted, and moves into a smart or shared folder are refused. Delete tokens are `v2` and also hold the attachments; a `v1` token is refused.
+- `scopeGuard` works on every Notes write.
+- Reading counts what Notes shows: hidden notes and Quick Notes are left out of folder counts and the workspace's `all` view, and gallery pages are listed under their gallery. A query that names `quicknote:` still finds Quick Notes.
+- Exports come from the note's database record, with checklists, tables, link cards and gallery pages. HTML links keep only known schemes.
+- Attachment paths can be in a folder the person gave iMCP+, for local clients only, up to 64 MB.
+
+A review of the merged branches found 15 defects. The ones worth remembering: a guard checked again before each note of a batch fails on the batch's own first change; SQL `NOT (x IN (...))` drops rows where `x` is NULL; and Swift compares `Character`s, so a combining mark after a quote or colon hides it from an HTML escaper.
+
+**Left out**
+
+- Paragraph links that open on another device need a new network endpoint.
+- Fonts per block in `notes_read`: TopoText 0.4.1 doesn't decode them.
+- Paper shapes come back as a PDF beside the strokes, not as vectors.
+
+---
+
 ## 2026-12-21 - Upstream merge, Mattt's review fixes, and a Maps crash
 
 **What changed**

@@ -185,19 +185,24 @@ struct NotesFolderRequest: Equatable, Sendable {
 
 /// HTML text.
 enum NotesHTML {
-    /// Escapes the characters that HTML reads as markup.
+    /// Escapes the characters that HTML reads as markup. It goes scalar by scalar, as a browser does: a mark that
+    /// combines with a quote or a bracket makes one `Character` of the two, which a comparison would miss.
     static func escape(_ text: some StringProtocol) -> String {
-        var result = ""
-        result.reserveCapacity(text.utf8.count)
-        for character in text {
-            switch character {
-            case "&": result += "&amp;"
-            case "<": result += "&lt;"
-            case ">": result += "&gt;"
-            default: result.append(character)
+        escape(text, quotes: false)
+    }
+
+    private static func escape(_ text: some StringProtocol, quotes: Bool) -> String {
+        var result = String.UnicodeScalarView()
+        for scalar in text.unicodeScalars {
+            switch scalar {
+            case "&": result.append(contentsOf: "&amp;".unicodeScalars)
+            case "<": result.append(contentsOf: "&lt;".unicodeScalars)
+            case ">": result.append(contentsOf: "&gt;".unicodeScalars)
+            case "\"" where quotes: result.append(contentsOf: "&quot;".unicodeScalars)
+            default: result.append(scalar)
             }
         }
-        return result
+        return String(result)
     }
 
     /// Adds the semicolon that Notes leaves off some named entities in the HTML it gives ("&amp Gear", "&quotx&quot").
@@ -239,7 +244,7 @@ enum NotesHTML {
 
     /// Escapes text for the inside of a double-quoted attribute.
     static func escapeAttribute(_ text: some StringProtocol) -> String {
-        escape(text).replacingOccurrences(of: "\"", with: "&quot;")
+        escape(text, quotes: true)
     }
 
     /// Text as HTML, with each web or mail address in it as a link when `linkify` is true.

@@ -820,12 +820,10 @@ final class NotesWorkspaceTests: XCTestCase {
         }
         func cell(_ text: String) -> Value { .string(text) }
         let badShapes: [[Value]] = [
-            // Ragged rows.
-            [.array([cell("a")]), .array([cell("b"), cell("c")])],
             // Over the 1000-row limit.
             Array(repeating: .array([cell("x")]), count: 1001),
-            // Over the 100-column limit.
-            [.array(Array(repeating: cell("x"), count: 101))],
+            // Over the 1000-column limit.
+            [.array(Array(repeating: cell("x"), count: 1001))],
             // A tab inside a cell.
             [.array([cell("a\tb")])],
         ]
@@ -850,7 +848,13 @@ final class NotesWorkspaceTests: XCTestCase {
         XCTAssertTrue(store.entries().isEmpty)
         XCTAssertEqual(fake.calls(to: "notes_table"), 0)
 
-        // A well-shaped table still plans.
+        // A well-shaped table still plans, and so does one whose short rows are padded.
+        XCTAssertNoThrow(
+            try plan(
+                "notes_preview_change",
+                changeArguments(rows: [.array([cell("a")]), .array([cell("b"), cell("c")])])
+            )
+        )
         let planned = try plan("notes_preview_change", changeArguments(rows: [.array([cell("a"), cell("b")])]))
         XCTAssertEqual(planned.tool, "notes_table")
         XCTAssertEqual(planned.arguments["dryRun"]?.boolValue, true)

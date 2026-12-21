@@ -836,7 +836,9 @@ static NSArray *tableRows(id attachment) {
     if (!table || ![table respondsToSelector:SEL_(rowCount)] || ![table respondsToSelector:SEL_(columnCount)] || ![table respondsToSelector:SEL_(stringForColumnIndex:rowIndex:)]) return nil;
     NSUInteger rows = ((UL0)objc_msgSend)(table, SEL_(rowCount));
     NSUInteger cols = ((UL0)objc_msgSend)(table, SEL_(columnCount));
-    if (rows > 1000 || cols > 100) return nil;
+    // Above every size that NotesPrivate.tableRows lets iMCP+ make or that rows added later can reach, so that each
+    // table it writes can be read back.
+    if (cols > 1000 || rows > 100000 || rows * cols > 100000) return nil;
     NSMutableArray *out = [NSMutableArray array];
     for (NSUInteger r = 0; r < rows; r++) {
         NSMutableArray *row = [NSMutableArray array];
@@ -2248,42 +2250,59 @@ static NSDictionary *actionTagsChange(NSDictionary *args) {
         BOOL anyChanged = NO;
         for (NSUInteger i = 0; i < notes.count; i++) {
             id note = notes[i];
-            // Checked again just before this note's edit, because earlier notes take time to save.
-            if (!isUnchanged(note, idents[i], args, m)) {
-                if (!anyChanged) fail(@"stale", kStaleMessage);
-                allVerified = NO;
-                [results addObject:@{ @"id" : nn(noteURI(note)), @"changed" : @NO, @"skipped" : @"The note changed after it was read, so it was not changed.", @"verified" : @NO }];
-                continue;
-            }
-            NSArray *before = tagsOf(bodyObjects(note, m, NO));
-            NSMutableArray *expectPresent = [NSMutableArray array], *expectAbsent = [NSMutableArray array];
-            NSMutableArray *changed = [NSMutableArray array];
-            if ([mode isEqualToString:@"add"]) {
-                for (NSString *t in tags) { if (addTagTo(note, t, m)) [changed addObject:t]; [expectPresent addObject:t]; }
-            } else if ([mode isEqualToString:@"remove"]) {
-                for (NSString *t in tags) { if (removeTagFrom(note, t, m) > 0) [changed addObject:t]; [expectAbsent addObject:t]; }
-            } else if ([mode isEqualToString:@"replace"]) {
-                if (!hasTag(before, oldTag)) { [results addObject:@{ @"id" : nn(noteURI(note)), @"changed" : @NO, @"skipped" : [NSString stringWithFormat:@"The note does not have #%@.", oldTag], @"tags" : before, @"verified" : @YES }]; continue; }
-                addTagTo(note, newTag, m);
-                [expectPresent addObject:newTag];
-                // Remove the old tag only after the new one is saved and read back.
+            BOOL noteSaved = NO;
+            @try {
+                // Checked again just before this note's edit, because earlier notes take time to save.
+                if (!isUnchanged(note, idents[i], args, m)) {
+                    if (!anyChanged) fail(@"stale", kStaleMessage);
+                    allVerified = NO;
+                    [results addObject:@{ @"id" : nn(noteURI(note)), @"changed" : @NO, @"skipped" : @"The note changed after it was read, so it was not changed.", @"verified" : @NO }];
+                    continue;
+                }
+                NSArray *before = tagsOf(bodyObjects(note, m, NO));
+                NSMutableArray *expectPresent = [NSMutableArray array], *expectAbsent = [NSMutableArray array];
+                NSMutableArray *changed = [NSMutableArray array];
+                if ([mode isEqualToString:@"add"]) {
+                    for (NSString *t in tags) { if (addTagTo(note, t, m)) [changed addObject:t]; [expectPresent addObject:t]; }
+                } else if ([mode isEqualToString:@"remove"]) {
+                    for (NSString *t in tags) { if (removeTagFrom(note, t, m) > 0) [changed addObject:t]; [expectAbsent addObject:t]; }
+                } else if ([mode isEqualToString:@"replace"]) {
+                    if (!hasTag(before, oldTag)) { [results addObject:@{ @"id" : nn(noteURI(note)), @"changed" : @NO, @"skipped" : [NSString stringWithFormat:@"The note does not have #%@.", oldTag], @"tags" : before, @"verified" : @YES }]; continue; }
+                    addTagTo(note, newTag, m);
+                    [expectPresent addObject:newTag];
+                    // Remove the old tag only after the new one is saved and read back.
+                    saveContext(m);
+                    anyChanged = YES;
+                    noteSaved = YES;
+                    BOOL newOk = [readFresh(note, ^id(id fn, NSManagedObjectContext *f) { return @(hasTag(tagsOf(bodyObjects(fn, f, NO)), newTag)); }) boolValue];
+                    if (!newOk) { [results addObject:@{ @"id" : nn(noteURI(note)), @"changed" : @YES, @"verified" : @NO, @"verifyDetail" : @"The new tag did not read back, so the old tag was left in place." }]; allVerified = NO; break; }
+                    if (![oldTag isEqualToString:newTag] && [oldTag caseInsensitiveCompare:newTag] != NSOrderedSame) { removeTagFrom(note, oldTag, m); [expectAbsent addObject:oldTag]; }
+                    [changed addObject:newTag];
+                } else {
+                    fail(@"invalid_mode", @"Unknown tag action.");
+                }
                 saveContext(m);
-                anyChanged = YES;
-                BOOL newOk = [readFresh(note, ^id(id fn, NSManagedObjectContext *f) { return @(hasTag(tagsOf(bodyObjects(fn, f, NO)), newTag)); }) boolValue];
-                if (!newOk) { [results addObject:@{ @"id" : nn(noteURI(note)), @"changed" : @YES, @"verified" : @NO, @"verifyDetail" : @"The new tag did not read back, so the old tag was left in place." }]; allVerified = NO; break; }
-                if (![oldTag isEqualToString:newTag] && [oldTag caseInsensitiveCompare:newTag] != NSOrderedSame) { removeTagFrom(note, oldTag, m); [expectAbsent addObject:oldTag]; }
-                [changed addObject:newTag];
-            } else {
-                fail(@"invalid_mode", @"Unknown tag action.");
+                if (changed.count) anyChanged = noteSaved = YES;
+                NSArray *after = readFresh(note, ^id(id fn, NSManagedObjectContext *f) { return tagsOf(bodyObjects(fn, f, NO)); });
+                BOOL ok = YES;
+                for (NSString *t in expectPresent) if (!hasTag(after, t)) ok = NO;
+                for (NSString *t in expectAbsent) if (hasTag(after, t)) ok = NO;
+                if (!ok) allVerified = NO;
+                [results addObject:@{ @"id" : nn(noteURI(note)), @"changed" : YN(changed.count > 0), @"changedTags" : changed, @"tags" : after, @"verified" : YN(ok) }];
+            } @catch (NSException *ex) {
+                // Once a note has been changed, its result has to reach the caller. A later failure ends the call there
+                // and says which notes were done, instead of failing as if none had been.
+                if (!anyChanged) @throw;
+                discardChanges(m);
+                allVerified = NO;
+                NSString *why = [ex.name isEqualToString:kFail] ? ex.reason : @"Notes raised an error.";
+                NSString *detail = noteSaved ? @"Part of this change was saved before it stopped. Read the note's tags before trying again. " : @"This note was not changed. ";
+                [results addObject:@{ @"id" : nn(noteURI(note)), @"changed" : YN(noteSaved), @"verified" : @NO, @"verifyDetail" : [detail stringByAppendingString:why ?: @""] }];
+                for (NSUInteger rest = i + 1; rest < notes.count; rest++) {
+                    [results addObject:@{ @"id" : nn(noteURI(notes[rest])), @"changed" : @NO, @"skipped" : @"Not attempted, because an earlier note could not be changed.", @"verified" : @NO }];
+                }
+                break;
             }
-            saveContext(m);
-            if (changed.count) anyChanged = YES;
-            NSArray *after = readFresh(note, ^id(id fn, NSManagedObjectContext *f) { return tagsOf(bodyObjects(fn, f, NO)); });
-            BOOL ok = YES;
-            for (NSString *t in expectPresent) if (!hasTag(after, t)) ok = NO;
-            for (NSString *t in expectAbsent) if (hasTag(after, t)) ok = NO;
-            if (!ok) allVerified = NO;
-            [results addObject:@{ @"id" : nn(noteURI(note)), @"changed" : YN(changed.count > 0), @"changedTags" : changed, @"tags" : after, @"verified" : YN(ok) }];
         }
         return @{ @"results" : results, @"verified" : YN(allVerified) };
     });
@@ -4985,6 +5004,8 @@ static NSDictionary *actionLinkSection(NSDictionary *args) {
         BOOL minted = NO;
         if (!paraUUID || ![storedParagraphIdentifiers(target, key) containsObject:[paraUUID.UUIDString uppercaseString]]) {
             requireEditable(target);
+            // This writes in the target too, so the scope guard must cover it as well.
+            if (!sameNote) requireScope(target, args[@"scopeGuard"]);
             paraUUID = [NSUUID UUID];
             minted = YES;
         }
@@ -6119,7 +6140,9 @@ static NSDictionary *actionEditApply(NSDictionary *args) {
             if (!backupFolder.length) fail(@"invalid_request", @"A delete needs the folder to back the attachment up to.");
             NSString *file = backUpAttachmentFile(att, ident, backupFolder);
             if (file) [backups addObject:file];
-            NSArray *rows = [strVal(att, @"typeUTI") isEqualToString:@"com.apple.notes.table"] ? tableRows(att) : nil;
+            BOOL isTable = [strVal(att, @"typeUTI") isEqualToString:@"com.apple.notes.table"];
+            NSArray *rows = isTable ? tableRows(att) : nil;
+            if (isTable && !rows) fail(@"backup_failed", @"The table's text could not be read to back it up first, so nothing was changed.");
             if (rows.count) {
                 NSString *path = [backupFolder stringByAppendingPathComponent:[NSString stringWithFormat:@"table-%@.json", ident]];
                 NSError *e = nil;
@@ -6781,6 +6804,7 @@ static NSDictionary *deleteNoteAttachment(id note, NSManagedObjectContext *m, NS
     } mutableCopy];
     if ([uti isEqualToString:kTableUTI]) out[@"tableRows"] = nn(tableRows(att));
     if (dry) return out;
+    if ([uti isEqualToString:kTableUTI] && out[@"tableRows"] == [NSNull null]) fail(@"backup_failed", @"The table's text could not be read to back it up first, so nothing was changed.");
 
     // Its file first, so the delete can be put right by hand.
     NSString *file = backUpAttachmentFile(att, ident, [args[@"backupFolder"] isKindOfClass:[NSString class]] ? args[@"backupFolder"] : nil);

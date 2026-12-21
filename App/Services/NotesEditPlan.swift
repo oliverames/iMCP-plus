@@ -1494,7 +1494,8 @@ enum NotesEdit {
                     }
                     switch operation.change {
                     case .text(let text):
-                        let edges = runEdges.indices.contains(index) ? runEdges[index] : []
+                        // Deleting text keeps no formatting, so it may span more than one kind.
+                        let edges = !text.isEmpty && runEdges.indices.contains(index) ? runEdges[index] : []
                         guard !edges.contains(where: { match.range.lowerBound < $0 && $0 < match.range.upperBound })
                         else {
                             throw fail(

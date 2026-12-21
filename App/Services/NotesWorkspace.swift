@@ -491,6 +491,12 @@ struct WorkspaceCandidate: Sendable {
     /// Whether the note is one Notes lists among all notes: not in Recently Deleted, not hidden,
     /// and not a Quick Note, which Notes lists only in its own view.
     var isActive: Bool { !isRecentlyDeleted && !isHidden && !isQuick }
+
+    /// Whether a Boolean query looks at the note: one Notes lists among all notes, and also a Quick Note
+    /// when the query names Quick Notes.
+    func isSearched(by query: BooleanNoteQuery) -> Bool {
+        isActive || (isQuick && !isRecentlyDeleted && !isHidden && query.usesField("quicknote"))
+    }
 }
 
 /// The pointer a workspace result carries for a note's row key: the `pN` of

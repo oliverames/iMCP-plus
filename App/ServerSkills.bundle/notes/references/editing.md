@@ -17,7 +17,7 @@
 | Remove from one paragraph to another | `delete_range` |
 | Add paragraphs in a style | `insert_paragraphs` |
 | Make it a title, heading, subheading, body or list | `set_style` |
-| Bold, italic, underline, strikethrough, highlight, web link | `format_text` |
+| Bold, italic, underline, strikethrough, highlight, link | `format_text` |
 | Tick a checklist item | `set_checked` |
 
 These work on one object, and each goes alone in its call:
@@ -37,8 +37,9 @@ An attachment's id is `objects[].identifier` in `notes_structure`.
 - **Remove blank lines:** `delete_paragraph` for each, last first. For a long run above one paragraph, pass `operations` instead of `edits`, with `trim_line_breaks_before`. It needs the `revisionBefore` of a dry run.
 - **Add a section in the middle:** `insert_paragraphs` after the paragraph before it. At the end, `notes_append_rich` is simpler.
 - **Make plain lines a checklist:** `set_style` with `checklist`.
-- **Add a table row:** `notes_table` with `append_rows`. Give one cell for each column. Never build the note again to add a row.
-- **Link to another note:** `notes_link`. `format_text` takes web and mail addresses only.
+- **Add a table row:** `notes_table` with `append_rows`. Give one cell for each column; a new table fills short rows with empty cells. Never build the note again to add a row.
+- **Link to another note:** `notes_link`. `format_text` takes other addresses, such as web, mail and phone.
+- **Check an SVG before drawing it:** `insert_drawing` with `svg` and `dryRun: true`. Without a note id it only analyzes the file and lists what would be lost.
 
 ## Checklists, tables and tags
 
@@ -55,6 +56,8 @@ An attachment's id is `objects[].identifier` in `notes_structure`.
 - An edit reaches the user's other devices when `notes_structure` shows `uploadPending: false`. That can take a minute, and it needs Notes to be open.
 
 ## What is refused
+
+With `operations`, plain replacement text for words in more than one formatting is refused as `mixed_formatting`. Give `runs` instead.
 
 A dry run with an old `expectedContentHash` is refused too, so leave the hash out of a dry run. So is a text edit in a paragraph that starts with a picture, when it would move the picture: change the text after it in smaller pieces.
 

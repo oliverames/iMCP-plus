@@ -531,6 +531,8 @@ final class NotesEditTests: XCTestCase {
         XCTAssertNoThrow(try change("world", .text("there")))
         XCTAssertNoThrow(try change("Hello ", .text("Hi ")))
         XCTAssertNoThrow(try change("lo wo", .runs([NotesEdit.EngineRun(text: "x")])))
+        // A deletion keeps no formatting, so it may span both.
+        XCTAssertNoThrow(try change("lo wo", .text("")))
     }
 
     func testBlocksTakeAnAttachmentsPlaceAndOnlyWhereItStandsAlone() throws {

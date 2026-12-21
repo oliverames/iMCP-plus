@@ -1028,10 +1028,9 @@ private func workspaceChangePlan(tool: String, arguments: [String: Value]) throw
             return .array(try cells.map { try workspaceTableCellText($0, kind: kind) }.map { Value.string($0) })
         }
         // The row shape is checked here, before anything is journaled, with the
-        // native table builder's own rules (at most 1000 rows of at most 100
-        // cells, every row the same length, one-line cells of at most 2000
-        // characters), as the engine's builder refuses a ragged or oversized
-        // table up front. The builder refuses again at the dry run.
+        // native table builder's own rules (NotesPrivate.tableRows), so an
+        // oversized table is refused up front. The builder checks again at the
+        // dry run.
         let rowTexts: [[String]] = rows.map { row in
             (row.arrayValue ?? []).compactMap { $0.stringValue }
         }

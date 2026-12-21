@@ -2813,6 +2813,11 @@ final class NotesPrivateTests: XCTestCase {
         XCTAssertEqual(NotesPrivate.createMarkdownBody(title: "T", markdown: "# T\n\nbody"), "# T\n\nbody")
         XCTAssertEqual(NotesPrivate.createMarkdownBody(title: "T", markdown: "# T\nbody"), "# T\n\nbody")
         XCTAssertEqual(NotesPrivate.createMarkdownBody(title: "T", markdown: "# T"), "# T")
+        XCTAssertEqual(NotesPrivate.createMarkdownBody(title: "T", markdown: "\n# T\n\nbody"), "# T\n\nbody")
+        XCTAssertEqual(
+            NotesPrivate.createMarkdownBody(title: "T", markdown: "# T\r\n\r\nbody\r\nmore"),
+            "# T\n\nbody\nmore"
+        )
         XCTAssertEqual(NotesPrivate.createMarkdownBody(title: "T", markdown: "# Tea\n\nbody"), "# T\n\n# Tea\n\nbody")
         let r = try request(
             "notes_create_markdown",

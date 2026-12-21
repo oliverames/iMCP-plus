@@ -1440,11 +1440,16 @@ A note with a password is refused either way.
 or, for a batch, `expectedContentHashes` keyed by note id,
 and the script compares the text again in the run that deletes.
 A note locked with a password has no hash, so it is deleted without one.
+A note that is shared, or that sits in a shared folder, is not moved or deleted; do that in Notes.
+A note already in Recently Deleted is not deleted again,
+and nothing is moved to or created in Recently Deleted or a smart folder.
+After a move or a delete iMCP+ checks where the note is, and `verified: false` says it wasn't seen there yet.
 `notes_batch_move` and `notes_batch_delete` are guarded in one call:
 `expectedFolders`, keyed by note id, names the folder each note must still be in
 (its `folderIdentifier` from `notes_get`, such as `DefaultFolder-CloudKit` for an account's Notes folder),
 and `notes_batch_move` also takes `expectedContentHashes`.
-A note that no longer matches is refused and the rest go ahead.
+A note that no longer matches is refused and the rest go ahead,
+but when it isn't clear whether a note changed, the batch stops and lists the rest as skipped.
 A dry run is optional, for showing the plan first; its `items` can be passed back to apply it.
 A batch move names the folder it went to in `destinationFolder`, with its identifier and path.
 `notes_append` takes the hash too, but doesn't require it.
@@ -1502,7 +1507,7 @@ so they can store what scripting drops:
 `notes_table` (native tables: get, create),
 `notes_link` (the `notes://` link of a note, links between notes),
 `notes_pin`, `notes_append_rich` (append without rewriting the note,
-so tags, tables, links, and checklists stay),
+so tags, tables, links, and checklists stay; its `blocks` keep styles, formatting, dividers, tables, and link cards),
 `notes_edit` (change part of a note in place, so its links, checklists, tables, tags, and attachments stay:
 TopoText plans and checks the edits, and Notes' own editor applies them; `dryRun` previews them and
 works while changes are off; `requireNonSystemPaper` refuses to edit a Quick Note
@@ -1510,11 +1515,11 @@ works while changes are off; `requireNonSystemPaper` refuses to edit a Quick Not
 `operations` takes the Notes engine's edit operations, with exact match counts, selectors by style, runs
 (with a text color), quotes, and dividers, tables, files, and link cards, which can also take the place of an
 attachment or table; `scopeGuard` refuses the edit when a named note or folder has moved or is inside a forbidden folder;
-`format_text` also sets or removes a web or mail link on text; `set_cell`,
+`format_text` also sets or removes a link on text; `set_cell`,
 `delete_attachment`, `move_attachment`, and `insert_attachment` change a table cell or an attachment through
 Notes' own code, one per call, after backing up the attachment details, the table's cells, and a deleted
 attachment's file, and they need changes on even for a dry run),
-`notes_create_markdown` (Notes' own Markdown importer),
+`notes_create_markdown` (Notes' own Markdown importer, or `blocks` built with Notes' own styles),
 `notes_recover` (take a note out of Recently Deleted into a folder of its account with its attachments:
 it sets the folder as Notes does, clears any mark for deletion on the attachments, then reads them for about
 half a minute and clears a mark that comes back, reporting an error if one is missing or still marked),

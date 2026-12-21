@@ -846,12 +846,14 @@ enum NotesIDTable {
 
     /// The SQL condition, over a note row `n`, for a note Notes hides: one still waiting for its first
     /// iCloud download, or one that Math Notes, Phone (call recordings), or Calculator keeps. A column
-    /// this Notes version lacks hides nothing.
+    /// this Notes version lacks hides nothing. It is never NULL, so it can be negated.
     private static func hiddenNoteCondition(_ columns: Set<String>) -> String {
         let fetch =
             columns.contains("ZNEEDSINITIALFETCHFROMCLOUD") ? "COALESCE(n.ZNEEDSINITIALFETCHFROMCLOUD, 0) = 1" : "0"
         let apps = "'com.apple.greyparrot', 'com.apple.calculator', 'com.apple.mobilephone'"
-        let host = columns.contains("ZHOSTAPPLICATIONIDENTIFIER") ? "n.ZHOSTAPPLICATIONIDENTIFIER IN (\(apps))" : "0"
+        let host =
+            columns.contains("ZHOSTAPPLICATIONIDENTIFIER")
+            ? "COALESCE(n.ZHOSTAPPLICATIONIDENTIFIER, '') IN (\(apps))" : "0"
         return "(\(fetch) OR \(host))"
     }
 
