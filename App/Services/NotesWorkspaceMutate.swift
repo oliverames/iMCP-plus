@@ -1303,9 +1303,9 @@ private func workspaceFolderStampProvesMismatch(
 
 /// Validates a native batch preview result against the folders the caller
 /// supplied, per item: an item whose note is provably in another folder
-/// becomes the native dry run's own per-item error shape, so it carries no
-/// reviewed token to apply. Items the dry run already failed, and items
-/// whose folder cannot be compared in the supplied form, pass unchanged.
+/// moves to the dry run's `errors`, in its per-note error shape, so `items`
+/// keeps only reviewed tokens that can be applied as they are. Items whose
+/// folder cannot be compared in the supplied form pass unchanged.
 func workspaceValidatedBatchPreview(
     _ value: Value,
     guards: [WorkspaceBatchFolderGuard]
@@ -1314,6 +1314,7 @@ func workspaceValidatedBatchPreview(
         return value
     }
     var validated = items
+    var errors = result["errors"]?.arrayValue ?? []
     for guardItem in guards {
         guard
             let position = validated.firstIndex(where: { item in
@@ -1331,12 +1332,16 @@ func workspaceValidatedBatchPreview(
             let object = validated[position].objectValue,
             workspaceFolderStampProvesMismatch(supplied: guardItem.folderIdentifier, item: object)
         else { continue }
-        validated[position] = .object([
-            "id": .string(guardItem.identifier),
-            "error": .string("the note is not in folder \(guardItem.folderIdentifier) anymore"),
-        ])
+        validated.remove(at: position)
+        errors.append(
+            .object([
+                "id": .string(guardItem.identifier),
+                "error": .string("the note is not in folder \(guardItem.folderIdentifier) anymore"),
+            ])
+        )
     }
     result["items"] = .array(validated)
+    if !errors.isEmpty { result["errors"] = .array(errors) }
     return .object(result)
 }
 

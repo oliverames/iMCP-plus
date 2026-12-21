@@ -895,11 +895,11 @@ final class NotesWorkspaceTests: XCTestCase {
         )
         XCTAssertFalse(result.isError)
         let items = result.value.objectValue?["items"]?.arrayValue
-        XCTAssertEqual(items?.count, 2)
+        XCTAssertEqual(items?.count, 1)
         // The matching note keeps its reviewed item, case-insensitively.
         XCTAssertEqual(items?.first?.objectValue?["ifRevision"]?.stringValue, "tok1")
-        // The mismatched note is a per-item error with no token to apply.
-        let failed = items?.last?.objectValue
+        // The mismatched note moves to errors, with no token to apply, so items can be passed back as they are.
+        let failed = result.value.objectValue?["errors"]?.arrayValue?.first?.objectValue
         XCTAssertEqual(failed?["id"]?.stringValue, "22222222-2222-2222-2222-222222222222")
         XCTAssertEqual(
             failed?["error"]?.stringValue,
@@ -1502,13 +1502,14 @@ final class NotesWorkspaceTests: XCTestCase {
             validated("x-coredata://STORE/ICFolder/p7"),
             .object(["dryRun": .bool(true), "items": .array([item])])
         )
-        // A different folder in a comparable form becomes a per-item error.
+        // A different folder in a comparable form moves to errors.
         let refused = validated("BBBBBBBB-2222-2222-2222-222222222222")
+        XCTAssertEqual(refused.objectValue?["items"]?.arrayValue?.count, 0)
         XCTAssertEqual(
-            refused.objectValue?["items"]?.arrayValue?.first?.objectValue?["error"]?.stringValue,
+            refused.objectValue?["errors"]?.arrayValue?.first?.objectValue?["error"]?.stringValue,
             "the note is not in folder BBBBBBBB-2222-2222-2222-222222222222 anymore"
         )
-        XCTAssertNil(refused.objectValue?["items"]?.arrayValue?.first?.objectValue?["ifRevision"])
+        XCTAssertNil(refused.objectValue?["errors"]?.arrayValue?.first?.objectValue?["ifRevision"])
         // A UUID supplied against an item with no UUID stamp cannot be told
         // apart here, so it passes (the apply's own guard still holds).
         let scriptOnly: Value = .object([
