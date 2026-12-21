@@ -3866,10 +3866,14 @@ final class NotesParagraphLinkTests: XCTestCase {
         await editor.rewrite([("Plans", first), ("Something else, entirely", nil)])
         let between = try await service.state(of: link)
         XCTAssertEqual(between.status, .needsRepair)
-        // One recorded neighbour isn't enough for text that changed.
+        // A neighbour that changed too still finds text that is close enough in context.
         await editor.rewrite([("Other plans", nil), ("Something else, entirely", nil)])
         let oneSide = try await service.state(of: link)
-        XCTAssertEqual(oneSide.status, .missing)
+        XCTAssertEqual(oneSide.status, .needsRepair)
+        // Text that changed more than a little, with a changed neighbour, is not guessed.
+        await editor.rewrite([("Other plans", nil), ("Something different now", nil)])
+        let changed = try await service.state(of: link)
+        XCTAssertEqual(changed.status, .missing)
     }
 
     func testEqualCandidatesAndDeletedParagraphsAreNotGuessed() async throws {
@@ -3916,6 +3920,36 @@ final class NotesParagraphLinkTests: XCTestCase {
         XCTAssertEqual(try NotesParagraphLinks.paragraph(containing: "Milk", choice: 1, in: note).index, 2)
         XCTAssertThrowsError(try NotesParagraphLinks.paragraph(containing: "Milk", choice: 2, in: note))
         XCTAssertThrowsError(try NotesParagraphLinks.paragraph(containing: "Eggs", choice: nil, in: note))
+    }
+
+    func testALinkFindsItsParagraphWhenItsTextAndANeighbourBothChanged() {
+        let record = NotesParagraphLinks.Record(
+            id: UUID().uuidString,
+            note: FakeParagraphEditor.noteID,
+            noteTitle: nil,
+            paragraph: "gone",
+            text: "Buy milk and eggs for the weekend",
+            before: "Groceries list",
+            after: "Call the plumber about the sink",
+            label: nil,
+            created: Date(),
+            updated: Date()
+        )
+        func note(_ lines: [String]) -> NotesParagraphLinks.Note {
+            NotesParagraphLinks.Note(
+                identifier: FakeParagraphEditor.noteID,
+                title: nil,
+                paragraphs: FakeParagraphEditor.paragraphs(lines.map { ($0, nil) })
+            )
+        }
+        let edited = note([
+            "Plans", "Groceries list", "buy Milk and eggs for the weekend!", "Call plumber about the sink",
+            "Book the train",
+        ])
+        XCTAssertEqual(NotesParagraphLinks.find(record, in: edited), .found(edited.paragraphs[2]))
+        // Nothing close enough is a miss, not a guess.
+        let rewritten = note(["Plans", "Groceries list", "Pick up the dry cleaning", "Book the train"])
+        XCTAssertEqual(NotesParagraphLinks.find(record, in: rewritten), .missing)
     }
 
     func testTheToolsAndClicksFollowTheNotesSwitches() async throws {
