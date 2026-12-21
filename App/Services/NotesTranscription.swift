@@ -32,6 +32,16 @@ enum NotesTranscription {
         case notDetermined
         case denied
         case restricted
+
+        /// The grant's name in tool output.
+        var label: String {
+            switch self {
+            case .authorized: return "authorized"
+            case .notDetermined: return "notDetermined"
+            case .denied: return "denied"
+            case .restricted: return "restricted"
+            }
+        }
     }
 
     /// The grant as it stands now. Reading the status shows no prompt.

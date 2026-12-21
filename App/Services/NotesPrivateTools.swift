@@ -180,7 +180,7 @@ enum NotesPrivateTools {
         return Tool(
             name: "notes_status",
             description:
-                "Report how the private Notes tools stand, without reading any note: whether the Notes store opens, whether this Mac's private Notes selectors are all present, and which native features (deep edits, tags, smart folders, links, drawings) are available, with a reason for each that is not. This is iMCP+'s own answer to the engine's doctor and capabilities tools, which it replaces.",
+                "Report how the private Notes tools stand, without reading any note: whether the Notes store opens, whether this Mac's private Notes selectors are all present, and which native features (deep edits, tags, smart folders, links, drawings) are available, with a reason for each that is not, and whether iMCP+ may control the Notes app (notesAppAccess) and transcribe audio (speechRecognition: authorized, notDetermined, denied, or restricted). This is iMCP+'s own answer to the engine's doctor and capabilities tools, which it replaces.",
             inputSchema: .object(properties: [:], additionalProperties: false),
             annotations: .init(title: "Notes Status", readOnlyHint: true, openWorldHint: false)
         ) { _ in
@@ -195,7 +195,8 @@ enum NotesPrivateTools {
                 jsonObject: NotesPrivate.statusReport(
                     bridge,
                     privateEnabled: NotesPrivate.isEnabled(defaults: settings.defaults),
-                    notesAppAccess: await MailSystemPermissions.automation(of: "com.apple.Notes")
+                    notesAppAccess: await MailSystemPermissions.automation(of: "com.apple.Notes"),
+                    speechRecognition: NotesTranscription.liveAuthorization().label
                 )
             )
         }

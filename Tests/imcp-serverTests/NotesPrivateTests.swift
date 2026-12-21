@@ -4039,7 +4039,10 @@ final class NotesParagraphLinkTests: XCTestCase {
         XCTAssertEqual(offFeatures?["nativeTags"]?["available"] as? Bool, false)
         XCTAssertEqual(offFeatures?["paperVectorDecode"]?["available"] as? Bool, false)
         XCTAssertNotNil(offFeatures?["nativeTags"]?["reason"])
-        XCTAssertEqual(offFeatures?["smartFolders"]?["available"] as? Bool, true)
+        // Smart folder writes go through the bridge; listing them never needs it.
+        XCTAssertEqual(offFeatures?["smartFolders"]?["available"] as? Bool, false)
+        XCTAssertNotNil(offFeatures?["smartFolders"]?["reason"])
+        XCTAssertEqual(offFeatures?["smartFolderRead"]?["available"] as? Bool, true)
         XCTAssertFalse(NotesPrivate.isWrite(tool: "notes_status", arguments: [:]))
     }
 
