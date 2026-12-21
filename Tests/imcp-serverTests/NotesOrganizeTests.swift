@@ -2230,7 +2230,9 @@ final class NotesOrganizeTests: XCTestCase {
             case "deleteNote", "deleteGuardedNote":
                 return ["x-coredata://ABC/ICNote/p12", "Plan", "x-coredata://ABC/ICFolder/p3", folderAfterDelete]
             case "moveNote":
-                return ["x-coredata://ABC/ICNote/p13", "Plan", "Archive", folderAfterMove, "x-coredata://ABC/ICFolder/p8"]
+                return [
+                    "x-coredata://ABC/ICNote/p13", "Plan", "Archive", folderAfterMove, "x-coredata://ABC/ICFolder/p8",
+                ]
             case "folderNoteTree": return ["x-coredata://ABC/ICNote/p12", "Plan", String(attachmentCount)]
             case "folderToDelete": return ["x-coredata://ABC/ICFolder/p3", "Work", "1", "0"]
             case "listNotes":
@@ -3003,7 +3005,9 @@ final class NotesOrganizeTests: XCTestCase {
         XCTAssertNil(plan.objectValue?["revisionBefore"])
         XCTAssertTrue(plan.objectValue?["refused"]?.stringValue?.contains("Do that in Notes") == true)
         let hash = Value.string(NotesContentHash.hash(of: "Plan\nline"))
-        let deleted = await refusal { try await all["notes_delete"]!(["id": .string(noteID), "expectedContentHash": hash]) }
+        let deleted = await refusal {
+            try await all["notes_delete"]!(["id": .string(noteID), "expectedContentHash": hash])
+        }
         XCTAssertTrue(deleted?.contains("is shared") == true, deleted ?? "deleted")
         let moved = await refusal { try await all["notes_move"]!(["id": .string(noteID), "folder": "Tattoos"]) }
         XCTAssertTrue(moved?.contains("is shared") == true, moved ?? "moved")
@@ -3022,7 +3026,9 @@ final class NotesOrganizeTests: XCTestCase {
             ])
         }
         XCTAssertTrue(moved?.contains("is shared") == true, moved ?? "moved")
-        let sharedThere = FakeFolderTree(records: ["x-coredata://ABC/ICFolder/p5": folderRecord("Tattoos", shared: true)])
+        let sharedThere = FakeFolderTree(records: [
+            "x-coredata://ABC/ICFolder/p5": folderRecord("Tattoos", shared: true)
+        ])
         let into = await refusal {
             try await self.tools(runner: runner, folderTree: sharedThere)["notes_move"]!([
                 "id": .string(noteID), "folder": "Tattoos",
@@ -3128,7 +3134,9 @@ final class NotesOrganizeTests: XCTestCase {
         let done = try await all["notes_delete"]!(["id": .string(noteID), "revisionBefore": .string(token)])
         XCTAssertEqual(done.objectValue?["verified"], true)
         let old = NotesDeleteToken.oldPrefix + token.dropFirst(NotesDeleteToken.prefix.count)
-        let message = await refusal { try await all["notes_delete"]!(["id": .string(noteID), "revisionBefore": .string(old)]) }
+        let message = await refusal {
+            try await all["notes_delete"]!(["id": .string(noteID), "revisionBefore": .string(old)])
+        }
         XCTAssertTrue(message?.contains("earlier version") == true, message ?? "deleted")
     }
 
@@ -3171,7 +3179,10 @@ final class NotesOrganizeTests: XCTestCase {
         _ = try await tools(runner: runner, mapper: mapper)["notes_move"]!([
             "id": .string(noteID), "folder": "DefaultFolder-CloudKit",
         ])
-        XCTAssertEqual(runner.recorded.last { $0.name == "moveNote" }?.parameters.last, .string("x-coredata://ABC/ICFolder/p4"))
+        XCTAssertEqual(
+            runner.recorded.last { $0.name == "moveNote" }?.parameters.last,
+            .string("x-coredata://ABC/ICFolder/p4")
+        )
     }
 
     func testRenameFolderAcceptsAFolderID() async throws {
@@ -3190,10 +3201,13 @@ final class NotesOrganizeTests: XCTestCase {
             "notes": [.object(["identifier": .string(noteUUID), "expectedFolderIdentifier": .string(folderUUID)])]
         ]
         let runner = FakeRunner()
-        let refusing = tools(runner: runner, scopeCheck: { arguments in
-            asked.withLock { $0.append(arguments) }
-            throw NotesWriteError.invalid("outside the scope")
-        })
+        let refusing = tools(
+            runner: runner,
+            scopeCheck: { arguments in
+                asked.withLock { $0.append(arguments) }
+                throw NotesWriteError.invalid("outside the scope")
+            }
+        )
         let hash = Value.string(NotesContentHash.hash(of: "Plan\nline"))
         for (name, arguments): (String, [String: Value]) in [
             ("notes_delete", ["id": .string(noteID), "expectedContentHash": hash]),
