@@ -175,7 +175,7 @@ final class CaptureService: NSObject, Service {
             let autoExposure = arguments["autoExposure"]?.boolValue ?? true
             let autoFocus = arguments["autoFocus"]?.boolValue ?? true
             let autoWhiteBalance = arguments["autoWhiteBalance"]?.boolValue ?? true
-            let rawDelay = arguments["delay"].flatMap { Double($0) } ?? 1.0
+            let rawDelay = arguments["delay"].flatMap(\.numberValue) ?? 1.0
             guard rawDelay.isFinite, (0.0 ... 60.0).contains(rawDelay) else {
                 throw NSError(
                     domain: "CaptureServiceError",
@@ -413,7 +413,7 @@ final class CaptureService: NSObject, Service {
                     rawValue: arguments["format"]?.stringValue ?? AudioFormat.default.rawValue
                 )
                 ?? .mp4
-            let rawDuration = arguments["duration"].flatMap { Double($0) } ?? 10.0
+            let rawDuration = arguments["duration"].flatMap(\.numberValue) ?? 10.0
             guard rawDuration.isFinite, (1.0 ... 300.0).contains(rawDuration) else {
                 throw NSError(
                     domain: "CaptureServiceError",
@@ -473,7 +473,7 @@ final class CaptureService: NSObject, Service {
             try await Task.sleep(for: .seconds(duration + 0.5))
             recorder.stop()
             let audioData = try Data(contentsOf: tempURL)
-            return Value.data(mimeType: format.mimeType, audioData)
+            return Value.binary(mimeType: format.mimeType, audioData)
         }
 
         Tool(
@@ -740,7 +740,7 @@ final class CaptureService: NSObject, Service {
                             }
 
                             timeoutTask.cancel()
-                            let screenshotValue = Value.data(mimeType: format.mimeType, imageData)
+                            let screenshotValue = Value.binary(mimeType: format.mimeType, imageData)
                             await resumeOnce(.success(screenshotValue))
                         } catch {
                             timeoutTask.cancel()
@@ -838,7 +838,7 @@ private class PhotoCaptureDelegate: NSObject, AVCapturePhotoCaptureDelegate {
                 mimeType = format.mimeType
             }
 
-            let imageValue = Value.data(mimeType: mimeType, processedData)
+            let imageValue = Value.binary(mimeType: mimeType, processedData)
             complete(with: .success(imageValue))
         } catch {
             complete(with: .failure(error))

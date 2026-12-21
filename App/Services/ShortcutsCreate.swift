@@ -149,7 +149,7 @@ enum ShortcutsCreate {
         switch value {
         case .null:
             throw ShortcutsCreateError.invalid("\(path) can't be null; leave the parameter out")
-        case .data:
+        case .string where value.binaryValue != nil:
             throw ShortcutsCreateError.invalid("\(path) can't be binary data")
         case .array(let items):
             for (index, item) in items.enumerated() {
@@ -196,8 +196,7 @@ enum ShortcutsCreate {
         case .bool(let flag): return flag
         case .int(let number): return number
         case .double(let number): return number
-        case .string(let text): return text
-        case .data(_, let data): return data
+        case .string(let text): return value.binaryValue?.data ?? text
         case .array(let items): return items.map(plistObject)
         case .object(let object): return object.mapValues(plistObject)
         }

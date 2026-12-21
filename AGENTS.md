@@ -50,6 +50,15 @@ A client allocates a card frame from the tool list before a call runs and cannot
 - **One call, one card at most:** Batch tools emit one summary card; bulk work uses guarded batch tools in one call.
 - Every new tool must take a side in `ListedToolsShapeTests.testReadsGetNoCardAndChangesGetOneUnlessRoutine`.
 
+## Skills
+
+iMCP+ serves its own guides through the MCP Skills extension, one folder for each area in `App/ServerSkills.bundle`. `ServerSkills.toolPrefixes` says which tools each is about, and a client sees a skill only while it is offered one of them.
+
+- A change to a tool's name, guards or limits goes into its skill in the same commit. `ServerSkillsTests` fails when a skill names a tool that doesn't exist, or a tool has no skill.
+- They are public and for every user: no personal rules, no `imcp.dev` setup, no retired engine names. Oliver's own rules are in the `mac:imcp` skill of `personal-plugins`.
+- Clients get them only over MCP 2026-07-28, which has no sessions. Remote access answers it (`RemoteAccessServer.answerStateless`). Local `imcp-server` connections use the earlier handshake, because the approval window hangs on `initialize`.
+- Keep `skill://` paths. Changing a skill's files makes a client ask the person about it again.
+
 ## Build, verify, install, release, and upstream PRs
 
 - **Bootstrap secrets:** Gitignored `Shared/Mobile/GeneratedBootstrapSecrets.swift` is required (`Scripts/generate-bootstrap-secrets.sh` creates it).

@@ -168,7 +168,7 @@ final class MobileToolsTests: XCTestCase {
     /// MCP requires `"type": "object"`, and strict clients drop every tool if one schema lacks it.
     func testSchemasAreObjectsAtTheRoot() throws {
         for tool in MobileTools.all(backend: backend) {
-            let schema = try Value(tool.inputSchema)
+            let schema = try Value(encoding: tool.inputSchema)
             XCTAssertEqual(schema.objectValue?["type"], "object", tool.name)
         }
     }

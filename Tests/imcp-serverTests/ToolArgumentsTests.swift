@@ -6,7 +6,7 @@ final class ToolArgumentsTests: XCTestCase {
     /// Values of every type that JSON has, except null.
     private let values: [(type: String, value: Value)] = [
         ("string", "text"), ("bool", true), ("integer", 5), ("number", 1.5), ("array", ["text"]),
-        ("object", ["key": "text"]), ("data", .data(mimeType: "text/plain", Data("text".utf8))),
+        ("object", ["key": "text"]),
     ]
 
     private func date(_ string: String) -> Date? {

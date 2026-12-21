@@ -13,7 +13,7 @@ struct ToolInputError: LocalizedError, CustomStringConvertible {
 /// such as Home and the iOS app, before the call reaches that process.
 enum ToolInput {
     static func validate(_ input: [String: Value], schema: JSONSchema) throws {
-        try validate(.object(input), schema: Value(schema), path: "arguments")
+        try validate(.object(input), schema: Value(encoding: schema), path: "arguments")
     }
 
     private static func validate(_ value: Value, schema: Value, path: String) throws {

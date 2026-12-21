@@ -4996,7 +4996,7 @@ final class MailService: NSObject, Service, NSOpenSavePanelDelegate, Sendable {
             if output == "content", let mimeType,
                 mimeType.hasPrefix("image/") || mimeType.hasPrefix("audio/")
             {
-                return .data(mimeType: mimeType, data)
+                return .binary(mimeType: mimeType, data)
             }
             attachment["@type"] = .string("MediaObject")
             return [

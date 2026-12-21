@@ -1691,6 +1691,13 @@ extension RemoteAccessServer {
                 tokenStore.token(id: tokenID)?.name
                 ?? OAuthAuthority.shared.grant(id: tokenID)?.displayName
                 ?? "Remote access"
+            // A session belongs to an access token or to an OAuth grant.
+            // Read current permissions so that revoking or editing applies at once.
+            let isToolAllowed: @Sendable (Tool) async -> Bool = { tool in
+                (tokenStore.token(id: tokenID)?.permissions ?? OAuthAuthority.shared.grant(id: tokenID)?.permissions)?
+                    .allows(tool) ?? false
+            }
+            await networkManager.serveSkills(on: server, gate: gate, isToolAllowed: isToolAllowed)
             await networkManager.registerHandlers(
                 for: server,
                 connectionID: UUID(),
@@ -1702,12 +1709,7 @@ extension RemoteAccessServer {
                         ?? initialClientName
                 },
                 isRemote: true,
-                isToolAllowed: { tool in
-                    // A session belongs to an access token or to an OAuth grant.
-                    // Read current permissions so that revoking or editing applies at once.
-                    (tokenStore.token(id: tokenID)?.permissions ?? OAuthAuthority.shared.grant(id: tokenID)?.permissions)?
-                        .allows(tool) ?? false
-                }
+                isToolAllowed: isToolAllowed
             )
             return server
         }
@@ -1716,13 +1718,23 @@ extension RemoteAccessServer {
 
 extension MCP.Server {
     /// A server for one client connection.
-    static func iMCP() -> MCP.Server {
+    ///
+    /// - Parameters:
+    ///   - gate: Asks for approval when the client sends `initialize`. `nil` for a client that is already approved.
+    ///   - protocolVersions: The MCP revisions that the connection can carry.
+    static func iMCP(
+        gate: ConnectionApprovalGate? = nil,
+        protocolVersions: [String] = MCP.Version.stateless + MCP.Version.handshake
+    ) -> MCP.Server {
         // Some clients, such as ChatGPT,
         // describe the server to the model with only the first line of the instructions,
         // so keep them on one line.
         MCP.Server(
-            name: Bundle.main.name ?? "iMCP",
-            version: Bundle.main.serverVersion,
+            info: .init(
+                name: Bundle.main.name ?? "iMCP",
+                version: Bundle.main.serverVersion,
+                title: ServerIdentity.title
+            ),
             instructions: """
                 Use iMCP for apps and data on the user's Mac: \
                 Calendar, Contacts, Location, Mail, Maps, Messages, Music, Notes, Phone, Photos, Reminders, Shortcuts, Voice Memos, Voicemail, Weather, \
@@ -1734,7 +1746,9 @@ extension MCP.Server {
                 prompts: .init(listChanged: true),
                 resources: .init(listChanged: true),
                 tools: .init(listChanged: true)
-            )
+            ),
+            configuration: .init(protocolVersions: protocolVersions),
+            admissionCheck: gate?.admissionCheck
         )
     }
 }
@@ -1756,12 +1770,14 @@ actor MCPConnectionManager {
         self.transport = SocketTransport(descriptor: descriptor)
 
         // MCP server instance for this connection.
-        self.server = MCP.Server.iMCP()
+        // The app approves a socket connection when the client sends `initialize`,
+        // so the connection serves only the revisions that have it. A newer client falls back to one.
+        self.server = MCP.Server.iMCP(gate: approvalGate, protocolVersions: MCP.Version.handshake)
     }
 
     /// Starts the server and asks `approvalHandler` to approve the client's `initialize` request.
     /// The handler returns how iMCP admitted the connection, or `nil` to deny it.
-    func start(approvalHandler: @escaping (MCP.Client.Info) async -> ClientAdmission?) async throws {
+    func start(approvalHandler: @escaping (MCP.Implementation) async -> ClientAdmission?) async throws {
         do {
             log.notice("Starting MCP server for connection: \(self.connectionID)")
             // Register handlers only after the user approves the connection.
@@ -1769,6 +1785,7 @@ actor MCPConnectionManager {
             let publicHost =
                 await parentManager.preferredPublicHost()
                 ?? DevBootstrap.cloudflareHostname
+            await parentManager.serveSkills(on: server, gate: approvalGate)
             try await server.start(
                 transport: IdentityTransport(
                     transport,
@@ -1804,7 +1821,7 @@ actor MCPConnectionManager {
             // but leaves the socket open. Close it.
             Task { [weak self] in
                 guard let self else { return }
-                await self.server.waitUntilCompleted()
+                try? await self.server.waitUntilFinished()
                 await self.parentManager.removeConnection(self.connectionID)
             }
         } catch {
@@ -1953,7 +1970,7 @@ actor ServerNetworkManager {
     /// and the app that started it, for the dialog's icon.
     /// The handler returns how iMCP admitted the connection, or `nil` to deny it.
     typealias ConnectionApprovalHandler =
-        @Sendable (UUID, MCP.Client.Info, String?, PairingOffer?, ClientVerification, URL?) async -> ClientAdmission?
+        @Sendable (UUID, MCP.Implementation, String?, PairingOffer?, ClientVerification, URL?) async -> ClientAdmission?
     private var connectionApprovalHandler: ConnectionApprovalHandler?
 
     /// Called when a connection closes,
@@ -2421,6 +2438,20 @@ actor ServerNetworkManager {
         setupTimeoutTasks.removeValue(forKey: connectionID)?.cancel()
     }
 
+    /// Serves the skills about the tools that the client is offered. Call it before `server` starts.
+    /// `gate` and `isToolAllowed` are as in ``registerHandlers(for:connectionID:client:gate:clientNameProvider:isRemote:confirmWrite:isToolAllowed:notAllowedMessage:)``.
+    func serveSkills(
+        on server: MCP.Server,
+        gate: ConnectionApprovalGate,
+        isToolAllowed: (@Sendable (Tool) async -> Bool)? = nil
+    ) async {
+        await server.serveSkills(
+            from: ServerSkillCatalog(skills: ServerSkills.bundled, gate: gate) { [weak self] in
+                await self?.offeredNativeToolNames(isToolAllowed: isToolAllowed) ?? []
+            }
+        )
+    }
+
     /// Registers the handlers for an approved connection.
     /// Each handler checks `gate` again,
     /// so that no request reaches a tool before approval.
@@ -2445,7 +2476,7 @@ actor ServerNetworkManager {
         // The engines' prompts, resources, and completions go to a client
         // only while it may call the engine's tools, under the same settings and token permissions.
         // Reminders, Notes, and Mail prompts, resources, and completions follow each client's offered native tools.
-        await server.withApprovedMethodHandler(ListPrompts.self, gate: gate) { [weak self] _ in
+        await server.setApprovedHandler(for: ListPrompts.self, gate: gate) { [weak self] _, _ in
             log.debug("Handling ListPrompts request for \(connectionID)")
             let availableNative = await self?.offeredNativeToolNames(isToolAllowed: isToolAllowed) ?? []
             var prompts: [Prompt] = []
@@ -2461,7 +2492,7 @@ actor ServerNetworkManager {
             return ListPrompts.Result(prompts: prompts)
         }
 
-        await server.withApprovedMethodHandler(GetPrompt.self, gate: gate) { [weak self] params in
+        await server.setApprovedHandler(for: GetPrompt.self, gate: gate) { [weak self] params, _ in
             log.notice("Prompt request from \(connectionID): \(params.name)")
             if let needs = RemindersOffers.promptNeeds(params.name) {
                 guard await self?.offeredNativeAllowed(needs, isToolAllowed: isToolAllowed) ?? false,
@@ -2493,7 +2524,7 @@ actor ServerNetworkManager {
             throw MCPError.invalidParams("Prompt not found: \(params.name)")
         }
 
-        await server.withApprovedMethodHandler(ListResources.self, gate: gate) { [weak self] _ in
+        await server.setApprovedHandler(for: ListResources.self, gate: gate) { [weak self] _, _ in
             log.debug("Handling ListResources request for \(connectionID)")
             let availableNative = await self?.offeredNativeToolNames(isToolAllowed: isToolAllowed) ?? []
             // iMCP's own widgets hold no data of the person's, so every client may read them.
@@ -2507,7 +2538,7 @@ actor ServerNetworkManager {
             return ListResources.Result(resources: resources)
         }
 
-        await server.withApprovedMethodHandler(ListResourceTemplates.self, gate: gate) { [weak self] _ in
+        await server.setApprovedHandler(for: ListResourceTemplates.self, gate: gate) { [weak self] _, _ in
             log.debug("Handling ListResourceTemplates request for \(connectionID)")
             let availableNative = await self?.offeredNativeToolNames(isToolAllowed: isToolAllowed) ?? []
             var templates: [Resource.Template] = []
@@ -2523,16 +2554,10 @@ actor ServerNetworkManager {
             return ListResourceTemplates.Result(templates: templates)
         }
 
-        await server.withApprovedMethodHandler(ReadResource.self, gate: gate) { [weak self] params in
+        await server.setApprovedHandler(for: ReadResource.self, gate: gate) { [weak self] params, _ in
             log.notice("Resource request from \(connectionID): \(params.uri, privacy: .private)")
             if let widget = AppWidget(uri: params.uri), let contents = widget.contents(for: params.uri) {
                 return contents
-            }
-            // The Reminders skill is static text with no personal data, like the widgets.
-            if params.uri == RemindersOffers.skillURI {
-                return ReadResource.Result(contents: [
-                    .text(RemindersOffers.skillText, uri: params.uri, mimeType: "text/markdown")
-                ])
             }
             if let kind = RemindersOffers.resourceKind(for: params.uri) {
                 return try await self?.nativeRemindersResource(
@@ -2560,8 +2585,8 @@ actor ServerNetworkManager {
             throw MCPError.invalidParams("Resource not found: \(params.uri)")
         }
 
-        await server.withApprovedMethodHandler(Complete.self, gate: gate) { [weak self] params in
-            if let toolName = NotesOffers.completionTool(for: params.ref, argumentName: params.argument.name) {
+        await server.setApprovedHandler(for: Complete.self, gate: gate) { [weak self] params, _ in
+            if let toolName = NotesOffers.completionTool(for: params.reference, argumentName: params.argument.name) {
                 return await self?.nativeNotesCompletion(
                     toolName: toolName,
                     argumentName: params.argument.name,
@@ -2572,7 +2597,7 @@ actor ServerNetworkManager {
             return Complete.Result(completion: .init(values: []))
         }
 
-        await server.withApprovedMethodHandler(ListTools.self, gate: gate) { [weak self] _ in
+        await server.setApprovedHandler(for: ListTools.self, gate: gate) { [weak self] _, _ in
             guard let self = self else {
                 return ListTools.Result(tools: [])
             }
@@ -2588,8 +2613,8 @@ actor ServerNetworkManager {
             let isPhoneClient = client.isPairedPhone
             return ListTools.Result(
                 tools: tools,
-                _meta: isPhoneClient
-                    ? Metadata(additionalFields: [
+                meta: isPhoneClient
+                    ? Metadata(fields: [
                         "imcp.note": .string(
                             "This is the live list of tools on the user's Mac. When the person asks which tools the Mac has, or what it can do, answer from this list and its count, never from any other list of actions."
                         )
@@ -2598,10 +2623,10 @@ actor ServerNetworkManager {
             )
         }
 
-        await server.withApprovedMethodHandler(CallTool.self, gate: gate) { [weak self] params in
+        await server.setApprovedHandler(for: CallTool.self, gate: gate) { [weak self] params, _ in
             guard let self = self else {
                 return CallTool.Result(
-                    content: [.text(text: "Server unavailable", annotations: nil, _meta: nil)],
+                    content: [.text("Server unavailable")],
                     isError: true
                 )
             }
@@ -2672,7 +2697,7 @@ actor ServerNetworkManager {
                 log.notice("Tool call rejected: iMCP is quitting")
                 await record(.denied, detail: "iMCP+ is quitting")
                 return CallTool.Result(
-                    content: [.text(text: RunningCalls.refusal, annotations: nil, _meta: nil)],
+                    content: [.text(RunningCalls.refusal)],
                     isError: true
                 )
             }
@@ -2686,9 +2711,7 @@ actor ServerNetworkManager {
                 return CallTool.Result(
                     content: [
                         .text(
-                            text: "iMCP+ is currently disabled. Please enable it to use tools.",
-                            annotations: nil,
-                            _meta: nil
+                            "iMCP+ is currently disabled. Please enable it to use tools."
                         )
                     ],
                     isError: true
@@ -2699,7 +2722,7 @@ actor ServerNetworkManager {
                 log.notice("Tool call rejected: \(params.name) is retired")
                 await record(.denied, detail: "Retired tool")
                 return CallTool.Result(
-                    content: [.text(text: refusal, annotations: nil, _meta: nil)],
+                    content: [.text(refusal)],
                     isError: true
                 )
             }
@@ -2712,9 +2735,7 @@ actor ServerNetworkManager {
                 return CallTool.Result(
                     content: [
                         .text(
-                            text: "\(toolLabel) is turned off in iMCP+ settings.",
-                            annotations: nil,
-                            _meta: nil
+                            "\(toolLabel) is turned off in iMCP+ settings."
                         )
                     ],
                     isError: true
@@ -2727,7 +2748,7 @@ actor ServerNetworkManager {
                 log.notice("Tool call rejected: \(params.name) is local only")
                 await record(.denied, detail: "Local-only tool from a remote client")
                 return CallTool.Result(
-                    content: [.text(text: refusal, annotations: nil, _meta: nil)],
+                    content: [.text(refusal)],
                     isError: true
                 )
             }
@@ -2743,10 +2764,8 @@ actor ServerNetworkManager {
                     return CallTool.Result(
                         content: [
                             .text(
-                                text: notAllowedMessage?(toolTitle ?? params.name)
-                                    ?? "The iMCP+ access token for this client doesn't allow \(toolLabel).",
-                                annotations: nil,
-                                _meta: nil
+                                notAllowedMessage?(toolTitle ?? params.name)
+                                    ?? "The iMCP+ access token for this client doesn't allow \(toolLabel)."
                             )
                         ],
                         isError: true
@@ -2758,7 +2777,7 @@ actor ServerNetworkManager {
             // which also stands in for the Mac's own confirmation window.
             var siriConfirmed = false
             if let confirmWrite, let tool = matchedTool, effectiveIsWrite {
-                guard await confirmWrite(tool, callArguments, params._meta) else {
+                guard await confirmWrite(tool, callArguments, params.meta) else {
                     log.notice("Tool call rejected: \(params.name) has no valid Siri confirmation")
                     let detail = client.isPairedPhone ? "No confirmation from the iPhone" : "No confirmation from Siri"
                     let message =
@@ -2769,9 +2788,7 @@ actor ServerNetworkManager {
                     return CallTool.Result(
                         content: [
                             .text(
-                                text: message,
-                                annotations: nil,
-                                _meta: nil
+                                message
                             )
                         ],
                         isError: true
@@ -2790,9 +2807,7 @@ actor ServerNetworkManager {
                 return CallTool.Result(
                     content: [
                         .text(
-                            text: "A reference is a file on this Mac. Remote clients must set output to image.",
-                            annotations: nil,
-                            _meta: nil
+                            "A reference is a file on this Mac. Remote clients must set output to image."
                         )
                     ],
                     isError: true
@@ -2873,27 +2888,23 @@ actor ServerNetworkManager {
                             serviceName: serviceName,
                             isWrite: serviceTool?.isWrite ?? defaultIsWrite
                         )
-                        switch value {
-                        case .data(let mimeType?, let data) where mimeType.hasPrefix("audio/"):
+                        switch value.binaryValue {
+                        case (let mimeType, let data)? where mimeType.hasPrefix("audio/"):
                             return CallTool.Result(
                                 content: [
                                     .audio(
-                                        data: data.base64EncodedString(),
-                                        mimeType: mimeType,
-                                        annotations: nil,
-                                        _meta: nil
+                                        data,
+                                        mimeType: mimeType
                                     )
                                 ],
                                 isError: false
                             )
-                        case .data(let mimeType?, let data) where mimeType.hasPrefix("image/"):
+                        case (let mimeType, let data)? where mimeType.hasPrefix("image/"):
                             return CallTool.Result(
                                 content: [
                                     .image(
-                                        data: data.base64EncodedString(),
-                                        mimeType: mimeType,
-                                        annotations: nil,
-                                        _meta: nil
+                                        data,
+                                        mimeType: mimeType
                                     )
                                 ],
                                 isError: false
@@ -2908,17 +2919,17 @@ actor ServerNetworkManager {
                             let data = try encoder.encode(value)
                             let text = String(decoding: data, as: UTF8.self)
 
-                            var content: [MCP.Tool.Content] = [.text(text: text, annotations: nil, _meta: nil)]
+                            var content: [MCP.Tool.Content] = [.text(text)]
                             // After the result, which stays the first text for cards and scripts to read.
                             if isRemote, !client.isPairedPhone,
                                 let note = await self.answerNote?(effectiveIsWrite && changed, false)
                             {
-                                content.append(.text(text: note, annotations: nil, _meta: nil))
+                                content.append(.text(note))
                             }
                             return CallTool.Result(
                                 content: content,
                                 isError: false,
-                                _meta: AppWidget.resultMeta(
+                                meta: AppWidget.resultMeta(
                                     for: tool,
                                     viewData: viewData.data,
                                     changed: changed
@@ -2949,9 +2960,9 @@ actor ServerNetworkManager {
                             message += "\n" + note
                         }
                         return CallTool.Result(
-                            content: [.text(text: message, annotations: nil, _meta: nil)],
+                            content: [.text(message)],
                             isError: true,
-                            _meta: AppWidget.failureMeta(for: tool)
+                            meta: AppWidget.failureMeta(for: tool)
                         )
                     }
                 }
@@ -2974,7 +2985,7 @@ actor ServerNetworkManager {
             )
             return CallTool.Result(
                 content: [
-                    .text(text: "Tool not found or service not enabled: \(params.name)", annotations: nil, _meta: nil)
+                    .text("Tool not found or service not enabled: \(params.name)")
                 ],
                 isError: true
             )

@@ -673,7 +673,7 @@ final class MapsService: NSObject, Service {
                     #endif
 
                     continuation.resume(
-                        returning: .data(mimeType: "image/png", pngData)
+                        returning: .binary(mimeType: "image/png", pngData)
                     )
                 }
             }

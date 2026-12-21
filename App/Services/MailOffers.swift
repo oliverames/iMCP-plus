@@ -16,12 +16,12 @@ enum MailOffers {
                     Prompt.Argument(
                         name: "account",
                         description: "Optional account name or address to focus on.",
-                        required: false
+                        isRequired: false
                     ),
                     Prompt.Argument(
                         name: "limit",
                         description: "Maximum inbox messages to inspect (default 20).",
-                        required: false
+                        isRequired: false
                     ),
                 ]
             ),
@@ -36,17 +36,17 @@ enum MailOffers {
                     Prompt.Argument(
                         name: "message_id",
                         description: "Message identifier or ROWID to reply to.",
-                        required: true
+                        isRequired: true
                     ),
                     Prompt.Argument(
                         name: "tone",
                         description: "Optional tone (for example: concise, formal, friendly).",
-                        required: false
+                        isRequired: false
                     ),
                     Prompt.Argument(
                         name: "instructions",
                         description: "Optional points to cover in the reply.",
-                        required: false
+                        isRequired: false
                     ),
                 ]
             ),
@@ -104,8 +104,8 @@ enum MailOffers {
         }
 
         return GetPrompt.Result(
-            description: description,
-            messages: [.user(.text(text: text))]
+            messages: [.user(.text(text))],
+            description: description
         )
     }
 

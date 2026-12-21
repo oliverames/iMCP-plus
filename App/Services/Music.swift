@@ -111,7 +111,7 @@ final class MusicService: Service {
 
             var position: Double?
             if let value = arguments["position"], !value.isNull {
-                guard let parsed = Double(value), parsed.isFinite else {
+                guard let parsed = value.numberValue, parsed.isFinite else {
                     throw NSError(
                         domain: "MusicServiceError",
                         code: 11,

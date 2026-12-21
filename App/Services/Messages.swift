@@ -1304,7 +1304,7 @@ final class MessageService: NSObject, Service, NSOpenSavePanelDelegate {
             name = ((name as NSString).deletingPathExtension) + ".jpg"
         }
         if asContent, let mime, mime.hasPrefix("image/") || mime.hasPrefix("audio/") {
-            return .data(mimeType: mime, content)
+            return .binary(mimeType: mime, content)
         }
         var part: [String: Value] = [
             "@type": "MediaObject",

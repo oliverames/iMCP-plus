@@ -617,17 +617,17 @@ final class ServerIdentityTests: XCTestCase {
     }
 
     func testAClientSeesTheIdentityInTheInitializeResult() async throws {
-        let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()
+        let (clientTransport, serverTransport) = InMemoryTransport.makePair()
         let server = MCP.Server(name: "iMCP", version: "1")
         try await server.start(transport: IdentityTransport(serverTransport, origin: "https://imcp.dev"))
         let client = MCP.Client(name: "test", version: "1")
         let result = try await client.connect(transport: clientTransport)
 
-        XCTAssertEqual(result.serverInfo.title, "iMCP+")
-        XCTAssertEqual(result.serverInfo.websiteUrl, "https://imcp.dev")
-        XCTAssertEqual(result.serverInfo.icons?.first?.src, "https://imcp.dev/icon-512.png")
-        XCTAssertEqual(result.serverInfo.icons?.first?.mimeType, "image/png")
-        XCTAssertEqual(result.serverInfo.icons?.first?.sizes, ["512x512"])
+        XCTAssertEqual(result.serverInfo?.title, "iMCP+")
+        XCTAssertEqual(result.serverInfo?.websiteURL, "https://imcp.dev")
+        XCTAssertEqual(result.serverInfo?.icons?.first?.src, "https://imcp.dev/icon-512.png")
+        XCTAssertEqual(result.serverInfo?.icons?.first?.mimeType, "image/png")
+        XCTAssertEqual(result.serverInfo?.icons?.first?.sizes, ["512x512"])
         await client.disconnect()
         await server.stop()
     }

@@ -1275,7 +1275,7 @@ actor MobileService: MobileBackend {
         try await server.start(transport: channel)
         let limit = Self.toolSessionLimit
         await withTaskGroup(of: Void.self) { group in
-            group.addTask { await server.waitUntilCompleted() }
+            group.addTask { try? await server.waitUntilFinished() }
             group.addTask {
                 try? await Task.sleep(for: limit)
                 guard !Task.isCancelled else { return }
@@ -1322,9 +1322,13 @@ actor MobileService: MobileBackend {
         transportMode: MobileTransportMode
     ) async throws {
         do {
-            let client = MCP.Client(name: "iMCP", version: Bundle.main.shortVersionString ?? "unknown")
+            let client = MCP.Client(
+                name: "iMCP",
+                version: Bundle.main.shortVersionString ?? "unknown",
+                configuration: .handshake
+            )
             let result = try await client.connect(transport: channel)
-            guard result.serverInfo.name == MobileLink.serverName else {
+            guard result.serverInfo?.name == MobileLink.serverName else {
                 throw MobileError("The connected app isn't iMCP+ for iOS.")
             }
             let link = MobileRemoteLink(
@@ -2333,7 +2337,7 @@ final class MobileRemoteLink: MobilePeerLink, @unchecked Sendable {
         if await channel.isClosed { throw MobileLinkLost() }
         let client = self.client
         let channel = self.channel
-        let (content, isError) = try await withThrowingTaskGroup(of: ([MCP.Tool.Content], Bool?).self) { group in
+        let (content, isError) = try await withThrowingTaskGroup(of: ([MCP.Tool.Content], Bool).self) { group in
             group.addTask {
                 do {
                     let result = try await client.callTool(name: tool, arguments: input)
@@ -2365,7 +2369,7 @@ final class MobileRemoteLink: MobilePeerLink, @unchecked Sendable {
             if case .text(let text, _, _) = item { return text }
             return nil
         }
-        if isError == true {
+        if isError {
             var message = texts.joined(separator: "\n")
             if message.hasPrefix("Error: ") { message.removeFirst("Error: ".count) }
             throw MobileError(message)

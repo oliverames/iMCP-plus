@@ -155,7 +155,6 @@ private func workspaceSmartBool(_ value: Value) -> Bool {
     case .string(let text): return !text.isEmpty
     case .array(let items): return !items.isEmpty
     case .object(let fields): return !fields.isEmpty
-    case .data(_, let data): return !data.isEmpty
     case .null: return false
     }
 }

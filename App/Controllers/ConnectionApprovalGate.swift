@@ -3,7 +3,7 @@ import MCP
 /// The approval state of one MCP connection.
 ///
 /// The SDK runs each request in its own task
-/// and returns from `Server.start(transport:initializeHook:)`
+/// and returns from `Server.start(transport:)`
 /// before the client sends `initialize`.
 /// A client can send other requests before `initialize`,
 /// or while its `initialize` waits for the user to decide.
@@ -17,6 +17,26 @@ actor ConnectionApprovalGate {
     }
 
     private var state = State.pending
+    private var onInitialize: (@Sendable (MCP.Implementation) async throws -> Void)?
+
+    /// The check for `Server.init(admissionCheck:)`, which runs before the server answers `initialize`.
+    ///
+    /// ``MCP/Server/start(transport:gate:admit:registerHandlers:)`` sets what it asks.
+    /// The other requests that reach the check have no approved handler, so ``requireApproval()`` refuses them.
+    nonisolated var admissionCheck: MCP.Server.AdmissionCheck {
+        { context in
+            guard context.method == Initialize.name, let client = context.clientInfo else { return }
+            try await self.initialize(client)
+        }
+    }
+
+    private func initialize(_ client: MCP.Implementation) async throws {
+        try await onInitialize?(client)
+    }
+
+    fileprivate func setInitializeHandler(_ handler: @escaping @Sendable (MCP.Implementation) async throws -> Void) {
+        onInitialize = handler
+    }
 
     /// Asks for a decision on the first `initialize` of the connection.
     ///
@@ -62,7 +82,7 @@ actor ConnectionApprovalGate {
     }
 }
 
-extension MCP.Client.Info {
+extension MCP.Implementation {
     /// The name that the client gives for itself in `initialize`: its title, or else its name.
     /// Any process can choose it.
     var reportedName: String { title ?? name }
@@ -70,7 +90,7 @@ extension MCP.Client.Info {
 
 extension ClientAdmission {
     /// Returns the client that tool calls show, from what it sent in `initialize`.
-    func toolCallClient(for clientInfo: MCP.Client.Info) -> ToolCallClient {
+    func toolCallClient(for clientInfo: MCP.Implementation) -> ToolCallClient {
         toolCallClient(reportedName: clientInfo.reportedName, claimedName: clientInfo.name)
     }
 }
@@ -78,6 +98,7 @@ extension ClientAdmission {
 extension MCP.Server {
     /// Starts the server and registers handlers
     /// only after the user approves the connection.
+    /// The server must have been made with the gate's ``ConnectionApprovalGate/admissionCheck``.
     ///
     /// - Parameters:
     ///   - transport: The transport for the connection.
@@ -87,7 +108,7 @@ extension MCP.Server {
     func start(
         transport: any Transport,
         gate: ConnectionApprovalGate,
-        approve: @escaping @Sendable (Client.Info) async -> Bool,
+        approve: @escaping @Sendable (MCP.Implementation) async -> Bool,
         registerHandlers: @escaping @Sendable () async -> Void
     ) async throws {
         try await start(
@@ -114,13 +135,15 @@ extension MCP.Server {
     func start<Admission: Sendable>(
         transport: any Transport,
         gate: ConnectionApprovalGate,
-        admit: @escaping @Sendable (Client.Info) async -> Admission?,
+        admit: @escaping @Sendable (MCP.Implementation) async -> Admission?,
         registerHandlers: @escaping @Sendable (Admission) async -> Void
     ) async throws {
-        try await start(transport: transport) { clientInfo, _ in
+        await gate.setInitializeHandler { [weak gate] clientInfo in
+            guard let gate else { throw MCPError.connectionClosed }
             let admission = try await gate.approve { await admit(clientInfo) }
             await registerHandlers(admission)
         }
+        try await start(transport: transport)
     }
 
     /// Sends `notification` only if the user approved the connection.
@@ -141,15 +164,14 @@ extension MCP.Server {
 
     /// Registers a handler that refuses requests
     /// until the user approves the connection.
-    @discardableResult
-    func withApprovedMethodHandler<M: Method>(
-        _ type: M.Type,
+    func setApprovedHandler<M: Method>(
+        for type: M.Type,
         gate: ConnectionApprovalGate,
-        handler: @escaping @Sendable (M.Parameters) async throws -> M.Result
-    ) -> Self {
-        withMethodHandler(type) { parameters in
+        handler: @escaping @Sendable (M.Parameters, HandlerContext) async throws -> M.Result
+    ) {
+        setHandler(for: type) { parameters, context in
             try await gate.requireApproval()
-            return try await handler(parameters)
+            return try await handler(parameters, context)
         }
     }
 }

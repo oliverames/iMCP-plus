@@ -201,7 +201,7 @@ enum MacMCPClient: Sendable {
             device: credentials.device,
             key: SymmetricKey(data: credentials.key)
         )
-        let meta = Metadata(additionalFields: [SiriWriteConfirmation.metaKey: confirmation.metaValue])
+        let meta = Metadata(fields: [SiriWriteConfirmation.metaKey: confirmation.metaValue])
         let value = try await bounded(timeout, what: "The Mac didn't answer in time.") {
             try await onLAN(credentials, timeout: timeout) { client in
                 let result = try await Self.callResult(client, name: name, arguments: received, meta: meta)
@@ -334,14 +334,16 @@ enum MacMCPClient: Sendable {
         let transport = HTTPClientTransport(
             endpoint: endpoint.url,
             configuration: configuration,
-            streaming: false,
+            opensStandaloneStream: false,
             requestModifier: { request in
-                var request = request
                 request.setValue("Bearer \(endpoint.token)", forHTTPHeaderField: "Authorization")
-                return request
             }
         )
-        let client = Client(name: "iMCP iOS", version: Bundle.main.shortVersionString ?? "unknown")
+        let client = Client(
+            name: "iMCP iOS",
+            version: Bundle.main.shortVersionString ?? "unknown",
+            configuration: .handshake
+        )
         do {
             try await client.connect(transport: transport)
         } catch {
@@ -429,17 +431,14 @@ enum MacMCPClient: Sendable {
         }
     }
 
-    /// Calls one tool and returns its whole result, structured content included, which the
-    /// client's convenience call drops. The value Siri reads is `ToolResultText`'s.
+    /// Calls one tool and returns its whole result, structured content included. The value Siri reads is `ToolResultText`'s.
     static func callResult(
         _ client: MCP.Client,
         name: String,
         arguments: [String: Value],
         meta: Metadata? = nil
     ) async throws -> MCP.CallTool.Result {
-        let context: MCP.RequestContext<MCP.CallTool.Result> =
-            try await client.callTool(name: name, arguments: arguments, meta: meta)
-        return try await context.value
+        try await client.callTool(name: name, arguments: arguments, meta: meta)
     }
 
     /// The arguments of a JSON object, as a tool takes them. An empty string is no arguments.

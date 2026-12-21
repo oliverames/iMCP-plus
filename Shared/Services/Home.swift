@@ -789,7 +789,6 @@ enum HomeConfirmation {
             case .int(let number): String(number)
             case .double(let number): String(number)
             case .null: "null"
-            default: "\(value)"
             }
         }
         let details = input.keys.sorted().map { key in

@@ -49,7 +49,11 @@ enum MacLANClient {
             let start = ContinuousClock.now
             do {
                 let channel = try await dial(candidate, device: device, name: name, key: key, timeout: timeout)
-                let client = MCP.Client(name: "iMCP iOS", version: Bundle.main.shortVersionString ?? "unknown")
+                let client = MCP.Client(
+                    name: "iMCP iOS",
+                    version: Bundle.main.shortVersionString ?? "unknown",
+                    configuration: .handshake
+                )
                 do {
                     try await client.connect(transport: channel)
                 } catch {

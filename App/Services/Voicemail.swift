@@ -237,7 +237,7 @@ final class VoicemailService: NSObject, Service, NSOpenSavePanelDelegate {
             guard let audio else {
                 throw AudioError.notFound(id)
             }
-            return Value.data(mimeType: audio.mimeType, audio.data)
+            return Value.binary(mimeType: audio.mimeType, audio.data)
         }
     }
 

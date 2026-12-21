@@ -237,7 +237,7 @@ struct RemoteSessionRecords: @unchecked Sendable {
 
 private struct FixedSessionID: SessionIDGenerator {
     let id: String
-    func generateSessionID() -> String { id }
+    func makeSessionID() -> String { id }
 }
 
 actor RemoteAccessServer {
@@ -338,6 +338,21 @@ actor RemoteAccessServer {
         var announcesToolList = false
     }
 
+    /// The server that answers the requests of one caller that carry no session (MCP 2026-07-28 and later).
+    private struct StatelessServer {
+        let transport: StatelessHTTPServerTransport
+        let server: MCP.Server
+        var lastActivity: Date
+    }
+
+    /// A caller has one stateless server for each public name it uses, because the server names that site and its icons.
+    private struct StatelessKey: Hashable {
+        /// The access token or OAuth grant.
+        let callerID: UUID
+        /// The public name, or `nil` on the tailnet.
+        let host: String?
+    }
+
     private let tokenStore: AccessTokenStore
     private let stateDirectory: URL
     private let makeNode: @Sendable (TailnetNodeConfiguration) async throws -> any TailnetNode
@@ -408,6 +423,9 @@ actor RemoteAccessServer {
     private var failedAuth = KeyedAuthLimiter()
     private var peers: [String: (peer: TailnetPeer?, expires: Date)] = [:]
     private var sessions: [String: Session] = [:]
+    private var statelessServers: [StatelessKey: StatelessServer] = [:]
+    /// Stateless servers that are starting, so that requests arriving together start one only once.
+    private var startingStatelessServers: [StatelessKey: Task<MCP.HTTPResponse?, Never>] = [:]
     /// Counts the times that every session closed,
     /// so that a session that was starting then can tell that it's stale.
     private var sessionEpoch = 0
@@ -912,7 +930,7 @@ actor RemoteAccessServer {
                             .error(
                                 statusCode: 503,
                                 .invalidRequest("Service Unavailable: iMCP+ is busy. Try again shortly."),
-                                extraHeaders: ["Retry-After": "5"]
+                                headers: ["Retry-After": "5"]
                             )
                         )
                         return (busy, keepAlive: false)
@@ -972,9 +990,9 @@ actor RemoteAccessServer {
             path: message.path
         )
         let context = HTTPValidationContext(
-            httpMethod: message.method,
+            method: message.method,
             sessionID: nil,
-            isInitializationRequest: false,
+            isInitializeRequest: false,
             supportedProtocolVersions: MCP.Version.supported
         )
         if validator.validate(request, context: context) != nil {
@@ -1245,9 +1263,9 @@ actor RemoteAccessServer {
             path: message.path
         )
         let context = HTTPValidationContext(
-            httpMethod: message.method,
+            method: message.method,
             sessionID: nil,
-            isInitializationRequest: false,
+            isInitializeRequest: false,
             supportedProtocolVersions: MCP.Version.supported
         )
         if let rejection = originValidator.validate(request, context: context) {
@@ -1352,9 +1370,9 @@ actor RemoteAccessServer {
             path: message.path
         )
         let context = HTTPValidationContext(
-            httpMethod: message.method,
+            method: message.method,
             sessionID: nil,
-            isInitializationRequest: false,
+            isInitializeRequest: false,
             supportedProtocolVersions: MCP.Version.supported
         )
 
@@ -1440,7 +1458,7 @@ actor RemoteAccessServer {
                     .error(
                         statusCode: 429,
                         .invalidRequest("Too Many Requests: Try again later."),
-                        extraHeaders: ["Retry-After": String(retryAfter)]
+                        headers: ["Retry-After": String(retryAfter)]
                     )
                 ), false
             )
@@ -1475,7 +1493,7 @@ actor RemoteAccessServer {
         return .error(
             statusCode: 401,
             .invalidRequest("Unauthorized: Send an access token in the Authorization header."),
-            extraHeaders: [HTTPHeaderName.wwwAuthenticate: challenge]
+            headers: [HTTPHeaderName.wwwAuthenticate: challenge]
         )
     }
 
@@ -1497,7 +1515,10 @@ actor RemoteAccessServer {
         peer: TailnetPeer?,
         validator: OriginValidator
     ) async -> MCP.HTTPResponse {
-        if let sessionID = request.header(HTTPHeaderName.sessionID) {
+        if request.statelessProtocolVersion != nil {
+            return await answerStateless(message, request, caller: caller, peer: peer, validator: validator)
+        }
+        if let sessionID = request.value(forHeader: HTTPHeaderName.sessionID) {
             if sessions[sessionID] == nil {
                 await restoreSession(sessionID, for: message, request, caller: caller, peer: peer, validator: validator)
             }
@@ -1511,10 +1532,10 @@ actor RemoteAccessServer {
             let rpcMethod = message.method == "POST" ? Self.rpcMethod(of: message.body) : nil
             if rpcMethod != nil { sessions[sessionID]?.pendingCalls += 1 }
             var response = await session.transport.handleRequest(request)
-            if case .stream(let stream, let headers) = response {
+            if case .stream(let stream) = response.body {
                 sessions[sessionID]?.openStreams += 1
                 if rpcMethod != nil {
-                    response = .stream(tracking(stream, sessionID: sessionID), headers: headers)
+                    response = .stream(tracking(stream, sessionID: sessionID), headers: response.headers)
                 }
             } else if rpcMethod != nil {
                 callAnswered(sessionID: sessionID)
@@ -1522,11 +1543,11 @@ actor RemoteAccessServer {
             if rpcMethod == "tools/list", response.statusCode == 200 {
                 await toolListWasFetched(by: caller.id)
             } else if rpcMethod != nil, sessions[sessionID]?.announcesToolList == true,
-                case .stream(let stream, let headers) = response
+                case .stream(let stream) = response.body
             {
                 // A client that keeps no stream open for notices (claude.ai keeps none) hears it here.
                 sessions[sessionID]?.announcesToolList = false
-                response = .stream(Self.announcingToolListChange(before: stream), headers: headers)
+                response = .stream(Self.announcingToolListChange(before: stream), headers: response.headers)
                 log.notice("Told \(caller.name, privacy: .public) that its tool list changed")
             }
             if message.method == "DELETE", response.statusCode == 200 {
@@ -1540,6 +1561,141 @@ actor RemoteAccessServer {
             return .error(statusCode: 400, .invalidRequest("Bad Request: Mcp-Session-Id header is required."))
         }
         return await startSession(with: request, caller: caller, peer: peer, validator: validator)
+    }
+
+    /// Answers a request of MCP 2026-07-28 or later, which has no session.
+    ///
+    /// The token and its permissions are checked on every request, as in a session.
+    /// The server behind the answer is kept between requests only to save making it again.
+    private func answerStateless(
+        _ message: HTTPRequestMessage,
+        _ request: MCP.HTTPRequest,
+        caller: Caller,
+        peer: TailnetPeer?,
+        validator: OriginValidator
+    ) async -> MCP.HTTPResponse {
+        let context = HTTPValidationContext(
+            method: message.method,
+            sessionID: nil,
+            isInitializeRequest: false,
+            supportedProtocolVersions: MCP.Version.supported
+        )
+        if let rejection = validator.validate(request, context: context) { return rejection }
+
+        let key = StatelessKey(callerID: caller.id, host: peer == nil ? Self.publicHost(of: request) : nil)
+        if statelessServers[key] == nil {
+            let starting =
+                startingStatelessServers[key]
+                ?? Task { await startStatelessServer(key, caller: caller, peer: peer) }
+            startingStatelessServers[key] = starting
+            let failure = await starting.value
+            startingStatelessServers[key] = nil
+            if let failure { return failure }
+            // Another device can have started it, and the token is that device's now.
+            if let rejection = bindToken(of: caller, to: peer) { return rejection }
+        }
+        guard let running = statelessServers[key] else { return Self.unavailableResponse }
+        statelessServers[key]?.lastActivity = Date()
+        let response = await running.transport.handleRequest(request)
+        if response.statusCode == 200, message.method == "POST", Self.rpcMethod(of: message.body) == "tools/list" {
+            await toolListWasFetched(by: caller.id)
+        }
+        return response
+    }
+
+    /// Starts the server for a caller's requests without a session, and returns the answer to give if it can't.
+    private func startStatelessServer(
+        _ key: StatelessKey,
+        caller: Caller,
+        peer: TailnetPeer?
+    ) async -> MCP.HTTPResponse? {
+        let epoch = sessionEpoch
+        await closeIdleSessions()
+        guard epoch == sessionEpoch, let server = await makeSessionServer(caller.id), epoch == sessionEpoch else {
+            return Self.unavailableResponse
+        }
+        // The origin is checked before each request gets here.
+        let transport = StatelessHTTPServerTransport(
+            validators: [
+                AcceptHeaderValidator(mode: .requiresJSON),
+                ContentTypeValidator(),
+                ProtocolVersionValidator(),
+            ]
+        )
+        do {
+            try await server.start(transport: Self.identified(transport, host: key.host))
+        } catch {
+            log.error("Couldn't start a server for remote requests without a session: \(error)")
+            return .error(statusCode: 500, .internalError("Internal error: The server couldn't start."))
+        }
+        // The token could be deleted or its access could end while the server started.
+        guard epoch == sessionEpoch, isCurrent(caller) else {
+            await server.stop()
+            return Self.unavailableResponse
+        }
+        if let rejection = bindToken(of: caller, to: peer) {
+            await server.stop()
+            return rejection
+        }
+        statelessServers[key] = StatelessServer(transport: transport, server: server, lastActivity: Date())
+        tokenUsageHandler?()
+        announceStart(caller: caller, peer: peer)
+        return nil
+    }
+
+    /// Whether the caller's token still exists. An OAuth grant is checked by the server's own permissions.
+    private func isCurrent(_ caller: Caller) -> Bool {
+        guard let token = caller.token else { return true }
+        return tokenStore.token(id: token.id)?.secretHash == token.secretHash
+    }
+
+    /// Ties an access token to the tailnet device that uses it, and returns the answer to give if it can't.
+    /// A request through Funnel has no device to bind the token to.
+    private func bindToken(of caller: Caller, to peer: TailnetPeer?) -> MCP.HTTPResponse? {
+        guard let peer, let token = caller.token else { return nil }
+        do {
+            try tokenStore.bind(token, to: .init(stableID: peer.stableID, name: peer.deviceName))
+            return nil
+        } catch AccessTokenStore.BindingError.differentDevice {
+            return Self.rejectDevice(peer)
+        } catch is AccessTokenStore.StorageError {
+            // A binding that isn't saved could let another device claim the token later.
+            log.error("Couldn't save a remote access token's device")
+            return .error(statusCode: 503, .internalError("Service Unavailable: iMCP+ couldn't save the token."))
+        } catch {
+            return Self.unauthorizedResponse
+        }
+    }
+
+    /// Tells the owner that a remote client connected.
+    private func announceStart(caller: Caller, peer: TailnetPeer?) {
+        sessionStartedHandler?(
+            ConnectionNotificationInfo(
+                clientName: ClientName.sanitized(caller.name),
+                publisher: nil,
+                isSigned: false,
+                route: peer.map { .tailnet(device: ClientName.sanitized($0.deviceName)) } ?? .internet,
+                trust: caller.token == nil ? .oauth : .accessToken,
+                access: .init(caller.permissions)
+            )
+        )
+        log.notice(
+            "Remote session started with token \(caller.name, privacy: .public) from \(peer?.deviceName ?? "the internet", privacy: .public)"
+        )
+    }
+
+    /// The public name that a request reached iMCP under.
+    private static func publicHost(of request: MCP.HTTPRequest) -> String? {
+        request.value(forHeader: "Host")?.split(separator: ":").first.map { $0.lowercased() }
+    }
+
+    /// Public HTTPS requests serve icons from that host; private tailnet HTTP falls back to a bundled data URI.
+    private static func identified(_ transport: any Transport, host: String?) -> IdentityTransport {
+        IdentityTransport(
+            transport,
+            origin: ServerIdentity.origin(forHost: host),
+            fallbackIconDataURI: ServerIdentity.bundledIconDataURI()
+        )
     }
 
     /// Starts a session again under the ID the client holds, when iMCP+ restarted or closed it since.
@@ -1580,7 +1736,7 @@ actor RemoteAccessServer {
                 restoring: sessionID
             )
             // The server is ready once it has answered.
-            if case .stream(let stream, _) = response {
+            if case .stream(let stream) = response.body {
                 do { for try await _ in stream {} } catch {}
                 streamEnded(sessionID: sessionID)
             }
@@ -1635,28 +1791,18 @@ actor RemoteAccessServer {
         let transport = StatefulHTTPServerTransport(
             sessionIDGenerator: restoredID.map { FixedSessionID(id: $0) as any SessionIDGenerator }
                 ?? UUIDSessionIDGenerator(),
-            validationPipeline: StandardValidationPipeline(validators: [
+            validators: [
                 validator,
-                AcceptHeaderValidator(mode: .sseRequired),
+                AcceptHeaderValidator(mode: .requiresEventStream),
                 ContentTypeValidator(),
                 ProtocolVersionValidator(),
                 SessionValidator(),
-            ])
+            ]
         )
         let tokenID = caller.id
         do {
-            // Public HTTPS requests serve icons from that host; private tailnet HTTP falls back to a bundled data URI.
-            let host =
-                peer == nil
-                ? request.headers.first { $0.key.lowercased() == "host" }?.value
-                    .split(separator: ":").first.map(String.init)
-                : nil
             try await server.start(
-                transport: IdentityTransport(
-                    transport,
-                    origin: ServerIdentity.origin(forHost: host),
-                    fallbackIconDataURI: ServerIdentity.bundledIconDataURI()
-                )
+                transport: Self.identified(transport, host: peer == nil ? Self.publicHost(of: request) : nil)
             )
         } catch {
             log.error("Couldn't start a remote session: \(error)")
@@ -1677,26 +1823,12 @@ actor RemoteAccessServer {
             await server.stop()
             return response
         }
-        do {
-            // A request through Funnel has no device to bind the token to.
-            if let peer, let token = caller.token {
-                try tokenStore.bind(token, to: .init(stableID: peer.stableID, name: peer.deviceName))
-            }
-        } catch {
+        if let rejection = bindToken(of: caller, to: peer) {
             await server.stop()
-            switch error {
-            case AccessTokenStore.BindingError.differentDevice:
-                return peer.map(Self.rejectDevice) ?? Self.unauthorizedResponse
-            case is AccessTokenStore.StorageError:
-                // A binding that isn't saved could let another device claim the token later.
-                log.error("Couldn't save a remote access token's device: \(error)")
-                return .error(statusCode: 503, .internalError("Service Unavailable: iMCP+ couldn't save the token."))
-            default:
-                return Self.unauthorizedResponse
-            }
+            return rejection
         }
         var openStreams = 0
-        if case .stream = response { openStreams = 1 }
+        if case .stream = response.body { openStreams = 1 }
         sessions[sessionID] = Session(
             tokenID: tokenID,
             deviceID: peer?.stableID,
@@ -1721,19 +1853,7 @@ actor RemoteAccessServer {
                 as: sessionID
             )
         }
-        sessionStartedHandler?(
-            ConnectionNotificationInfo(
-                clientName: ClientName.sanitized(caller.name),
-                publisher: nil,
-                isSigned: false,
-                route: peer.map { .tailnet(device: ClientName.sanitized($0.deviceName)) } ?? .internet,
-                trust: caller.token == nil ? .oauth : .accessToken,
-                access: .init(caller.permissions)
-            )
-        )
-        log.notice(
-            "Remote session started with token \(caller.name, privacy: .public) from \(peer?.deviceName ?? "the internet", privacy: .public)"
-        )
+        announceStart(caller: caller, peer: peer)
         return response
     }
 
@@ -1745,7 +1865,7 @@ actor RemoteAccessServer {
         .error(
             statusCode: 401,
             .invalidRequest("Unauthorized: Send an iMCP+ access token in the Authorization header."),
-            extraHeaders: [HTTPHeaderName.wwwAuthenticate: #"Bearer realm="iMCP""#]
+            headers: [HTTPHeaderName.wwwAuthenticate: #"Bearer realm="iMCP""#]
         )
     }
 
@@ -1794,12 +1914,14 @@ actor RemoteAccessServer {
         // open; the client starts a new session on its next request.
         let cutoff = Date().addingTimeInterval(-idleSessionTimeout)
         await closeSessions { $0.lastActivity < cutoff }
+        await closeStatelessServers { $1.lastActivity < cutoff }
     }
 
     /// Closes every session, including the ones that are starting.
     private func closeAllSessions() async {
         sessionEpoch += 1
         await closeSessions { _ in true }
+        await closeStatelessServers { _, _ in true }
     }
 
     private func closeSessions(where predicate: (Session) -> Bool) async {
@@ -1816,10 +1938,22 @@ actor RemoteAccessServer {
         }
     }
 
+    private func closeStatelessServers(where predicate: (StatelessKey, StatelessServer) -> Bool) async {
+        let closing = statelessServers.filter(predicate)
+        for key in closing.keys {
+            statelessServers.removeValue(forKey: key)
+        }
+        for running in closing.values {
+            await running.transport.disconnect()
+            await running.server.stop()
+        }
+    }
+
     /// Ends the sessions that use a token, after the token is deleted or re-rolled.
     func closeSessions(forToken id: UUID) async {
         sessionRecords?.forget { _, record in record.tokenID == id }
         await closeSessions { $0.tokenID == id }
+        await closeStatelessServers { key, _ in key.callerID == id }
     }
 
     /// Tells clients to fetch their tool lists again.
@@ -1828,9 +1962,12 @@ actor RemoteAccessServer {
         for (sessionID, session) in sessions where id == nil || session.tokenID == id {
             sessions[sessionID]?.announcesToolList = true
         }
-        for session in sessions.values where id == nil || session.tokenID == id {
+        let servers =
+            sessions.values.filter { id == nil || $0.tokenID == id }.map(\.server)
+            + statelessServers.filter { id == nil || $0.key.callerID == id }.map(\.value.server)
+        for server in servers {
             do {
-                try await session.server.notify(ToolListChangedNotification.message())
+                try await server.notify(ToolListChangedNotification.message())
             } catch {
                 log.debug("Couldn't notify a remote session of a tool list change: \(error)")
             }
@@ -1838,7 +1975,7 @@ actor RemoteAccessServer {
     }
 
     private static func bearerToken(in request: MCP.HTTPRequest) -> String? {
-        FunnelPolicy.bearerToken(in: request.header(HTTPHeaderName.authorization))
+        FunnelPolicy.bearerToken(in: request.value(forHeader: HTTPHeaderName.authorization))
     }
 
     /// The digest of the list each token or grant last fetched, keyed by its id.
@@ -2081,7 +2218,7 @@ final class HTTPServerConnection: @unchecked Sendable {
             data.append(body)
             return await send(data)
         }
-        guard case .stream(let stream, var headers) = response else {
+        guard case .stream(let stream) = response.body else {
             let body = response.bodyData ?? Data()
             var data = HTTPResponseEncoder.head(
                 status: response.statusCode,
@@ -2093,6 +2230,7 @@ final class HTTPServerConnection: @unchecked Sendable {
             return await send(data)
         }
 
+        var headers = response.headers
         let sessionID = headers[HTTPHeaderName.sessionID]
         headers["X-Accel-Buffering"] = "no"
         let head = HTTPResponseEncoder.head(status: 200, headers: headers, contentLength: nil, keepAlive: keepAlive)

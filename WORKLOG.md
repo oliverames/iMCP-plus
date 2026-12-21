@@ -1,3 +1,20 @@
+## 2026-12-21 - iMCP+ serves skills for every service; Swift MCP SDK 1.0
+
+**What changed**
+
+- `App/ServerSkills.bundle` has 17 skills: one for each area, and `access` for missing tools and refused calls. They replace the single Reminders guide and take over the general guidance of the private `mac:imcp` skill. `ServerSkillCatalog` checks the client's approval and its offered tools on every request.
+- The Swift MCP SDK moved from 0.12.0 to 1.0.0, for the Skills extension and MCP 2026-07-28.
+- Remote access answers requests without a session. One server is kept for each token and closed with it. A token stays with the device that used it first, also when two devices race on the first request.
+- Local connections and the iPhone app stay on the earlier handshake.
+
+**Verified**: all 2584 tests in `imcp-serverTests`, the Mac Release build and the iOS build. Live, through the public address with Claude Code 2.1.354: MCP 2026-07-28 negotiated, 16 skills listed (Photos is off), the Notes skill loaded, one of its references read, and `notes_status` called.
+
+**Seen while testing**: Claude Code gives a server 5 seconds to answer `server/discover` when it starts, and otherwise uses the earlier handshake for that session, without skills. On a Mac at a load of 200, every connector missed it. It also remembers a server that was older before an update, in `~/.claude/state/mcp-discover-verdicts.json`. Reconnecting the one server in `/mcp` picked the new version up.
+
+**Not done**: skills over local `imcp-server` connections.
+
+---
+
 ## 2026-12-21 - Notes edits are saved once, after their checks; last NotesCTL gaps
 
 **What changed**
