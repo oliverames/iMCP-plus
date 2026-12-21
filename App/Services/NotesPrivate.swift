@@ -2375,6 +2375,7 @@ enum NotesPrivate {
                 bridge: bridge,
                 runner: runner,
                 editor: editor,
+                cards: cards,
                 attachmentGuard: attachmentGuard
             )
         }
@@ -2442,6 +2443,7 @@ enum NotesPrivate {
                 bridge: bridge,
                 runner: runner,
                 editor: editor,
+                cards: cards,
                 attachmentGuard: attachmentGuard
             )
         }
@@ -2528,6 +2530,18 @@ enum NotesLinkCards {
             out["cardImageHeight"] = preview.imageHeight
         }
         return out
+    }
+
+    /// A card's preview made from the address alone, for a page that gave none.
+    @MainActor
+    static func bare(_ url: URL, title: String?) -> Preview? {
+        let metadata = LPLinkMetadata()
+        metadata.originalURL = url
+        metadata.url = url
+        metadata.title = title ?? url.host
+        guard let archived = try? NSKeyedArchiver.archivedData(withRootObject: metadata, requiringSecureCoding: true)
+        else { return nil }
+        return Preview(title: metadata.title, summary: nil, metadata: archived)
     }
 
     static let fallbackNote =

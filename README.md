@@ -1498,7 +1498,9 @@ so tags, tables, links, and checklists stay),
 TopoText plans and checks the edits, and Notes' own editor applies them; `dryRun` previews them and
 works while changes are off; `requireNonSystemPaper` refuses to edit a Quick Note
 (a system Paper note), checked when the edit is planned and again when it is written;
-`operations` takes the Notes engine's edit operations, with exact match counts, selectors by style, runs, and quotes;
+`operations` takes the Notes engine's edit operations, with exact match counts, selectors by style, runs
+(with a text color), quotes, and dividers, tables, files, and link cards, which can also take the place of an
+attachment or table; `scopeGuard` refuses the edit when a named note or folder has moved or is inside a forbidden folder;
 `format_text` also sets or removes a web or mail link on text; `set_cell`,
 `delete_attachment`, `move_attachment`, and `insert_attachment` change a table cell or an attachment through
 Notes' own code, one per call, after backing up the attachment details, the table's cells, and a deleted

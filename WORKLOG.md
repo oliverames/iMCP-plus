@@ -1,3 +1,22 @@
+## 2026-12-21 - notes_edit takes the engine forms it still refused
+
+**What changed**: `notes_edit`'s `operations` now cover the forms left in #124.
+
+- Runs take `color` (`#RRGGBB`), kept as Notes' `TTColor`. A run without one clears it, as with the other formats.
+- Divider, table, attachment and rich link blocks. The native planner puts a U+FFFC where each goes, `edit_apply` carries them as `objects`, and the bridge makes each with Notes' own code in the same save as the text. A dry run makes nothing. Attachment files follow `insert_attachment`'s rules (the attachments folder, 25 MB).
+- An attachment or table alone in its paragraph can be replaced with blocks. Its rows, file and table text are backed up first. Tags, the title's source attachment and a paragraph shared with text are refused.
+- `scopeGuard`, with `forbiddenFolderIdentifiers`, is checked in a fresh context when the edit is planned and again in the write.
+
+Still refused by name: `noteLink` runs, as in NotesCTL, and attachment blocks from the clipboard.
+
+**Difference from NotesCTL**: it also puts guarded notes and folders into the save, so a move made between the check and the save conflicts. Here they are only read just before the write.
+
+**Verified**: 260 tests across the Notes edit, private Notes, selector probe, engine and tool-shape classes, and swift-format lint. The bridge compiles without warnings and the Mac app links; the full build still stops at the cloudflared pin (#125).
+
+**Not verified**: nothing is installed, and the new bridge code has not run against a live Notes store.
+
+---
+
 ## 2026-12-21 - NotesCTL 1.0.0 parity: folder deletion, edit operations, one-off templates
 
 **What changed**: closed the gaps an audit against NotesCTL 1.0.0 (MIT, credited in `App/THIRD-PARTY-NOTICES.md`) found, all in iMCP+'s own code.
@@ -13,7 +32,7 @@
 
 **Not verified**: nothing is installed, and none of the new bridge code has run against a live Notes store (folder delete, the Quick Note refusal, quote paragraphs). The full app build stops in `build-helper.sh`, because Homebrew's cloudflared is 2026.12.2 and the script pins 2026.12.1.
 
-**Left off at**: the live checks and the forms still refused (color runs, divider, table, attachment and rich link blocks, an attachment replaced with blocks, and `scopeGuard`) are in #124; the cloudflared pin is #125.
+**Left off at**: the live checks are in #124, and the forms that were still refused are in the entry above; the cloudflared pin is #125.
 
 ---
 

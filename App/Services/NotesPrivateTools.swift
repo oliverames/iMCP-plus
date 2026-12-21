@@ -934,6 +934,34 @@ enum NotesPrivateTools {
                         "The same switch as requireNonSystemPaper, under the snake_case spelling NotesCTL's edit took.",
                     default: false
                 ),
+                "scopeGuard": .object(
+                    description:
+                        "Refuse the edit unless the named notes and folders are where you expect, checked when the edit is planned and again in the call that writes. Name the note being edited in notes. Not with folderIdentifier",
+                    properties: [
+                        "notes": .array(
+                            description: "Notes that must each be in the folder given",
+                            items: .object(
+                                properties: [
+                                    "identifier": .string(description: "The note's id or UUID"),
+                                    "expectedFolderIdentifier": .string(
+                                        description: "The identifier of the folder it must be in"
+                                    ),
+                                ],
+                                required: ["identifier", "expectedFolderIdentifier"],
+                                additionalProperties: false
+                            )
+                        ),
+                        "folders": .array(
+                            description: "Folders that must still exist",
+                            items: .string()
+                        ),
+                        "forbiddenFolderIdentifiers": .array(
+                            description: "Folders that none of the notes and folders may be in, at any depth",
+                            items: .string()
+                        ),
+                    ],
+                    additionalProperties: false
+                ),
                 "edits": .array(
                     description: "The edits, in order",
                     items: edit,
@@ -942,7 +970,7 @@ enum NotesPrivateTools {
                 ),
                 "operations": .array(
                     description:
-                        "The Notes engine's edit operations instead of edits (its notes_preview_edit / notes_apply_edit shape): objects with op, a selector, a replacement (exactly one of text, runs or blocks) and expectedCount (default 1), the exact number of matches the note must have; every match is changed unless the selector's occurrence picks one. Selectors: {kind: text, text, scope: body (default), title or all, match: substring (default) or equals, occurrence}; {kind: blank, style, occurrence}, an empty paragraph of a style, which a replace with empty blocks deletes; {kind: styled, style, occurrence}, which only anchors an insert; {kind: attachment, identifier, expectedUti}, with empty blocks to delete it, alone in its call. op is replace (the default), insert_after (blocks after the matched paragraph), or trim_line_breaks_before (no replacement: a text selector with match equals and expectedStyle, expectedLineBreaksBefore, and lineBreaksBefore, the smaller number to leave; applying it needs revisionBefore). Runs take bold, italic, underline, strikethrough, highlight and link. Blocks are heading, subheading, body, quote, code, bulleted, dashed, numbered, checklist, and link with linkMode raw or hyperlink; a title block goes alone, in place of the whole title. Every selector is matched against the note as it stands, and operations that overlap are refused. Refused by name: divider, table, attachment and rich link blocks, an attachment replaced with blocks, and runs with color or noteLink. Pass edits or operations, not both",
+                        "The Notes engine's edit operations instead of edits (its notes_preview_edit / notes_apply_edit shape): objects with op, a selector, a replacement (exactly one of text, runs or blocks) and expectedCount (default 1), the exact number of matches the note must have; every match is changed unless the selector's occurrence picks one. Selectors: {kind: text, text, scope: body (default), title or all, match: substring (default) or equals, occurrence}; {kind: blank, style, occurrence}, an empty paragraph of a style, which a replace with empty blocks deletes; {kind: styled, style, occurrence}, which only anchors an insert; {kind: attachment, identifier, expectedUti}, an attachment or table alone in its paragraph, which blocks replace and empty blocks delete. op is replace (the default), insert_after (blocks after the matched paragraph), or trim_line_breaks_before (no replacement: a text selector with match equals and expectedStyle, expectedLineBreaksBefore, and lineBreaksBefore, the smaller number to leave; applying it needs revisionBefore). Runs take bold, italic, underline, strikethrough, highlight, color (#RRGGBB) and link. Blocks are heading, subheading, body, quote, code, bulleted, dashed, numbered, checklist, divider, table (rows of cells), attachment (file: a path inside the attachments folder, with an optional filename, or base64 with filename; optional uti, the type it must have) and link (linkMode rich, a link card and the default, raw or hyperlink); at most \(NotesEdit.maxEngineObjects) dividers, tables, files and cards per call. A dry run lists them (objects, removedAttachments) and makes none; a write that adds or replaces any backs up the note's attachment details first, and what it replaces (removedBackups). A title block goes alone, in place of the whole title. Every selector is matched against the note as it stands, and operations that overlap are refused. Refused by name: a noteLink run (use notes_link) and an attachment block from the clipboard (use notes_attach_clipboard). Pass edits or operations, not both",
                     items: .object(properties: [:], additionalProperties: true),
                     minItems: 1,
                     maxItems: 256

@@ -16,7 +16,8 @@ import TopoText
 /// attributes from, because there is no edited document to cut them from.
 ///
 /// An attachment (U+FFFC) is never created, moved to another paragraph or removed here: an edit may replace or
-/// move text around one, and a replaced range that holds attachments must be replaced by text with as many.
+/// move text around one, and a replaced range that holds attachments must be replaced by text with as many. Only the
+/// engine's operations go further: they name the paragraphs whose attachment goes, and add paragraphs that are one object.
 enum NativeNotesEdit {
     static let tableType = "com.apple.notes.table"
 
@@ -244,10 +245,11 @@ enum NativeNotesEdit {
 
         mutating func insert(
             _ pieces: [(units: [UInt16], spec: NotesEdit.ParagraphSpec)],
-            at position: NoteEdit.ParagraphPosition
+            at position: NoteEdit.ParagraphPosition,
+            addsObjects: Bool
         ) throws {
             guard !pieces.isEmpty else { return }
-            if pieces.contains(where: { $0.units.contains(0xFFFC) }) {
+            if pieces.contains(where: { $0.units.contains(0xFFFC) && !(addsObjects && $0.units == [0xFFFC]) }) {
                 throw NativeNotesEdit.fail(
                     "invalid_arguments",
                     "New paragraphs can't carry U+FFFC: an edit never adds an attachment."
@@ -317,12 +319,13 @@ enum NativeNotesEdit {
         mutating func delete(
             _ first: NoteEdit.ParagraphAnchor,
             through last: NoteEdit.ParagraphAnchor?,
-            keepingAttachments keep: Bool
+            keepingAttachments keep: Bool,
+            removingAttachments remove: Bool
         ) throws {
             var lower = try paragraph(first)
             var upper = try last.map { try paragraph($0) } ?? lower
             if upper < lower { swap(&lower, &upper) }
-            if lines[lower ... upper].contains(where: { $0.units.contains(0xFFFC) }) {
+            if !remove, lines[lower ... upper].contains(where: { $0.units.contains(0xFFFC) }) {
                 guard keep else {
                     throw NativeNotesEdit.fail(
                         "edit_would_delete_attachment",
@@ -354,6 +357,8 @@ enum NativeNotesEdit {
         _ edits: [NoteEdit],
         paragraphStyles: [Int: [NotesEdit.ParagraphSpec]],
         keepingAttachments: Set<Int> = [],
+        removingAttachments: Set<Int> = [],
+        addsObjects: Bool = false,
         to before: [NotesEdit.Paragraph]
     ) throws -> Result {
         var state = State(
@@ -383,7 +388,12 @@ enum NativeNotesEdit {
                 let offset = try state.offset(of: position)
                 try state.replace(offset ..< offset, with: Array(text.utf16))
             case .deleteParagraphs(let first, let last):
-                try state.delete(first, through: last, keepingAttachments: keepingAttachments.contains(index))
+                try state.delete(
+                    first,
+                    through: last,
+                    keepingAttachments: keepingAttachments.contains(index),
+                    removingAttachments: removingAttachments.contains(index)
+                )
             case .insertParagraphs(let paragraphs, let position):
                 let specs = paragraphStyles[index]
                 var pieces: [(units: [UInt16], spec: NotesEdit.ParagraphSpec)] = []
@@ -396,7 +406,7 @@ enum NativeNotesEdit {
                         .split(separator: "\n", omittingEmptySubsequences: false)
                     for line in lines { pieces.append((Array(line.utf16), spec)) }
                 }
-                try state.insert(pieces, at: position)
+                try state.insert(pieces, at: position, addsObjects: addsObjects)
             case .setChecked(let checked, let anchor):
                 let line = try state.paragraph(anchor)
                 guard state.lines[line].style == "checklist" else {
@@ -420,7 +430,8 @@ enum NativeNotesEdit {
                 checked: line.checked,
                 links: line.links,
                 fine: line.edited ? "" : line.fine,
-                attachmentTypes: line.types
+                attachmentTypes: line.types,
+                attachmentIDs: line.origin == .existing && line.id < before.count ? before[line.id].attachmentIDs : []
             )
             // A checklist item's state is changed as a format, so the key a paragraph is compared by stays as it was.
             if let check = state.checks.last(where: { $0.id == line.id }) { paragraph.checked = check.checked }

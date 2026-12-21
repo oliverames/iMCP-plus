@@ -478,38 +478,115 @@ final class NotesEditTests: XCTestCase {
         )
     }
 
-    func testAnAttachmentSelectorDeletesAloneAndCarriesItsType() throws {
+    func testAnAttachmentSelectorWithNoBlocksIsTheDeleteEditAndCarriesItsType() throws {
         let attachment = "11111111-2222-3333-4444-555555555555"
         let selector: [String: Any] = ["kind": "attachment", "identifier": attachment, "expectedUti": "public.jpeg"]
         let deletion = operation(selector, ["blocks": [Any]()])
         let made = try operations([deletion])
         XCTAssertEqual(made.objectEdit, .deleteAttachment(attachment))
         XCTAssertEqual(made.expectedUTI, "public.jpeg")
-        XCTAssertEqual(
-            operationCode([deletion, operation(["kind": "text", "text": "a"], ["text": "b"])]),
-            "invalid_edits"
+    }
+
+    /// A photo alone in its paragraph, one beside text, and a tag.
+    private var photoNote: [NotesEdit.Paragraph] {
+        func photo(_ text: String, _ id: String, _ type: String = "public.jpeg") -> NotesEdit.Paragraph {
+            NotesEdit.Paragraph(text: text, key: "k-\(id)", attachmentTypes: [type], attachmentIDs: [id])
+        }
+        return [
+            paragraph("Trip", style: "title"), photo("\u{FFFC}", "A1"), paragraph("Pack"), photo("See \u{FFFC}", "A2"),
+            photo("\u{FFFC}", "A3", "com.apple.notes.inlinetextattachment.hashtag"),
+        ]
+    }
+
+    func testBlocksTakeAnAttachmentsPlaceAndOnlyWhereItStandsAlone() throws {
+        func resolve(_ id: String, _ blocks: [[String: Any]]) throws -> NotesEdit.ResolvedOperations {
+            try NotesEdit.resolve(
+                [
+                    NotesEdit.EngineOperation(
+                        selector: .attachment(id, expectedUTI: nil),
+                        change: .blocks(try NotesEdit.engineParagraphs(blocks))
+                    )
+                ],
+                in: photoNote
+            )
+        }
+        func code(_ id: String) -> String? {
+            do {
+                _ = try resolve(id, [["type": "body", "text": "x"]])
+                return nil
+            } catch { return (error as? NotesPrivate.Failure)?.code }
+        }
+        let made = try resolve("A1", [["type": "table", "rows": [["a", 1], [NSNull(), true]]]])
+        XCTAssertEqual(made.objects, [.table([["a", "1"], ["", "true"]])])
+        XCTAssertEqual(made.removed, [.init(identifier: "A1", type: "public.jpeg", paragraph: 1)])
+        let native = try NativeNotesEdit.apply(
+            made.edits,
+            paragraphStyles: made.paragraphStyles,
+            removingAttachments: made.removingEdits,
+            addsObjects: true,
+            to: photoNote
         )
-        XCTAssertEqual(
-            operationCode([operation(selector, ["blocks": [["type": "body", "text": "x"]]])]),
-            "unsupported_replacement"
+        XCTAssertEqual(native.after.map(\.text), photoNote.map(\.text))
+        XCTAssertEqual(native.after.map(\.attachmentIDs), [[], [], [], ["A2"], ["A3"]])
+        // Without the operation's say, neither the delete nor the new object is allowed.
+        XCTAssertThrowsError(
+            try NativeNotesEdit.apply(made.edits, paragraphStyles: made.paragraphStyles, to: photoNote)
         )
+        XCTAssertEqual(code("A2"), "incompatible_selection")
+        XCTAssertEqual(code("A3"), "inline_attachment")
+        XCTAssertEqual(code("A9"), "attachment_not_found")
+    }
+
+    func testAColorOnARunIsSetAndAPlainRunClearsIt() throws {
+        let runs: [[String: Any]] = [["text": "red", "color": "#ff0000"], ["text": " plain"]]
+        let made = try resolved(
+            [operation(["kind": "text", "text": "Pack", "match": "equals"], ["runs": runs])],
+            on: [("title", "Trip"), ("body", "Pack")]
+        )
+        XCTAssertEqual(made.formats.map(\.color), [.set("#FF0000"), .clear])
+        XCTAssertEqual(
+            operationCode([operation(["kind": "text", "text": "a"], ["runs": [["text": "x", "color": "red"]]])]),
+            "invalid_color"
+        )
+    }
+
+    func testAScopeGuardIsCheckedAndExcludesTheFolderGuard() throws {
+        let one: [[String: Any]] = [["op": "delete_paragraph", "paragraph": ["index": 0]]]
+        let note: [String: Any] = ["identifier": id, "expectedFolderIdentifier": "F1"]
+        let scope: [String: Any] = ["notes": [note], "folders": ["F1"], "forbiddenFolderIdentifiers": ["F2"]]
+        let parsed = try NotesEdit.parse(["id": id, "dryRun": true, "edits": one, "scopeGuard": scope])
+        XCTAssertEqual(parsed.scopeGuard?.notes.first?.folder, "F1")
+        XCTAssertEqual(parsed.scopeGuard?.forbidden, ["F2"])
+        XCTAssertEqual(code(one, extra: ["scopeGuard": scope, "folderIdentifier": "F1"]), "invalid_arguments")
+        let refused: [Any] = [
+            [String: Any](), ["forbiddenFolderIdentifiers": ["F2"]], ["notes": [note, note]],
+            ["folders": ["F1", "f1"]], ["notes": [["identifier": id]]], ["folders": [" F1"]], "F1",
+        ]
+        for bad in refused {
+            XCTAssertEqual(code(one, extra: ["scopeGuard": bad]), "invalid_scopeGuard", "\(bad)")
+        }
+        XCTAssertNotNil(code(one, extra: ["scopeGuard": ["folders": ["F1"], "extra": 1]]))
     }
 
     func testEngineFormsNotesEditCannotDoAreRefusedNotDropped() {
         let selector: [String: Any] = ["kind": "text", "text": "Pack"]
-        for key in ["color", "noteLink"] {
-            XCTAssertEqual(
-                operationCode([operation(selector, ["runs": [["text": "x", key: "#FF0000"]]])]),
-                "unsupported_runs"
-            )
-        }
-        for block: [String: Any] in [
-            ["type": "divider"], ["type": "table", "rows": [["a"]]], ["type": "attachment", "file": "/a"],
-            ["type": "link", "url": "https://example.com"],
-        ] {
+        XCTAssertEqual(
+            operationCode([operation(selector, ["runs": [["text": "x", "noteLink": id]]])]),
+            "unsupported_runs"
+        )
+        let refused: [([String: Any], String)] = [
+            (["type": "attachment", "pasteboard": true], "unsupported_block"),
+            (["type": "attachment"], "invalid_blocks"),
+            (["type": "attachment", "file": "a.png"], "invalid_path"),
+            (["type": "attachment", "base64": "AAAA"], "missing_filename"),
+            (["type": "link", "url": "mailto:a@example.com"], "invalid_link"),
+            (["type": "link", "url": "https://example.com", "linkMode": "raw", "mode": "rich"], "invalid_blocks"),
+        ]
+        for (block, code) in refused {
             XCTAssertEqual(
                 operationCode([operation(selector, ["blocks": [block]], ["op": "insert_after"])]),
-                "unsupported_block"
+                code,
+                "\(block)"
             )
         }
         XCTAssertEqual(
@@ -2497,7 +2574,9 @@ final class NotesEditObjectTests: XCTestCase {
         privateFeatures: Bool = true,
         states: [NotesAttachmentState],
         plan: [String: Any] = [:],
-        applied: [String: Any] = ["verified": true, "changed": true]
+        applied: [String: Any] = ["verified": true, "changed": true],
+        operations: [[String: Any]]? = nil,
+        extra: [String: Any] = [:]
     ) async -> Ran {
         let defaults = TestDefaults.suite(named: "NotesEditObjectTests.\(UUID().uuidString)")!
         defaults.set(privateFeatures, forKey: NotesPrivate.settingKey)
@@ -2514,16 +2593,18 @@ final class NotesEditObjectTests: XCTestCase {
         let noteID = id
         let paragraphs: [[String: Any]] = [
             ["text": "Trip", "key": "a", "style": "title", "links": 0, "uti": [String]()],
-            ["text": "\u{FFFC}", "key": "b", "style": "body", "links": 0, "uti": ["public.jpeg"]],
+            ["text": "\u{FFFC}", "key": "b", "style": "body", "links": 0, "uti": ["public.jpeg"], "ids": [attachment]],
             ["text": "Pack", "key": "c", "style": "body", "links": 0, "uti": [String]()],
         ]
+        var arguments: [String: Any] = [
+            "id": id, "expectedContentHash": NotesContentHash.hash(of: "Plan"), "dryRun": dryRun,
+        ]
+        if let operations { arguments["operations"] = operations } else { arguments["edits"] = [edit] }
+        arguments.merge(extra) { $1 }
         do {
             let result = try await NotesPrivate.run(
                 tool: "notes_edit",
-                arguments: [
-                    "id": id, "expectedContentHash": NotesContentHash.hash(of: "Plan"), "dryRun": dryRun,
-                    "edits": [edit],
-                ],
+                arguments: arguments,
                 defaults: defaults,
                 bridge: { request in
                     calls.requests.append(request)
@@ -2536,14 +2617,127 @@ final class NotesEditObjectTests: XCTestCase {
                         ]
                     case "edit_object":
                         return request.args["dryRun"] as? Bool == true ? plan : applied
+                    case "edit_apply": return applied
                     default: return [:]
                     }
                 },
                 runner: NoteRunner(),
+                cards: NoCards(),
                 attachmentGuard: guarded
             )
             return Ran(calls: calls, result: result, error: nil, backups: backups)
         } catch { return Ran(calls: calls, result: nil, error: error, backups: backups) }
+    }
+
+    /// A page that gives no preview.
+    private struct NoCards: NotesLinkCardFetching {
+        func preview(for url: URL) async -> NotesLinkCards.Preview? { nil }
+    }
+
+    /// Replaces the photo with a table and a divider, and adds a file and a link card after the last paragraph.
+    private var objectOperations: [[String: Any]] {
+        [
+            [
+                "selector": ["kind": "attachment", "identifier": attachment],
+                "replacement": ["blocks": [["type": "table", "rows": [["a", "b"]]], ["type": "divider"]]],
+            ],
+            [
+                "op": "insert_after", "selector": ["kind": "text", "text": "Pack"],
+                "replacement": [
+                    "blocks": [
+                        ["type": "attachment", "base64": "aGk=", "filename": "hi.txt", "uti": "public.text"],
+                        ["type": "body", "text": "After"], ["type": "link", "url": "https://example.com/a"],
+                    ]
+                ],
+            ],
+        ]
+    }
+
+    func testObjectBlocksArePlannedInOrderAndMadeOnlyInTheWrite() async throws {
+        let dry = await run([:], dryRun: true, states: [rows(row(attachment))], operations: objectOperations)
+        XCTAssertNil(dry.error)
+        XCTAssertEqual(dry.calls.requests.map(\.action), ["edit_snapshot"])
+        let shown = try XCTUnwrap(dry.result?["objects"] as? [[String: Any]])
+        XCTAssertEqual(shown.map { $0["kind"] as? String }, ["table", "divider", "attachment", "link"])
+        XCTAssertEqual(shown.map { $0["paragraph"] as? Int }, [1, 2, 4, 6])
+        XCTAssertEqual(dry.result?["attachmentsKept"] as? Int, 0)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: dry.backups.path))
+
+        let ran = await run([:], states: [rows(row(attachment)), rows(row("B1"))], operations: objectOperations)
+        XCTAssertNil(ran.error)
+        let write = try XCTUnwrap(ran.calls.requests.last { $0.action == "edit_apply" })
+        XCTAssertEqual(write.args["mode"] as? String, "native")
+        XCTAssertEqual(
+            write.args["afterText"] as? String,
+            "Trip\n\u{FFFC}\n\u{FFFC}\nPack\n\u{FFFC}\nAfter\n\u{FFFC}"
+        )
+        let objects = try XCTUnwrap(write.args["objects"] as? [[String: Any]])
+        XCTAssertEqual(objects.map { $0["kind"] as? String }, ["table", "divider", "attachment", "link"])
+        let staged = try XCTUnwrap(objects[2]["path"] as? String)
+        XCTAssertEqual((staged as NSString).lastPathComponent, "hi.txt")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: staged), "The staged copy goes after the write.")
+        XCTAssertNotNil(objects[3]["cardMetadata"])
+        XCTAssertNotNil(ran.result?["cardNote"])
+        let removed = try XCTUnwrap(write.args["removedAttachments"] as? [[String: Any]])
+        XCTAssertEqual(removed.map { $0["identifier"] as? String }, [attachment])
+        let backup = try XCTUnwrap(ran.result?["attachmentBackup"] as? String)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: backup))
+        XCTAssertEqual(write.args["backupFolder"] as? String, (backup as NSString).deletingLastPathComponent)
+    }
+
+    /// The photo and the table are both one U+FFFC, so the text is the same before and after.
+    func testAnAttachmentReplacedWithOneObjectStillReachesTheBridge() async throws {
+        let ran = await run(
+            [:],
+            states: [rows(row(attachment)), rows(row("B1"))],
+            operations: [
+                [
+                    "selector": ["kind": "attachment", "identifier": attachment],
+                    "replacement": ["blocks": [["type": "table", "rows": [["a"]]]]],
+                ]
+            ]
+        )
+        XCTAssertNil(ran.error)
+        let write = try XCTUnwrap(ran.calls.requests.last { $0.action == "edit_apply" })
+        XCTAssertEqual(write.args["afterText"] as? String, "Trip\n\u{FFFC}\nPack")
+        XCTAssertFalse(try XCTUnwrap(write.args["hunks"] as? [Any]).isEmpty)
+    }
+
+    func testAReplacementIsRefusedWithoutABackupOrWithTheWrongFileType() async throws {
+        let unbacked = await run([:], states: [rows()], operations: objectOperations)
+        XCTAssertNotNil(unbacked.error)
+        XCTAssertFalse(unbacked.calls.requests.contains { $0.action == "edit_apply" })
+        let wrong = await run(
+            [:],
+            dryRun: true,
+            states: [rows(row(attachment))],
+            operations: [
+                [
+                    "op": "insert_after", "selector": ["kind": "text", "text": "Pack"],
+                    "replacement": [
+                        "blocks": [
+                            ["type": "attachment", "base64": "aGk=", "filename": "hi.txt", "uti": "public.image"]
+                        ]
+                    ],
+                ]
+            ]
+        )
+        XCTAssertEqual((wrong.error as? NotesPrivate.Failure)?.code, "invalid_uti")
+    }
+
+    func testTheScopeGuardReachesTheReadAndTheWrite() async throws {
+        let scope: [String: Any] = ["notes": [["identifier": id, "expectedFolderIdentifier": "F1"]]]
+        let ran = await run(
+            [:],
+            states: [rows(row(attachment)), rows(row("B1"))],
+            operations: objectOperations,
+            extra: ["scopeGuard": scope]
+        )
+        XCTAssertNil(ran.error)
+        for action in ["edit_snapshot", "edit_apply"] {
+            let request = try XCTUnwrap(ran.calls.requests.last { $0.action == action })
+            XCTAssertNotNil(request.args["scopeGuard"] as? [String: Any], action)
+        }
     }
 
     private var deletePlan: [String: Any] {

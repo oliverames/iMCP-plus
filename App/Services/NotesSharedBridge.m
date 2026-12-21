@@ -366,21 +366,80 @@ static void requireReadable(id note) {
     if (isLocked(note)) fail(@"note_locked", @"That note is password protected, so its contents cannot be read.");
 }
 
+static BOOL folderIsNamed(id folder, NSString *ident);
+
 /// Refuses unless the note is still in the folder the caller named, which is the scope guard the
 /// Notes engine's guarded writes take (its `folder_identifier`). The name is the folder's UUID or
 /// its x-coredata:// id.
 static void requireFolder(id note, id folderIdent) {
     if (![folderIdent isKindOfClass:[NSString class]] || ![folderIdent length]) return;
-    id folder = safeValue(note, @"folder");
-    BOOL ok = NO;
-    NSString *ident = strVal(folder, @"identifier");
-    if (ident && [ident caseInsensitiveCompare:folderIdent] == NSOrderedSame) ok = YES;
-    if (!ok && folder && [folderIdent hasPrefix:@"x-coredata://"]) {
-        NSURL *u = [NSURL URLWithString:folderIdent];
-        NSManagedObjectID *oid = u ? [[folder managedObjectContext].persistentStoreCoordinator managedObjectIDForURIRepresentation:u] : nil;
-        if (oid && [[folder objectID] isEqual:oid]) ok = YES;
+    if (!folderIsNamed(safeValue(note, @"folder"), folderIdent)) fail(@"folder_changed", [NSString stringWithFormat:@"The note is no longer in folder %@.", folderIdent]);
+}
+
+/// Whether `ident` (a folder's identifier or its x-coredata:// id) names `folder`.
+static BOOL folderIsNamed(id folder, NSString *ident) {
+    NSString *own = strVal(folder, @"identifier");
+    if (own && [own caseInsensitiveCompare:ident] == NSOrderedSame) return YES;
+    if (!folder || ![ident hasPrefix:@"x-coredata://"]) return NO;
+    NSURL *u = [NSURL URLWithString:ident];
+    NSManagedObjectID *oid = u ? [[folder managedObjectContext].persistentStoreCoordinator managedObjectIDForURIRepresentation:u] : nil;
+    return oid && [[folder objectID] isEqual:oid];
+}
+
+static id smartFolderParent(id folder);
+
+/// Refuses when `folder`, or any folder it is inside, is deleted or is one of `forbidden`.
+static void requireFolderChain(id folder, NSArray *forbidden, NSString *role) {
+    NSMutableSet *seen = [NSMutableSet set];
+    for (id at = folder; at; at = smartFolderParent(at)) {
+        NSManagedObjectID *oid = [at objectID];
+        if ([seen containsObject:oid]) fail(@"scope_conflict", [role stringByAppendingString:@" is in a folder that contains itself."]);
+        [seen addObject:oid];
+        if (boolVal(at, @"markedForDeletion")) fail(@"scope_conflict", [role stringByAppendingString:@" is in a folder that was deleted."]);
+        for (NSString *ident in forbidden) {
+            if (folderIsNamed(at, ident)) fail(@"scope_conflict", [NSString stringWithFormat:@"%@ is inside forbidden folder %@.", role, ident]);
+        }
     }
-    if (!ok) fail(@"folder_changed", [NSString stringWithFormat:@"The note is no longer in folder %@.", folderIdent]);
+}
+
+static id readFresh(id note, id (^block)(id freshNote, NSManagedObjectContext *fresh));
+
+/// The engine's `scopeGuard`: every named note must be in the folder given for it, the note being edited must be one of
+/// them, and no named note or folder may be deleted or inside a forbidden folder. Reads the store fresh, so a move made
+/// in Notes since is seen.
+static void requireScope(id note, id scope) {
+    if (scope == nil) return;
+    if (![scope isKindOfClass:[NSDictionary class]]) fail(@"invalid_request", @"The scope guard is malformed.");
+    NSArray *notes = [scope[@"notes"] isKindOfClass:[NSArray class]] ? scope[@"notes"] : @[];
+    NSArray *folders = [scope[@"folders"] isKindOfClass:[NSArray class]] ? scope[@"folders"] : @[];
+    NSArray *forbidden = [scope[@"forbiddenFolderIdentifiers"] isKindOfClass:[NSArray class]] ? scope[@"forbiddenFolderIdentifiers"] : @[];
+    (void)readFresh(note, ^id(id edited, NSManagedObjectContext *f) {
+        BOOL covered = NO;
+        for (NSDictionary *spec in notes) {
+            NSString *ident = spec[@"identifier"], *want = spec[@"expectedFolderIdentifier"];
+            id guarded = findNoteIn(f, ident);
+            NSString *role = [NSString stringWithFormat:@"Guarded note %@", ident];
+            if (boolVal(guarded, @"markedForDeletion")) fail(@"scope_conflict", [role stringByAppendingString:@" was deleted."]);
+            id folder = safeValue(guarded, @"folder");
+            if (!folderIsNamed(folder, want)) fail(@"scope_conflict", [NSString stringWithFormat:@"%@ is not in folder %@.", role, want]);
+            requireFolderChain(folder, forbidden, role);
+            if ([[guarded objectID] isEqual:[edited objectID]]) covered = YES;
+        }
+        if (!covered) fail(@"scope_conflict", @"scopeGuard.notes does not name the note being edited.");
+        for (NSString *ident in folders) {
+            NSString *role = [NSString stringWithFormat:@"Guarded folder %@", ident];
+            NSFetchRequest *r = [NSFetchRequest fetchRequestWithEntityName:@"ICFolder"];
+            BOOL found = NO;
+            // Apple's default folders share an identifier across accounts, so every match is held to the guard.
+            for (id folder in [f executeFetchRequest:r error:nil] ?: @[]) {
+                if (!folderIsNamed(folder, ident)) continue;
+                found = YES;
+                requireFolderChain(folder, forbidden, role);
+            }
+            if (!found) fail(@"scope_conflict", [role stringByAppendingString:@" no longer exists."]);
+        }
+        return @YES;
+    });
 }
 
 /// The Quick Note guard an edit can be asked to hold (NotesCTL's `requireNonSystemPaper`): Notes marks
@@ -904,7 +963,7 @@ static NSDictionary *actionStatus(NSDictionary *args) {
             @[ @"ICNote", @"attributedString", @0 ], @[ @"ICNote", @"appendAttributedString:error:", @0 ], @[ @"ICNote", @"addHashtagToNoteBody:onlyIfMissing:", @0 ],
             @[ @"ICNote", @"replaceCharactersInRange:withAttributedString:options:error:", @0 ], @[ @"ICNote", @"addTableAttachmentWithText:", @0 ],
             @[ @"ICNote", @"setIsPinned:", @0 ], @[ @"ICNote", @"newNoteWithAttributedString:inFolder:error:", @1 ], @[ @"ICHashtag", @"hashtagWithDisplayText:account:createIfNecessary:", @1 ],
-            @[ @"ICInlineAttachment", @"newLinkAttachmentToNote:fromNote:parentAttachment:", @1 ], @[ @"ICInlineTextAttachment", @"textAttachmentWithAttachment:", @1 ],
+            @[ @"ICInlineAttachment", @"newLinkAttachmentToNote:fromNote:parentAttachment:", @1 ], @[ @"ICInlineAttachment", @"newDividerLineAttachmentWithIdentifier:note:parentAttachment:", @1 ], @[ @"ICInlineTextAttachment", @"textAttachmentWithAttachment:", @1 ],
             @[ @"ICMarkdownRepresentation", @"attributedMarkdownStringFromPlainMarkdown:error:", @1 ], @[ @"ICTTParagraphStyle", @"defaultParagraphStyle", @1 ],
             @[ @"ICTTTodo", @"initWithIdentifier:done:", @0 ], @[ @"ICTTAttachment", @"setAttachmentIdentifier:", @0 ],
             @[ @"ICTTParagraphStyle", @"uuid", @0 ], @[ @"ICTTParagraphStyle", @"setUuid:", @0 ],
@@ -4221,6 +4280,46 @@ static NSData *dataFromBase64(id text) {
     return [text isKindOfClass:[NSString class]] && [text length] ? [[NSData alloc] initWithBase64EncodedString:text options:0] : nil;
 }
 
+/// The mark that stands in a note's text for one of its attachments.
+static id markerFor(id att, NSString *fallbackUTI) {
+    NSString *ident = strVal(att, @"identifier"), *uti = strVal(att, @"typeUTI");
+    if (!ident.length) fail(@"notes_private_changed", @"Notes gave the new attachment no identifier.");
+    id marker = allocInit0(cls(@"ICTTAttachment"), SEL_(init));
+    need(marker, SEL_(setAttachmentIdentifier:));
+    need(marker, SEL_(setAttachmentUTI:));
+    ((V1)objc_msgSend)(marker, SEL_(setAttachmentIdentifier:), ident);
+    ((V1)objc_msgSend)(marker, SEL_(setAttachmentUTI:), uti.length ? uti : fallbackUTI);
+    return marker;
+}
+
+/// The link card of a note for `url`, with the preview that the app fetched (`card…` in `args`). Not yet in the text.
+static id newLinkCard(id note, NSURL *url, NSDictionary *args) {
+    NSData *metadata = dataFromBase64(args[@"cardMetadata"]);
+    if (!metadata.length) fail(@"invalid_request", @"A link card needs its preview.");
+    SEL create = SEL_(addURLAttachmentWithURL:);
+    need(note, create);
+    id att = ((F1)objc_msgSend)(note, create, url);
+    if (!att) fail(@"link_failed", @"Notes would not create the link card.");
+    NSString *title = [args[@"cardTitle"] isKindOfClass:[NSString class]] ? args[@"cardTitle"] : nil;
+    NSString *summary = [args[@"cardSummary"] isKindOfClass:[NSString class]] ? args[@"cardSummary"] : nil;
+    if (title.length && [att respondsToSelector:SEL_(setTitle:)]) ((V1)objc_msgSend)(att, SEL_(setTitle:), title);
+    if (summary.length && [att respondsToSelector:SEL_(setSummary:)]) ((V1)objc_msgSend)(att, SEL_(setSummary:), summary);
+    need(att, SEL_(setLinkPresentationArchivedMetadata:));
+    ((V1)objc_msgSend)(att, SEL_(setLinkPresentationArchivedMetadata:), metadata);
+    // iPhone draws the card's picture from a separate preview image, not from the archived metadata.
+    NSData *png = dataFromBase64(args[@"cardImage"]);
+    double w = [args[@"cardImageWidth"] doubleValue], h = [args[@"cardImageHeight"] doubleValue];
+    SEL preview = SEL_(updateAttachmentPreviewImageWithImageData:size:scale:appearanceType:scaleWhenDrawing:metadata:sendNotification:);
+    if (png.length && w >= 1 && h >= 1 && [att respondsToSelector:preview]) {
+        @try {
+            id image = ((id (*)(id, SEL, id, CGSize, double, unsigned long long, BOOL, id, BOOL))objc_msgSend)(att, preview, png, CGSizeMake(w, h), 1.0, 0ULL, YES, nil, NO);
+            markChanged(image, @"link card preview");
+        } @catch (NSException *e) {}
+    }
+    markChanged(att, @"link card");
+    return att;
+}
+
 /// Adds a web address to a note, on its own paragraph at the end, or right after the paragraph
 /// `afterMatch` names. With the link preview that the app fetched (`cardMetadata`), it is a link
 /// card, the object Notes makes when a link is pasted. Without one, it is a line of text that
@@ -4251,36 +4350,9 @@ static NSDictionary *actionLinkURL(NSDictionary *args) {
         }
         NSString *ident = nil;
         if (card) {
-            SEL create = SEL_(addURLAttachmentWithURL:);
-            need(note, create);
-            id att = ((F1)objc_msgSend)(note, create, url);
-            if (!att) fail(@"link_failed", @"Notes would not create the link card.");
+            id att = newLinkCard(note, url, args);
             ident = strVal(att, @"identifier");
-            if (!ident.length) fail(@"notes_private_changed", @"Notes gave the link card no identifier.");
-            NSString *title = [args[@"cardTitle"] isKindOfClass:[NSString class]] ? args[@"cardTitle"] : nil;
-            NSString *summary = [args[@"cardSummary"] isKindOfClass:[NSString class]] ? args[@"cardSummary"] : nil;
-            if (title.length && [att respondsToSelector:SEL_(setTitle:)]) ((V1)objc_msgSend)(att, SEL_(setTitle:), title);
-            if (summary.length && [att respondsToSelector:SEL_(setSummary:)]) ((V1)objc_msgSend)(att, SEL_(setSummary:), summary);
-            need(att, SEL_(setLinkPresentationArchivedMetadata:));
-            ((V1)objc_msgSend)(att, SEL_(setLinkPresentationArchivedMetadata:), metadata);
-            // iPhone draws the card's picture from a separate preview image, not from the archived metadata.
-            NSData *png = dataFromBase64(args[@"cardImage"]);
-            double w = [args[@"cardImageWidth"] doubleValue], h = [args[@"cardImageHeight"] doubleValue];
-            SEL preview = SEL_(updateAttachmentPreviewImageWithImageData:size:scale:appearanceType:scaleWhenDrawing:metadata:sendNotification:);
-            if (png.length && w >= 1 && h >= 1 && [att respondsToSelector:preview]) {
-                @try {
-                    id image = ((id (*)(id, SEL, id, CGSize, double, unsigned long long, BOOL, id, BOOL))objc_msgSend)(att, preview, png, CGSizeMake(w, h), 1.0, 0ULL, YES, nil, NO);
-                    markChanged(image, @"link card preview");
-                } @catch (NSException *e) {}
-            }
-            markChanged(att, @"link card");
-            NSString *uti = strVal(att, @"typeUTI");
-            Class tt = cls(@"ICTTAttachment");
-            id marker = allocInit0(tt, SEL_(init));
-            need(marker, SEL_(setAttachmentIdentifier:));
-            need(marker, SEL_(setAttachmentUTI:));
-            ((V1)objc_msgSend)(marker, SEL_(setAttachmentIdentifier:), ident);
-            ((V1)objc_msgSend)(marker, SEL_(setAttachmentUTI:), uti.length ? uti : @"public.url");
+            id marker = markerFor(att, @"public.url");
             [add appendAttributedString:[[NSAttributedString alloc] initWithString:@"￼" attributes:@{ NSAttachmentAttributeName : marker }]];
         } else {
             NSString *label = [args[@"label"] isKindOfClass:[NSString class]] && [args[@"label"] length] ? args[@"label"] : url.absoluteString;
@@ -4868,7 +4940,7 @@ static NSData *savedNoteData(id note) {
 /// `key` is what the planner compares paragraphs by: paragraph style, indent, block quote, checklist state, the
 /// addresses of the links and the identifiers and types of the attachments, in order, with no offsets, so text that
 /// changes ahead of a link or an attachment doesn't make the paragraph a different one. `fine` is the same with the
-/// offsets, which the read-back compares. `uti` lists the paragraph's attachment types.
+/// offsets, which the read-back compares. `uti` and `ids` list the types and identifiers of the paragraph's attachments.
 ///
 /// With `withComponents`, each entry also has `components`: what the keys are built from (style number, indent, block
 /// quote, done, the NSLink ranges with their URL descriptions, the attachment offsets with identifiers and UTIs).
@@ -4892,7 +4964,7 @@ static NSArray *editParagraphs(NSAttributedString *body, BOOL withComponents) {
         BOOL done = NO;
         BOOL quote = style && [style respondsToSelector:SEL_(isBlockQuote)] && sendB0(style, SEL_(isBlockQuote));
         id indentValue = style && [style respondsToSelector:SEL_(indent)] ? (id)@(((UL0)objc_msgSend)(style, SEL_(indent))) : (id)[NSNull null];
-        NSMutableArray *linkList = [NSMutableArray array], *attachmentList = [NSMutableArray array], *utis = [NSMutableArray array];
+        NSMutableArray *linkList = [NSMutableArray array], *attachmentList = [NSMutableArray array], *utis = [NSMutableArray array], *ids = [NSMutableArray array];
         if (st == kStyleChecklist) {
             id todo = safeValue(style, @"todo");
             done = todo && [todo respondsToSelector:SEL_(done)] && sendB0(todo, SEL_(done));
@@ -4915,7 +4987,7 @@ static NSArray *editParagraphs(NSAttributedString *body, BOOL withComponents) {
                 [key appendFormat:@"|A=%@:%@", i, attachmentUTI(v) ?: @""];
                 [fine appendFormat:@"|A%lu=%@:%@", (unsigned long)(r.location - start), i, attachmentUTI(v) ?: @""];
                 [attachmentList addObject:@{ @"offset" : @(r.location - start), @"id" : i, @"uti" : attachmentUTI(v) ?: @"" }];
-                for (NSUInteger k = 0; k < r.length; k++) [utis addObject:attachmentUTI(v) ?: @""];
+                for (NSUInteger k = 0; k < r.length; k++) { [utis addObject:attachmentUTI(v) ?: @""]; [ids addObject:i]; }
             }];
         }
         NSMutableDictionary *entry = [@{
@@ -4926,6 +4998,7 @@ static NSArray *editParagraphs(NSAttributedString *body, BOOL withComponents) {
             @"checked" : st == kStyleChecklist ? YN(done) : [NSNull null],
             @"links" : @(links),
             @"uti" : utis,
+            @"ids" : ids,
         } mutableCopy];
         // Only for showing and for selectors by style: the keys above don't change with these.
         if (quote) entry[@"blockQuote"] = @YES;
@@ -4983,6 +5056,7 @@ static NSDictionary *actionEditSnapshot(NSDictionary *args) {
             if (!n) fail(@"verify_failed", [@"The note could not be read: " stringByAppendingString:errText(e)]);
             requireEditable(n);
             requireFolder(n, args[@"folderIdentifier"]);
+            requireScope(n, args[@"scopeGuard"]);
             if ([args[@"requireNonSystemPaper"] boolValue]) requireNonSystemPaper(n);
             NSString *revision = revisionOf(n);
             id expected = args[@"expectedRevisions"];
@@ -5106,6 +5180,30 @@ static NSString *emphasisKey(void) {
     return k;
 }
 
+static NSString *colorKey(void) {
+    static NSString *k; static dispatch_once_t once;
+    dispatch_once(&once, ^{ k = attributeKeyNamed("ICTTAttributeNameForegroundColor", @"TTColor"); });
+    return k;
+}
+
+/// The CGColor for `#RRGGBB` in sRGB, as Notes keeps a text color.
+static id colorFromHex(NSString *hex) {
+    unsigned value = 0;
+    if (![hex isKindOfClass:[NSString class]] || hex.length != 7 || ![hex hasPrefix:@"#"] || ![[NSScanner scannerWithString:[hex substringFromIndex:1]] scanHexInt:&value]) fail(@"invalid_color", @"A color must be written as #RRGGBB.");
+    NSColor *color = [NSColor colorWithSRGBRed:((value >> 16) & 0xFF) / 255.0 green:((value >> 8) & 0xFF) / 255.0 blue:(value & 0xFF) / 255.0 alpha:1];
+    return (__bridge id)color.CGColor;
+}
+
+/// A stored text color as `#RRGGBB` in sRGB, or nil.
+static NSString *hexFromColor(id value) {
+    if (!value) return nil;
+    NSColor *color = [value isKindOfClass:[NSColor class]] ? value
+        : CFGetTypeID((__bridge CFTypeRef)value) == CGColorGetTypeID() ? [NSColor colorWithCGColor:(__bridge CGColorRef)value] : nil;
+    color = [color colorUsingColorSpace:[NSColorSpace sRGBColorSpace]];
+    if (!color) return nil;
+    return [NSString stringWithFormat:@"#%02lX%02lX%02lX", lround(color.redComponent * 255), lround(color.greenComponent * 255), lround(color.blueComponent * 255)];
+}
+
 /// The font hints of an attribute set's font (1 bold, 2 italic), or 0 when it has none.
 static unsigned hintsOf(NSDictionary *attrs) {
     id font = attrs[fontKey()];
@@ -5194,6 +5292,8 @@ static NSDictionary *formattedAttributes(NSDictionary *attrs, NSDictionary *f, i
     if (f[@"strikethrough"]) { if ([f[@"strikethrough"] boolValue]) out[strikeKey()] = @1; else [out removeObjectForKey:strikeKey()]; }
     if ([f[@"highlight"] isKindOfClass:[NSNumber class]]) out[emphasisKey()] = f[@"highlight"];
     else if ([f[@"highlight"] isKindOfClass:[NSNull class]]) [out removeObjectForKey:emphasisKey()];
+    if ([f[@"color"] isKindOfClass:[NSString class]]) out[colorKey()] = colorFromHex(f[@"color"]);
+    else if ([f[@"color"] isKindOfClass:[NSNull class]]) [out removeObjectForKey:colorKey()];
     return out;
 }
 
@@ -5244,7 +5344,7 @@ static void applyFormat(id note, NSMutableAttributedString *source, NSDictionary
         style = restyledStyle(old, want, f[@"checked"]);
     }
     NSRange inside = NSMakeRange(para.location, 0), linkInside = NSMakeRange(para.location, 0);
-    BOOL runChange = [f[@"clearBold"] boolValue] || f[@"bold"] || f[@"italic"] || f[@"underline"] || f[@"strikethrough"] || f[@"highlight"] != nil;
+    BOOL runChange = [f[@"clearBold"] boolValue] || f[@"bold"] || f[@"italic"] || f[@"underline"] || f[@"strikethrough"] || f[@"highlight"] != nil || f[@"color"] != nil;
     BOOL linkChange = formatLink(f) != nil;
     if ((runChange || linkChange) && !emptyParagraph) {
         NSRange asked = NSMakeRange(para.location + [f[@"start"] unsignedIntegerValue], [f[@"length"] unsignedIntegerValue]);
@@ -5328,7 +5428,7 @@ static NSString *formatProblem(NSAttributedString *now, NSArray *got, NSDictiona
         if (problem) return problem;
     }
     NSIndexSet *boldChanged = overridden(@[ @"bold", @"clearBold" ]), *italicChanged = overridden(@[ @"italic" ]), *underlineChanged = overridden(@[ @"underline" ]);
-    NSIndexSet *strikeChanged = overridden(@[ @"strikethrough" ]), *highlightChanged = overridden(@[ @"highlight" ]);
+    NSIndexSet *strikeChanged = overridden(@[ @"strikethrough" ]), *highlightChanged = overridden(@[ @"highlight" ]), *colorChanged = overridden(@[ @"color" ]);
     NSDictionary *asked = f;
     [now enumerateAttributesInRange:inside options:0 usingBlock:^(NSDictionary *attrs, NSRange r, BOOL *stop) {
         if (attrs[NSAttachmentAttributeName]) return;
@@ -5341,6 +5441,7 @@ static NSString *formatProblem(NSAttributedString *now, NSArray *got, NSDictiona
         if ([underlineChanged containsIndexesInRange:local]) [f removeObjectForKey:@"underline"];
         if ([strikeChanged containsIndexesInRange:local]) [f removeObjectForKey:@"strikethrough"];
         if ([highlightChanged containsIndexesInRange:local]) [f removeObjectForKey:@"highlight"];
+        if ([colorChanged containsIndexesInRange:local]) [f removeObjectForKey:@"color"];
         BOOL wantsBoldOff = [f[@"clearBold"] boolValue] || (f[@"bold"] && ![f[@"bold"] boolValue]);
         if (wantsBoldOff && (hints & 1)) problem = @"The text is still bold.";
         else if (f[@"bold"] && [f[@"bold"] boolValue] && !(hints & 1)) problem = @"The text did not read back as bold.";
@@ -5349,6 +5450,8 @@ static NSString *formatProblem(NSAttributedString *now, NSArray *got, NSDictiona
         else if (f[@"strikethrough"] && ([f[@"strikethrough"] boolValue] != (attrs[strikeKey()] != nil))) problem = @"The text's strikethrough did not read back as asked.";
         else if ([f[@"highlight"] isKindOfClass:[NSNumber class]] && ![[attrs[emphasisKey()] description] isEqualToString:[f[@"highlight"] description]]) problem = @"The text's highlight did not read back as asked.";
         else if ([f[@"highlight"] isKindOfClass:[NSNull class]] && attrs[emphasisKey()] != nil) problem = @"The text still has a highlight.";
+        else if ([f[@"color"] isKindOfClass:[NSString class]] && ![hexFromColor(attrs[colorKey()]) isEqualToString:[f[@"color"] uppercaseString]]) problem = @"The text's color did not read back as asked.";
+        else if ([f[@"color"] isKindOfClass:[NSNull class]] && attrs[colorKey()] != nil) problem = @"The text still has a color.";
         if (problem) *stop = YES;
     }];
     return problem;
@@ -5387,6 +5490,70 @@ static NSAttributedString *nativeReplacement(NSString *text, NSArray *segments, 
     return out;
 }
 
+static BOOL isInlineUTI(NSString *u);
+static NSRange attachmentRangeIn(NSAttributedString *body, NSString *identifier);
+static id noteAttachment(id note, id given, NSManagedObjectContext *m);
+static NSString *backUpAttachmentFile(id att, NSString *ident, NSString *folder);
+static BOOL isEqualRows(id rows, NSArray *expected);
+
+/// Makes one planned object (a divider, a table, a file or a link card) with Notes' own code. It belongs to the note but
+/// is not yet in its text. A failure here is raised, so the whole edit is rolled back.
+static id newEditObject(id note, NSDictionary *spec, NSUInteger *linksAdded) {
+    NSString *kind = [spec isKindOfClass:[NSDictionary class]] && [spec[@"kind"] isKindOfClass:[NSString class]] ? spec[@"kind"] : @"";
+    id att = nil;
+    if ([kind isEqualToString:@"divider"]) {
+        att = sendRetained3(cls(@"ICInlineAttachment"), SEL_(newDividerLineAttachmentWithIdentifier:note:parentAttachment:), [NSUUID UUID].UUIDString, note, nil);
+        if (!att) fail(@"divider_failed", @"Notes would not create the divider.");
+        markChanged(att, @"Added divider");
+        return att;
+    }
+    if ([note respondsToSelector:SEL_(canAddAttachment)] && !sendB0(note, SEL_(canAddAttachment))) fail(@"attachment_limit", @"Notes won't add another attachment to this note.");
+    if ([kind isEqualToString:@"table"]) {
+        NSMutableArray *lines = [NSMutableArray array];
+        for (NSArray *r in spec[@"rows"]) [lines addObject:[r componentsJoinedByString:@"\t"]];
+        need(note, SEL_(addTableAttachmentWithText:));
+        NSUInteger n = 0;
+        NSAttributedString *cells = [[NSAttributedString alloc] initWithString:[lines componentsJoinedByString:@"\n"]];
+        att = send1(note, SEL_(addTableAttachmentWithText:), linkedFor(spec, cells, &n));
+        if (!att) fail(@"table_failed", @"Notes would not create the table.");
+        if (!isEqualRows(tableRows(att), spec[@"rows"])) fail(@"table_failed", @"Notes made the table with other cells than asked, so nothing was saved.");
+        *linksAdded += n;
+    } else if ([kind isEqualToString:@"attachment"]) {
+        NSString *path = [spec[@"path"] isKindOfClass:[NSString class]] ? spec[@"path"] : nil;
+        BOOL directory = NO;
+        if (!path.length || ![[NSFileManager defaultManager] fileExistsAtPath:path isDirectory:&directory] || directory) fail(@"invalid_request", @"The file to attach is missing.");
+        att = send1(note, SEL_(addAttachmentWithFileURL:), [NSURL fileURLWithPath:path]);
+        if (!att) fail(@"attach_failed", @"Notes would not add the file.");
+    } else if ([kind isEqualToString:@"link"]) {
+        NSURL *url = [spec[@"url"] isKindOfClass:[NSString class]] ? [NSURL URLWithString:spec[@"url"]] : nil;
+        NSString *scheme = url.scheme.lowercaseString;
+        if (!url.host.length || !([scheme isEqualToString:@"http"] || [scheme isEqualToString:@"https"])) fail(@"invalid_url", @"A link needs an http or https address.");
+        att = newLinkCard(note, url, spec);
+    } else {
+        fail(@"invalid_request", @"A planned object is not one this bridge can make.");
+    }
+    markChanged(att, @"Added attachment");
+    return att;
+}
+
+/// The attachments an edit takes out, checked: each is this note's, of the type planned, in the text in one place, and
+/// neither an inline object nor the one the note takes its title from.
+static NSArray *attachmentsToRemove(id note, NSArray *specs, NSAttributedString *before, NSManagedObjectContext *m) {
+    NSMutableArray *out = [NSMutableArray array];
+    id titleSource = [note respondsToSelector:SEL_(titleSourceAttachment)] ? send0(note, SEL_(titleSourceAttachment)) : nil;
+    for (id spec in specs) {
+        if (![spec isKindOfClass:[NSDictionary class]]) fail(@"invalid_request", @"A planned removal is malformed.");
+        id att = noteAttachment(note, spec[@"identifier"], m);
+        NSString *uti = strVal(att, @"typeUTI") ?: @"";
+        if (isInlineUTI(uti)) fail(@"inline_attachment", @"That is a tag, mention or note link in the text, which blocks can't replace.");
+        if (![uti isEqualToString:spec[@"uti"] ?: @""]) fail(@"selector_conflict", @"The attachment's type is not the one planned against. Nothing was changed.");
+        if (titleSource && [[titleSource objectID] isEqual:[att objectID]]) fail(@"protected_attachment", @"The note takes its title from that attachment, so it can't be replaced.");
+        if (attachmentRangeIn(before, strVal(att, @"identifier")).location == NSNotFound) fail(@"attachment_not_in_text", @"That attachment is not in the note's text exactly once (it may be part of a gallery or a scan), so it can't be replaced on its own.");
+        [out addObject:att];
+    }
+    return out;
+}
+
 /// Applies planned hunks and formats to a note, only while it is still the note that was planned against, then
 /// saves and reads back. `mode` says where the edited text comes from: "topotext" (TopoText's edited document, decoded
 /// by Notes), "native" (the plan's own text and attribute sources) or "none" (formats only).
@@ -5398,6 +5565,7 @@ static NSDictionary *actionEditApply(NSDictionary *args) {
         requireUnchanged(note, args, m);
         requireEditable(note);
         requireFolder(note, args[@"folderIdentifier"]);
+        requireScope(note, args[@"scopeGuard"]);
         if ([args[@"requireNonSystemPaper"] boolValue]) requireNonSystemPaper(note);
         useEditReplica(note, args);
         // The edit was planned against these bytes. The note must still hold them.
@@ -5411,6 +5579,14 @@ static NSDictionary *actionEditApply(NSDictionary *args) {
         NSArray *hunks = [args[@"hunks"] isKindOfClass:[NSArray class]] ? args[@"hunks"] : @[];
         NSArray *formats = [args[@"formats"] isKindOfClass:[NSArray class]] ? args[@"formats"] : @[];
         if (hunks.count == 0 && formats.count == 0) fail(@"invalid_request", @"There is nothing to apply.");
+
+        // What the edit adds as objects, in the order of the edited text, and the attachments it takes out.
+        NSArray *objects = [args[@"objects"] isKindOfClass:[NSArray class]] ? args[@"objects"] : @[];
+        NSArray *removedSpecs = [args[@"removedAttachments"] isKindOfClass:[NSArray class]] ? args[@"removedAttachments"] : @[];
+        if ((objects.count || removedSpecs.count) && ![mode isEqualToString:@"native"]) fail(@"invalid_request", @"Only a native edit adds or removes objects.");
+        NSArray *removed = attachmentsToRemove(note, removedSpecs, before, m);
+        NSMutableIndexSet *mayGo = [NSMutableIndexSet indexSet];
+        for (id att in removed) [mayGo addIndexesInRange:attachmentRangeIn(before, strVal(att, @"identifier"))];
 
         NSAttributedString *after = nil;
         if ([mode isEqualToString:@"topotext"]) {
@@ -5435,6 +5611,7 @@ static NSDictionary *actionEditApply(NSDictionary *args) {
         if (![sha256OfText(after.string) isEqualToString:args[@"afterTextSHA256"] ?: @""]) fail(@"edit_decode_failed", @"Notes read the edited document differently than the plan did, so nothing was written.");
 
         NSUInteger edge = NSUIntegerMax;
+        NSMutableIndexSet *goes = [NSMutableIndexSet indexSet], *comes = [NSMutableIndexSet indexSet];
         NSMutableArray *ranges = [NSMutableArray array];
         for (id h in hunks) {
             if (![h isKindOfClass:[NSDictionary class]]) fail(@"invalid_request", @"A planned change is malformed.");
@@ -5442,10 +5619,47 @@ static NSDictionary *actionEditApply(NSDictionary *args) {
             NSRange a = NSMakeRange([h[@"afterLocation"] unsignedIntegerValue], [h[@"afterLength"] unsignedIntegerValue]);
             if (NSMaxRange(r) > before.length || NSMaxRange(a) > after.length || NSMaxRange(r) > edge) fail(@"edit_mismatch", @"A planned change is outside the note or overlaps another, so nothing was written.");
             edge = r.location;
-            NSString *gone = [before.string substringWithRange:r], *added = [after.string substringWithRange:a];
-            if ([gone rangeOfString:@"￼"].location != NSNotFound || [added rangeOfString:@"￼"].location != NSNotFound) fail(@"edit_would_touch_attachment", @"The edit would delete, add or move an attachment, a tag, or a link card. Nothing was written.");
+            for (NSUInteger k = r.location; k < NSMaxRange(r); k++) if ([before.string characterAtIndex:k] == NSAttachmentCharacter) [goes addIndex:k];
+            for (NSUInteger k = a.location; k < NSMaxRange(a); k++) if ([after.string characterAtIndex:k] == NSAttachmentCharacter) [comes addIndex:k];
             [ranges addObject:@[ [NSValue valueWithRange:r], [NSValue valueWithRange:a] ]];
         }
+        if (![goes isEqualToIndexSet:mayGo] || comes.count != objects.count) fail(@"edit_would_touch_attachment", @"The edit would delete, add or move an attachment, a tag, or a link card that it doesn't name. Nothing was written.");
+
+        // The files and table text of what goes, first, so that a replacement can be put right by hand.
+        NSString *backupFolder = [args[@"backupFolder"] isKindOfClass:[NSString class]] ? args[@"backupFolder"] : nil;
+        NSMutableArray *backups = [NSMutableArray array];
+        for (id att in removed) {
+            NSString *ident = strVal(att, @"identifier");
+            if (!backupFolder.length) fail(@"invalid_request", @"A delete needs the folder to back the attachment up to.");
+            NSString *file = backUpAttachmentFile(att, ident, backupFolder);
+            if (file) [backups addObject:file];
+            NSArray *rows = [strVal(att, @"typeUTI") isEqualToString:@"com.apple.notes.table"] ? tableRows(att) : nil;
+            if (rows.count) {
+                NSString *path = [backupFolder stringByAppendingPathComponent:[NSString stringWithFormat:@"table-%@.json", ident]];
+                NSError *e = nil;
+                NSData *json = [NSJSONSerialization dataWithJSONObject:@{ @"rows" : rows } options:NSJSONWritingPrettyPrinted error:&e];
+                if (![json writeToFile:path options:NSDataWritingAtomic error:&e]) fail(@"backup_failed", [@"The table's text could not be backed up first, so nothing was changed: " stringByAppendingString:errText(e)]);
+                [backups addObject:path];
+            }
+        }
+        // Then the new objects, each marked in the edited text where the plan has its U+FFFC.
+        NSMutableArray *made = [NSMutableArray array];
+        NSUInteger cellLinks = 0;
+        if (objects.count) {
+            NSMutableAttributedString *marked = [after mutableCopy];
+            NSUInteger at = comes.firstIndex;
+            for (NSDictionary *spec in objects) {
+                NSMutableDictionary *full = [spec mutableCopy];
+                full[@"linkify"] = args[@"linkify"];
+                id att = newEditObject(note, full, &cellLinks);
+                [made addObject:att];
+                [marked addAttribute:NSAttachmentAttributeName value:markerFor(att, @"public.data") range:NSMakeRange(at, 1)];
+                at = [comes indexGreaterThanIndex:at];
+            }
+            after = marked;
+        }
+        // Every attachment the note had, but for the ones that go, with the new ones where they were planned.
+        NSArray *attachmentsAfter = objects.count || removed.count ? attachmentIdentifiers(after) : attachmentsBefore;
         // Text that the edit adds gets links on its addresses, as Notes gives text that someone types.
         // The read-back below then expects those links, which the plan doesn't have.
         NSAttributedString *linkedAfter = after;
@@ -5482,6 +5696,13 @@ static NSDictionary *actionEditApply(NSDictionary *args) {
             NSMutableAttributedString *source = [([now.string isEqualToString:after.string] ? now : linkedAfter) mutableCopy];
             for (NSDictionary *f in merged) applyFormat(note, source, f);
         }
+        // Notes' delete, once the text no longer holds the attachment.
+        for (id att in removed) {
+            Class attachmentClass = cls(@"ICAttachment");
+            need(attachmentClass, SEL_(deleteAttachment:));
+            ((V1)objc_msgSend)(attachmentClass, SEL_(deleteAttachment:), att);
+        }
+        if (made.count || removed.count) markChanged(note, @"Edited attachments");
         // Nothing is saved unless the note, as it stands in memory, has the planned text and every attachment and inline
         // object it had, in order. Otherwise the unsaved edit is discarded.
         {
@@ -5494,11 +5715,11 @@ static NSDictionary *actionEditApply(NSDictionary *args) {
             }
             for (NSAttributedString *c in candidates) {
                 BOOL textOk = [c.string isEqualToString:wantText] || [c.string isEqualToString:[wantText stringByAppendingString:@"\n"]];
-                if (textOk && [attachmentIdentifiers(c) isEqualToArray:attachmentsBefore]) { settled = YES; break; }
+                if (textOk && [attachmentIdentifiers(c) isEqualToArray:attachmentsAfter]) { settled = YES; break; }
             }
             if (!settled) {
                 rollbackSharedContext();
-                fail(@"verify_failed", @"The note, as the edit left it in memory, did not hold the planned text with every attachment and inline object unchanged, so nothing was saved.");
+                fail(@"verify_failed", @"The note, as the edit left it in memory, did not hold the planned text with every attachment and inline object as planned, so nothing was saved.");
             }
         }
         saveContext(m);
@@ -5536,12 +5757,26 @@ static NSDictionary *actionEditApply(NSDictionary *args) {
                 NSString *fine = [expected[i][@"fine"] isKindOfClass:[NSString class]] ? expected[i][@"fine"] : @"";
                 if (![got[i][@"key"] isEqualToString:want] || (fine.length && ![got[i][@"fine"] isEqualToString:fine])) [differing addObject:@(i)];
             }
-            BOOL kept = [attachmentIdentifiers(now) isEqualToArray:attachmentsBefore];
+            BOOL kept = [attachmentIdentifiers(now) isEqualToArray:attachmentsAfter];
+            NSString *objectIssue = nil;
+            for (id att in made) {
+                id fa = [f existingObjectWithID:[att objectID] error:nil];
+                if (!fa || boolVal(fa, @"markedForDeletion")) objectIssue = @"A new object did not read back.";
+            }
+            for (NSUInteger i = 0; i < made.count && !objectIssue; i++) {
+                if (![objects[i][@"kind"] isEqualToString:@"table"]) continue;
+                if (!isEqualRows(tableRows([f existingObjectWithID:[made[i] objectID] error:nil]), objects[i][@"rows"])) objectIssue = @"A new table did not read back with its cells.";
+            }
+            for (id att in removed) {
+                id fa = [f existingObjectWithID:[att objectID] error:nil];
+                if (fa && !boolVal(fa, @"markedForDeletion")) objectIssue = @"A replaced attachment is still in the note's records.";
+            }
             BOOL textOk = [now.string isEqualToString:after.string] || settledTail;
             NSString *formatIssue = nil;
             for (NSUInteger i = 0; i < merged.count && !formatIssue; i++) formatIssue = formatProblem(now, got, merged[i], [merged subarrayWithRange:NSMakeRange(i + 1, merged.count - i - 1)]);
             NSMutableDictionary *r = [@{ @"attachmentsKept" : YN(kept), @"textMatches" : YN(textOk), @"differing" : differing, @"sameCount" : YN(sameCount), @"replicasAfter" : replicaCountOf(fn), @"cloudSync" : cloudSyncOf(fn) } mutableCopy];
             if (formatIssue) r[@"formatProblem"] = formatIssue;
+            if (objectIssue) r[@"objectProblem"] = objectIssue;
             if (settledTail) r[@"finalLineFeedAdded"] = @YES;
             if (differing.count) {
                 // What each side's key is built from, for the first few differing paragraphs, so a false difference can be told from a real one.
@@ -5562,12 +5797,19 @@ static NSDictionary *actionEditApply(NSDictionary *args) {
             }
             return r;
         });
-        BOOL ok = [check[@"textMatches"] boolValue] && [check[@"sameCount"] boolValue] && [check[@"attachmentsKept"] boolValue] && [check[@"differing"] count] == 0 && !check[@"formatProblem"];
-        NSString *detail = ![check[@"attachmentsKept"] boolValue] ? @"The note's attachments did not read back as they were."
+        BOOL ok = [check[@"textMatches"] boolValue] && [check[@"sameCount"] boolValue] && [check[@"attachmentsKept"] boolValue] && [check[@"differing"] count] == 0 && !check[@"formatProblem"] && !check[@"objectProblem"];
+        NSString *detail = ![check[@"attachmentsKept"] boolValue] ? @"The note's attachments did not read back as planned."
             : ![check[@"textMatches"] boolValue] ? @"The note's text did not read back as planned."
+            : check[@"objectProblem"] ? check[@"objectProblem"]
             : check[@"formatProblem"] ? check[@"formatProblem"]
             : [NSString stringWithFormat:@"These paragraphs did not read back as planned: %@.", [check[@"differing"] componentsJoinedByString:@", "]];
-        NSMutableDictionary *result = [@{ @"id" : nn(noteURI(note)), @"changed" : @YES, @"hunks" : @(hunks.count), @"formatsApplied" : @(merged.count), @"linksAdded" : @(linksAdded) } mutableCopy];
+        NSMutableDictionary *result = [@{ @"id" : nn(noteURI(note)), @"changed" : @YES, @"hunks" : @(hunks.count), @"formatsApplied" : @(merged.count), @"linksAdded" : @(linksAdded + cellLinks) } mutableCopy];
+        if (made.count) {
+            NSMutableArray *ids = [NSMutableArray array];
+            for (id att in made) [ids addObject:nn(strVal(att, @"identifier"))];
+            result[@"objectIdentifiers"] = ids;
+        }
+        if (backups.count) result[@"removedBackups"] = backups;
         if (!ok) result[@"differingParagraphs"] = check[@"differing"];
         result[@"replicasAfter"] = check[@"replicasAfter"];
         result[@"cloudSync"] = check[@"cloudSync"];
@@ -6024,6 +6266,18 @@ static NSDictionary *deleteTableRow(id note, NSManagedObjectContext *m, NSDictio
     return writeResult(out, ok, @"The table did not read back with the row deleted and every other cell, and the note's text, unchanged.");
 }
 
+/// Copies an attachment's file into iMCP's backup folder and returns the copy's path, or nil when it has no file here.
+static NSString *backUpAttachmentFile(id att, NSString *ident, NSString *folder) {
+    id media = safeValue(att, @"media");
+    id mediaURL = media && [media respondsToSelector:SEL_(mediaURL)] ? send0(media, SEL_(mediaURL)) : nil;
+    if (![mediaURL isKindOfClass:[NSURL class]] || ![mediaURL isFileURL] || ![[NSFileManager defaultManager] fileExistsAtPath:[mediaURL path]]) return nil;
+    if (!folder.length) fail(@"invalid_request", @"A delete needs the folder to back the attachment's file up to.");
+    NSURL *dest = [[NSURL fileURLWithPath:folder isDirectory:YES] URLByAppendingPathComponent:[NSString stringWithFormat:@"%@-%@", ident, [mediaURL lastPathComponent]]];
+    NSError *e = nil;
+    if (![[NSFileManager defaultManager] copyItemAtURL:mediaURL toURL:dest error:&e]) fail(@"backup_failed", [@"The attachment's file could not be backed up first, so nothing was changed: " stringByAppendingString:errText(e)]);
+    return dest.path;
+}
+
 /// delete_attachment: the attachment leaves the text and is deleted as Notes deletes one that is no longer in use.
 static NSDictionary *deleteNoteAttachment(id note, NSManagedObjectContext *m, NSDictionary *args, NSAttributedString *before, BOOL dry) {
     id att = noteAttachment(note, args[@"attachment"], m);
@@ -6043,17 +6297,9 @@ static NSDictionary *deleteNoteAttachment(id note, NSManagedObjectContext *m, NS
     if ([uti isEqualToString:kTableUTI]) out[@"tableRows"] = nn(tableRows(att));
     if (dry) return out;
 
-    // Its file first, into iMCP's backup folder, so the delete can be put right by hand.
-    id media = safeValue(att, @"media");
-    id mediaURL = media && [media respondsToSelector:SEL_(mediaURL)] ? send0(media, SEL_(mediaURL)) : nil;
-    if ([mediaURL isKindOfClass:[NSURL class]] && [mediaURL isFileURL] && [[NSFileManager defaultManager] fileExistsAtPath:[mediaURL path]]) {
-        NSString *folder = [args[@"backupFolder"] isKindOfClass:[NSString class]] ? args[@"backupFolder"] : nil;
-        if (!folder.length) fail(@"invalid_request", @"A delete needs the folder to back the attachment's file up to.");
-        NSURL *dest = [[NSURL fileURLWithPath:folder isDirectory:YES] URLByAppendingPathComponent:[NSString stringWithFormat:@"%@-%@", ident, [mediaURL lastPathComponent]]];
-        NSError *e = nil;
-        if (![[NSFileManager defaultManager] copyItemAtURL:mediaURL toURL:dest error:&e]) fail(@"backup_failed", [@"The attachment's file could not be backed up first, so nothing was changed: " stringByAppendingString:errText(e)]);
-        out[@"fileBackup"] = dest.path;
-    }
+    // Its file first, so the delete can be put right by hand.
+    NSString *file = backUpAttachmentFile(att, ident, [args[@"backupFolder"] isKindOfClass:[NSString class]] ? args[@"backupFolder"] : nil);
+    if (file) out[@"fileBackup"] = file;
     Class attachmentClass = cls(@"ICAttachment");
     need(attachmentClass, SEL_(deleteAttachment:));
     useEditReplica(note, args);
@@ -6156,13 +6402,8 @@ static NSDictionary *insertNoteAttachment(id note, NSManagedObjectContext *m, NS
     useEditReplica(note, args);
     id att = send1(note, SEL_(addAttachmentWithFileURL:), [NSURL fileURLWithPath:path]);
     if (!att) fail(@"attach_failed", @"Notes would not add the file.");
-    NSString *ident = strVal(att, @"identifier"), *uti = strVal(att, @"typeUTI");
-    if (!ident.length) fail(@"notes_private_changed", @"Notes gave the new attachment no identifier.");
-    id marker = allocInit0(cls(@"ICTTAttachment"), SEL_(init));
-    need(marker, SEL_(setAttachmentIdentifier:));
-    need(marker, SEL_(setAttachmentUTI:));
-    ((V1)objc_msgSend)(marker, SEL_(setAttachmentIdentifier:), ident);
-    ((V1)objc_msgSend)(marker, SEL_(setAttachmentUTI:), uti.length ? uti : @"public.data");
+    NSString *ident = strVal(att, @"identifier");
+    id marker = markerFor(att, @"public.data");
     NSAttributedString *put = attachmentParagraph(@{ NSAttachmentAttributeName : marker }, leading, leadingStyle, 1);
     // At the very end of a note that ends in a line feed, the attachment needs no line feed of its own.
     if (target < 0 && !leading) put = [[NSAttributedString alloc] initWithString:@"￼" attributes:@{ NSAttachmentAttributeName : marker }];
@@ -6911,6 +7152,7 @@ static NSDictionary *actionEditObject(NSDictionary *args) {
         requireUnchanged(note, args, m);
         requireEditable(note);
         requireFolder(note, args[@"folderIdentifier"]);
+        requireScope(note, args[@"scopeGuard"]);
         if ([args[@"requireNonSystemPaper"] boolValue]) requireNonSystemPaper(note);
         NSAttributedString *before = bodyOf(note);
         if (![sha256OfText(before.string) isEqualToString:args[@"beforeTextSHA256"] ?: @""]) fail(@"stale", kStaleMessage);

@@ -2993,14 +2993,26 @@ enum NotesAttachmentStaging {
         guard data.count <= maximumBytes else {
             throw NotesWriteError.invalid("the file can have at most \(maximumBytes / 1024 / 1024) MB")
         }
+        let file = try newFolder().appendingPathComponent(filename)
+        try data.write(to: file)
+        return file
+    }
+
+    /// Copies the file at `path` to one named `filename` in a new temporary folder, and returns the copy.
+    static func stage(copying path: String, filename: String) throws -> URL {
+        let filename = try safeFilename(filename)
+        let file = try newFolder().appendingPathComponent(filename)
+        try FileManager.default.copyItem(at: URL(fileURLWithPath: path), to: file)
+        return file
+    }
+
+    private static func newFolder() throws -> URL {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(
             "imcp-notes-\(UUID().uuidString)",
             isDirectory: true
         )
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        let file = folder.appendingPathComponent(filename)
-        try data.write(to: file)
-        return file
+        return folder
     }
 
     /// The size and SHA-256 of the file at `url`, streamed in chunks and

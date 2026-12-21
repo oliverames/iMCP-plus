@@ -1,6 +1,7 @@
 import CryptoKit
 import Foundation
 import TopoText
+import UniformTypeIdentifiers
 
 /// The sync identity (replica UUID) that iMCP's edits are attributed to, one per install.
 ///
@@ -79,6 +80,87 @@ enum NotesEdit {
         var operations: [EngineOperation] = []
         /// For a deleted attachment, the type it must have (the engine's `expectedUti`).
         var expectedUTI: String?
+        /// The notes and folders that must be where the caller says for the edit to go ahead (the engine's `scopeGuard`).
+        var scopeGuard: ScopeGuard?
+        /// What the operations add as objects in the text, in the order of the edited note.
+        var objects: [EngineObject] = []
+        /// The attachments the operations take out of the text, and the edits (by index in `edits`) that do it.
+        var removed: [RemovedAttachment] = []
+        var removingEdits: Set<Int> = []
+
+        /// The guards as the bridge takes them, for the read that plans the edit and again for the call that writes.
+        var guardArguments: [String: Any] {
+            var out: [String: Any] = [:]
+            if let folder = NotesEdit.guardedFolder(self) { out["folderIdentifier"] = folder }
+            if requireNonSystemPaper { out["requireNonSystemPaper"] = true }
+            if let scopeGuard { out["scopeGuard"] = scopeGuard.bridgeObject }
+            return out
+        }
+    }
+
+    /// The engine's `scopeGuard`: each named note must be in its folder, and neither the notes nor the named folders
+    /// may be inside a forbidden folder, at any depth. It must name the note being edited (the bridge checks).
+    struct ScopeGuard: Equatable {
+        struct Note: Equatable {
+            var identifier: String
+            var folder: String
+        }
+        var notes: [Note]
+        var folders: [String]
+        var forbidden: [String]
+
+        var bridgeObject: [String: Any] {
+            [
+                "notes": notes.map { ["identifier": $0.identifier, "expectedFolderIdentifier": $0.folder] },
+                "folders": folders,
+                "forbiddenFolderIdentifiers": forbidden,
+            ]
+        }
+    }
+
+    static let maxGuardedObjects = 500
+
+    static func scopeGuard(_ raw: Any?) throws -> ScopeGuard? {
+        guard let raw, !(raw is NSNull) else { return nil }
+        let bad = { (message: String) in fail("invalid_scopeGuard", message) }
+        guard let object = raw as? [String: Any] else { throw bad("scopeGuard must be an object.") }
+        try NotesPrivate.reject(object, allowed: ["notes", "folders", "forbiddenFolderIdentifiers"])
+        func list(_ key: String) throws -> [Any] {
+            guard let value = object[key], !(value is NSNull) else { return [] }
+            guard let list = value as? [Any], list.count <= maxGuardedObjects else {
+                throw bad("scopeGuard.\(key) must be an array of at most \(maxGuardedObjects).")
+            }
+            return list
+        }
+        func folder(_ value: Any?, _ label: String) throws -> String {
+            guard let text = value as? String, !text.isEmpty, text.count <= 1024,
+                text == text.trimmingCharacters(in: .whitespacesAndNewlines),
+                !text.unicodeScalars.contains(where: { $0.properties.generalCategory == .control })
+            else { throw bad("\(label) must be a folder identifier.") }
+            return text
+        }
+        func unique(_ ids: [String], _ label: String) throws {
+            guard Set(ids.map { $0.uppercased() }).count == ids.count else { throw bad("\(label) must be unique.") }
+        }
+        let notes = try list("notes").map { item -> ScopeGuard.Note in
+            guard let spec = item as? [String: Any] else { throw bad("scopeGuard.notes entries must be objects.") }
+            try NotesPrivate.reject(spec, allowed: ["identifier", "expectedFolderIdentifier"])
+            guard let given = spec["identifier"] as? String else {
+                throw bad("Each scopeGuard note needs its identifier.")
+            }
+            return ScopeGuard.Note(
+                identifier: try NotesPrivate.noteIdentifier(given),
+                folder: try folder(spec["expectedFolderIdentifier"], "expectedFolderIdentifier")
+            )
+        }
+        let folders = try list("folders").map { try folder($0, "Each entry of scopeGuard.folders") }
+        let forbidden = try list("forbiddenFolderIdentifiers").map {
+            try folder($0, "Each entry of forbiddenFolderIdentifiers")
+        }
+        guard !notes.isEmpty || !folders.isEmpty else { throw bad("scopeGuard needs at least one note or folder.") }
+        try unique(notes.map(\.identifier), "scopeGuard note identifiers")
+        try unique(folders, "scopeGuard folders")
+        return ScopeGuard(notes: notes, folders: folders, forbidden: forbidden)
     }
 
     struct ParagraphSpec: Equatable {
@@ -117,6 +199,8 @@ enum NotesEdit {
         var link: LinkChange?
         /// For `format_text`: a highlight color (Notes' TTEmphasis codes 1 to 5), or its removal.
         var highlight: Highlight?
+        /// The text's color, or its removal. Only `operations` set it (a run's `color`).
+        var color: ColorChange?
         var checked: Bool?
     }
 
@@ -129,6 +213,19 @@ enum NotesEdit {
         var bridgeValue: Any {
             switch self {
             case .set(let code): return code
+            case .clear: return NSNull()
+            }
+        }
+    }
+
+    /// What a run's `color` does: gives the text a color (`#RRGGBB`), or puts it back to Notes' own.
+    enum ColorChange: Equatable {
+        case set(String)
+        case clear
+
+        var bridgeValue: Any {
+            switch self {
+            case .set(let hex): return hex
             case .clear: return NSNull()
             }
         }
@@ -205,7 +302,7 @@ enum NotesEdit {
     static let allowedProperties: Set<String> = [
         "id", "note_uuid", "note_id", "expectedContentHash", "dryRun", "dry_run", "edits", "operations", "linkify",
         "folderIdentifier", "folder_identifier", "revisionBefore", "revision_before",
-        "requireNonSystemPaper", "require_non_system_paper",
+        "requireNonSystemPaper", "require_non_system_paper", "scopeGuard",
     ]
     static let formatOps: Set<String> = ["set_style", "format_text"]
     /// The edits to tables and attachments. Each goes alone in its call and is made by the bridge's `edit_object`.
@@ -259,6 +356,13 @@ enum NotesEdit {
             throw fail("invalid_arguments", "Pass folderIdentifier or folder_identifier, not both.")
         }
         let folderIdentifier = folderCamel ?? folderSnake
+        let scope = try scopeGuard(args["scopeGuard"])
+        guard scope == nil || folderIdentifier == nil else {
+            throw fail(
+                "invalid_arguments",
+                "Pass scopeGuard or folderIdentifier, not both: scopeGuard names the note's folder itself."
+            )
+        }
         // Both spellings given and disagreeing refuses: picking one silently
         // could turn a preview (`dry_run: true`) into a real write.
         let dryRunCamel = try NotesPrivate.bool(args, "dryRun")
@@ -351,6 +455,7 @@ enum NotesEdit {
         parsed.requireNonSystemPaper = nonSystemCamel ?? nonSystemSnake ?? false
         parsed.operations = operations
         parsed.expectedUTI = expectedUTI
+        parsed.scopeGuard = scope
         for (index, item) in raw.enumerated() {
             guard let object = item as? [String: Any] else {
                 throw fail("invalid_edits", "Edit \(index) must be an object with an op.")
@@ -561,6 +666,8 @@ enum NotesEdit {
             case blank(String)
             /// Paragraphs of a style, whatever they hold. Only an insert may be anchored to one.
             case styled(String)
+            /// The attachment with this identifier, alone in its paragraph. Only blocks may take its place.
+            case attachment(String, expectedUTI: String?)
         }
         enum Change: Equatable {
             /// Plain text, which takes the formatting of what it replaces.
@@ -588,6 +695,8 @@ enum NotesEdit {
         var strikethrough = false
         var highlight: Int?
         var link: String?
+        /// `#RRGGBB`.
+        var color: String?
 
         var isPlain: Bool { self == EngineRun(text: text) }
     }
@@ -596,16 +705,56 @@ enum NotesEdit {
         var runs: [EngineRun]
         var style: String
         var checked = false
-        var text: String { runs.map(\.text).joined() }
+        /// The object that stands in the paragraph in place of text.
+        var object: EngineObject?
+        var text: String { object == nil ? runs.map(\.text).joined() : "\u{FFFC}" }
+
+        init(runs: [EngineRun], style: String, checked: Bool = false) {
+            self.runs = runs
+            self.style = style
+            self.checked = checked
+        }
+
+        init(object: EngineObject) {
+            self.init(runs: [], style: "body")
+            self.object = object
+        }
     }
+
+    /// A block that is an object in the note's text, which the bridge makes with Notes' own code.
+    enum EngineObject: Equatable {
+        case divider
+        case table([[String]])
+        /// `filename` renames a file given by path; `uti` is the type it must have.
+        case file(AttachmentSource, filename: String?, uti: String?)
+        case linkCard(String, title: String?)
+
+        var kind: String {
+            switch self {
+            case .divider: return "divider"
+            case .table: return "table"
+            case .file: return "attachment"
+            case .linkCard: return "link"
+            }
+        }
+    }
+
+    struct RemovedAttachment: Equatable {
+        var identifier: String
+        var type: String
+        /// Its paragraph in the note as it stood.
+        var paragraph: Int
+    }
+
+    /// The most objects one call may add. Each is a separate record in Notes, and a card is a page to fetch.
+    static let maxEngineObjects = 50
 
     /// The most places one call's operations may change.
     static let maxOperationTargets = 1_000
     private static let engineSelectorStyles = ["heading", "subheading", "checklist", "bulleted", "dashed", "numbered"]
 
-    /// Reads `operations`. Forms that need an attachment made or replaced inside the text, or a text color, are
-    /// refused by name, never dropped. An attachment's deletion is an object edit, so it comes back apart and goes
-    /// alone in its call.
+    /// Reads `operations`. A form that can't be written is refused by name, never dropped. An operation that only
+    /// deletes one attachment, alone in its call, is the `delete_attachment` object edit, so it comes back apart.
     static func engineOperations(_ raw: Any?) throws -> (
         operations: [EngineOperation], deletion: (attachment: String, expectedUTI: String?)?
     ) {
@@ -627,11 +776,14 @@ enum NotesEdit {
                         throw fail("invalid_operation", "An operation id must be unique text of 1 to 128 characters.")
                     }
                 }
-                if let deletion = try engineDeletion(object) {
-                    guard list.count == 1 else {
-                        throw fail("invalid_edits", "Deleting an attachment goes alone, one operation per call.")
+                if let replaced = try engineAttachmentReplacement(object) {
+                    if list.count == 1, replaced.change == .blocks([]),
+                        case .attachment(let id, let uti) = replaced.selector
+                    {
+                        return ([], (id, uti))
                     }
-                    return ([], deletion)
+                    out.append(replaced)
+                    continue
                 }
                 out.append(try engineOperation(object))
             } catch let error as NotesPrivate.Failure {
@@ -675,12 +827,10 @@ enum NotesEdit {
                     "text", "bold", "italic", "underline", "strikethrough", "highlight", "color", "link", "noteLink",
                 ]
             )
-            for key in ["color", "noteLink"] where object[key] != nil && !(object[key] is NSNull) {
+            if let noteLink = object["noteLink"], !(noteLink is NSNull) {
                 throw fail(
                     "unsupported_runs",
-                    key == "color"
-                        ? "A run's text color can't be set by notes_edit. Leave color out, or use highlight."
-                        : "A link to another note is an inline object, not text. Use notes_link to add one."
+                    "A link to another note is an inline object, not text. Use notes_link to add one."
                 )
             }
             guard let text = object["text"] as? String else { throw fail("invalid_runs", "Each run must have text.") }
@@ -701,6 +851,12 @@ enum NotesEdit {
             if let link = object["link"], !(link is NSNull) {
                 guard let address = link as? String else { throw fail("invalid_link", "link must be an address.") }
                 made.link = try linkTarget(address)
+            }
+            if let color = object["color"], !(color is NSNull) {
+                guard let hex = color as? String, hex.wholeMatch(of: /#[0-9A-Fa-f]{6}/) != nil else {
+                    throw fail("invalid_color", "color must be a color written as #RRGGBB.")
+                }
+                made.color = hex.uppercased()
             }
             return made
         }
@@ -726,9 +882,9 @@ enum NotesEdit {
         return [EngineRun(text: try engineText(text, "blocks"))]
     }
 
-    /// Compose blocks as paragraphs. Divider, table, attachment and rich link blocks are attachments, which a text
-    /// edit never adds; a title block is one only where it replaces the title (handled by the caller).
-    private static func engineParagraphs(_ blocks: [Any]) throws -> [EngineParagraph] {
+    /// Compose blocks as paragraphs. Divider, table, attachment and rich link blocks are objects, each a paragraph of
+    /// its own; a title block is one only where it replaces the title (handled by the caller).
+    static func engineParagraphs(_ blocks: [Any]) throws -> [EngineParagraph] {
         var out: [EngineParagraph] = []
         for (index, block) in blocks.enumerated() {
             let label = "blocks[\(index)]"
@@ -745,13 +901,20 @@ enum NotesEdit {
                     "title_invariant",
                     "\(label): a title block goes alone, replacing the whole title paragraph (scope title, match equals)."
                 )
-            case "divider", "table", "attachment":
-                throw fail(
-                    "unsupported_block",
-                    "\(label): a \(type) block is an attachment, which a text edit never adds. Use notes_table or insert_attachment for a table or a file."
-                )
+            case "divider":
+                try NotesPrivate.reject(object, allowed: ["type"])
+                out.append(EngineParagraph(object: .divider))
+            case "table":
+                try NotesPrivate.reject(object, allowed: ["type", "rows"])
+                out.append(EngineParagraph(object: .table(try engineTableRows(object["rows"]))))
+            case "attachment":
+                out.append(EngineParagraph(object: try engineFile(object, label)))
             case "link":
-                let mode = object["linkMode"] as? String ?? object["mode"] as? String ?? "rich"
+                let modes = [object["linkMode"], object["mode"]].compactMap { $0 is NSNull ? nil : $0 }
+                guard let names = modes as? [String], Set(names).count <= 1 else {
+                    throw fail("invalid_blocks", "\(label): linkMode and mode must be the same name.")
+                }
+                let mode = names.first ?? "rich"
                 guard let given = object["url"] as? String else {
                     throw fail("invalid_blocks", "\(label): a link block needs its url.")
                 }
@@ -770,10 +933,13 @@ enum NotesEdit {
                         )
                     )
                 case "rich":
-                    throw fail(
-                        "unsupported_block",
-                        "\(label): a rich link card (the default linkMode) is an attachment, which a text edit never adds. Use linkMode hyperlink or raw here, or notes_link for a card."
-                    )
+                    guard address.utf16.count <= NotesLinkCards.maxURLLength,
+                        NotesLinkCards.validatedURL(address) != nil
+                    else {
+                        throw fail("invalid_link", "\(label): a link card needs an http or https address.")
+                    }
+                    let title = try NotesPrivate.string(object, "text", limit: 500)
+                    out.append(EngineParagraph(object: .linkCard(address, title: title)))
                 default: throw fail("invalid_blocks", "\(label): linkMode must be rich, raw, or hyperlink.")
                 }
             case "heading", "subheading", "body", "quote", "code":
@@ -830,10 +996,57 @@ enum NotesEdit {
         return out
     }
 
-    /// The attachment that an operation deletes (an attachment selector with empty blocks), or nil for other ones.
-    private static func engineDeletion(
-        _ object: [String: Any]
-    ) throws -> (attachment: String, expectedUTI: String?)? {
+    /// A table block's rows, held to the rules of `notes_table`. A cell may be any scalar; null is an empty cell.
+    private static func engineTableRows(_ raw: Any?) throws -> [[String]] {
+        let rows = (raw as? [Any])?.map { row -> Any in
+            guard let cells = row as? [Any] else { return row }
+            return cells.map { cell -> Any in
+                if cell is NSNull { return "" }
+                guard let number = cell as? NSNumber else { return cell }
+                if CFGetTypeID(number) == CFBooleanGetTypeID() { return number.boolValue ? "true" : "false" }
+                return number.stringValue
+            }
+        }
+        return try NotesPrivate.tableRows(["rows": rows ?? raw ?? NSNull()])
+    }
+
+    /// An attachment block: `file` (a path in the attachments folder), or `base64`, as `insert_attachment` takes them.
+    private static func engineFile(_ object: [String: Any], _ label: String) throws -> EngineObject {
+        for key in ["pasteboard", "fromPasteboard"] where object[key] != nil {
+            throw fail(
+                "unsupported_block",
+                "\(label): an edit doesn't read the clipboard. Use notes_attach_clipboard, or give a file."
+            )
+        }
+        try NotesPrivate.reject(object, allowed: ["type", "file", "base64", "filename", "uti"])
+        let filename = try NotesPrivate.string(object, "filename", limit: 200)
+        if let filename {
+            do { _ = try NotesAttachmentStaging.safeFilename(filename) } catch {
+                throw fail("invalid_filename", "\(label): \(error.localizedDescription)")
+            }
+        }
+        let uti = try NotesPrivate.string(object, "uti", limit: 200)
+        switch (object["file"], object["base64"]) {
+        case (let path as String, nil):
+            guard path.hasPrefix("/"), path.count <= 4_096 else {
+                throw fail("invalid_path", "\(label): file must be a full path in the attachments folder.")
+            }
+            return .file(.path(path), filename: filename, uti: uti)
+        case (nil, let encoded as String):
+            guard let filename else {
+                throw fail("missing_filename", "\(label): base64 needs a filename.")
+            }
+            guard encoded.utf8.count <= maxBase64Length else {
+                throw fail("invalid_base64", "\(label): the file is over the attach limit.")
+            }
+            return .file(.base64(encoded, filename: filename), filename: nil, uti: uti)
+        default:
+            throw fail("invalid_blocks", "\(label): an attachment needs file, or base64 with a filename.")
+        }
+    }
+
+    /// An operation whose selector is an attachment: blocks take its place, and none deletes it. Nil for other ones.
+    private static func engineAttachmentReplacement(_ object: [String: Any]) throws -> EngineOperation? {
         guard let selector = object["selector"] as? [String: Any], selector["kind"] as? String == "attachment" else {
             return nil
         }
@@ -848,12 +1061,6 @@ enum NotesEdit {
         guard let replacement = object["replacement"] as? [String: Any], replacement.count == 1,
             let blocks = replacement["blocks"] as? [Any]
         else { throw fail("invalid_replacement", "An attachment selector must use blocks for its replacement.") }
-        guard blocks.isEmpty else {
-            throw fail(
-                "unsupported_replacement",
-                "An attachment can't be replaced with blocks in one step. An empty blocks array deletes it; insert the paragraphs in a separate call."
-            )
-        }
         var uti: String?
         if let given = selector["expectedUti"] {
             guard let text = given as? String, !text.isEmpty else {
@@ -864,7 +1071,10 @@ enum NotesEdit {
         guard let identifier = selector["identifier"] as? String else {
             throw fail("invalid_selector", "An attachment selector needs its identifier.")
         }
-        return (try attachmentID(["attachment": identifier]), uti)
+        return EngineOperation(
+            selector: .attachment(try attachmentID(["attachment": identifier]), expectedUTI: uti),
+            change: .blocks(try engineParagraphs(blocks))
+        )
     }
 
     private static func engineOperation(_ object: [String: Any]) throws -> EngineOperation {
@@ -1030,7 +1240,43 @@ enum NotesEdit {
                 if isBlank, paragraph.selectorStyle == style { found.append(whole) }
             case .styled(let style):
                 if paragraph.selectorStyle == style { found.append(whole) }
+            case .attachment(let identifier, let expected):
+                guard
+                    let at = paragraph.attachmentIDs.firstIndex(where: {
+                        $0.caseInsensitiveCompare(identifier) == .orderedSame
+                    })
+                else { continue }
+                let type = paragraph.attachmentTypes.indices.contains(at) ? paragraph.attachmentTypes[at] : ""
+                guard !type.hasPrefix(inlineTypePrefix) else {
+                    throw fail(
+                        "inline_attachment",
+                        "That is a tag, mention, note link or divider in the text, which an attachment selector doesn't replace."
+                    )
+                }
+                guard expected == nil || expected == type else {
+                    throw fail(
+                        "selector_conflict",
+                        "That attachment's type is \(type.isEmpty ? "unknown" : type), not \(expected ?? ""). Nothing was changed."
+                    )
+                }
+                guard paragraph.text.unicodeScalars.allSatisfy({ $0 == "\u{FFFC}" }),
+                    paragraph.attachmentIDs.allSatisfy({ $0 == paragraph.attachmentIDs[at] })
+                else {
+                    throw fail(
+                        "incompatible_selection",
+                        "That attachment shares its paragraph with text or another attachment, so blocks can't take its place. Delete it with an operation alone in its call, and insert the blocks in another."
+                    )
+                }
+                found.append(whole)
             }
+        }
+        if case .attachment(let identifier, _) = operation.selector, found.isEmpty {
+            throw fail(
+                "attachment_not_found",
+                UUID(uuidString: identifier) == nil
+                    ? "Name the attachment by its identifier (a UUID, listed by notes_structure) to replace it with blocks or alongside other operations."
+                    : "The note's text has no attachment with that identifier. notes_structure lists each one's (objects)."
+            )
         }
         guard found.count == operation.expectedCount else {
             throw fail(
@@ -1045,7 +1291,14 @@ enum NotesEdit {
         var edits: [NoteEdit] = []
         var paragraphStyles: [Int: [ParagraphSpec]] = [:]
         var formats: [Format] = []
+        /// The objects in the paragraphs that the edits add, in the order of the edited note.
+        var objects: [EngineObject] = []
+        var removed: [RemovedAttachment] = []
+        /// The edits (by index) that delete the paragraph of a removed attachment.
+        var removingEdits: Set<Int> = []
     }
+
+    static let inlineTypePrefix = "com.apple.notes.inlinetextattachment"
 
     /// Turns operations into edits of the note they were matched to.
     ///
@@ -1062,6 +1315,7 @@ enum NotesEdit {
         }
         let shown = counted(paragraphs)
         var slots: [Int: Slot] = [:]
+        var removed: [Int: RemovedAttachment] = [:]
         var targets = 0
         let overlap = fail(
             "overlapping_operations",
@@ -1114,6 +1368,13 @@ enum NotesEdit {
                             )
                         }
                         try remove(index, putting: blocks)
+                        if case .attachment = operation.selector {
+                            removed[index] = RemovedAttachment(
+                                identifier: shown[index].attachmentIDs.first ?? "",
+                                type: shown[index].attachmentTypes.first ?? "",
+                                paragraph: index
+                            )
+                        }
                     case .insertAfter(let blocks):
                         var slot = slots[index] ?? Slot()
                         guard slot.blocks == nil, slot.insert == nil else { throw overlap }
@@ -1161,6 +1422,7 @@ enum NotesEdit {
                 format.underline = run.underline || explicit ? run.underline : nil
                 format.strikethrough = run.strikethrough || explicit ? run.strikethrough : nil
                 format.highlight = run.highlight.map { .set($0) } ?? (explicit ? .clear : nil)
+                format.color = run.color.map { .set($0) } ?? (explicit ? .clear : nil)
                 format.link = run.link.map { .set($0) }
                 out.formats.append(format)
             }
@@ -1168,6 +1430,7 @@ enum NotesEdit {
         func addParagraphs(_ added: [EngineParagraph]) {
             for paragraph in added {
                 addFormats(paragraph.runs, from: 0, explicit: false)
+                if let object = paragraph.object { out.objects.append(object) }
                 final += 1
             }
         }
@@ -1205,6 +1468,12 @@ enum NotesEdit {
                 addParagraphs(insert)
             }
         }
+        guard out.objects.count <= maxEngineObjects else {
+            throw fail(
+                "too_many_objects",
+                "One call can add at most \(maxEngineObjects) dividers, tables, files and link cards."
+            )
+        }
         guard added <= NotesPrivate.maxContentLength else {
             throw fail(
                 "invalid_edits",
@@ -1236,6 +1505,7 @@ enum NotesEdit {
             guard let slot = slots[index] else { continue }
             if let blocks = slot.blocks {
                 if !blocks.isEmpty { insert(blocks, after: index) }
+                if removed[index] != nil { out.removingEdits.insert(out.edits.count) }
                 out.edits.append(.deleteParagraphs(.index(index), through: nil))
                 continue
             }
@@ -1250,6 +1520,7 @@ enum NotesEdit {
                 )
             }
         }
+        out.removed = removed.values.sorted { $0.paragraph < $1.paragraph }
         return out
     }
 
@@ -1607,6 +1878,8 @@ enum NotesEdit {
         var links: Int
         /// The type identifier of each attachment in the paragraph, in order.
         var attachmentTypes: [String]
+        /// The identifier of each, in the same order.
+        var attachmentIDs: [String]
         /// The style of the paragraph's line feed, when it has one. A paragraph that starts with a tag, a chip or an
         /// attachment can have no style on that character, so an operation's selector goes by this one.
         var lineStyle: String?
@@ -1619,7 +1892,8 @@ enum NotesEdit {
             checked: Bool? = nil,
             links: Int = 0,
             fine: String? = nil,
-            attachmentTypes: [String] = []
+            attachmentTypes: [String] = [],
+            attachmentIDs: [String] = []
         ) {
             self.text = text
             self.key = key
@@ -1628,6 +1902,7 @@ enum NotesEdit {
             self.checked = checked
             self.links = links
             self.attachmentTypes = attachmentTypes
+            self.attachmentIDs = attachmentIDs
         }
 
         init?(_ value: Any) {
@@ -1641,7 +1916,8 @@ enum NotesEdit {
                 checked: object["checked"] as? Bool,
                 links: (object["links"] as? NSNumber)?.intValue ?? 0,
                 fine: object["fine"] as? String,
-                attachmentTypes: object["uti"] as? [String] ?? []
+                attachmentTypes: object["uti"] as? [String] ?? [],
+                attachmentIDs: object["ids"] as? [String] ?? []
             )
             lineStyle = object["lineStyle"] as? String
         }
@@ -1711,29 +1987,48 @@ enum NotesEdit {
     ///
     /// Paragraphs that are equal never enter a hunk. Within a changed pair the common start and end of the text
     /// are kept, at the boundaries of whole Unicode scalars. A hunk never covers an attachment (U+FFFC); the plan
-    /// is refused instead. The plan is checked by applying it to the text, so a plan that can't give the edited text is
+    /// is refused instead. The exceptions are the paragraphs that operations name: `adding` (indexes in the edited note)
+    /// hold a new object each, and `removing` (indexes in the note) an attachment to take out, and every one must be in a hunk. The plan is checked by applying it to the text, so a plan that can't give the edited text is
     /// refused with `edit_mismatch` rather than written.
     static func plan(
         before given: [Paragraph],
         after edited: [Paragraph],
         wholeParagraph: Bool = false,
-        lineage: [Int?]? = nil
+        lineage: [Int?]? = nil,
+        adding: Set<Int> = [],
+        removing: Set<Int> = []
     ) throws -> Plan {
         // Paired by where each paragraph came from when that is known, so the diff shows each edit as it was asked for.
         // A pairing that can't be written as range edits falls back to pairing by position.
         if let lineage, lineage.count == edited.count,
-            let made = try? paired(before: given, after: edited, wholeParagraph: wholeParagraph, lineage: lineage)
+            let made = try? paired(
+                before: given,
+                after: edited,
+                wholeParagraph: wholeParagraph,
+                lineage: lineage,
+                adding: adding,
+                removing: removing
+            )
         {
             return made
         }
-        return try paired(before: given, after: edited, wholeParagraph: wholeParagraph, lineage: nil)
+        return try paired(
+            before: given,
+            after: edited,
+            wholeParagraph: wholeParagraph,
+            lineage: nil,
+            adding: adding,
+            removing: removing
+        )
     }
 
     private static func paired(
         before given: [Paragraph],
         after edited: [Paragraph],
         wholeParagraph: Bool,
-        lineage: [Int?]?
+        lineage: [Int?]?,
+        adding: Set<Int>,
+        removing: Set<Int>
     ) throws -> Plan {
         guard !given.isEmpty, !edited.isEmpty else { throw fail("edit_mismatch", "The note has no paragraphs.") }
         let before = markedTail(given), after = markedTail(edited)
@@ -1887,7 +2182,7 @@ enum NotesEdit {
         }
 
         let ordered = hunks.sorted { ($0.location + $0.length, $0.location) > ($1.location + $1.length, $1.location) }
-        try check(ordered, old: old, new: new)
+        try check(ordered, old: old, new: new, adding: adding, removing: removing)
         return Plan(hunks: ordered, diff: diff.sorted { $0.paragraph < $1.paragraph })
     }
 
@@ -2027,16 +2322,24 @@ enum NotesEdit {
         return Hunk(location: start, length: old.units.count - start, afterLocation: 0, afterLength: 0)
     }
 
-    private static func check(_ ordered: [Hunk], old: Layout, new: Layout) throws {
-        for hunk in ordered {
-            let removed = old.units[hunk.location ..< hunk.location + hunk.length]
-            let added = new.units[hunk.afterLocation ..< hunk.afterLocation + hunk.afterLength]
-            if removed.contains(0xFFFC) || added.contains(0xFFFC) {
-                throw fail(
-                    "edit_would_touch_attachment",
-                    "The edit would delete, add or move an attachment, a tag, or a link card (U+FFFC), which an edit never does. Nothing was written. Change only the text beside it, keeping the U+FFFC marks where they are."
-                )
-            }
+    private static func check(
+        _ ordered: [Hunk],
+        old: Layout,
+        new: Layout,
+        adding: Set<Int>,
+        removing: Set<Int>
+    ) throws {
+        func marks(_ range: Range<Int>, in layout: Layout) -> [Int] { range.filter { layout.units[$0] == 0xFFFC } }
+        func marks(of paragraphs: Set<Int>, in layout: Layout) -> Set<Int> {
+            Set(paragraphs.flatMap { marks(layout.starts[$0] ..< layout.contentEnd($0), in: layout) })
+        }
+        let gone = ordered.flatMap { marks($0.location ..< $0.location + $0.length, in: old) }
+        let added = ordered.flatMap { marks($0.afterLocation ..< $0.afterLocation + $0.afterLength, in: new) }
+        guard Set(gone) == marks(of: removing, in: old), Set(added) == marks(of: adding, in: new) else {
+            throw fail(
+                "edit_would_touch_attachment",
+                "The edit would delete, add or move an attachment, a tag, or a link card (U+FFFC) that it doesn't name. Nothing was written. Change only the text beside it, keeping the U+FFFC marks where they are."
+            )
         }
         var text = old.units
         var edge = Int.max
@@ -2263,6 +2566,10 @@ enum NotesEdit {
             }
             changed = true
         }
+        if let color = format.color {
+            out["color"] = color.bridgeValue
+            changed = true
+        }
         out["changed"] = changed
         return (out, changed)
     }
@@ -2293,6 +2600,7 @@ enum NotesEdit {
             }
             if let link = format.link { out["link"] = link.bridgeValue }
             if let highlight = format.highlight { out["highlight"] = highlight.bridgeValue }
+            if let color = format.color { out["color"] = color.bridgeValue }
             return out
         }
     }
@@ -2308,6 +2616,7 @@ enum NotesEdit {
         bridge: NotesPrivate.Bridge,
         runner: any NotesScriptRunning,
         editor: any NotesEditing,
+        cards: any NotesLinkCardFetching = LiveNotesLinkCardFetcher(),
         attachmentGuard: NotesAttachmentGuard = .unreadable
     ) async throws -> [String: Any] {
         var parsed = try parse(arguments)
@@ -2324,9 +2633,7 @@ enum NotesEdit {
         if !parsed.dryRun, !NotesWriteTools.writesEnabled(in: defaults) {
             throw fail("writes_disabled", NotesPrivate.writesDisabledMessage)
         }
-        var snapshotArgs: [String: Any] = ["id": parsed.id]
-        if let folder = guardedFolder(parsed) { snapshotArgs["folderIdentifier"] = folder }
-        if parsed.requireNonSystemPaper { snapshotArgs["requireNonSystemPaper"] = true }
+        let snapshotArgs = parsed.guardArguments.merging(["id": parsed.id]) { $1 }
         let held = try await NotesPrivate.holdingRevisions(
             NotesPrivate.Request(
                 action: "edit_snapshot",
@@ -2352,7 +2659,13 @@ enum NotesEdit {
             parsed.edits = resolved.edits
             parsed.paragraphStyles = resolved.paragraphStyles
             parsed.formats = resolved.formats
+            parsed.objects = resolved.objects
+            parsed.removed = resolved.removed
+            parsed.removingEdits = resolved.removingEdits
         }
+        let changesObjects = !parsed.objects.isEmpty || !parsed.removed.isEmpty
+        // A file that can't be attached is found out in the preview, not in the write.
+        let files = try parsed.objects.map { try attachable($0) }
 
         // The text edits: TopoText plans them on the stored bytes; the native planner on the paragraphs when TopoText
         // refuses something it can write, or when the call needs something TopoText has no name for.
@@ -2364,6 +2677,7 @@ enum NotesEdit {
         } else {
             let wantsNative =
                 !parsed.paragraphStyles.isEmpty || parsed.carriesAttachmentMarks || !parsed.keepingAttachments.isEmpty
+                || changesObjects
             if !wantsNative {
                 do { edited = try await editor.edit(data, noteIdentifier: identifier, applying: parsed.edits) } catch {
                     guard nativeCanPlan(error) else { throw failure(error) }
@@ -2379,6 +2693,8 @@ enum NotesEdit {
                     parsed.edits,
                     paragraphStyles: parsed.paragraphStyles,
                     keepingAttachments: parsed.keepingAttachments,
+                    removingAttachments: parsed.removingEdits,
+                    addsObjects: !parsed.objects.isEmpty,
                     to: before
                 )
                 native = planned
@@ -2395,11 +2711,23 @@ enum NotesEdit {
                     keepingAttachments: parsed.keepingAttachments,
                     to: before
                 ))
+        // The new paragraphs that hold an object, which are in the order of `parsed.objects`.
+        let objectParagraphs = after.indices.filter { index in
+            guard changesObjects, let native, native.origins.indices.contains(index),
+                case .new = native.origins[index]
+            else { return false }
+            return after[index].text == "\u{FFFC}"
+        }
+        guard objectParagraphs.count == parsed.objects.count else {
+            throw fail("edit_mismatch", "The planned text does not hold every new object, so nothing was written.")
+        }
         let plan = try plan(
             before: before,
             after: after,
             wholeParagraph: edited != nil,
-            lineage: traced.flatMap { $0.after.map(\.text) == after.map(\.text) ? $0.lineage : nil }
+            lineage: traced.flatMap { $0.after.map(\.text) == after.map(\.text) ? $0.lineage : nil },
+            adding: Set(objectParagraphs),
+            removing: Set(parsed.removed.map(\.paragraph))
         )
         let resolved = try resolve(parsed.formats + (native?.formats ?? []), in: after)
         let described = resolved.map { describe($0, in: after) }
@@ -2429,6 +2757,13 @@ enum NotesEdit {
             shown["changed"] = !plan.hunks.isEmpty || formatsChange
         }
         if native != nil { shown["planner"] = "native" }
+        if changesObjects {
+            shown["attachmentsKept"] = (shown["attachmentsKept"] as? Int ?? 0) - parsed.objects.count
+            shown["objects"] = zip(parsed.objects, objectParagraphs).map { describe($0, paragraph: $1) }
+            shown["removedAttachments"] = parsed.removed.map {
+                ["identifier": $0.identifier, "uti": $0.type, "paragraph": $0.paragraph]
+            }
+        }
         shown["replicasBefore"] = NotesPrivate.countOrUnknown(snapshot["replicas"])
         if parsed.dryRun { return shown }
         if plan.hunks.isEmpty, !formatsChange {
@@ -2471,11 +2806,58 @@ enum NotesEdit {
         if let edited { args["dataBase64"] = edited.base64EncodedString() }
         if native != nil { args["afterText"] = after.map(\.text).joined(separator: "\n") }
         args["expectedRevisions"] = held.args["expectedRevisions"]
-        if let folder = guardedFolder(parsed) { args["folderIdentifier"] = folder }
-        if parsed.requireNonSystemPaper { args["requireNonSystemPaper"] = true }
+        args.merge(parsed.guardArguments) { $1 }
+        var staged: [URL] = []
+        defer { staged.forEach { try? FileManager.default.removeItem(at: $0) } }
+        var saved: NotesAttachmentSnapshot?
+        let title = String((before.first?.text ?? scriptID).prefix(80))
+        var extra: [String: Any] = [:]
+        if changesObjects {
+            var bareCards: [String] = []
+            args["objects"] = try await objectArguments(
+                parsed.objects,
+                files: files,
+                cards: cards,
+                staged: &staged,
+                bareCards: &bareCards
+            )
+            if !bareCards.isEmpty {
+                extra["cardNote"] =
+                    "iMCP+ could not get a preview of these pages in time, so their cards show only the title and address: \(bareCards.joined(separator: ", "))."
+            }
+            saved = try await attachmentGuard.snapshot(
+                scriptID: scriptID,
+                title: title,
+                action: "notes_edit",
+                scriptAttachmentCount: contentAttachmentCount(before)
+            )
+            if let saved { extra["attachmentBackup"] = saved.backup.path }
+            if !parsed.removed.isEmpty {
+                guard let saved else {
+                    throw fail(
+                        "backup_failed",
+                        "iMCP+ found no attachment rows for the note in the Notes database to back up, so nothing was changed."
+                    )
+                }
+                args["removedAttachments"] = parsed.removed.map { ["identifier": $0.identifier, "uti": $0.type] }
+                args["backupFolder"] = saved.backup.deletingLastPathComponent().path
+            }
+        }
         let written = try await bridge(NotesPrivate.Request(action: "edit_apply", args: args))
         var out = shown
-        for (key, value) in written { out[key] = value }
+        for (key, value) in written.merging(extra, uniquingKeysWith: { $1 }) { out[key] = value }
+        if let saved {
+            try await settle(
+                saved,
+                removing: Set(parsed.removed.map(\.identifier)),
+                scriptID: scriptID,
+                title: title,
+                action: "notes_edit",
+                bridge: bridge,
+                attachmentGuard: attachmentGuard,
+                into: &out
+            )
+        }
         out["dryRun"] = false
         out["replicasAfter"] = NotesPrivate.countOrUnknown(written["replicasAfter"])
         out["cloudSync"] = NotesPrivate.cloudSync(from: written["cloudSync"])
@@ -2716,9 +3098,169 @@ extension NotesEdit {
         }
     }
 
+    /// The path of a file in the attachments folder that is small enough to attach.
+    private static func attachablePath(_ path: String) throws -> String {
+        do {
+            let resolved = try NotesAttachmentFolder.resolveExisting(path)
+            // The bridge copies the file into Notes with no cap of its own, so the base64 route's limit applies here
+            // too: a huge file must refuse in the plan, not fill the disk (or memory) on the way in.
+            let attributes = try? FileManager.default.attributesOfItem(atPath: resolved)
+            guard attributes?[.type] as? FileAttributeType == .typeRegular, let size = attributes?[.size] as? Int else {
+                throw fail("invalid_path", "there is no file to attach at that path")
+            }
+            guard size <= NotesAttachmentStaging.maximumBytes else {
+                throw fail(
+                    "invalid_path",
+                    "that file is over the \(NotesAttachmentStaging.maximumBytes / 1024 / 1024) MB attach limit"
+                )
+            }
+            return resolved
+        } catch let error as NotesPrivate.Failure {
+            throw error
+        } catch {
+            throw fail("invalid_path", error.localizedDescription)
+        }
+    }
+
+    /// The checked path of an attachment block's file, or nil for base64 and for other objects. The `uti` a caller gives
+    /// is what the file's name must say it is, since that is where Notes takes the type from.
+    private static func attachable(_ object: EngineObject) throws -> String? {
+        guard case .file(let source, let filename, let uti) = object else { return nil }
+        var path: String?
+        let name: String
+        switch source {
+        case .path(let given):
+            let resolved = try attachablePath(given)
+            path = resolved
+            name = filename ?? (resolved as NSString).lastPathComponent
+        case .base64(_, let given): name = given
+        }
+        if let uti {
+            let type = UTType(filenameExtension: (name as NSString).pathExtension)
+            guard let type, type.identifier == uti || UTType(uti).map({ type.conforms(to: $0) }) == true else {
+                throw fail(
+                    "invalid_uti",
+                    "\(name) is \(type?.identifier ?? "of no known type"), not \(uti). Notes takes the type from the file's name, so give a filename with the right extension."
+                )
+            }
+        }
+        return path
+    }
+
+    private static func describe(_ object: EngineObject, paragraph: Int) -> [String: Any] {
+        var out: [String: Any] = ["kind": object.kind, "paragraph": paragraph]
+        switch object {
+        case .divider: break
+        case .table(let rows):
+            out["rowCount"] = rows.count
+            out["columnCount"] = rows.first?.count ?? 0
+        case .file(.path(let path), let filename, _): out["file"] = filename ?? (path as NSString).lastPathComponent
+        case .file(.base64(_, let filename), _, _): out["file"] = filename
+        case .linkCard(let url, _): out["url"] = url
+        }
+        return out
+    }
+
+    /// The objects as the bridge takes them, with each file where the bridge can read it and each card's preview. A page
+    /// that gives no preview still gets the card that was planned, with its title and address, and is named in `bareCards`.
+    private static func objectArguments(
+        _ objects: [EngineObject],
+        files: [String?],
+        cards: any NotesLinkCardFetching,
+        staged: inout [URL],
+        bareCards: inout [String]
+    ) async throws -> [[String: Any]] {
+        let urls = Set(
+            objects.compactMap { object -> URL? in
+                guard case .linkCard(let url, _) = object else { return nil }
+                return NotesLinkCards.validatedURL(url)
+            }
+        )
+        let previews = await withTaskGroup(of: (URL, NotesLinkCards.Preview?).self) { group in
+            for url in urls { group.addTask { (url, await cards.preview(for: url)) } }
+            return await group.reduce(into: [URL: NotesLinkCards.Preview]()) { $0[$1.0] = $1.1 }
+        }
+        var out: [[String: Any]] = []
+        for (object, file) in zip(objects, files) {
+            var item: [String: Any] = ["kind": object.kind]
+            switch object {
+            case .divider: break
+            case .table(let rows): item["rows"] = rows
+            case .file(let source, let filename, _):
+                do {
+                    switch source {
+                    case .path:
+                        guard let file else { throw fail("invalid_path", "The file to attach is missing.") }
+                        item["path"] = file
+                        if let filename {
+                            let copy = try NotesAttachmentStaging.stage(copying: file, filename: filename)
+                            staged.append(copy.deletingLastPathComponent())
+                            item["path"] = copy.path
+                        }
+                    case .base64(let encoded, let name):
+                        let copy = try NotesAttachmentStaging.stage(base64: encoded, filename: name)
+                        staged.append(copy.deletingLastPathComponent())
+                        item["path"] = copy.path
+                    }
+                } catch let error as NotesPrivate.Failure {
+                    throw error
+                } catch {
+                    throw fail("attach_failed", error.localizedDescription)
+                }
+            case .linkCard(let address, let title):
+                guard let url = NotesLinkCards.validatedURL(address) else {
+                    throw fail("invalid_link", "A link card needs an http or https address.")
+                }
+                var preview = previews[url]
+                if preview == nil {
+                    preview = await NotesLinkCards.bare(url, title: title)
+                    bareCards.append(address)
+                }
+                guard var preview else {
+                    throw fail("link_failed", "The link card could not be prepared, so nothing was changed.")
+                }
+                preview.title = title ?? preview.title
+                item["url"] = address
+                item = NotesLinkCards.args(item, adding: preview)
+            }
+            out.append(item)
+        }
+        return out
+    }
+
+    /// Reads the note's attachment rows again after a change, and clears a mark Notes put on one it kept. After a delete
+    /// nothing is cleared, since clearing works on every attachment of the note and would bring back the deleted one.
+    private static func settle(
+        _ saved: NotesAttachmentSnapshot,
+        removing: Set<String>,
+        scriptID: String,
+        title: String,
+        action: String,
+        bridge: NotesPrivate.Bridge,
+        attachmentGuard: NotesAttachmentGuard,
+        into out: inout [String: Any]
+    ) async throws {
+        // The repair runs only while `confirm` waits, so the bridge never outlives this call.
+        let settled = try await withoutActuallyEscaping(bridge) { bridge in
+            let unmark: @Sendable () async throws -> Void = {
+                _ = try await bridge(NotesPrivate.Request(action: "attachments.unmark", args: ["id": scriptID]))
+            }
+            return try await attachmentGuard.confirm(
+                saved,
+                removing: removing,
+                title: title,
+                action: action,
+                repair: removing.isEmpty ? unmark : nil
+            )
+        }
+        out["attachmentsVerified"] = settled.warning == nil
+        if let warning = settled.warning { out["warning"] = warning }
+        if settled.repairs > 0 { out["marksCleared"] = settled.repairs }
+    }
+
     /// How many attachments with content (not tags, mentions or note links) the paragraphs hold.
     static func contentAttachmentCount(_ paragraphs: [Paragraph]) -> Int {
-        paragraphs.flatMap(\.attachmentTypes).filter { !$0.hasPrefix("com.apple.notes.inlinetextattachment") }.count
+        paragraphs.flatMap(\.attachmentTypes).filter { !$0.hasPrefix(inlineTypePrefix) }.count
     }
 
     /// Runs one object edit. A dry run checks and describes it through the bridge and writes nothing. A write backs the
@@ -2738,9 +3280,7 @@ extension NotesEdit {
         guard NotesWriteTools.writesEnabled(in: defaults) else {
             throw fail("writes_disabled", NotesPrivate.writesDisabledMessage)
         }
-        var snapshotArgs: [String: Any] = ["id": parsed.id]
-        if let folder = guardedFolder(parsed) { snapshotArgs["folderIdentifier"] = folder }
-        if parsed.requireNonSystemPaper { snapshotArgs["requireNonSystemPaper"] = true }
+        let snapshotArgs = parsed.guardArguments.merging(["id": parsed.id]) { $1 }
         let held = try await NotesPrivate.holdingRevisions(
             NotesPrivate.Request(
                 action: "edit_snapshot",
@@ -2763,8 +3303,7 @@ extension NotesEdit {
             "replicaID": NotesReplicaIdentity.current(in: defaults).uuidString, "linkify": parsed.linkify,
         ]
         args["expectedRevisions"] = held.args["expectedRevisions"]
-        if let folder = guardedFolder(parsed) { args["folderIdentifier"] = folder }
-        if parsed.requireNonSystemPaper { args["requireNonSystemPaper"] = true }
+        args.merge(parsed.guardArguments) { $1 }
         var staged: URL?
         defer { staged.map { try? FileManager.default.removeItem(at: $0) } }
         switch object {
@@ -2806,25 +3345,7 @@ extension NotesEdit {
             args["after"] = after
             switch source {
             case .path(let path):
-                do {
-                    let resolved = try NotesAttachmentFolder.resolveExisting(path)
-                    // The bridge copies the file into Notes with no cap of its
-                    // own, so the base64 route's limit applies here too: a
-                    // huge file in the attachments folder must refuse in the
-                    // plan, not fill the disk (or memory) on the way in.
-                    let size = (try? FileManager.default.attributesOfItem(atPath: resolved))?[.size] as? Int
-                    guard let size, size <= NotesAttachmentStaging.maximumBytes else {
-                        throw fail(
-                            "invalid_path",
-                            "that file is over the \(NotesAttachmentStaging.maximumBytes / 1024 / 1024) MB attach limit"
-                        )
-                    }
-                    args["path"] = resolved
-                } catch let error as NotesPrivate.Failure {
-                    throw error
-                } catch {
-                    throw fail("invalid_path", error.localizedDescription)
-                }
+                args["path"] = try attachablePath(path)
             case .base64(let encoded, let filename):
                 let file: URL
                 do { file = try NotesAttachmentStaging.stage(base64: encoded, filename: filename) } catch {
@@ -3001,25 +3522,16 @@ extension NotesEdit {
             if let svgAnalysis { out["svgAnalysis"] = svgAnalysis.resultObject() }
         }
         if let saved {
-            let removing: Set<String> = deletes ? Set([deletedIdentifier].compactMap { $0 }) : []
-            // A mark on an attachment the edit kept is cleared. After a delete nothing is cleared, since clearing
-            // works on every attachment of the note and would bring back the deleted one.
-            // The repair runs only while `confirm` waits, so the bridge never outlives this call.
-            let settled = try await withoutActuallyEscaping(bridge) { bridge in
-                let unmark: @Sendable () async throws -> Void = {
-                    _ = try await bridge(NotesPrivate.Request(action: "attachments.unmark", args: ["id": scriptID]))
-                }
-                return try await attachmentGuard.confirm(
-                    saved,
-                    removing: removing,
-                    title: title,
-                    action: action,
-                    repair: deletes ? nil : unmark
-                )
-            }
-            out["attachmentsVerified"] = settled.warning == nil
-            if let warning = settled.warning { out["warning"] = warning }
-            if settled.repairs > 0 { out["marksCleared"] = settled.repairs }
+            try await settle(
+                saved,
+                removing: deletes ? Set([deletedIdentifier].compactMap { $0 }) : [],
+                scriptID: scriptID,
+                title: title,
+                action: action,
+                bridge: bridge,
+                attachmentGuard: attachmentGuard,
+                into: &out
+            )
         }
         if let current = try? await NotesOrganizeTools.fetchNote(scriptID, runner: runner) {
             out["contentHash"] = current.contentHash

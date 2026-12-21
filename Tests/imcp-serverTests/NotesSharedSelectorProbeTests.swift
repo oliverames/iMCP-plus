@@ -394,6 +394,7 @@ final class NotesSharedSelectorProbeTests: XCTestCase {
             "standardizedHashtagRepresentationForDisplayText:",
         ],
         "ICInlineAttachment": [
+            "newDividerLineAttachmentWithIdentifier:note:parentAttachment:",
             "newLinkAttachmentToNote:fromNote:parentAttachment:",
             "newLinkAttachmentWithIdentifier:toNote:fromNote:parentAttachment:",
             "countOfVisibleInlineAttachmentsForHashtagStandardizedContent:account:",
