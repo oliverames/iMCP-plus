@@ -30,9 +30,9 @@ A review of the merged branches found 15 defects. The ones worth remembering: a 
 
 **Not verified**: see #13. Exports to Downloads need the folder grant, and `notes_sync_push` with Notes closed was not run.
 
-**Installed**: build 114 on the MacBook Pro and home-server.
+**Installed**: build 115 on the MacBook Pro and home-server (identical copies).
 
-**Found on build 114, fixed in 115 (not installed yet)**: a `dryRun` of `set_cell`, `insert_rows`, `delete_row`, `delete_attachment`, `move_attachment`, `insert_attachment`, `insert_drawing` or `prune_table` was always refused with "An edit needs the revision that it was planned against"; the edits themselves worked. The test's stand-in accepted a call without a revision, so it now refuses one, as the bridge does. The 140 `notes_edit` tests pass.
+**Found on build 114, fixed in 115**: a `dryRun` of `set_cell`, `insert_rows`, `delete_row`, `delete_attachment`, `move_attachment`, `insert_attachment`, `insert_drawing` or `prune_table` was always refused with "An edit needs the revision that it was planned against"; the edits themselves worked. The test's stand-in accepted a call without a revision, so it now refuses one, as the bridge does. The 140 `notes_edit` tests pass, and on 115 a dry run of a table cell, a file and a drawing each gave a preview and left the note unchanged.
 
 ---
 
