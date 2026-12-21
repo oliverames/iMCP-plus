@@ -56,7 +56,7 @@ iMCP+ serves its own guides through the MCP Skills extension, one folder for eac
 
 - A change to a tool's name, guards or limits goes into its skill in the same commit. `ServerSkillsTests` fails when a skill names a tool that doesn't exist, or a tool has no skill.
 - They are public and for every user: no personal rules, no `imcp.dev` setup, no retired engine names. Oliver's own rules are in the `mac:imcp` skill of `personal-plugins`.
-- Clients get them only over MCP 2026-07-28, which has no sessions. Remote access answers it (`RemoteAccessServer.answerStateless`). Local `imcp-server` connections use the earlier handshake, because the approval window hangs on `initialize`.
+- Clients get them only over MCP 2026-07-28, which has no sessions. Remote access answers it in `RemoteAccessServer.answerStateless`. On a local connection, `ApprovalTransport` asks for approval on the first request and holds the rest until the decision, because the SDK looks up a handler before its admission check.
 - Keep `skill://` paths. Changing a skill's files makes a client ask the person about it again.
 
 ## Build, verify, install, release, and upstream PRs

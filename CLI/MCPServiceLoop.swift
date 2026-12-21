@@ -29,8 +29,8 @@ enum MCPServiceLoop {
     /// `imcp-server` exits instead, so that the client starts it again
     /// and initializes a new connection, which asks for approval.
     ///
-    /// Fork-only: a session that the app had answered can be resumed, because `imcp-server` initializes the new
-    /// connection again for the client, and the app approves it as it would the client's own.
+    /// Fork-only: a session that the app had answered can be resumed, because `imcp-server` opens the new
+    /// connection for the client, and the app approves it as it would the client's own.
     ///
     /// - Parameters:
     ///   - error: The error that ended the session, if any.
@@ -126,28 +126,44 @@ struct MCPConnectionLoop<Hello, Connection> {
 
 /// Fork-only: the MCP session of the client on stdin, which goes on when iMCP quits and comes back (#114).
 ///
-/// A connection to iMCP is initialized once, by the client. For a new connection this repeats the client's own
-/// `initialize`, keeps the answer from the client, which had one already, and answers the calls that the old
-/// connection took with it. Messages that the client sends meanwhile wait in its pipe.
+/// A connection to iMCP is approved once, on the client's first request. For a new connection this repeats the
+/// client's own `initialize`, keeps the answer from the client, which had one already, and answers the calls that the
+/// old connection took with it. Messages that the client sends meanwhile wait in its pipe.
+///
+/// A client of MCP 2026-07-28 sends no `initialize`. For it this sends a small request of its own
+/// with what the client says about itself in each request, so that iMCP approves the new connection at once.
 actor ClientSession {
+    /// The request that gets a connection approved.
+    private struct Opening {
+        var line: Data
+        var id: String
+        /// Whether the client uses MCP 2026-07-28, which has no `initialize`.
+        var isStateless: Bool
+    }
+
+    private static let resumeID = "imcp-server-resume"
+    private static let protocolVersionKey = "io.modelcontextprotocol/protocolVersion"
+
     private var frames = MCPStdinFrames()
-    private var initialize: (line: Data, id: String)?
+    private var opening: Opening?
     private var initialized: Data?
     /// The IDs of requests that iMCP hasn't answered, by their JSON text.
     private var open: Set<String> = []
+    /// The IDs of `server/discover` requests, which iMCP answers before it approves the connection.
+    private var discoveries: Set<String> = []
     private var partialLine = Data()
     private var isReplaying = false
-    /// Whether iMCP answered on the current connection.
+    /// Whether iMCP answered on the current connection, other than an answer that needs no approval.
     private(set) var hasAnswered = false
     private(set) var isReady = true
 
-    /// Starts a connection. Returns the `initialize` request to send on it again, for a session that had one.
+    /// Starts a connection. Returns the request to send on it first, for a session that goes on.
     func beginConnection() -> Data? {
         partialLine = Data()
         hasAnswered = false
-        isReplaying = initialize != nil
+        isReplaying = opening != nil
         isReady = !isReplaying
-        return initialize?.line
+        return opening?.line
     }
 
     func setReady() { isReady = true }
@@ -156,18 +172,37 @@ actor ClientSession {
         let lines = try frames.append(data)
         for line in lines {
             guard let message = Self.message(line), let method = message["method"] as? String else { continue }
+            let parameters = message["params"] as? [String: Any]
             if let id = Self.text(message["id"]) {
                 open.insert(id)
-                if method == "initialize" { initialize = (line, id) }
+                if method == "initialize" {
+                    opening = Opening(line: line, id: id, isStateless: false)
+                } else if let meta = parameters?["_meta"] as? [String: Any], meta[Self.protocolVersionKey] != nil {
+                    if method == "server/discover" { discoveries.insert(id) }
+                    if opening == nil { opening = Self.statelessOpening(meta) }
+                }
             } else if method == "notifications/initialized" {
                 initialized = line
-            } else if method == "notifications/cancelled",
-                let id = Self.text((message["params"] as? [String: Any])?["requestId"])
-            {
+            } else if method == "notifications/cancelled", let id = Self.text(parameters?["requestId"]) {
                 open.remove(id)
             }
         }
         return lines
+    }
+
+    private static func statelessOpening(_ meta: [String: Any]) -> Opening? {
+        var kept: [String: Any] = [:]
+        for key in ["protocolVersion", "clientInfo", "clientCapabilities"] {
+            let key = "io.modelcontextprotocol/" + key
+            kept[key] = meta[key]
+        }
+        let request: [String: Any] = [
+            "jsonrpc": "2.0", "id": resumeID, "method": "prompts/list", "params": ["_meta": kept],
+        ]
+        guard let line = try? JSONSerialization.data(withJSONObject: request), let id = text(resumeID) else {
+            return nil
+        }
+        return Opening(line: line + [0x0A], id: id, isStateless: true)
     }
 
     /// Takes what iMCP sent, and returns the complete lines for the client and what to send iMCP in return.
@@ -182,13 +217,24 @@ actor ClientSession {
         var forApp: Data?
         for line in complete.split(separator: 0x0A) {
             if let message = Self.message(Data(line)), message["method"] == nil, let id = Self.text(message["id"]) {
-                hasAnswered = true
-                if isReplaying, id == initialize?.id {
+                let isStateless = opening?.isStateless == true
+                // Without a session, an error can be the refusal of a connection that iMCP didn't approve.
+                if !isStateless || (message["result"] != nil && !discoveries.contains(id)) { hasAnswered = true }
+                discoveries.remove(id)
+                if isReplaying, id == opening?.id {
                     isReplaying = false
-                    forApp =
-                        initialized ?? Data(#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#.utf8 + [0x0A])
-                    // It may be a newer iMCP, with other tools.
-                    forClient += Data(#"{"jsonrpc":"2.0","method":"notifications/tools/list_changed"}"#.utf8 + [0x0A])
+                    if isStateless {
+                        isReady = true
+                    } else {
+                        forApp =
+                            initialized
+                            ?? Data(#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#.utf8 + [0x0A])
+                        // It may be a newer iMCP, with other tools. A client without a session hears of it
+                        // on the stream that it opens again.
+                        forClient += Data(
+                            #"{"jsonrpc":"2.0","method":"notifications/tools/list_changed"}"#.utf8 + [0x0A]
+                        )
+                    }
                     continue
                 }
                 open.remove(id)
@@ -201,7 +247,7 @@ actor ClientSession {
 
     /// Whether another connection can carry the session on. A connection that iMCP closed without an answer was
     /// turned away, and asking again would only bring the same question back.
-    var canResume: Bool { hasAnswered && initialize.map { !open.contains($0.id) } ?? false }
+    var canResume: Bool { hasAnswered && opening.map { !open.contains($0.id) } ?? false }
 
     /// Error answers for the requests that iMCP took and won't answer now.
     func answersForLostRequests() -> Data {
@@ -214,6 +260,7 @@ actor ClientSession {
             answers.append(0x0A)
         }
         open = []
+        discoveries = []
         return answers
     }
 

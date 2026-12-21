@@ -16,6 +16,8 @@ description: List, open, run and create shortcuts in the Shortcuts app on the us
 
 A shortcut can do anything: send, delete, buy, unlock. Its name doesn't tell you. Run one only when the user asks for it, by the exact name from `shortcuts_list`. If you don't know what it does, ask, or open it with `shortcuts_view` so that the user can look.
 
+Unless **Approve automatically** is on, each run opens a window on the Mac with the shortcut's name and input, and nothing runs until the user approves it.
+
 After a timeout, the shortcut can still be running. Check its effect before you run it again.
 
 ## Create

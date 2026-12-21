@@ -1,3 +1,4 @@
+import Foundation
 import MCP
 
 /// The approval state of one MCP connection.
@@ -17,12 +18,15 @@ actor ConnectionApprovalGate {
     }
 
     private var state = State.pending
-    private var onInitialize: (@Sendable (MCP.Implementation) async throws -> Void)?
+    private var onFirstRequest: (@Sendable (MCP.Implementation) async throws -> Void)?
+    /// Whether a request without a session asked for the decision.
+    private var isStateless = false
 
     /// The check for `Server.init(admissionCheck:)`, which runs before the server answers `initialize`.
     ///
     /// ``MCP/Server/start(transport:gate:admit:registerHandlers:)`` sets what it asks.
     /// The other requests that reach the check have no approved handler, so ``requireApproval()`` refuses them.
+    /// A client of MCP 2026-07-28 sends no `initialize`, so ``ApprovalTransport`` asks for it.
     nonisolated var admissionCheck: MCP.Server.AdmissionCheck {
         { context in
             guard context.method == Initialize.name, let client = context.clientInfo else { return }
@@ -31,14 +35,26 @@ actor ConnectionApprovalGate {
     }
 
     private func initialize(_ client: MCP.Implementation) async throws {
-        try await onInitialize?(client)
+        // A client can try MCP 2026-07-28 first and then go back to the handshake.
+        // The decision about the connection stands, and `ApprovalTransport` held this until it was made.
+        if isStateless { return try requireApproval() }
+        try await onFirstRequest?(client)
     }
 
-    fileprivate func setInitializeHandler(_ handler: @escaping @Sendable (MCP.Implementation) async throws -> Void) {
-        onInitialize = handler
+    /// Asks for the decision for a client that sends requests without a session.
+    fileprivate func admitStateless(_ client: MCP.Implementation) async throws {
+        guard state == .pending else { return }
+        isStateless = true
+        try await onFirstRequest?(client)
     }
 
-    /// Asks for a decision on the first `initialize` of the connection.
+    fileprivate func setFirstRequestHandler(
+        _ handler: @escaping @Sendable (MCP.Implementation) async throws -> Void
+    ) {
+        onFirstRequest = handler
+    }
+
+    /// Asks for a decision on the connection.
     ///
     /// Only the first call runs `decide`.
     /// Later calls throw without asking,
@@ -63,7 +79,7 @@ actor ConnectionApprovalGate {
         return admission
     }
 
-    /// Asks for a yes-or-no decision on the first `initialize` of the connection.
+    /// Asks for a yes-or-no decision on the connection.
     /// See ``approve(using:)-(()->Admission?)``.
     func approve(using decide: @Sendable () async -> Bool) async throws {
         try await approve { await decide() ? () : nil }
@@ -82,14 +98,129 @@ actor ConnectionApprovalGate {
     }
 }
 
+/// Asks for approval on the first request of a client that has no session, and holds the client's messages
+/// until the decision.
+///
+/// The SDK looks up the handler of a request before its admission check,
+/// and iMCP registers the handlers only after approval,
+/// so a request that arrived before the decision would fail instead of waiting for it.
+/// `server/discover` doesn't wait, because a client allows only a few seconds for it.
+/// It tells the name, version and abilities of iMCP, and nothing of the person's.
+///
+/// The messages of a client that starts with `initialize` pass unchanged.
+actor ApprovalTransport: TransportWrapper {
+    /// More messages than a client sends while it waits.
+    static let maximumHeldMessages = 256
+
+    private struct Opening: Decodable {
+        struct Parameters: Decodable {
+            struct Meta: Decodable {
+                enum CodingKeys: String, CodingKey {
+                    case protocolVersion = "io.modelcontextprotocol/protocolVersion"
+                    case clientInfo = "io.modelcontextprotocol/clientInfo"
+                }
+                var protocolVersion: String?
+                var clientInfo: MCP.Implementation?
+            }
+            var _meta: Meta?
+        }
+        var method: String?
+        var params: Parameters?
+
+        var isStateless: Bool {
+            params?._meta?.protocolVersion.map(MCP.Version.stateless.contains) ?? false
+        }
+    }
+
+    private enum State {
+        /// Nothing says yet which kind of client it is.
+        case waiting
+        case holding([Data])
+        case passing
+    }
+
+    nonisolated let wrapped: any Transport
+    private let gate: ConnectionApprovalGate
+    private var state = State.waiting
+
+    init(_ wrapped: any Transport, gate: ConnectionApprovalGate) {
+        self.wrapped = wrapped
+        self.gate = gate
+    }
+
+    func receive() async -> AsyncThrowingStream<Data, any Swift.Error> {
+        let messages = await wrapped.receive()
+        let (stream, continuation) = AsyncThrowingStream<Data, any Swift.Error>.makeStream()
+        // This goes on reading while a decision is pending, so that a client that leaves ends the stream,
+        // which closes the approval window.
+        let reader = Task {
+            do {
+                for try await message in messages {
+                    try self.pass(message, to: continuation)
+                }
+                continuation.finish()
+            } catch {
+                continuation.finish(throwing: error)
+            }
+        }
+        continuation.onTermination = { _ in reader.cancel() }
+        return stream
+    }
+
+    private func pass(
+        _ message: Data,
+        to continuation: AsyncThrowingStream<Data, any Swift.Error>.Continuation
+    ) throws {
+        if case .passing = state {
+            continuation.yield(message)
+            return
+        }
+        let opening = try? JSONDecoder().decode(Opening.self, from: message)
+        let isDiscovery = opening?.isStateless == true && opening?.method == DiscoverServer.name
+
+        if case .holding(var held) = state {
+            if isDiscovery {
+                continuation.yield(message)
+            } else {
+                guard held.count < Self.maximumHeldMessages else {
+                    throw MCPError.invalidRequest("Too many messages before approval")
+                }
+                held.append(message)
+                state = .holding(held)
+            }
+            return
+        }
+
+        guard let opening, opening.isStateless else {
+            if opening?.method == Initialize.name { state = .passing }
+            continuation.yield(message)
+            return
+        }
+        state = .holding(isDiscovery ? [] : [message])
+        if isDiscovery { continuation.yield(message) }
+        let client = opening.params?._meta?.clientInfo ?? .init(name: "Unknown client", version: "")
+        Task {
+            // After a denial the messages go on too: without handlers, each gets an error.
+            try? await gate.admitStateless(client)
+            self.release(to: continuation)
+        }
+    }
+
+    private func release(to continuation: AsyncThrowingStream<Data, any Swift.Error>.Continuation) {
+        guard case .holding(let held) = state else { return }
+        state = .passing
+        for message in held { continuation.yield(message) }
+    }
+}
+
 extension MCP.Implementation {
-    /// The name that the client gives for itself in `initialize`: its title, or else its name.
+    /// The name that the client gives for itself: its title, or else its name.
     /// Any process can choose it.
     var reportedName: String { title ?? name }
 }
 
 extension ClientAdmission {
-    /// Returns the client that tool calls show, from what it sent in `initialize`.
+    /// Returns the client that tool calls show, from what it said when it asked for approval.
     func toolCallClient(for clientInfo: MCP.Implementation) -> ToolCallClient {
         toolCallClient(reportedName: clientInfo.reportedName, claimedName: clientInfo.name)
     }
@@ -138,12 +269,12 @@ extension MCP.Server {
         admit: @escaping @Sendable (MCP.Implementation) async -> Admission?,
         registerHandlers: @escaping @Sendable (Admission) async -> Void
     ) async throws {
-        await gate.setInitializeHandler { [weak gate] clientInfo in
+        await gate.setFirstRequestHandler { [weak gate] clientInfo in
             guard let gate else { throw MCPError.connectionClosed }
             let admission = try await gate.approve { await admit(clientInfo) }
             await registerHandlers(admission)
         }
-        try await start(transport: transport)
+        try await start(transport: ApprovalTransport(transport, gate: gate))
     }
 
     /// Sends `notification` only if the user approved the connection.
@@ -164,7 +295,7 @@ extension MCP.Server {
 
     /// Registers a handler that refuses requests
     /// until the user approves the connection.
-    func setApprovedHandler<M: Method>(
+    func setApprovedHandler<M: MCP.Method>(
         for type: M.Type,
         gate: ConnectionApprovalGate,
         handler: @escaping @Sendable (M.Parameters, HandlerContext) async throws -> M.Result

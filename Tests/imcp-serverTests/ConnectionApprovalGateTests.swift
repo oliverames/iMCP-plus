@@ -90,6 +90,74 @@ final class ConnectionApprovalGateTests: XCTestCase {
         await connection.server.stop()
     }
 
+    /// A client of MCP 2026-07-28 sends no `initialize`. Its first request asks for approval,
+    /// `server/discover` is answered at once, and the rest waits for the decision.
+    func testRequestsWithoutASessionWaitForTheDecision() async throws {
+        let connection = try await Connection()
+
+        try await connection.client.send(id: "discover", method: DiscoverServer.name, params: statelessParameters())
+        try await connection.client.assertResult(id: "discover")
+        await connection.decision.waitForRequests(1)
+        try await connection.client.send(
+            id: "call",
+            method: CallTool.name,
+            params: statelessParameters(["name": "probe"])
+        )
+        try await connection.client.send(
+            id: "discover-again",
+            method: DiscoverServer.name,
+            params: statelessParameters()
+        )
+        try await connection.client.assertResult(id: "discover-again")
+        let callsBeforeApproval = await connection.calls.value
+        XCTAssertEqual(callsBeforeApproval, 0)
+        XCTAssertFalse(connection.client.receivedResponse(to: "call"))
+
+        await connection.decision.resolve(true)
+        try await connection.client.assertResult(id: "call")
+        try await connection.client.send(id: "list", method: ListTools.name, params: statelessParameters())
+        try await connection.client.assertResult(id: "list")
+        // A client can go back to the handshake. It isn't asked about again.
+        try await connection.client.send(id: "initialize", method: Initialize.name, params: initializeParameters)
+        try await connection.client.assertResult(id: "initialize")
+
+        let decisionRequests = await connection.decision.requests
+        let calls = await connection.calls.value
+        XCTAssertEqual(decisionRequests, 1)
+        XCTAssertEqual(calls, 1)
+        await connection.server.stop()
+    }
+
+    func testADeniedClientWithoutASessionGetsNoHandlers() async throws {
+        let connection = try await Connection()
+        await connection.decision.resolve(false)
+
+        try await connection.client.send(id: "list", method: ListTools.name, params: statelessParameters())
+        try await connection.assertRejected(id: "list")
+        try await connection.client.send(id: "initialize", method: Initialize.name, params: initializeParameters)
+        try await connection.client.assertError(id: "initialize")
+        try await connection.client.send(
+            id: "call",
+            method: CallTool.name,
+            params: statelessParameters(["name": "probe"])
+        )
+        try await connection.assertRejected(id: "call")
+
+        let decisionRequests = await connection.decision.requests
+        XCTAssertEqual(decisionRequests, 1)
+        await connection.server.stop()
+    }
+
+    /// The app closes the approval window when the server's message loop ends.
+    func testAClientThatLeavesWhileItWaitsForApprovalEndsTheConnection() async throws {
+        let connection = try await Connection()
+        try await connection.client.send(id: "list", method: ListTools.name, params: statelessParameters())
+        await connection.decision.waitForRequests(1)
+        await connection.client.disconnect()
+        try? await connection.server.waitUntilFinished()
+        await connection.decision.resolve(false)
+    }
+
     /// A handler refuses requests until approval
     /// even if it is registered before the connection is approved.
     func testApprovedHandlerRefusesUnapprovedConnection() async throws {
@@ -324,6 +392,17 @@ private let initializeParameters: [String: Any] = [
     "clientInfo": ["name": "test", "version": "1.0"],
 ]
 
+/// The parameters of a request of MCP 2026-07-28.
+private func statelessParameters(_ parameters: [String: Any] = [:]) -> [String: Any] {
+    var parameters = parameters
+    parameters["_meta"] = [
+        MetaKey.protocolVersion: "2026-07-28",
+        MetaKey.clientInfo: ["name": "test", "version": "1.0"],
+        MetaKey.clientCapabilities: [String: Any](),
+    ]
+    return parameters
+}
+
 /// A server started with an approval gate, and a client connected to it.
 private struct Connection {
     let server: MCP.Server
@@ -439,6 +518,8 @@ final class RawClient {
         let request: [String: Any] = ["jsonrpc": "2.0", "id": id, "method": method, "params": params]
         try await transport.send(JSONSerialization.data(withJSONObject: request))
     }
+
+    func disconnect() async { await transport.disconnect() }
 
     func notify(method: String, params: [String: Any] = [:]) async throws {
         let notification: [String: Any] = ["jsonrpc": "2.0", "method": method, "params": params]

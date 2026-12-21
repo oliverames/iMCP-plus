@@ -13,6 +13,7 @@ description: Take screenshots, pictures and audio recordings on the user's Mac, 
 | A picture with the camera | `capture_take_picture` |
 | A recording with the microphone | `capture_record_audio` |
 
+- Unless **Approve automatically** is on, each picture, recording and screenshot opens a window on the Mac first, and nothing is captured until the user approves it. These tools also need "Allow tools that make changes" in Capture settings.
 - Use the camera and the microphone only when the user asks, and say when you record and for how long.
 - Capture the one window or app you need, not the whole screen. A screenshot can show things that the user didn't mean to share.
 
