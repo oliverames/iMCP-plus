@@ -440,6 +440,32 @@ final class NotesPrivateTests: XCTestCase {
         XCTAssertNotEqual(revision(), revision("Eggs"))
         XCTAssertNotEqual(revision(), revision(at: 2))
         XCTAssertNotEqual(revision(), revision(done: true))
+
+        // The note's state, which can change without a new modification date, is part of it too.
+        typealias StateDigest =
+            @convention(c) (AnyObject, Selector, NSString, NSDate, NSArray, NSDictionary?) -> NSString
+        let stateSelector = Selector(("revisionOfText:modified:blocks:state:"))
+        let stateMethod = try XCTUnwrap(class_getClassMethod(NSClassFromString("IMCPNotesRules"), stateSelector))
+        let stateDigest = unsafeBitCast(method_getImplementation(stateMethod), to: StateDigest.self)
+        func revision(state: NSDictionary?) -> String {
+            let blocks: NSArray = [["index": 0, "style": "checklist", "text": "Milk", "done": false]]
+            let date = NSDate(timeIntervalSinceReferenceDate: 1)
+            return stateDigest(target, stateSelector, "Milk", date, blocks, state) as String
+        }
+        let plain: NSDictionary = ["shared": false, "locked": false, "systemPaper": false]
+        XCTAssertEqual(revision(state: nil), revision())
+        XCTAssertNotEqual(
+            revision(state: plain),
+            revision(state: ["shared": true, "locked": false, "systemPaper": false])
+        )
+        XCTAssertNotEqual(
+            revision(state: plain),
+            revision(state: ["shared": false, "locked": true, "systemPaper": false])
+        )
+        XCTAssertNotEqual(
+            revision(state: plain),
+            revision(state: ["shared": false, "locked": false, "systemPaper": true])
+        )
     }
 
     private final class StandInNoteData: NSObject {
@@ -841,23 +867,38 @@ final class NotesPrivateTests: XCTestCase {
         XCTAssertEqual(result["drawingCount"] as? Int, 2)
     }
 
-    func testCreateMarkdownFromBlocksRendersAndRefusesConflicts() throws {
+    func testCreateFromBlocksBuildsTheTitleFirstAndRefusesConflicts() throws {
+        typealias Run = NotesEdit.EngineRun
+        typealias Paragraph = NotesEdit.EngineParagraph
         let blocks: [Any] = [
             ["type": "title", "text": "Trip"],
-            ["type": "body", "text": "Book"],
+            ["type": "body", "text": "**Book**"],
+        ]
+        let expected = [
+            Paragraph(runs: [Run(text: "Trip")], style: "title"),
+            Paragraph(runs: [Run(text: "**Book**")], style: "body"),
         ]
         let r = try request("notes_create_markdown", ["blocks": blocks])
         XCTAssertEqual(r.action, "create_markdown")
-        XCTAssertEqual(r.args["markdown"] as? String, "# Trip\nBook")
+        XCTAssertNil(r.args["markdown"])
+        XCTAssertEqual(r.compose, expected)
+        // title and a title block that say the same are one title; title alone is put first.
+        XCTAssertEqual(try request("notes_create_markdown", ["blocks": blocks, "title": "Trip"]).compose, expected)
         XCTAssertEqual(
             try request(
                 "notes_create_markdown",
-                [
-                    "blocks": [["type": "body", "text": "Book"]] as [Any],
-                    "title": "Trip",
-                ]
-            ).args["markdown"] as? String,
-            "# Trip\n\nBook"
+                ["blocks": [["type": "body", "text": "**Book**"]] as [Any], "title": "Trip"]
+            ).compose,
+            expected
+        )
+        XCTAssertEqual(
+            failure("notes_create_markdown", ["blocks": blocks, "title": "Holiday"])?.code,
+            "invalid_blocks"
+        )
+        // Without a title, the first block is the title, so it must be text.
+        XCTAssertEqual(
+            failure("notes_create_markdown", ["blocks": [["type": "divider"]] as [Any]])?.code,
+            "invalid_blocks"
         )
         XCTAssertEqual(
             failure("notes_create_markdown", ["blocks": blocks, "markdown": "Book"])?.code,
@@ -868,7 +909,7 @@ final class NotesPrivateTests: XCTestCase {
                 "notes_create_markdown",
                 ["blocks": [["type": "attachment", "file": "/tmp/x.png"]] as [Any]]
             )?.code,
-            "invalid_blocks"
+            "unsupported_block"
         )
         XCTAssertEqual(failure("notes_create_markdown", [:])?.code, "missing_markdown")
     }
@@ -1198,6 +1239,9 @@ final class NotesPrivateTests: XCTestCase {
         let r = try request("notes_table", ["action": "create", "id": id, "rows": [["a", "b"], ["c", ""]]])
         XCTAssertEqual(r.action, "table.create")
         XCTAssertEqual(r.args["rows"] as? [[String]], [["a", "b"], ["c", ""]])
+        // A short row is filled out with empty cells, to the widest row.
+        let ragged = try request("notes_table", ["action": "create", "id": id, "rows": [["a"], ["b", "c"], []]])
+        XCTAssertEqual(ragged.args["rows"] as? [[String]], [["a", ""], ["b", "c"], ["", ""]])
     }
 
     func testTableRowValidation() {
@@ -1206,13 +1250,17 @@ final class NotesPrivateTests: XCTestCase {
         }
         XCTAssertEqual(code([]), "invalid_rows")
         XCTAssertEqual(code([[]]), "invalid_rows")
-        XCTAssertEqual(code([["a"], ["b", "c"]]), "invalid_rows")
         XCTAssertEqual(code([["a\tb"]]), "invalid_rows")
         XCTAssertEqual(code([["a\nb"]]), "invalid_rows")
         XCTAssertEqual(code([[1]]), "invalid_rows")
-        XCTAssertEqual(code([Array(repeating: "x", count: 101)]), "invalid_rows")
+        XCTAssertEqual(code([Array(repeating: "x", count: 1001)]), "invalid_rows")
         XCTAssertEqual(code(Array(repeating: ["x"], count: 1001)), "invalid_rows")
         XCTAssertNil(code(Array(repeating: ["x"], count: 1000)))
+        // Wide tables go up to 1,000 columns, and every table to 10,000 cells, rows times columns.
+        XCTAssertNil(code([Array(repeating: "x", count: 1000)]))
+        XCTAssertNil(code(Array(repeating: Array(repeating: "x", count: 100), count: 100)))
+        XCTAssertEqual(code(Array(repeating: Array(repeating: "x", count: 101), count: 100)), "invalid_rows")
+        XCTAssertEqual(code([Array(repeating: "x", count: 11)] + Array(repeating: ["x"], count: 999)), "invalid_rows")
         XCTAssertEqual(failure("notes_table", ["action": "create", "id": id])?.code, "invalid_rows")
         XCTAssertEqual(failure("notes_table", ["action": "get", "id": id, "rows": [["a"]]])?.code, "invalid_arguments")
     }
@@ -1336,24 +1384,30 @@ final class NotesPrivateTests: XCTestCase {
         )
     }
 
-    func testAppendFromBlocksRendersMarkdownAndRefusesConflicts() throws {
+    func testAppendFromBlocksBuildsParagraphsAndRefusesConflicts() throws {
         let blocks: [Any] = [
             ["type": "heading", "text": "Next"],
             ["type": "body", "runs": [["text": "Book", "bold": true]] as [Any]],
         ]
         let r = try request("notes_append_rich", ["id": id, "blocks": blocks, "expectedContentHash": "h"])
         XCTAssertEqual(r.action, "append")
-        XCTAssertEqual(r.args["content"] as? String, "## Next\n**Book**")
-        XCTAssertEqual(r.args["format"] as? String, "markdown")
+        XCTAssertNil(r.args["content"])
+        XCTAssertNil(r.args["format"])
+        XCTAssertEqual(
+            r.compose,
+            [
+                NotesEdit.EngineParagraph(runs: [NotesEdit.EngineRun(text: "Next")], style: "heading"),
+                NotesEdit.EngineParagraph(runs: [NotesEdit.EngineRun(text: "Book", bold: true)], style: "body"),
+            ]
+        )
         XCTAssertEqual(r.args["position"] as? String, "end")
         XCTAssertEqual(r.expectedHashes, [id: "h"])
-        XCTAssertEqual(
+        // Blocks were once Markdown, so format markdown is still taken with them.
+        XCTAssertNotNil(
             try request(
                 "notes_append_rich",
                 ["id": id, "blocks": blocks, "format": "markdown", "expectedContentHash": "h"]
-            )
-            .args["format"] as? String,
-            "markdown"
+            ).compose
         )
         XCTAssertEqual(
             failure(
@@ -1375,7 +1429,25 @@ final class NotesPrivateTests: XCTestCase {
                     "expectedContentHash": "h",
                 ]
             )?.code,
-            "invalid_blocks"
+            "unsupported_block"
+        )
+        // The Quick Note and scope guards go to the bridge, which checks them in the call that writes.
+        let scope: [String: Any] = ["notes": [["identifier": id, "expectedFolderIdentifier": "F"]]]
+        let guarded = try request(
+            "notes_append_rich",
+            [
+                "id": id, "content": "x", "expectedContentHash": "h", "require_non_system_paper": true,
+                "scopeGuard": scope,
+            ]
+        )
+        XCTAssertEqual(guarded.args["requireNonSystemPaper"] as? Bool, true)
+        XCTAssertNotNil(guarded.args["scopeGuard"] as? [String: Any])
+        XCTAssertEqual(
+            failure(
+                "notes_append_rich",
+                ["id": id, "content": "x", "expectedContentHash": "h", "scopeGuard": scope, "folderIdentifier": "F"]
+            )?.code,
+            "invalid_arguments"
         )
         XCTAssertEqual(
             failure("notes_append_rich", ["id": id, "blocks": [Any](), "expectedContentHash": "h"])?.code,
@@ -1540,16 +1612,21 @@ final class NotesPrivateTests: XCTestCase {
     private final class AppendProbe: @unchecked Sendable {
         var log: [String] = []
         var writes: [NotesPrivate.Request] = []
+        var reads: [NotesPrivate.Request] = []
+        var revision = "r1"
 
         func bridge(scriptID: String) -> NotesPrivate.Bridge {
             { request in
                 self.log.append(request.action)
                 if request.action == "revision" {
-                    return [
-                        "id": scriptID, "revision": "r1", "pinned": false,
+                    self.reads.append(request)
+                    var read: [String: Any] = [
+                        "id": scriptID, "revision": self.revision, "pinned": false,
                         "folderIdentifier": "F00DF00D-1111-2222-3333-444455556666",
                         "folderId": "x-coredata://STORE/ICFolder/p2",
                     ]
+                    if request.args["attachmentDigest"] as? Bool == true { read["attachmentDigest"] = "d1" }
+                    return read
                 }
                 self.writes.append(request)
                 return ["verified": true]
@@ -1646,9 +1723,55 @@ final class NotesPrivateTests: XCTestCase {
         let token = try XCTUnwrap(result["revisionBefore"] as? String)
         XCTAssertEqual(
             try decodeMoveRevision(token, what: "append"),
-            MoveRevision(note: other, folder: "f", hash: NotesContentHash.hash(of: "Plan"))
+            MoveRevision(note: other, folder: "f", hash: NotesContentHash.hash(of: "Plan"), revision: "r1")
         )
         XCTAssertEqual(probe.log, ["revision", "getNote"])
+        XCTAssertEqual(probe.reads.first?.args["attachmentDigest"] as? Bool, true)
+        XCTAssertTrue(probe.writes.isEmpty)
+    }
+
+    func testAppendIsHeldToTheRevisionAndAttachmentsItsDryRunBound() async throws {
+        let defaults = suite()
+        defaults.set(true, forKey: NotesPrivate.settingKey)
+        NotesWriteTools.setWritesEnabled(true, in: defaults)
+        let probe = AppendProbe()
+        let runner = NoteRunner()
+        let preview = try await NotesPrivate.run(
+            tool: "notes_append_rich",
+            arguments: ["id": id, "content": "x", "dryRun": true, "requireNonSystemPaper": true],
+            defaults: defaults,
+            bridge: probe.bridge(scriptID: other),
+            runner: runner
+        )
+        // The preview holds the note to the Quick Note guard as the write will.
+        XCTAssertEqual(probe.reads.first?.args["requireNonSystemPaper"] as? Bool, true)
+        let token = try XCTUnwrap(preview["revisionBefore"] as? String)
+        _ = try await NotesPrivate.run(
+            tool: "notes_append_rich",
+            arguments: ["id": id, "content": "x", "revisionBefore": token],
+            defaults: defaults,
+            bridge: probe.bridge(scriptID: other),
+            runner: runner
+        )
+        let write = try XCTUnwrap(probe.writes.first)
+        XCTAssertEqual(write.args["expectedAttachmentDigest"] as? String, "d1")
+        XCTAssertEqual(write.args["expectedRevisions"] as? [String: String], [id: "r1"])
+
+        // A change the text hash can't see (a style, a lock, sharing) moves the revision, and the write is refused.
+        probe.writes = []
+        probe.revision = "r2"
+        do {
+            _ = try await NotesPrivate.run(
+                tool: "notes_append_rich",
+                arguments: ["id": id, "content": "x", "revisionBefore": token],
+                defaults: defaults,
+                bridge: probe.bridge(scriptID: other),
+                runner: runner
+            )
+            XCTFail("expected a refusal")
+        } catch let error as NotesPrivate.Failure {
+            XCTAssertEqual(error.code, "stale")
+        }
         XCTAssertTrue(probe.writes.isEmpty)
     }
 
@@ -1697,8 +1820,10 @@ final class NotesPrivateTests: XCTestCase {
         XCTAssertEqual(probe.writes.count, 1)
         XCTAssertEqual(probe.writes.first?.args["position"] as? String, "start")
         XCTAssertEqual(probe.writes.first?.args["folderIdentifier"] as? String, folder)
-        XCTAssertEqual(probe.writes.first?.args["format"] as? String, "markdown")
-        XCTAssertEqual(probe.writes.first?.args["content"] as? String, "First")
+        XCTAssertNil(probe.writes.first?.args["content"])
+        let paragraphs = try XCTUnwrap(probe.writes.first?.args["paragraphs"] as? [[String: Any]])
+        XCTAssertEqual(paragraphs.first?["style"] as? String, "body")
+        XCTAssertEqual((paragraphs.first?["runs"] as? [[String: Any]])?.first?["text"] as? String, "First")
         XCTAssertEqual(probe.writes.first?.args["expectedRevisions"] as? [String: String], [id: "r1"])
     }
 
@@ -2102,7 +2227,7 @@ final class NotesPrivateTests: XCTestCase {
         let token = try XCTUnwrap(result["revisionBefore"] as? String)
         XCTAssertEqual(
             try decodeMoveRevision(token, what: "checklist change"),
-            MoveRevision(note: other, folder: "f", hash: NotesContentHash.hash(of: "Plan"))
+            MoveRevision(note: other, folder: "f", hash: NotesContentHash.hash(of: "Plan"), revision: "r1")
         )
         XCTAssertEqual(probe.log, ["revision", "getNote"])
         XCTAssertTrue(probe.writes.isEmpty)
@@ -2173,7 +2298,7 @@ final class NotesPrivateTests: XCTestCase {
         let token = try XCTUnwrap(preview["revisionBefore"] as? String)
         XCTAssertEqual(
             try decodeMoveRevision(token, what: "pin"),
-            MoveRevision(note: other, folder: "f", hash: NotesContentHash.hash(of: "Plan"))
+            MoveRevision(note: other, folder: "f", hash: NotesContentHash.hash(of: "Plan"), revision: "r1")
         )
         // The token the bridge read backs also carries the pinned state.
         let data = try XCTUnwrap(Data(base64Encoded: token))
@@ -2677,9 +2802,14 @@ final class NotesPrivateTests: XCTestCase {
         XCTAssertEqual(probe.writes.map(\.action), ["tags.change", "tags.change"])
     }
 
-    func testCreateMarkdownTitleBecomesAHeadingOnlyWhenNeeded() throws {
+    func testCreateMarkdownTitleIsAlwaysTheFirstHeading() throws {
         XCTAssertEqual(NotesPrivate.createMarkdownBody(title: "T", markdown: "body"), "# T\n\nbody")
-        XCTAssertEqual(NotesPrivate.createMarkdownBody(title: "T", markdown: "\n# Own\n\nbody"), "\n# Own\n\nbody")
+        // A different heading stays as body text below the title; the same heading is not repeated.
+        XCTAssertEqual(NotesPrivate.createMarkdownBody(title: "T", markdown: "# Own\n\nbody"), "# T\n\n# Own\n\nbody")
+        XCTAssertEqual(NotesPrivate.createMarkdownBody(title: "T", markdown: "# T\n\nbody"), "# T\n\nbody")
+        XCTAssertEqual(NotesPrivate.createMarkdownBody(title: "T", markdown: "# T\nbody"), "# T\n\nbody")
+        XCTAssertEqual(NotesPrivate.createMarkdownBody(title: "T", markdown: "# T"), "# T")
+        XCTAssertEqual(NotesPrivate.createMarkdownBody(title: "T", markdown: "# Tea\n\nbody"), "# T\n\n# Tea\n\nbody")
         let r = try request(
             "notes_create_markdown",
             ["markdown": "text", "title": "Plan", "folder": "Work/Docs", "account": "iCloud"]
@@ -2785,6 +2915,21 @@ final class NotesPrivateTests: XCTestCase {
         for bad in ["ftp://example.com", "javascript:alert(1)", "https://", "example.com", "https://exa mple.com"] {
             XCTAssertEqual(
                 failure("notes_link", ["action": "insert_url", "id": id, "url": bad])?.code,
+                "invalid_url",
+                bad
+            )
+        }
+        // A plain link takes the addresses a link on text may carry; a card stays a web page's.
+        let ftp = try request(
+            "notes_link",
+            ["action": "insert_url", "id": id, "url": "ftp://example.com", "card": false]
+        )
+        XCTAssertEqual(ftp.args["url"] as? String, "ftp://example.com")
+        for bad in [
+            "javascript:alert(1)", "file:///etc/hosts", "https://", "example.com", "notes://showNote?identifier=x",
+        ] {
+            XCTAssertEqual(
+                failure("notes_link", ["action": "insert_url", "id": id, "url": bad, "card": false])?.code,
                 "invalid_url",
                 bad
             )

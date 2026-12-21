@@ -39,10 +39,16 @@ enum NotesPrivate {
     /// One call into the bridge.
     struct Request {
         let action: String
-        let args: [String: Any]
+        var args: [String: Any]
         /// The content hash that the caller read for each note that this write changes, keyed by the
         /// note's id as `args` names it. `run` checks them before the write reaches the bridge.
         var expectedHashes: [String: String] = [:]
+        /// The bridge revision a dry run's token bound, keyed as `expectedHashes`. The write is held to it, not to a
+        /// revision read just before the write, so a change since the dry run that leaves the text alone is refused too.
+        var boundRevisions: [String: String] = [:]
+        /// A compose call's blocks, as notes_edit builds them. `run` hands them to the bridge as `paragraphs`, with each
+        /// link card's preview.
+        var compose: [NotesEdit.EngineParagraph]? = nil
 
         var json: String {
             let object: [String: Any] = ["action": action, "args": args]
@@ -184,9 +190,12 @@ enum NotesPrivate {
     }
 
     static let maxTableRows = 1000
-    static let maxTableColumns = 100
+    static let maxTableColumns = 1000
+    static let maxTableCells = 10_000
     static let maxCellLength = 2000
 
+    /// A table's rows, each a list of one-line cells. A row shorter than the longest is filled out with empty cells,
+    /// since a Notes table has the same columns on every row.
     static func tableRows(_ args: [String: Any]) throws -> [[String]] {
         guard let raw = args["rows"] as? [Any], !raw.isEmpty else {
             throw fail("invalid_rows", "rows must be a non-empty array of rows, each an array of strings.")
@@ -194,8 +203,8 @@ enum NotesPrivate {
         guard raw.count <= maxTableRows else { throw fail("invalid_rows", "At most \(maxTableRows) rows.") }
         var rows: [[String]] = []
         for row in raw {
-            guard let cells = row as? [Any], !cells.isEmpty else {
-                throw fail("invalid_rows", "Each row must be a non-empty array of strings.")
+            guard let cells = row as? [Any] else {
+                throw fail("invalid_rows", "Each row must be an array of strings.")
             }
             guard cells.count <= maxTableColumns else {
                 throw fail("invalid_rows", "At most \(maxTableColumns) columns.")
@@ -217,11 +226,15 @@ enum NotesPrivate {
                 }
             )
         }
-        let width = rows[0].count
-        guard rows.allSatisfy({ $0.count == width }) else {
-            throw fail("invalid_rows", "Every row must have the same number of cells.")
+        let width = rows.map(\.count).max() ?? 0
+        guard width > 0 else { throw fail("invalid_rows", "A table needs at least one cell.") }
+        guard rows.count * width <= maxTableCells else {
+            throw fail(
+                "invalid_rows",
+                "A table can have at most \(maxTableCells) cells, counting the rows times the columns."
+            )
         }
-        return rows
+        return rows.map { $0 + Array(repeating: "", count: width - $0.count) }
     }
 
     static let maxContentLength = 200_000
@@ -293,7 +306,7 @@ enum NotesPrivate {
                 args,
                 allowed: [
                     "id", "pinned", "expected_pinned", "expectedContentHash", "folderIdentifier",
-                    "folder_identifier", "dryRun", "dry_run", "revisionBefore", "revision_before",
+                    "folder_identifier", "scopeGuard", "dryRun", "dry_run", "revisionBefore", "revision_before",
                 ]
             )
             guard let pinned = try bool(args, "pinned") else { throw fail("missing_pinned", "pinned is required.") }
@@ -301,7 +314,7 @@ enum NotesPrivate {
             var out: [String: Any] = ["id": id, "pinned": pinned]
             let explicitPinned = try bool(args, "expected_pinned")
             if let explicitPinned { out["expectedPinned"] = explicitPinned }
-            if let folder = try folderGuard(args) { out["folderIdentifier"] = folder }
+            out.merge(try writeGuards(args)) { $1 }
             let guardResult = try revisionGuard(args, for: id, what: "pin")
             if let token = guardResult.token, let bound = tokenPinned(token) {
                 if let explicitPinned, explicitPinned != bound {
@@ -325,108 +338,80 @@ enum NotesPrivate {
         case "notes_append_rich": return try appendRich(args)
         case "notes_create_markdown":
             try reject(args, allowed: ["markdown", "blocks", "title", "folder", "account", "linkify"])
-            var markdown: String
+            var out: [String: Any] = [:]
+            var compose: [NotesEdit.EngineParagraph]?
+            let title = try string(args, "title", limit: 250)
+            if let title, title.contains("\n") { throw fail("invalid_title", "title must be one line.") }
             if args["blocks"] != nil {
                 guard args["markdown"] == nil else {
                     throw fail("invalid_arguments", "Pass markdown or blocks, not both.")
                 }
-                guard let blocks = args["blocks"] as? [Any] else {
-                    throw fail("invalid_blocks", "blocks must be an array of blocks.")
-                }
-                do {
-                    markdown = try markdownFromNoteBlocks(blocks)
-                } catch let error as NoteBlocksError {
-                    throw fail("invalid_blocks", error.message)
-                }
-                guard markdown.count <= maxContentLength else {
-                    throw fail(
-                        "invalid_markdown",
-                        "markdown can be at most \(maxContentLength) characters."
-                    )
-                }
-            } else {
-                markdown = try string(args, "markdown", required: true, limit: maxContentLength, trim: false)!
-            }
-            if let title = try string(args, "title", limit: 250) {
-                guard !title.contains("\n") else { throw fail("invalid_title", "title must be one line.") }
-                markdown = createMarkdownBody(title: title, markdown: markdown)
-            }
-            var out: [String: Any] = ["markdown": markdown]
-            if args["blocks"] != nil {
-                let links = noteLinkTargets(in: markdown)
+                compose = try composeNote(args["blocks"], title: title)
+                let links = NotesEdit.noteLinkTargets((compose ?? []).flatMap(\.runs))
                 if !links.isEmpty { out["noteLinks"] = links }
+            } else {
+                let markdown = try string(args, "markdown", required: true, limit: maxContentLength, trim: false)!
+                out["markdown"] = title.map { createMarkdownBody(title: $0, markdown: markdown) } ?? markdown
             }
             if let folder = try string(args, "folder", limit: 2000) { out["folder"] = folder }
             if let account = try string(args, "account", limit: 200) { out["account"] = account }
             if let linkify = try bool(args, "linkify") { out["linkify"] = linkify }
-            return Request(action: "create_markdown", args: out)
+            var request = Request(action: "create_markdown", args: out)
+            request.compose = compose
+            return request
         default:
             throw fail("unknown_tool", "Unknown private Notes tool \(tool).")
         }
     }
 
-    /// The rich append: `content`, or `blocks` rendered as Markdown (format forced to markdown), at
-    /// the end (`position` end, the default) or below the title (`position` start). The engine's
-    /// guarded two-step add-content maps onto it: `dryRun` previews and returns a revisionBefore
-    /// token, and `revisionBefore` (or the engine's spelling) derives the expected content hash
-    /// the write is held to. `folderIdentifier` is checked by the bridge in the call that writes.
+    /// The rich append: `content` (plain text, or Markdown through Notes' importer), or `blocks`, built natively as
+    /// notes_edit builds them, at the end (`position` end, the default) or below the title (`position` start). The
+    /// engine's guarded two-step add-content maps onto it: `dryRun` previews and returns a revisionBefore token, and
+    /// `revisionBefore` (or the engine's spelling) derives the expected content hash the write is held to. The folder
+    /// or scope guard and the Quick Note guard are checked by the bridge in the call that writes.
     private static func appendRich(_ args: [String: Any]) throws -> Request {
         try reject(
             args,
             allowed: [
                 "id", "note_id", "note_uuid", "content", "blocks", "format", "position", "linkify",
-                "expectedContentHash", "folderIdentifier", "folder_identifier",
+                "expectedContentHash", "folderIdentifier", "folder_identifier", "scopeGuard",
                 "dryRun", "dry_run", "revisionBefore", "revision_before",
                 "preserveAttachments", "preserve_attachments", "unguarded",
+                "requireNonSystemPaper", "require_non_system_paper",
             ]
         )
         let id = try appendNoteID(args)
         let position = try appendPosition(args)
         let dryRun = try appendFlag(args, "dryRun", "dry_run")
         let preserve = try appendFlag(args, "preserveAttachments", "preserve_attachments")
-        let folder = try folderGuard(args)
+        let nonSystemPaper = try appendFlag(args, "requireNonSystemPaper", "require_non_system_paper")
+        let guards = try writeGuards(args)
         let hasContent = args["content"] != nil && !(args["content"] is NSNull)
         let hasBlocks = args["blocks"] != nil && !(args["blocks"] is NSNull)
         guard !(hasContent && hasBlocks) else {
             throw fail("invalid_arguments", "Pass content or blocks, not both.")
         }
-        let format: String
-        let content: String
+        var out: [String: Any] = ["id": id, "position": position]
+        var compose: [NotesEdit.EngineParagraph]?
         if hasBlocks {
+            // Blocks used to go through Markdown, so a format of markdown is still taken, and means nothing.
             if let given = try string(args, "format", limit: 20)?.lowercased(), given != "markdown" {
-                throw fail(
-                    "invalid_format",
-                    "blocks are added as Markdown, so format must be markdown or left out."
-                )
+                throw fail("invalid_format", "format applies to content. Leave it out with blocks.")
             }
-            format = "markdown"
-            guard let blocks = args["blocks"] as? [Any] else {
-                throw fail("invalid_blocks", "blocks must be an array of blocks.")
-            }
-            if let first = blocks.first as? [String: Any], first["type"] as? String == "title" {
+            if let first = (args["blocks"] as? [Any])?.first as? [String: Any], first["type"] as? String == "title" {
                 throw fail(
                     "invalid_blocks",
                     "\(position == "start" ? "prepend" : "append") does not accept a title block"
                 )
             }
-            do {
-                content = try markdownFromNoteBlocks(blocks)
-            } catch let error as NoteBlocksError {
-                throw fail("invalid_blocks", error.message)
-            }
-            guard !content.isEmpty else {
-                throw fail("invalid_blocks", "blocks must contain at least one block.")
-            }
-            guard content.count <= maxContentLength else {
-                throw fail(
-                    "invalid_content",
-                    "content can be at most \(maxContentLength) characters."
-                )
-            }
-            if preserve { try validatePreservedAppendBlocks(blocks) }
+            if preserve, let blocks = args["blocks"] as? [Any] { try validatePreservedAppendBlocks(blocks) }
+            let paragraphs = try NotesEdit.composeParagraphs(args["blocks"], allowsTitle: false).paragraphs
+            compose = paragraphs
+            let links = NotesEdit.noteLinkTargets(paragraphs.flatMap(\.runs))
+            if !links.isEmpty { out["noteLinks"] = links }
         } else {
-            format = try args["format"] == nil ? "plaintext" : oneOf(args, "format", ["plaintext", "markdown"])
-            content = try string(args, "content", required: true, limit: maxContentLength, trim: false)!
+            out["format"] = try args["format"] == nil ? "plaintext" : oneOf(args, "format", ["plaintext", "markdown"])
+            out["content"] = try string(args, "content", required: true, limit: maxContentLength, trim: false)!
         }
         let expectedText = try string(args, "expectedContentHash", limit: 128)
         let revisionText = try appendRevisionText(args)
@@ -473,17 +458,14 @@ enum NotesPrivate {
                     + "Or run with dryRun first and pass its revisionBefore."
             )
         }
-        var out: [String: Any] = ["id": id, "content": content, "format": format, "position": position]
         if let linkify = try bool(args, "linkify") { out["linkify"] = linkify }
-        if let folder { out["folderIdentifier"] = folder }
+        out.merge(guards) { $1 }
         if preserve { out["preserveAttachments"] = true }
-        if args["blocks"] != nil {
-            out["blocks"] = true
-            let links = noteLinkTargets(in: content)
-            if !links.isEmpty { out["noteLinks"] = links }
-        }
+        if nonSystemPaper { out["requireNonSystemPaper"] = true }
         if dryRun { out["dryRun"] = true }
-        return Request(action: "append", args: out, expectedHashes: expected)
+        var request = Request(action: "append", args: out, expectedHashes: expected)
+        request.compose = compose
+        return request
     }
 
     /// The note `id`, under any of the spellings the engine's tools took (`note_id`, `note_uuid`).
@@ -597,12 +579,22 @@ enum NotesPrivate {
     /// A pin revision token: the move revision fields, plus the pinned state the dry run read.
     private static func encodePinRevision(_ revision: MoveRevision, pinned: Bool?) -> String {
         guard let pinned else { return encodeMoveRevision(revision) }
-        let object: [String: String] = [
+        var object: [String: String] = [
             "v": "1", "note": revision.note, "folder": revision.folder, "hash": revision.hash,
             "pinned": pinned ? "true" : "false",
         ]
+        if let bridgeRevision = revision.revision { object["revision"] = bridgeRevision }
         let data = (try? JSONSerialization.data(withJSONObject: object, options: [.sortedKeys])) ?? Data()
         return data.base64EncodedString()
+    }
+
+    /// A string field a dry-run token carries beside the move revision's own, or nil.
+    private static func tokenField(_ token: String, _ key: String) -> String? {
+        guard let data = Data(base64Encoded: token),
+            let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+            let value = object[key] as? String, !value.isEmpty
+        else { return nil }
+        return value
     }
 
     /// The change-arguments digest a dry-run token bound, when it minted one. The token is a
@@ -682,11 +674,48 @@ enum NotesPrivate {
         }
     }
 
-    /// Puts `title` first as a heading, unless the Markdown already opens with a heading.
+    /// Puts `title` first as a heading. Markdown that already opens with that same heading (a line that is exactly
+    /// `# title`, and the blank line after it) has it taken off first, so the title is not there twice. Any other
+    /// opening, a different heading included, stays as the body below the title.
     static func createMarkdownBody(title: String, markdown: String) -> String {
-        let first = markdown.drop(while: { $0.isNewline || $0 == " " })
-        if first.hasPrefix("#") { return markdown }
-        return "# \(title)\n\n\(markdown)"
+        let heading = "# \(title)"
+        var body = Substring(markdown)
+        if body == heading {
+            body = ""
+        } else if body.hasPrefix(heading + "\n") {
+            body = body.dropFirst(heading.count + 1)
+            if body.hasPrefix("\n") { body = body.dropFirst() }
+        }
+        return body.isEmpty ? heading : "\(heading)\n\n\(body)"
+    }
+
+    /// A new note's compose blocks as its paragraphs, its title first. The title is `title`, or the first block when
+    /// that is a title block; given both, they must say the same. With neither, the first block is the title, so it
+    /// must be text.
+    static func composeNote(_ blocks: Any?, title: String?) throws -> [NotesEdit.EngineParagraph] {
+        let composed = try NotesEdit.composeParagraphs(blocks, allowsTitle: true)
+        var paragraphs = composed.paragraphs
+        if let runs = composed.title {
+            if let title, runs.map(\.text).joined() != title {
+                throw fail(
+                    "invalid_blocks",
+                    "The title block and title say different things. Give the title once, or make them the same."
+                )
+            }
+            paragraphs.insert(NotesEdit.EngineParagraph(runs: runs, style: "title"), at: 0)
+        } else if let title {
+            paragraphs.insert(
+                NotesEdit.EngineParagraph(runs: [NotesEdit.EngineRun(text: title)], style: "title"),
+                at: 0
+            )
+        }
+        guard paragraphs.first?.object == nil else {
+            throw fail(
+                "invalid_blocks",
+                "A new note's first paragraph is its title, so it must be text. Give a title, or start with a text block."
+            )
+        }
+        return paragraphs
     }
 
     private static func tags(_ args: [String: Any]) throws -> Request {
@@ -694,15 +723,15 @@ enum NotesPrivate {
             args,
             allowed: [
                 "action", "id", "ids", "folder", "account", "tags", "old", "new", "expectedContentHash",
-                "expectedContentHashes", "folderIdentifier", "folder_identifier",
+                "expectedContentHashes", "folderIdentifier", "folder_identifier", "scopeGuard",
                 "dryRun", "dry_run", "revisionBefore", "revision_before",
             ]
         )
         let action = try oneOf(args, "action", ["list", "add", "remove", "replace"])
-        let folderGuardValue = try folderGuard(args)
+        let guards = try writeGuards(args)
         switch action {
         case "list":
-            if folderGuardValue != nil {
+            if !guards.isEmpty {
                 throw fail("invalid_arguments", "list changes nothing, so it takes no folderIdentifier.")
             }
             try refuseRevisionGuard(args, "list changes nothing, so it takes no dryRun or revisionBefore.")
@@ -733,7 +762,7 @@ enum NotesPrivate {
             }
             let id = try noteID(args)
             var changeArgs: [String: Any] = ["mode": action, "id": id, "tags": try tagList(args)]
-            if let folderGuardValue { changeArgs["folderIdentifier"] = folderGuardValue }
+            changeArgs.merge(guards) { $1 }
             let guardResult = try revisionGuard(args, for: id, what: "tag change")
             if guardResult.dryRun { changeArgs["dryRun"] = true }
             return Request(
@@ -767,7 +796,7 @@ enum NotesPrivate {
             var replaceArgs: [String: Any] = [
                 "mode": "replace", "ids": ids, "old": try cleanTag(old), "new": try cleanTag(new),
             ]
-            if let folderGuardValue { replaceArgs["folderIdentifier"] = folderGuardValue }
+            replaceArgs.merge(guards) { $1 }
             return Request(
                 action: "tags.change",
                 args: replaceArgs,
@@ -781,10 +810,11 @@ enum NotesPrivate {
             args,
             allowed: [
                 "action", "id", "items", "done", "index", "text", "expectedContentHash", "linkify", "replace",
-                "folderIdentifier", "folder_identifier", "dryRun", "dry_run", "revisionBefore", "revision_before",
+                "folderIdentifier", "folder_identifier", "scopeGuard", "dryRun", "dry_run", "revisionBefore",
+                "revision_before",
             ]
         )
-        let folderGuardValue = try folderGuard(args)
+        let guards = try writeGuards(args)
         let action = try oneOf(args, "action", ["get", "add", "set"])
         let id = try noteID(args)
         switch action {
@@ -803,7 +833,7 @@ enum NotesPrivate {
             ]
             if try bool(args, "replace") == true { out["replace"] = true }
             if let linkify = try bool(args, "linkify") { out["linkify"] = linkify }
-            if let folderGuardValue { out["folderIdentifier"] = folderGuardValue }
+            out.merge(guards) { $1 }
             let guardResult = try revisionGuard(args, for: id, what: "checklist change")
             if guardResult.dryRun { out["dryRun"] = true }
             return Request(action: "checklist.add", args: out, expectedHashes: guardResult.expected)
@@ -836,7 +866,7 @@ enum NotesPrivate {
             } else {
                 throw fail("missing_item", "Pass index (from 0) or text to say which item.")
             }
-            if let folderGuardValue { out["folderIdentifier"] = folderGuardValue }
+            out.merge(guards) { $1 }
             let guardResult = try revisionGuard(args, for: id, what: "checklist change")
             if guardResult.dryRun { out["dryRun"] = true }
             return Request(action: "checklist.set", args: out, expectedHashes: guardResult.expected)
@@ -852,7 +882,7 @@ enum NotesPrivate {
         guard tableEditActions.contains(action) else { return nil }
         let common = [
             "action", "id", "table", "attachment", "expectedContentHash", "linkify", "dryRun", "dry_run",
-            "folderIdentifier", "folder_identifier", "revisionBefore", "revision_before",
+            "folderIdentifier", "folder_identifier", "scopeGuard", "revisionBefore", "revision_before",
         ]
         let own: [String: [String]] = [
             "append_rows": ["rows"], "insert_rows": ["rows", "at"], "set_cell": ["row", "column", "text"],
@@ -871,9 +901,26 @@ enum NotesPrivate {
         // table), and the folder guard, are checked by notes_edit as it checks them itself.
         for key in [
             "expectedContentHash", "linkify", "dryRun", "dry_run", "folderIdentifier", "folder_identifier",
-            "revisionBefore", "revision_before",
+            "scopeGuard", "revisionBefore", "revision_before",
         ] where args[key] != nil { out[key] = args[key] }
         return out
+    }
+
+    /// The guards a write is held to in the bridge call that makes it, and in a dry run's read: the folder the note must
+    /// still be in (`folderIdentifier`, under either spelling), or the engine's `scopeGuard`, as notes_edit takes it.
+    /// The scope guard names the note's folder itself, so the two don't go together.
+    private static func writeGuards(_ args: [String: Any]) throws -> [String: Any] {
+        let folder = try folderGuard(args)
+        guard let scope = try NotesEdit.scopeGuard(args["scopeGuard"]) else {
+            return folder.map { ["folderIdentifier": $0] } ?? [:]
+        }
+        guard folder == nil else {
+            throw fail(
+                "invalid_arguments",
+                "Pass scopeGuard or folderIdentifier, not both: scopeGuard names the note's folder itself."
+            )
+        }
+        return ["scopeGuard": scope.bridgeObject]
     }
 
     /// The folder a guarded write must still find the note in, under either spelling.
@@ -1305,16 +1352,17 @@ enum NotesPrivate {
             args,
             allowed: [
                 "action", "id", "rows", "expectedContentHash", "linkify", "folderIdentifier", "folder_identifier",
+                "scopeGuard",
                 "dryRun", "dry_run", "revisionBefore", "revision_before",
             ]
         )
         let action = try oneOf(args, "action", ["get", "create"])
         let id = try noteID(args)
-        let folderGuardValue = try folderGuard(args)
+        let guards = try writeGuards(args)
         if action == "get" {
             try refuseRevisionGuard(args, "get changes nothing, so it takes no dryRun or revisionBefore.")
             if args["rows"] != nil || args["expectedContentHash"] != nil || args["linkify"] != nil
-                || folderGuardValue != nil
+                || !guards.isEmpty
             {
                 throw fail("invalid_arguments", "get takes only id.")
             }
@@ -1322,7 +1370,7 @@ enum NotesPrivate {
         }
         var out: [String: Any] = ["id": id, "rows": try tableRows(args)]
         if let linkify = try bool(args, "linkify") { out["linkify"] = linkify }
-        if let folderGuardValue { out["folderIdentifier"] = folderGuardValue }
+        out.merge(guards) { $1 }
         let guardResult = try revisionGuard(args, for: id, what: "table create")
         if guardResult.dryRun { out["dryRun"] = true }
         return Request(action: "table.create", args: out, expectedHashes: guardResult.expected)
@@ -1344,19 +1392,20 @@ enum NotesPrivate {
             args,
             allowed: [
                 "action", "id", "target", "label", "expectedContentHash", "url", "card", "folderIdentifier",
-                "folder_identifier", "afterMatch", "dryRun", "dry_run", "revisionBefore", "revision_before",
+                "folder_identifier", "scopeGuard", "afterMatch", "dryRun", "dry_run", "revisionBefore",
+                "revision_before",
                 "heading", "paragraphId", "position", "clearExistingSectionLinks",
                 "targetFolderIdentifier", "target_folder_identifier",
             ]
         )
         let action = try oneOf(args, "action", ["get", "list", "insert", "insert_url", "insert_section"])
         let id = try noteID(args)
-        let folderGuardValue = try folderGuard(args)
+        let guards = try writeGuards(args)
         switch action {
         case "get", "list":
             try refuseRevisionGuard(args, "\(action) changes nothing, so it takes no dryRun or revisionBefore.")
             if args["target"] != nil || args["label"] != nil || args["expectedContentHash"] != nil
-                || args["url"] != nil || args["card"] != nil || folderGuardValue != nil
+                || args["url"] != nil || args["card"] != nil || !guards.isEmpty
                 || args["afterMatch"] != nil || args["heading"] != nil || args["paragraphId"] != nil
                 || args["position"] != nil || args["clearExistingSectionLinks"] != nil
                 || args["targetFolderIdentifier"] != nil || args["target_folder_identifier"] != nil
@@ -1372,13 +1421,25 @@ enum NotesPrivate {
                 )
             }
             try refuseSectionKeys(args, action: "insert_url")
-            guard let address = try string(args, "url", required: true, limit: NotesLinkCards.maxURLLength),
-                let url = NotesLinkCards.validatedURL(address)
-            else {
-                throw fail("invalid_url", "url must be an http or https address, such as https://example.com/page.")
-            }
+            let address = try string(args, "url", required: true, limit: NotesLinkCards.maxURLLength)!
             let card = try bool(args, "card") ?? true
-            var out: [String: Any] = ["id": id, "url": url.absoluteString, "card": card]
+            // A card is a web page's preview, so it takes http and https only. A plain link takes any address a link
+            // on text may carry, the rule notes_edit holds links to.
+            let url: String
+            if card {
+                guard let valid = NotesLinkCards.validatedURL(address) else {
+                    throw fail(
+                        "invalid_url",
+                        "A link card needs an http or https address, such as https://example.com/page. Pass card: false for a link of another kind."
+                    )
+                }
+                url = valid.absoluteString
+            } else {
+                do { url = try NotesEdit.linkTarget(address) } catch let error as Failure {
+                    throw fail("invalid_url", error.message)
+                }
+            }
+            var out: [String: Any] = ["id": id, "url": url, "card": card]
             if let label = try string(args, "label", limit: 200) {
                 guard !label.contains("\n") else { throw fail("invalid_label", "label must be one line.") }
                 out["label"] = label
@@ -1392,12 +1453,12 @@ enum NotesPrivate {
                 }
                 out["afterMatch"] = afterMatch
             }
-            if let folderGuardValue { out["folderIdentifier"] = folderGuardValue }
+            out.merge(guards) { $1 }
             let guardResult = try revisionGuard(args, for: id, what: "link change")
             if guardResult.dryRun { out["dryRun"] = true }
             return Request(action: "link.url", args: out, expectedHashes: guardResult.expected)
         case "insert_section":
-            return try sectionLink(args, id: id, folderGuardValue: folderGuardValue)
+            return try sectionLink(args, id: id, guards: guards)
         default:
             if args["url"] != nil || args["card"] != nil {
                 throw fail("invalid_arguments", "insert takes id and target. Use insert_url for a web address.")
@@ -1409,7 +1470,7 @@ enum NotesPrivate {
                 out["label"] = label
             }
             if let afterMatch = try string(args, "afterMatch", limit: 4096) { out["afterMatch"] = afterMatch }
-            if let folderGuardValue { out["folderIdentifier"] = folderGuardValue }
+            out.merge(guards) { $1 }
             let guardResult = try revisionGuard(args, for: id, what: "link change")
             if guardResult.dryRun { out["dryRun"] = true }
             return Request(action: "link.insert", args: out, expectedHashes: guardResult.expected)
@@ -1438,7 +1499,7 @@ enum NotesPrivate {
     private static func sectionLink(
         _ args: [String: Any],
         id: String,
-        folderGuardValue: String?
+        guards: [String: Any]
     ) throws -> Request {
         if args["url"] != nil || args["card"] != nil || args["label"] != nil {
             throw fail(
@@ -1496,7 +1557,7 @@ enum NotesPrivate {
         if let paragraphID { out["paragraphId"] = paragraphID }
         if try bool(args, "clearExistingSectionLinks") == true { out["clearExistingSectionLinks"] = true }
         if let targetFolder { out["targetFolderIdentifier"] = targetFolder }
-        if let folderGuardValue { out["folderIdentifier"] = folderGuardValue }
+        out.merge(guards) { $1 }
         let guardResult = try revisionGuard(args, for: id, what: "section link")
         if guardResult.dryRun { out["dryRun"] = true }
         return Request(action: "link.section", args: out, expectedHashes: guardResult.expected)
@@ -1786,13 +1847,24 @@ enum NotesPrivate {
             guard let scriptID = read["id"] as? String, let revision = read["revision"] as? String else {
                 throw fail("bridge_failed", "The NotesShared bridge gave no revision of the note.")
             }
+            if let bound = request.boundRevisions[note], bound != revision {
+                throw fail(
+                    "stale",
+                    "The note changed since the dry run that issued revisionBefore (its text, styles, checklist, or whether it is shared, locked or a Quick Note). Nothing was changed. Run it with dryRun again."
+                )
+            }
             let current = try await NotesOrganizeTools.fetchNote(scriptID, runner: runner)
             try NotesContentHash.requireCurrent(current, expected: hash)
-            revisions[note] = revision
+            revisions[note] = request.boundRevisions[note] ?? revision
         }
         var args = request.args
         args["expectedRevisions"] = revisions
         return Request(action: request.action, args: args)
+    }
+
+    /// The scope guard a change's arguments carry, for its dry run's read to hold the note to, as the write will.
+    private static func previewGuards(_ args: [String: Any]) -> [String: Any] {
+        args["scopeGuard"].map { ["scopeGuard": $0] } ?? [:]
     }
 
     /// A dry run of the rich append: writes nothing and returns the revisionBefore token for the
@@ -1808,8 +1880,12 @@ enum NotesPrivate {
         guard let id = request.args["id"] as? String else {
             throw fail("bridge_failed", "The append preview lost the note's id.")
         }
-        let read = try await bridge(Request(action: "revision", args: ["id": id]))
-        guard let scriptID = read["id"] as? String, read["revision"] as? String != nil else {
+        var readArgs = previewGuards(request.args).merging(["id": id, "attachmentDigest": true]) { $1 }
+        if request.args["requireNonSystemPaper"] as? Bool == true { readArgs["requireNonSystemPaper"] = true }
+        let read = try await bridge(Request(action: "revision", args: readArgs))
+        guard let scriptID = read["id"] as? String, let bridgeRevision = read["revision"] as? String,
+            let attachments = read["attachmentDigest"] as? String
+        else {
             throw fail("bridge_failed", "The NotesShared bridge gave no revision of the note.")
         }
         let current = try await NotesOrganizeTools.fetchNote(scriptID, runner: runner)
@@ -1844,8 +1920,15 @@ enum NotesPrivate {
             "name": current.title,
             "title": current.title,
             "dryRun": true,
+            // The token binds the bridge revision and a digest of the note's attachments, both rechecked in the write.
             "revisionBefore": encodeMoveRevision(
-                MoveRevision(note: scriptID, folder: current.folderID, hash: current.contentHash)
+                MoveRevision(
+                    note: scriptID,
+                    folder: current.folderID,
+                    hash: current.contentHash,
+                    revision: bridgeRevision
+                ),
+                extras: ["attachments": attachments]
             ),
             "position": request.args["position"] ?? "end",
         ]
@@ -1917,8 +2000,10 @@ enum NotesPrivate {
         guard let id = request.args["id"] as? String else {
             throw fail("bridge_failed", "The preview lost the note's id.")
         }
-        let read = try await bridge(Request(action: "revision", args: ["id": id]))
-        guard let scriptID = read["id"] as? String, read["revision"] as? String != nil else {
+        let read = try await bridge(
+            Request(action: "revision", args: previewGuards(request.args).merging(["id": id]) { $1 })
+        )
+        guard let scriptID = read["id"] as? String, let bridgeRevision = read["revision"] as? String else {
             throw fail("bridge_failed", "The NotesShared bridge gave no revision of the note.")
         }
         let current = try await NotesOrganizeTools.fetchNote(scriptID, runner: runner)
@@ -1965,7 +2050,12 @@ enum NotesPrivate {
             }
             return read["pinned"] as? Bool
         }()
-        var revision = MoveRevision(note: scriptID, folder: current.folderID, hash: current.contentHash)
+        var revision = MoveRevision(
+            note: scriptID,
+            folder: current.folderID,
+            hash: current.contentHash,
+            revision: bridgeRevision
+        )
         if let targetBinding {
             revision.targetNote = targetBinding.note
             revision.targetFolder = targetBinding.folder
@@ -2470,14 +2560,18 @@ enum NotesPrivate {
         if write, !NotesWriteTools.writesEnabled(in: defaults) {
             throw fail("writes_disabled", writesDisabledMessage)
         }
+        var cardNote: String?
+        let revisionText = (arguments["revisionBefore"] as? String) ?? (arguments["revision_before"] as? String)
         if tool == "notes_append_rich" {
             if request.args["dryRun"] as? Bool == true {
                 return try await appendPreview(request, bridge: bridge, runner: runner)
             }
-            let revisionText =
-                (arguments["revisionBefore"] as? String) ?? (arguments["revision_before"] as? String)
             if let revisionText {
                 try await appendRevisionCheck(request, revisionText, bridge: bridge, runner: runner)
+                // The attachments as the dry run found them, which the bridge holds the write to.
+                if let attachments = tokenField(revisionText, "attachments") {
+                    request.args["expectedAttachmentDigest"] = attachments
+                }
             }
         }
         if let what = revisionWhat(for: request.action) {
@@ -2490,13 +2584,28 @@ enum NotesPrivate {
                     embedPinned: request.action == "pin"
                 )
             }
-            let revisionText =
-                (arguments["revisionBefore"] as? String) ?? (arguments["revision_before"] as? String)
             if let revisionText {
                 try await verifyChangeRevision(request, token: revisionText, what: what, bridge: bridge, runner: runner)
             }
         }
-        var cardNote: String?
+        // A token's bridge revision holds the write to the note exactly as the dry run read it.
+        if let revisionText, let id = request.args["id"] as? String, request.expectedHashes[id] != nil,
+            let bound = try? decodeMoveRevision(revisionText).revision
+        {
+            request.boundRevisions[id] = bound
+        }
+        if let compose = request.compose {
+            var bareCards: [String] = []
+            request.args["paragraphs"] = try await NotesEdit.composeArguments(
+                compose,
+                cards: cards,
+                bareCards: &bareCards
+            )
+            if !bareCards.isEmpty {
+                cardNote =
+                    "iMCP+ could not get a preview of these pages in time, so their cards show only the title and address: \(bareCards.joined(separator: ", "))."
+            }
+        }
         if request.action == "link.url", request.args["card"] as? Bool == true {
             (request, cardNote) = await NotesLinkCards.withPreview(request, fetcher: cards)
         }

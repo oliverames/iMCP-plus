@@ -1187,70 +1187,54 @@ final class NotesTests: XCTestCase {
 
     // MARK: - Tier 3 public writes
 
-    func testMarkdownFromNoteBlocksRendersComposeBlocks() throws {
-        let blocks: [Any] = [
-            ["type": "title", "text": "Trip"],
+    func testComposeBlocksBuildNativeParagraphsAndKeepTheirFormatting() throws {
+        typealias Run = NotesEdit.EngineRun
+        typealias Paragraph = NotesEdit.EngineParagraph
+        let target = "abc12345-1234-1234-1234-1234567890ab"
+        let composed = try NotesEdit.composeParagraphs(
             [
-                "type": "body",
-                "runs": [
-                    ["text": "Book "],
-                    ["text": "flights", "bold": true],
-                    ["text": " to ", "italic": true],
-                    ["text": "Paris", "link": "https://example.com/paris"],
-                ] as [Any],
-            ],
-            [
-                "type": "bulleted",
-                "items": ["One", ["text": "Two", "runs": [["text": "Two", "bold": true]]]] as [Any],
-            ],
-            ["type": "checklist", "items": [["text": "Passport", "checked": true], "Visa"] as [Any]],
-            ["type": "checklist", "items": ["A", "B"], "checked": [true, false]],
-            ["type": "numbered", "items": ["First", "Second"]],
-            ["type": "quote", "text": "Quoted"],
-            ["type": "code", "text": "let x = 1"],
-            ["type": "code", "runs": [["text": "let y = 2"]]],
-            ["type": "divider"],
-            ["type": "link", "url": "https://example.org", "mode": "hyperlink", "text": "Example"],
-            ["type": "link", "url": "https://example.net"],
-            ["type": "table", "rows": [["A", "B"], ["1", "2"]]],
-            "bare string",
-        ]
-        XCTAssertEqual(
-            try markdownFromNoteBlocks(blocks),
-            [
-                "# Trip",
-                "Book **flights*** to *[Paris](https://example.com/paris)",
-                "- One",
-                "- **Two**",
-                "- [x] Passport",
-                "- [ ] Visa",
-                "- [x] A",
-                "- [ ] B",
-                "1. First",
-                "2. Second",
-                "> Quoted",
-                "```",
-                "let x = 1",
-                "let y = 2",
-                "```",
-                "---",
-                "[Example](https://example.org)",
-                "https://example.net",
-                "| A | B |",
-                "| --- | --- |",
-                "| 1 | 2 |",
-                "bare string",
-            ].joined(separator: "\n")
-        )
-        XCTAssertEqual(
-            try markdownFromNoteBlocks([
+                ["type": "title", "text": "Trip"],
                 [
                     "type": "body",
-                    "runs": [["noteLink": "abc12345-1234-1234-1234-1234567890ab"]] as [Any],
-                ] as Any
-            ]),
-            "[ABC12345-1234-1234-1234-1234567890AB](applenotes://showNote?identifier=ABC12345-1234-1234-1234-1234567890AB)"
+                    "runs": [
+                        ["text": "**not bold** "],
+                        ["text": "under", "underline": true],
+                        ["text": "lit", "highlight": "Mint", "color": "#FF0000"],
+                        ["noteLink": target],
+                    ] as [Any],
+                ],
+                ["type": "dashed", "items": ["One", "Two"]],
+                ["type": "checklist", "items": ["A", "B"], "checked": [true, false]],
+                ["type": "link", "url": "https://example.net"],
+                ["type": "link", "url": "https://example.org", "mode": "hyperlink", "text": "Example"],
+                "# literal",
+            ],
+            allowsTitle: true
         )
+        XCTAssertEqual(composed.title, [Run(text: "Trip")])
+        XCTAssertEqual(
+            composed.paragraphs,
+            [
+                Paragraph(
+                    runs: [
+                        // Markdown in text stays as typed.
+                        Run(text: "**not bold** "),
+                        Run(text: "under", underline: true),
+                        Run(text: "lit", highlight: 4, color: "#FF0000"),
+                        Run(text: target.uppercased(), noteLink: target.uppercased()),
+                    ],
+                    style: "body"
+                ),
+                Paragraph(runs: [Run(text: "One")], style: "dashed"),
+                Paragraph(runs: [Run(text: "Two")], style: "dashed"),
+                Paragraph(runs: [Run(text: "A")], style: "checklist", checked: true),
+                Paragraph(runs: [Run(text: "B")], style: "checklist"),
+                Paragraph(object: .linkCard("https://example.net", title: nil)),
+                Paragraph(runs: [Run(text: "Example", link: "https://example.org")], style: "body"),
+                Paragraph(runs: [Run(text: "# literal")], style: "body"),
+            ]
+        )
+        XCTAssertEqual(NotesEdit.noteLinkTargets(composed.paragraphs.flatMap(\.runs)), [target.uppercased()])
     }
 
     func testWordCountSplitsScriptsWithoutSpaces() {
@@ -1262,38 +1246,21 @@ final class NotesTests: XCTestCase {
         XCTAssertEqual(noteWordCount("ー"), 1)
     }
 
-    func testMarkdownFromNoteBlocksRefusesBadBlocks() {
-        let cases: [([Any], String)] = [
-            ([["type": "attachment", "file": "/tmp/x.png"]], "(attachment): files can't be added from blocks"),
-            ([["type": "bogus"]], "unknown block type 'bogus'"),
-            ([["type": "body"]], "requires exactly one of 'text' or 'runs'"),
-            (
-                [["type": "body", "text": "x", "runs": [["text": "x"]]]],
-                "requires exactly one of 'text' or 'runs'"
-            ),
-            (
-                [["type": "checklist", "items": [["text": "a", "checked": true]], "checked": [true]]],
-                "use either top-level 'checked' or per-item 'checked', not both"
-            ),
-            (
-                [["type": "body", "runs": [["text": "x", "bold": "yes"]]]],
-                "run 'bold' must be a boolean"
-            ),
-            (
-                [["type": "title", "text": "A"], ["type": "title", "text": "B"]],
-                "blocks may contain at most one title block"
-            ),
-            (
-                [["type": "checklist", "items": [["text": "a\nb"]]]],
-                "cannot contain CR, LF"
-            ),
+    func testComposeBlocksRefuseWhatTheyCantBuild() {
+        let cases: [([Any], Bool, String)] = [
+            ([["type": "attachment", "file": "/tmp/x.png"]], true, "unsupported_block"),
+            ([["type": "bogus"]], true, "invalid_blocks"),
+            ([["type": "body"]], true, "invalid_blocks"),
+            ([["type": "title", "text": "A"], ["type": "title", "text": "B"]], true, "invalid_blocks"),
+            ([["type": "title", "text": "A"]], false, "invalid_blocks"),
+            ([["type": "checklist", "items": [["text": "a\nb"]]]], true, "invalid_blocks"),
+            ([["type": "body", "runs": [["noteLink": "not-a-uuid"]]]], true, "invalid_runs"),
+            ([["type": "link", "url": "ftp://example.com/file"]], true, "invalid_link"),
+            ([], true, "invalid_blocks"),
         ]
-        for (blocks, message) in cases {
-            XCTAssertThrowsError(try markdownFromNoteBlocks(blocks)) { error in
-                XCTAssertTrue(
-                    (error as? NoteBlocksError)?.message.contains(message) ?? false,
-                    "\(message) in \(String(describing: error))"
-                )
+        for (blocks, allowsTitle, code) in cases {
+            XCTAssertThrowsError(try NotesEdit.composeParagraphs(blocks, allowsTitle: allowsTitle)) { error in
+                XCTAssertEqual((error as? NotesPrivate.Failure)?.code, code, "\(blocks): \(error)")
             }
         }
     }
@@ -1528,6 +1495,10 @@ final class NotesTests: XCTestCase {
             hash: "abc123"
         )
         XCTAssertEqual(try decodeMoveRevision(encodeMoveRevision(revision)), revision)
+        // The bridge revision rides along; a token minted before it existed reads with none.
+        var bound = revision
+        bound.revision = "r1"
+        XCTAssertEqual(try decodeMoveRevision(encodeMoveRevision(bound)), bound)
         for token in ["not-a-token", "", Data("{}".utf8).base64EncodedString()] {
             XCTAssertThrowsError(try decodeMoveRevision(token)) { error in
                 XCTAssertTrue(

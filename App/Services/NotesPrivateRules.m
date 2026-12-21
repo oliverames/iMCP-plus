@@ -28,11 +28,19 @@ static NSDictionary *changed(NSString *selector) {
 }
 
 + (NSString *)revisionOfText:(NSString *)text modified:(NSDate *)modified blocks:(NSArray<NSDictionary *> *)blocks {
-    NSDictionary *state = @{
+    return [self revisionOfText:text modified:modified blocks:blocks state:nil];
+}
+
++ (NSString *)revisionOfText:(NSString *)text
+                    modified:(NSDate *)modified
+                      blocks:(NSArray<NSDictionary *> *)blocks
+                       state:(NSDictionary<NSString *, NSNumber *> *)noteState {
+    NSMutableDictionary *state = [@{
         @"text" : text ?: @"",
         @"modified" : [NSString stringWithFormat:@"%.6f", modified.timeIntervalSinceReferenceDate],
         @"blocks" : blocks ?: @[],
-    };
+    } mutableCopy];
+    if (noteState) state[@"note"] = noteState;
     NSError *error = nil;
     NSData *data = [NSJSONSerialization dataWithJSONObject:state options:NSJSONWritingSortedKeys error:&error];
     if (!data) return nil;

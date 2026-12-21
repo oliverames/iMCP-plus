@@ -249,9 +249,11 @@ enum NotesEdit {
         }
     }
 
-    /// The schemes `format_text` links to. A link to another note is an inline object in Notes, not a link on text,
-    /// so notes:// and applenotes: are refused with a pointer to notes_link.
-    static let linkSchemes: Set<String> = ["http", "https", "mailto"]
+    /// The schemes a link on text never takes, because they run code or read this Mac's own data. Any other address
+    /// with a scheme is kept, as Notes keeps it; the bridge holds every text link to the same rule. A link to another
+    /// note is an inline object in Notes, not a link on text, so notes:// and applenotes: are refused with a pointer to
+    /// notes_link.
+    static let refusedLinkSchemes: Set<String> = ["about", "blob", "data", "file", "filesystem", "javascript"]
     static let maxLinkLength = 2_000
 
     /// `raw` as the address Notes stores for a link (`NSURL`'s absolute string), or a refusal that says why not.
@@ -269,8 +271,8 @@ enum NotesEdit {
         guard clean else {
             throw fail("invalid_link", "link must not contain spaces or control characters. Percent-encode them.")
         }
-        guard let url = URL(string: given), let scheme = url.scheme?.lowercased() else {
-            throw fail("invalid_link", "link must be a full address that starts with http://, https:// or mailto:.")
+        guard let url = URL(string: given), let scheme = url.scheme?.lowercased(), !scheme.isEmpty else {
+            throw fail("invalid_link", "link must be a full address with its scheme, such as https://example.com.")
         }
         if scheme == "notes" || scheme == "applenotes" {
             throw fail(
@@ -278,10 +280,10 @@ enum NotesEdit {
                 "A link to another note is an inline object in Notes, not a link on text. Use notes_link to add one."
             )
         }
-        guard linkSchemes.contains(scheme) else {
+        guard !refusedLinkSchemes.contains(scheme) else {
             throw fail(
                 "invalid_link",
-                "link must start with http://, https:// or mailto:. Other kinds of address are refused."
+                "A \(scheme): link is refused, because it can run code or read files. Use a web, mail or app address."
             )
         }
         if scheme == "mailto" {
@@ -289,7 +291,7 @@ enum NotesEdit {
             guard address.contains("@"), !address.hasPrefix("@") else {
                 throw fail("invalid_link", "A mailto: link needs an address, such as mailto:name@example.com.")
             }
-        } else if (url.host ?? "").isEmpty {
+        } else if scheme == "http" || scheme == "https", (url.host ?? "").isEmpty {
             throw fail("invalid_link", "An http or https link needs a host, such as https://example.com.")
         }
         return url.absoluteString
@@ -514,6 +516,10 @@ enum NotesEdit {
         /// A digest of the normalized drawing an insert_drawing dry run checked,
         /// so the apply refuses a different drawing under the same token.
         var drawing: String? = nil
+        /// The bridge's revision of the note that the dry run read (its text, modification date, paragraph styles and
+        /// checklist state, and whether it is shared, locked or a Quick Note). The write is held to it in the call that
+        /// changes the note. Tokens minted before it existed have none, and are held to the text hash alone.
+        var revision: String? = nil
     }
 
     /// The digests a prune_table dry run remembers, keyed as the engine's
@@ -542,6 +548,7 @@ enum NotesEdit {
         ]
         if let table = revision.table { object["table"] = table }
         if let drawing = revision.drawing { object["drawing"] = drawing }
+        if let bridgeRevision = revision.revision { object["revision"] = bridgeRevision }
         if let prune = revision.prune {
             object["prune"] = [
                 "revision": prune.revision, "body": prune.body, "snapshot": prune.snapshot,
@@ -566,6 +573,9 @@ enum NotesEdit {
         var revision = EditRevision(note: note, folder: folder, hash: hash)
         if let table = object["table"] as? String, !table.isEmpty { revision.table = table }
         if let drawing = object["drawing"] as? String, !drawing.isEmpty { revision.drawing = drawing }
+        if let bridgeRevision = object["revision"] as? String, !bridgeRevision.isEmpty {
+            revision.revision = bridgeRevision
+        }
         if let prune = object["prune"] as? [String: Any] {
             guard let pruneRevision = prune["revision"] as? String, !pruneRevision.isEmpty,
                 let body = prune["body"] as? String, !body.isEmpty,
@@ -603,6 +613,7 @@ enum NotesEdit {
         scriptID: String,
         parsed: Parsed,
         runner: any NotesScriptRunning,
+        bridgeRevision: String?,
         table: String? = nil,
         prune: PruneDigests? = nil,
         drawing: String? = nil
@@ -619,7 +630,8 @@ enum NotesEdit {
             hash: hash ?? "",
             table: table,
             prune: prune,
-            drawing: drawing
+            drawing: drawing,
+            revision: bridgeRevision
         )
         return (encodeEditRevision(revision), revision.hash)
     }
@@ -633,6 +645,18 @@ enum NotesEdit {
         guard given != current else { return }
         result["warning"] =
             "The note's text is not the one expectedContentHash was for, so this previews the note as it is now, and a write with that hash would be refused. Check the preview, then apply it with revisionBefore."
+    }
+
+    /// The read an edit is planned from. A write is held to the caller's hash and, when its token carries one, to the
+    /// bridge revision the dry run read, which the bridge compares in this read and again in the call that writes.
+    private static func snapshotRequest(_ parsed: Parsed) -> NotesPrivate.Request {
+        var request = NotesPrivate.Request(
+            action: "edit_snapshot",
+            args: parsed.guardArguments.merging(["id": parsed.id]) { $1 },
+            expectedHashes: parsed.dryRun ? [:] : parsed.expectedHash.map { [parsed.id: $0] } ?? [:]
+        )
+        if !parsed.dryRun, let bound = parsed.revision?.revision { request.boundRevisions = [parsed.id: bound] }
+        return request
     }
 
     /// Refuses a token issued for another note, or for this note in another folder. The hash half
@@ -697,6 +721,9 @@ enum NotesEdit {
         var link: String?
         /// `#RRGGBB`.
         var color: String?
+        /// A compose run's note link: the target note's UUID, uppercased, which is also the run's text. The bridge
+        /// links that text to the note and then makes it a link chip that shows the note's title.
+        var noteLink: String?
 
         var isPlain: Bool { self == EngineRun(text: text) }
     }
@@ -812,7 +839,8 @@ enum NotesEdit {
         return value
     }
 
-    private static func engineRuns(_ raw: Any?, requireText: Bool) throws -> [EngineRun] {
+    /// `composing` is for notes_create_markdown and notes_append_rich, whose runs may also be note links.
+    private static func engineRuns(_ raw: Any?, requireText: Bool, composing: Bool = false) throws -> [EngineRun] {
         guard let runs = raw as? [Any], !runs.isEmpty else {
             throw fail("invalid_runs", "runs must be a non-empty array.")
         }
@@ -828,10 +856,16 @@ enum NotesEdit {
                 ]
             )
             if let noteLink = object["noteLink"], !(noteLink is NSNull) {
-                throw fail(
-                    "unsupported_runs",
-                    "A link to another note is an inline object, not text. Use notes_link to add one."
-                )
+                guard composing else {
+                    throw fail(
+                        "unsupported_runs",
+                        "A link to another note is an inline object, not text. Use notes_link to add one."
+                    )
+                }
+                guard object.count == 1, let target = noteLink as? String, UUID(uuidString: target) != nil else {
+                    throw fail("invalid_runs", "A noteLink run takes only noteLink, the UUID of the note to link to.")
+                }
+                return EngineRun(text: target.uppercased(), noteLink: target.uppercased())
             }
             guard let text = object["text"] as? String else { throw fail("invalid_runs", "Each run must have text.") }
             var made = EngineRun(text: try engineText(text, "runs"))
@@ -865,14 +899,19 @@ enum NotesEdit {
     }
 
     /// The runs of a block or a list item: its `text`, or its `runs`. An item may give both when they agree.
-    private static func engineContent(_ value: Any, _ label: String, item: Bool = false) throws -> [EngineRun] {
+    private static func engineContent(
+        _ value: Any,
+        _ label: String,
+        item: Bool = false,
+        composing: Bool = false
+    ) throws -> [EngineRun] {
         if item, let text = value as? String { return [EngineRun(text: try engineText(text, "blocks"))] }
         guard let object = value as? [String: Any] else {
             throw fail("invalid_blocks", "\(label) must be an object with text or runs.")
         }
         let text = object["text"] as? String
         if object["runs"] != nil {
-            let runs = try engineRuns(object["runs"], requireText: false)
+            let runs = try engineRuns(object["runs"], requireText: false, composing: composing)
             guard object["text"] == nil || (item && text == runs.map(\.text).joined()) else {
                 throw fail("invalid_blocks", "\(label) takes text or runs, not both.")
             }
@@ -883,8 +922,10 @@ enum NotesEdit {
     }
 
     /// Compose blocks as paragraphs. Divider, table, attachment and rich link blocks are objects, each a paragraph of
-    /// its own; a title block is one only where it replaces the title (handled by the caller).
-    static func engineParagraphs(_ blocks: [Any]) throws -> [EngineParagraph] {
+    /// its own; a title block is one only where it replaces the title (handled by the caller). `composing` is for
+    /// `composeParagraphs`: runs may be note links, an attachment block is refused, and the paragraph count is not
+    /// held to one operation's limit.
+    static func engineParagraphs(_ blocks: [Any], composing: Bool = false) throws -> [EngineParagraph] {
         var out: [EngineParagraph] = []
         for (index, block) in blocks.enumerated() {
             let label = "blocks[\(index)]"
@@ -897,6 +938,9 @@ enum NotesEdit {
             let type = ["paragraph": "body", "monospaced": "code"][rawType] ?? rawType
             switch type {
             case "title":
+                if composing {
+                    throw fail("invalid_blocks", "\(label): a title block can only be the first block of a new note.")
+                }
                 throw fail(
                     "title_invariant",
                     "\(label): a title block goes alone, replacing the whole title paragraph (scope title, match equals)."
@@ -908,6 +952,12 @@ enum NotesEdit {
                 try NotesPrivate.reject(object, allowed: ["type", "rows"])
                 out.append(EngineParagraph(object: .table(try engineTableRows(object["rows"]))))
             case "attachment":
+                if composing {
+                    throw fail(
+                        "unsupported_block",
+                        "\(label): files can't be added from blocks here. Use notes_add_attachment, or notes_edit's insert_attachment."
+                    )
+                }
                 out.append(EngineParagraph(object: try engineFile(object, label)))
             case "link":
                 let modes = [object["linkMode"], object["mode"]].compactMap { $0 is NSNull ? nil : $0 }
@@ -945,7 +995,7 @@ enum NotesEdit {
             case "heading", "subheading", "body", "quote", "code":
                 out.append(
                     EngineParagraph(
-                        runs: try engineContent(object, label),
+                        runs: try engineContent(object, label, composing: composing),
                         style: type == "code" ? "monospaced" : type
                     )
                 )
@@ -977,7 +1027,7 @@ enum NotesEdit {
                     }
                     out.append(
                         EngineParagraph(
-                            runs: try engineContent(item, "\(label) item \(number)", item: true),
+                            runs: try engineContent(item, "\(label) item \(number)", item: true, composing: composing),
                             style: type,
                             checked: type == "checklist" && (own ?? flags?[number] ?? false)
                         )
@@ -987,13 +1037,101 @@ enum NotesEdit {
                 throw fail("invalid_blocks", "\(label): unknown block type '\(rawType)'.")
             }
         }
-        guard out.count <= maxParagraphs else {
+        guard composing || out.count <= maxParagraphs else {
             throw fail(
                 "unsupported_blocks",
                 "One operation can insert at most \(maxParagraphs) paragraphs. Split the change into several operations."
             )
         }
         return out
+    }
+
+    /// The compose blocks of notes_create_markdown and notes_append_rich as the paragraphs they make, through the
+    /// builder that `operations` blocks go through, so every paragraph keeps the style, formatting, links and objects
+    /// it was given, and its text stays literal. Only a new note takes a title block (`allowsTitle`), as its first.
+    static func composeParagraphs(
+        _ raw: Any?,
+        allowsTitle: Bool
+    ) throws -> (title: [EngineRun]?, paragraphs: [EngineParagraph]) {
+        guard var blocks = raw as? [Any], !blocks.isEmpty else {
+            throw fail("invalid_blocks", "blocks must be a non-empty array of blocks.")
+        }
+        var title: [EngineRun]?
+        if let first = blocks.first as? [String: Any], first["type"] as? String == "title" {
+            guard allowsTitle else {
+                throw fail("invalid_blocks", "A title block can't be added to a note that has one. Use a heading.")
+            }
+            try NotesPrivate.reject(first, allowed: ["type", "text", "runs"])
+            let runs = try engineContent(first, "The title block", composing: true)
+            guard !runs.map(\.text).joined().trimmingCharacters(in: .whitespaces).isEmpty else {
+                throw fail("invalid_blocks", "The title block needs text.")
+            }
+            title = runs
+            blocks.removeFirst()
+        }
+        let paragraphs = try engineParagraphs(blocks, composing: true)
+        let length =
+            (title ?? []).reduce(0) { $0 + $1.text.utf16.count }
+            + paragraphs.reduce(0) {
+                $0 + $1.text.utf16.count + 1
+            }
+        guard length <= NotesPrivate.maxContentLength else {
+            throw fail("invalid_blocks", "The blocks hold more than \(NotesPrivate.maxContentLength) characters.")
+        }
+        guard paragraphs.compactMap(\.object).count <= maxEngineObjects else {
+            throw fail(
+                "too_many_objects",
+                "One call can add at most \(maxEngineObjects) dividers, tables and link cards."
+            )
+        }
+        return (title, paragraphs)
+    }
+
+    /// The notes that a compose call's noteLink runs name, each once, in order.
+    static func noteLinkTargets(_ runs: [EngineRun]) -> [String] {
+        var seen: Set<String> = []
+        return runs.compactMap(\.noteLink).filter { seen.insert($0).inserted }
+    }
+
+    /// Compose paragraphs as the bridge's `create_markdown` and `append` take them: each paragraph's style and its runs
+    /// with the formatting they set, or the object it holds, with each link card's preview. A note link is its
+    /// target's UUID linked to the note, which the bridge then makes a link chip.
+    static func composeArguments(
+        _ paragraphs: [EngineParagraph],
+        cards: any NotesLinkCardFetching,
+        bareCards: inout [String]
+    ) async throws -> [[String: Any]] {
+        var staged: [URL] = []
+        defer { staged.forEach { try? FileManager.default.removeItem(at: $0) } }
+        let objects = paragraphs.compactMap(\.object)
+        var made = try await objectArguments(
+            objects,
+            files: objects.map { _ in nil },
+            cards: cards,
+            staged: &staged,
+            bareCards: &bareCards
+        )[...]
+        return paragraphs.map { paragraph in
+            var out: [String: Any] = ["style": paragraph.style]
+            if paragraph.checked { out["checked"] = true }
+            if paragraph.object != nil {
+                out["object"] = made.popFirst() ?? [:]
+                return out
+            }
+            out["runs"] = paragraph.runs.filter { !$0.text.isEmpty }.map { run -> [String: Any] in
+                var item: [String: Any] = ["text": run.text]
+                if run.bold { item["bold"] = true }
+                if run.italic { item["italic"] = true }
+                if run.underline { item["underline"] = true }
+                if run.strikethrough { item["strikethrough"] = true }
+                if let highlight = run.highlight { item["highlight"] = highlight }
+                if let color = run.color { item["color"] = color }
+                if let link = run.link { item["link"] = link }
+                if let target = run.noteLink { item["link"] = "applenotes://showNote?identifier=\(target)" }
+                return item
+            }
+            return out
+        }
     }
 
     /// A table block's rows, held to the rules of `notes_table`. A cell may be any scalar; null is an empty cell.
@@ -1305,7 +1443,14 @@ enum NotesEdit {
     /// As in the engine, every selector is matched against the note as it stands, never as an earlier operation left
     /// it, and operations that touch the same text are refused. The edits come out from the end of the note to its
     /// start, so the paragraph indexes and offsets of the later ones still hold. The formats count the edited note.
-    static func resolve(_ operations: [EngineOperation], in paragraphs: [Paragraph]) throws -> ResolvedOperations {
+    ///
+    /// `runEdges` are, for each paragraph, the offsets where its formatting changes. Plain replacement text takes the
+    /// formatting of what it replaces, so a match that spans two kinds is refused rather than flattened to one.
+    static func resolve(
+        _ operations: [EngineOperation],
+        in paragraphs: [Paragraph],
+        runEdges: [[Int]] = []
+    ) throws -> ResolvedOperations {
         /// What happens to one of the note's paragraphs.
         struct Slot {
             var replacements: [(range: Range<Int>, runs: [EngineRun], formatted: Bool)] = []
@@ -1344,7 +1489,16 @@ enum NotesEdit {
                         slots[index] = slot
                     }
                     switch operation.change {
-                    case .text(let text): try replace(with: [EngineRun(text: text)], formatted: false)
+                    case .text(let text):
+                        let edges = runEdges.indices.contains(index) ? runEdges[index] : []
+                        guard !edges.contains(where: { match.range.lowerBound < $0 && $0 < match.range.upperBound })
+                        else {
+                            throw fail(
+                                "mixed_formatting",
+                                "The text it replaces has more than one kind of formatting, so plain replacement text can't keep it. Give the replacement as runs, which say their own formatting."
+                            )
+                        }
+                        try replace(with: [EngineRun(text: text)], formatted: false)
                     case .runs(let runs): try replace(with: runs, formatted: true)
                     case .title(let runs):
                         guard isTitle, isWhole else {
@@ -2633,16 +2787,7 @@ enum NotesEdit {
         if !parsed.dryRun, !NotesWriteTools.writesEnabled(in: defaults) {
             throw fail("writes_disabled", NotesPrivate.writesDisabledMessage)
         }
-        let snapshotArgs = parsed.guardArguments.merging(["id": parsed.id]) { $1 }
-        let held = try await NotesPrivate.holdingRevisions(
-            NotesPrivate.Request(
-                action: "edit_snapshot",
-                args: snapshotArgs,
-                expectedHashes: parsed.dryRun ? [:] : parsed.expectedHash.map { [parsed.id: $0] } ?? [:]
-            ),
-            bridge: bridge,
-            runner: runner
-        )
+        let held = try await NotesPrivate.holdingRevisions(snapshotRequest(parsed), bridge: bridge, runner: runner)
         let snapshot = try await bridge(held)
         guard let scriptID = snapshot["id"] as? String, let identifier = snapshot["identifier"] as? String,
             let encoded = snapshot["dataBase64"] as? String, let data = Data(base64Encoded: encoded),
@@ -2655,7 +2800,10 @@ enum NotesEdit {
         }
         let before = try paragraphs(from: snapshot["paragraphs"])
         if !parsed.operations.isEmpty {
-            let resolved = try resolve(parsed.operations, in: before)
+            let edges = (snapshot["paragraphs"] as? [Any] ?? []).map {
+                ($0 as? [String: Any])?["edges"] as? [Int] ?? []
+            }
+            let resolved = try resolve(parsed.operations, in: before, runEdges: edges)
             parsed.edits = resolved.edits
             parsed.paragraphStyles = resolved.paragraphStyles
             parsed.formats = resolved.formats
@@ -2738,7 +2886,12 @@ enum NotesEdit {
         var baseHash = parsed.expectedHash ?? ""
         var mintedRevision: String?
         if parsed.dryRun {
-            let minted = try await mintRevision(scriptID: scriptID, parsed: parsed, runner: runner)
+            let minted = try await mintRevision(
+                scriptID: scriptID,
+                parsed: parsed,
+                runner: runner,
+                bridgeRevision: snapshot["revision"] as? String
+            )
             mintedRevision = minted.token
             baseHash = minted.hash
         }
@@ -3176,7 +3329,7 @@ extension NotesEdit {
 
     /// The objects as the bridge takes them, with each file where the bridge can read it and each card's preview. A page
     /// that gives no preview still gets the card that was planned, with its title and address, and is named in `bareCards`.
-    private static func objectArguments(
+    static func objectArguments(
         _ objects: [EngineObject],
         files: [String?],
         cards: any NotesLinkCardFetching,
@@ -3293,16 +3446,7 @@ extension NotesEdit {
         guard NotesWriteTools.writesEnabled(in: defaults) else {
             throw fail("writes_disabled", NotesPrivate.writesDisabledMessage)
         }
-        let snapshotArgs = parsed.guardArguments.merging(["id": parsed.id]) { $1 }
-        let held = try await NotesPrivate.holdingRevisions(
-            NotesPrivate.Request(
-                action: "edit_snapshot",
-                args: snapshotArgs,
-                expectedHashes: parsed.dryRun ? [:] : parsed.expectedHash.map { [parsed.id: $0] } ?? [:]
-            ),
-            bridge: bridge,
-            runner: runner
-        )
+        let held = try await NotesPrivate.holdingRevisions(snapshotRequest(parsed), bridge: bridge, runner: runner)
         let snapshot = try await bridge(held)
         guard let scriptID = snapshot["id"] as? String else {
             throw fail("bridge_failed", "The NotesShared bridge gave no note to edit.")
@@ -3461,6 +3605,7 @@ extension NotesEdit {
                 scriptID: scriptID,
                 parsed: parsed,
                 runner: runner,
+                bridgeRevision: snapshot["revision"] as? String,
                 table: tableDigest(plannedRows),
                 prune: pruneDigests,
                 drawing: drawingDigestValue

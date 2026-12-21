@@ -15,6 +15,13 @@
 /// editing.
 + (NSString *)revisionOfText:(NSString *)text modified:(NSDate *)modified blocks:(NSArray<NSDictionary *> *)blocks;
 
+/// The same digest with the note's own state in it (whether it is shared, locked, or a Quick Note), which can change
+/// without a new modification date.
++ (NSString *)revisionOfText:(NSString *)text
+                    modified:(NSDate *)modified
+                      blocks:(NSArray<NSDictionary *> *)blocks
+                       state:(NSDictionary<NSString *, NSNumber *> *)state;
+
 /// Why a note must not be saved because its text may not be on this Mac,
 /// as a `code` and a `message`, or nil when the text is there.
 + (NSDictionary<NSString *, NSString *> *)bodyProblemForNote:(id)note;
