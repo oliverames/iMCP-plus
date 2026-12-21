@@ -31,7 +31,7 @@ A review of the merged branches found 15 defects. The ones worth remembering: a 
 
 **Verified**: 669 tests in the Notes, server-skill and tool-list classes. Live on the MacBook Pro with throwaway iCloud notes, builds 113 and 114: blocks, formatting, appends, edits, dividers, tables, link cards, note links, an SVG drawing, moves, deletes, guarded deletes and scope guards; folder counts match the Notes sidebar.
 
-**Not verified**: see #13. Exports to Downloads need the folder grant. Shapes were read from a PDF that PaperKit drew, not yet from a note. `notes_sync_push` with Notes closed works on 115: it opened Notes and confirmed the folder.
+**Not verified**: see #13. Exports to Downloads need the folder grant. Fonts were checked on 116 against Notes' own HTML for a throwaway note. Shapes were read from a PDF that PaperKit drew, not yet from a note. `notes_sync_push` with Notes closed works on 115: it opened Notes and confirmed the folder.
 
 **Installed**: build 116 on the MacBook Pro and home-server (identical copies).
 
