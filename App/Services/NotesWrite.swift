@@ -26,7 +26,8 @@ extension NotesService {
             readTools
             + NotesWriteTools.tools(
                 runner: AppleNotesScriptRunner(),
-                mapper: idMapper
+                mapper: idMapper,
+                rich: .live(attachmentGuard: attachmentGuard)
             )
             + NotesOrganizeTools.tools(
                 isEnabled: { NotesWriteTools.isEnabledInSettings },
@@ -42,7 +43,17 @@ extension NotesService {
                 templateRecordLookup: { try await NotesService.shared.templateRecord(ofScriptedNote: $0) },
                 attachmentGuard: attachmentGuard,
                 recovery: LiveNotesRecovery(runner: AppleNotesScriptRunner(), attachmentGuard: attachmentGuard),
-                rich: .live
+                rich: .live(attachmentGuard: attachmentGuard),
+                guardLookup: { id in
+                    guard NotesPrivate.isEnabled(defaults: .standard) else {
+                        throw NotesWriteError.invalid(
+                            "a guard note needs \"Private Notes features\" in iMCP+'s Notes settings, which read its state. Nothing was deleted."
+                        )
+                    }
+                    return try NotesGuardState(
+                        bridge: await NotesPrivate.perform(NotesPrivate.Request(action: "guard_note", args: ["id": id]))
+                    )
+                }
             )
             + NotesPrivateTools.tools(editor: NotesTopoEditing(), attachmentGuard: attachmentGuard)
             + NotesParagraphLinkTools.tools
@@ -91,19 +102,27 @@ struct NotesTopoEditing: NotesEditing {
 
 // In the app only: NotesTopoEditing is not part of the test target.
 extension NotesRichRewrite {
-    static let live = NotesRichRewrite(
-        isEnabled: { NotesPrivate.isEnabled(defaults: .standard) },
-        paragraphCount: { id in
-            let result = try await NotesPrivate.perform(
-                NotesPrivate.Request(action: "structure", args: ["id": id, "paragraphs": true])
-            )
-            guard let paragraphs = result["paragraphs"] as? [Any] else {
-                throw NotesWriteError.scriptFailed("The NotesShared bridge gave no paragraphs for the note")
+    /// `attachmentGuard` saves the attachment rows of a note that has files before the edit.
+    static func live(attachmentGuard: NotesAttachmentGuard) -> NotesRichRewrite {
+        NotesRichRewrite(
+            isEnabled: { NotesPrivate.isEnabled(defaults: .standard) },
+            paragraphCount: { id in
+                let result = try await NotesPrivate.perform(
+                    NotesPrivate.Request(action: "structure", args: ["id": id, "paragraphs": true])
+                )
+                guard let paragraphs = result["paragraphs"] as? [Any] else {
+                    throw NotesWriteError.scriptFailed("The NotesShared bridge gave no paragraphs for the note")
+                }
+                return paragraphs.count
+            },
+            edit: { arguments in
+                try await NotesPrivate.run(
+                    tool: NotesEdit.toolName,
+                    arguments: arguments,
+                    editor: NotesTopoEditing(),
+                    attachmentGuard: attachmentGuard
+                )
             }
-            return paragraphs.count
-        },
-        edit: { arguments in
-            try await NotesPrivate.run(tool: NotesEdit.toolName, arguments: arguments, editor: NotesTopoEditing())
-        }
-    )
+        )
+    }
 }

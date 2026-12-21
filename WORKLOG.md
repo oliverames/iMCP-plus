@@ -1,3 +1,27 @@
+## 2026-12-21 - Notes edits are saved once, after their checks; last NotesCTL gaps
+
+**What changed**
+
+- An edit in the bridge is now saved once, by `saveContext`. Notes' `replaceCharactersInRange:withAttributedString:options:error:` ends with its own `-[ICNoteContext save:]` (read from the disassembly on macOS 27.4), so a check that then said "nothing was saved" was wrong. `editUnsaved` holds that save while one of Notes' edit methods runs.
+- `reloadNoteInContext` drops the note's text from memory. Notes keeps it through a refresh while it can be undone, so a refused edit came back with the next one.
+- `notes_create` and `notes_add_attachment` attach through `notes_edit` while Private Notes features are on, which places the file once (#126). `uti` sets the file's type.
+- `notes_update`, `notes_append` and attachments that go through `notes_edit` now get the attachment guard. Without it they refused any note that already had a file ("no database").
+- `noteLink` runs in the blocks of `notes_create_markdown` and `notes_append_rich` become Notes' link chips.
+- Appended blocks are always read as Markdown. Notes' reader took text whose only markup was a link or an escape as plain text.
+- `notes_delete` takes `guardIdentifier` with `ifGuardRevision`, and `activeGuardIdentifier`: another note that must still be there.
+- `notes_read` returns `charCount` and `lastViewed`, and word counts split Chinese, Japanese, Thai, Lao, Khmer and Myanmar.
+- Edits to a shared note record their author as Notes does. Bridge writes refuse view-only shared notes and folders. Link card and drawing previews are no longer queued for upload.
+
+**Verified**: 534 tests in the Notes classes ran, and the one that failed was a wrong test that passes corrected; after the later changes, `NotesPrivateTests` and the selector probes passed again. Build 110 is on the MacBook Pro and home-server.
+
+**Live checks** (MacBook Pro, throwaway iCloud notes, since deleted): one file placed once by each tool, a type override, link chips in a new note and in appends at both ends, a refused edit that leaves the note unchanged and does not come back, a refused create that leaves no note, tags, checklist, table, cell and paragraph edits, a stale hash refused, and the delete guards.
+
+**Not verified**: authorship and the view-only refusals need a shared test note, and `lastViewed` was only seen absent, on a note never opened. These are in #13.
+
+**Differences from NotesCTL**: the delete guard is read just before the delete, not in the same save. With Private Notes features off, a file still goes through Notes' scripting, which places it twice.
+
+---
+
 ## 2026-12-21 - notes_edit takes the engine forms it still refused
 
 **What changed**: `notes_edit`'s `operations` now cover the forms left in #124.

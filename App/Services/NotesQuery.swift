@@ -55,7 +55,7 @@ struct NoteTraits: Sendable, Hashable {
                 text += " "
                 record(attachment, tags: &seenTags, links: &seenLinks)
             }
-            wordCount += text.split(whereSeparator: \.isWhitespace).count
+            wordCount += noteWordCount(text)
         }
     }
 
@@ -2129,11 +2129,53 @@ private func noteBlocksBool(_ value: Any) -> Bool? {
     return number.boolValue
 }
 
+/// The notes that noteLink runs name in Markdown from `markdownFromNoteBlocks`, by uppercased UUID, each once.
+/// The bridge turns those links into Notes' own link chips, which show the target's title.
+func noteLinkTargets(in markdown: String) -> [String] {
+    let link = /\[([0-9A-F-]{36})\]\(applenotes:\/\/showNote\?identifier=([0-9A-F-]{36})\)/
+    var seen: Set<String> = []
+    return markdown.matches(of: link).compactMap { match in
+        guard match.1 == match.2, seen.insert(String(match.1)).inserted else { return nil }
+        return String(match.1)
+    }
+}
+
+/// How many words `text` holds. A word is a run without spaces, except that Chinese, Japanese, Thai, Lao, Khmer, and
+/// Myanmar don't put spaces between words, so a run with those scripts counts the words the system's tokenizer finds.
+/// Portions ported from viticci/notesctl (MIT), Copyright (c) 2026 Federico Viticci: notesctl/word_count.py.
+func noteWordCount(_ text: String) -> Int {
+    text.split(whereSeparator: \.isWhitespace).reduce(0) { count, run in
+        guard run.unicodeScalars.contains(where: isUnspacedScript) else { return count + 1 }
+        let string = String(run) as CFString
+        let range = CFRange(location: 0, length: CFStringGetLength(string))
+        guard let tokenizer = CFStringTokenizerCreate(nil, string, range, kCFStringTokenizerUnitWord, nil) else {
+            return count + 1
+        }
+        var words = 0
+        while !CFStringTokenizerAdvanceToNextToken(tokenizer).isEmpty { words += 1 }
+        return count + max(1, words)
+    }
+}
+
+private func isUnspacedScript(_ scalar: Unicode.Scalar) -> Bool {
+    switch scalar.value {
+    case 0x0E00 ... 0x0EFF,  // Thai, Lao
+        0x1000 ... 0x109F,  // Myanmar
+        0x1780 ... 0x17FF, 0x19E0 ... 0x19FF,  // Khmer
+        0x3040 ... 0x30FF, 0x31F0 ... 0x31FF, 0xFF66 ... 0xFF9F,  // Hiragana, Katakana
+        0x3400 ... 0x4DBF, 0x4E00 ... 0x9FFF, 0xF900 ... 0xFAFF, 0x20000 ... 0x3134F:  // Han
+        return true
+    default:
+        return false
+    }
+}
+
 /// Renders compose blocks (the engine's `notes_create` input) as Markdown for
 /// `notes_create_markdown`, following the engine's compose block shapes and refusals
 /// (NotesCTL's compose.py, MIT licensed): text blocks by `text` or formatted `runs`,
 /// lists and checklists by `items`, link and table blocks, divider, and code fences
-/// for consecutive code blocks. A note-link run becomes a Markdown link to the note.
+/// for consecutive code blocks. A note-link run becomes a Markdown link to the note,
+/// which the bridge replaces with a link chip (`noteLinkTargets`).
 /// Highlight, color, and underline have no Markdown form and are dropped;
 /// attachment blocks are refused, as the engine's MCP surface refuses them.
 func markdownFromNoteBlocks(_ blocks: [Any]) throws -> String {

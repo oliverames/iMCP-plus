@@ -1688,6 +1688,162 @@ enum NotesRewriteGuard {
     }
 }
 
+/// Adds a file to a note: through `notes_edit` while Private Notes features are on, and otherwise through scripting.
+enum NotesAttach {
+    static func add(
+        id: String,
+        path: String,
+        encoded: (base64: String, filename: String)?,
+        uti: String?,
+        runner: any NotesScriptRunning,
+        rich: NotesRichRewrite?
+    ) async throws -> [String] {
+        if let rich, rich.isEnabled() {
+            let note = try await NotesOrganizeTools.fetchNote(id, runner: runner)
+            guard !note.isPasswordProtected else {
+                throw NotesWriteError.invalid("the note is locked with a password, so nothing can be attached to it")
+            }
+            return try await rich.attach(
+                id: id,
+                expectedHash: note.contentHash,
+                path: path,
+                encoded: encoded,
+                uti: uti
+            )
+        }
+        guard uti == nil else {
+            throw NotesWriteError.invalid(
+                "uti needs \"Private Notes features\" in iMCP+'s Notes settings; without it, Notes infers the type from the file"
+            )
+        }
+        return try await runner.run(
+            NotesOrganizeScripts.source,
+            calling: NotesOrganizeScripts.addAttachment(id: id, path: path)
+        )
+    }
+}
+
+/// The state of a note that must stay when another one is deleted.
+struct NotesGuardState: Sendable, Equatable {
+    var scriptID: String
+    var identifier: String
+    var revision: String
+    var isActive: Bool
+    var isEditable: Bool
+    var isQuickNote: Bool
+    var attachments: Int
+    /// Why the note's text is not on this Mac, or nil when it is.
+    var bodyProblem: String?
+
+    init(
+        scriptID: String,
+        identifier: String,
+        revision: String,
+        isActive: Bool = true,
+        isEditable: Bool = true,
+        isQuickNote: Bool = false,
+        attachments: Int = 0,
+        bodyProblem: String? = nil
+    ) {
+        self.scriptID = scriptID
+        self.identifier = identifier
+        self.revision = revision
+        self.isActive = isActive
+        self.isEditable = isEditable
+        self.isQuickNote = isQuickNote
+        self.attachments = attachments
+        self.bodyProblem = bodyProblem
+    }
+
+    /// From the bridge's `guard_note`. A value it did not give counts against the note.
+    init(bridge result: [String: Any]) throws {
+        guard let id = result["id"] as? String, let revision = result["revision"] as? String else {
+            throw NotesWriteError.scriptFailed("the NotesShared bridge gave no state for the guard note")
+        }
+        self.init(
+            scriptID: id,
+            identifier: result["identifier"] as? String ?? id,
+            revision: revision,
+            isActive: result["active"] as? Bool ?? false,
+            isEditable: result["editable"] as? Bool ?? false,
+            isQuickNote: result["quickNote"] as? Bool ?? true,
+            attachments: result["attachments"] as? Int ?? .max,
+            bodyProblem: result["bodyProblem"] as? String
+        )
+    }
+}
+
+typealias NotesGuardLookup = @Sendable (_ id: String) async throws -> NotesGuardState
+
+/// The second note of a guarded delete, for a caller that copied one note into another and now deletes the first.
+///
+/// `.unchanged` holds the other note to the revision of the dry run, and takes only a note without attachments, since
+/// the revision does not cover their contents. `.active` only needs the other note to be there and editable.
+enum NotesDeleteGuard: Equatable, Sendable {
+    case unchanged(id: String, revision: String?)
+    case active(id: String)
+
+    init?(unchanged: String?, revision: String?, active: String?, dryRun: Bool) throws {
+        if unchanged != nil, active != nil {
+            throw NotesWriteError.invalid("Pass guardIdentifier or activeGuardIdentifier, not both")
+        }
+        if let unchanged {
+            if dryRun, revision != nil {
+                throw NotesWriteError.invalid("dryRun takes no ifGuardRevision")
+            }
+            if !dryRun, revision == nil {
+                throw NotesWriteError.invalid(
+                    "guardIdentifier needs ifGuardRevision: the guardRevisionBefore that a dryRun with the same guardIdentifier returned"
+                )
+            }
+            _ = try NotesOrganizeInput.validatedNoteReference(unchanged)
+            self = .unchanged(id: unchanged.trimmingCharacters(in: .whitespacesAndNewlines), revision: revision)
+        } else {
+            guard revision == nil else {
+                throw NotesWriteError.invalid("ifGuardRevision goes with guardIdentifier")
+            }
+            guard let active else { return nil }
+            _ = try NotesOrganizeInput.validatedNoteReference(active)
+            self = .active(id: active.trimmingCharacters(in: .whitespacesAndNewlines))
+        }
+    }
+
+    /// Reads the other note and refuses unless it can stand in for the one to delete. Returns the result's fields.
+    func check(deleting scriptID: String, lookup: NotesGuardLookup?) async throws -> [String: Value] {
+        guard let lookup else {
+            throw NotesWriteError.invalid(
+                "a guard note needs \"Private Notes features\" in iMCP+'s Notes settings, which read its state. Nothing was deleted."
+            )
+        }
+        let id: String
+        switch self {
+        case .unchanged(let given, _), .active(let given): id = given
+        }
+        let state = try await lookup(id)
+        func refuse(_ reason: String) -> NotesWriteError {
+            .invalid("the guard note \(reason). Nothing was deleted.")
+        }
+        guard state.scriptID != scriptID else { throw refuse("must be a different note from the one to delete") }
+        guard state.isActive else { throw refuse("is in Recently Deleted") }
+        guard state.isEditable else { throw refuse("can't be edited") }
+        guard !state.isQuickNote else { throw refuse("is a Quick Note") }
+        if let problem = state.bodyProblem { throw refuse("isn't fully on this Mac: \(problem)") }
+        switch self {
+        case .active:
+            return ["activeGuardIdentifier": .string(state.identifier), "activeGuardActive": .bool(true)]
+        case .unchanged(_, let revision):
+            guard state.attachments == 0 else {
+                throw refuse("has attachments, which its revision doesn't cover; use activeGuardIdentifier")
+            }
+            if let revision, revision != state.revision { throw refuse("changed since the dry run") }
+            return [
+                "guardIdentifier": .string(state.identifier), "guardRevisionBefore": .string(state.revision),
+                "guardActive": .bool(true),
+            ]
+        }
+    }
+}
+
 /// Makes `notes_update` and `notes_append` for a note that scripting can't rewrite without loss (links, checklists,
 /// tables, tags, inline objects, attachments, a shared note) through `notes_edit`'s native path instead, while
 /// Private Notes features are on. That path edits the note in Notes' own editor, keeps what it doesn't touch, and
@@ -1726,6 +1882,37 @@ struct NotesRichRewrite: Sendable {
         }
         edits += formats
         return ["id": id, "expectedContentHash": expectedHash, "linkify": linkify, "edits": edits]
+    }
+
+    /// Attaches a file at the end of a note through `notes_edit`, which places it once. Notes' scripting command places
+    /// each file twice in the text (seen on macOS 27.4). A file inside the attachments folder goes by `path`; a staged one goes by its contents.
+    func attach(
+        id: String,
+        expectedHash: String,
+        path: String,
+        encoded: (base64: String, filename: String)?,
+        uti: String?
+    ) async throws -> [String] {
+        var operation: [String: Any] = ["op": "insert_attachment"]
+        if let encoded {
+            operation["base64"] = encoded.base64
+            operation["filename"] = encoded.filename
+        } else {
+            operation["path"] = path
+        }
+        if let uti { operation["uti"] = uti }
+        let result = try await edit(["id": id, "expectedContentHash": expectedHash, "edits": [operation]])
+        guard let attachment = result["attachment"] as? [String: Any],
+            let identifier = attachment["identifier"] as? String
+        else {
+            throw NotesWriteError.scriptFailed("the attachment was added, but Notes did not name it")
+        }
+        if result["verified"] as? Bool == false {
+            throw NotesWriteError.scriptFailed(
+                result["verifyDetail"] as? String ?? "the note did not read back with the attachment in place"
+            )
+        }
+        return [identifier, URL(fileURLWithPath: path).lastPathComponent]
     }
 
     /// The `notes_edit` arguments that replace the note's text with `title` and `body`, keeping its attachments and

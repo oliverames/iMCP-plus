@@ -30,4 +30,13 @@
 /// `added`, when given, receives how many links were added.
 + (NSAttributedString *)linkedAttributedString:(NSAttributedString *)text inRange:(NSRange)range added:(NSUInteger *)added;
 
+/// The spots in `text`, within `range`, where a compose block's noteLink run stands: a link whose text is the UUID of one
+/// of `targets` and whose address names the same note. Each as `location`, `length` and `target` (the uppercased UUID).
++ (NSArray<NSDictionary *> *)noteLinkRangesInText:(NSAttributedString *)text range:(NSRange)range targets:(NSArray<NSString *> *)targets;
+
+/// Records on a shared note which iCloud user the writer of its text belongs to, so that Notes names the author of what
+/// iMCP adds. Notes records only its own writers. Does nothing for a note that is not shared, for a writer already
+/// recorded, or once the note holds 500 writers, since Notes never removes one. Returns whether it recorded the writer.
++ (BOOL)recordSharedWriterOfNote:(id)note;
+
 @end

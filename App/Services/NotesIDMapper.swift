@@ -311,6 +311,26 @@ enum NotesIDTable {
         }
     }
 
+    /// When the note was last opened in Notes, or nil when it never was. Throws when the database has no such column.
+    static func lastViewed(databaseAt url: URL, uuid: String) throws -> Date? {
+        try withConnection(url) { connection in
+            guard let note = try entity(named: NotesIDKind.note.entityName, connection) else {
+                throw NotesIDMapperError.unavailable("the Notes database has an unexpected layout")
+            }
+            var found: Date?
+            try run(
+                connection,
+                "SELECT ZLASTVIEWEDMODIFICATIONDATE FROM ZICCLOUDSYNCINGOBJECT WHERE Z_ENT = ? AND UPPER(ZIDENTIFIER) = ? AND ZLASTVIEWEDMODIFICATIONDATE IS NOT NULL",
+                [.integer(note), .text(uuid.uppercased())]
+            ) { statement in
+                let seconds = sqlite3_column_double(statement, 0)
+                // Notes' model fills in this 1983 date for a note that nobody has opened.
+                if seconds != -541_228_980 { found = Date(timeIntervalSinceReferenceDate: seconds) }
+            }
+            return found
+        }
+    }
+
     /// The locked (password-protected) notes that have no folder, newest first: abandoned
     /// drafts no folder-scoped listing reaches, which the Notes engine's `locked` command
     /// lists from these rows directly. A note in Recently Deleted keeps its folder, so it

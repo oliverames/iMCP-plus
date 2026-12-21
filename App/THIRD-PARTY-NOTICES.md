@@ -52,7 +52,8 @@ SOFTWARE.
 iMCP+'s native Notes tools follow the behavior of NotesCTL and carry portions of its code:
 the drawing normalization and SVG analysis, the drawing-to-SVG rendering, the shape-to-stroke conversion,
 the PencilKit stroke encoding, the Paper attachment and orphan-table prune selector sequences,
-the HTML and Markdown export template rendering, and the workspace Boolean query parser.
+the HTML and Markdown export template rendering, the workspace Boolean query parser,
+the record of who edited a shared note, and the word count for scripts without spaces.
 Files with ported material say so in a header.
 
 - Author: Federico Viticci

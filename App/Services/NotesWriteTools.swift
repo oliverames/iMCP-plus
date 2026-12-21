@@ -76,7 +76,8 @@ enum NotesWriteTools {
     /// The tools. They run only while the service's "Allow tools that make changes" setting is on, which `Service.call` checks.
     static func tools(
         runner: any NotesScriptRunning,
-        mapper: any NotesIDMapping
+        mapper: any NotesIDMapping,
+        rich: NotesRichRewrite? = nil
     ) -> [Tool] {
         [
             Tool(
@@ -131,7 +132,7 @@ enum NotesWriteTools {
                         ),
                         "uti": .string(
                             description:
-                                "Accepted for compatibility with the Notes engine's attach tools; Notes infers the type from the file itself"
+                                "The attachment's type, such as public.png, instead of the one Notes infers from the file. Needs Private Notes features"
                         ),
                     ],
                     required: ["title"],
@@ -177,7 +178,7 @@ enum NotesWriteTools {
                 let givenAttachPath = try aliasedString(["macPath", "mac_path"], in: arguments)
                 let encodedAttach = try aliasedString(["dataBase64", "data_base64"], in: arguments)
                 if givenAttachPath != nil || encodedAttach != nil {
-                    _ = try string("uti", in: arguments)
+                    let uti = try string("uti", in: arguments)
                     var cleanup: URL?
                     do {
                         let attachPath: String
@@ -201,9 +202,13 @@ enum NotesWriteTools {
                             attachPath = ""
                         }
                         let digest = try NotesAttachmentStaging.digest(of: URL(fileURLWithPath: attachPath))
-                        let fields = try await runner.run(
-                            NotesOrganizeScripts.source,
-                            calling: NotesOrganizeScripts.addAttachment(id: result[0], path: attachPath)
+                        let fields = try await NotesAttach.add(
+                            id: result[0],
+                            path: attachPath,
+                            encoded: encodedAttach.map { ($0, URL(fileURLWithPath: attachPath).lastPathComponent) },
+                            uti: uti,
+                            runner: runner,
+                            rich: rich
                         )
                         object["attachmentIdentifier"] = .string(fields.first ?? "")
                         if let name = fields.dropFirst().first {

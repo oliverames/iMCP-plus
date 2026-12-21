@@ -253,6 +253,8 @@ static NSManagedObjectContext *store(void) {
 
 /// Runs a block on the context's queue. Exceptions are caught inside and rethrown outside, so
 /// they never cross Core Data's block machinery.
+static void discardChanges(NSManagedObjectContext *moc);
+
 static id onContext(NSManagedObjectContext *moc, id (^block)(void)) {
     __block id result = nil;
     __block NSException *thrown = nil;
@@ -262,7 +264,7 @@ static id onContext(NSManagedObjectContext *moc, id (^block)(void)) {
         } @catch (NSException *ex) {
             thrown = ex;
             // Leave nothing half done in the shared context for a later save to commit.
-            if (moc.hasChanges) [moc rollback];
+            discardChanges(moc);
         }
     }];
     if (thrown) @throw thrown;
@@ -276,12 +278,58 @@ static NSManagedObjectContext *freshContext(void) {
     return f;
 }
 
+/// The notes that this request edits or creates, whose writer is recorded before they are saved.
+static NSMutableSet *gEditedNotes;
+
+/// The notes whose text this request changed in memory.
+static NSMutableSet *gTouchedNotes;
+
+static void reloadNoteInContext(id note, NSManagedObjectContext *m);
+
+/// Discards what the context holds unsaved, and the text that Notes keeps in memory beside it for each changed note.
+static void discardChanges(NSManagedObjectContext *moc) {
+    if (moc.hasChanges) [moc rollback];
+    for (NSManagedObject *note in gTouchedNotes) {
+        if (note.managedObjectContext == moc && !note.objectID.isTemporaryID && !note.isDeleted) reloadNoteInContext(note, moc);
+    }
+    [gTouchedNotes removeAllObjects];
+}
+
+static _Thread_local BOOL tHoldingSave;
+static BOOL (*gNotesSave)(id, SEL, NSError **);
+
+static BOOL saveUnlessHeld(id self, SEL _cmd, NSError **e) {
+    return tHoldingSave ? YES : gNotesSave(self, _cmd, e);
+}
+
+/// Runs one of Notes' own edit methods without the save that it ends with (macOS 27.4: `-[ICNote(UI)
+/// replaceCharactersInRange:withAttributedString:options:error:]` calls `-[ICNoteContext save:]`). Otherwise each step
+/// of an edit would be stored before iMCP+ had checked the whole, and a refusal could not take it back. The caller
+/// saves with `saveContext`.
+static void editUnsaved(id note, void (^edit)(void)) {
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        Method save = class_getInstanceMethod(cls(@"ICNoteContext"), SEL_(save:));
+        if (!save) return;
+        gNotesSave = (BOOL (*)(id, SEL, NSError **))method_getImplementation(save);
+        method_setImplementation(save, (IMP)saveUnlessHeld);
+    });
+    if (note) [gTouchedNotes addObject:note];
+    BOOL before = tHoldingSave;
+    tHoldingSave = YES;
+    @try { edit(); } @finally { tHoldingSave = before; }
+}
+
 static void saveContext(NSManagedObjectContext *moc) {
+    for (id note in gEditedNotes) [IMCPNotesRules recordSharedWriterOfNote:note];
     NSError *e = nil;
-    if (![moc save:&e]) {
-        [moc rollback];
+    // Notes' own save first, as its edit methods would have made it.
+    BOOL saved = !gNotesSave || moc != gMOC || gNotesSave(gContextClass, SEL_(save:), &e);
+    if (!saved || ![moc save:&e]) {
+        discardChanges(moc);
         fail(@"save_failed", [@"Notes refused the change: " stringByAppendingString:errText(e)]);
     }
+    [gTouchedNotes removeAllObjects];
 }
 
 /// Asks Notes to upload an object it just changed, as Notes does after an edit. Skipped when the object doesn't offer it.
@@ -296,9 +344,7 @@ static void markChanged(id object, NSString *reason) {
 static void rollbackSharedContext(void) {
     NSManagedObjectContext *moc = gMOC;
     if (!moc) return;
-    [moc performBlockAndWait:^{
-        if (moc.hasChanges) [moc rollback];
-    }];
+    [moc performBlockAndWait:^{ discardChanges(moc); }];
 }
 
 #pragma mark - Notes, folders, identifiers
@@ -353,6 +399,9 @@ static void requireEditable(id note) {
     if (isLocked(note)) fail(@"note_locked", @"That note is password protected, so it cannot be changed.");
     if ([note respondsToSelector:SEL_(isEditable)] && !sendB0(note, SEL_(isEditable))) {
         fail(@"note_not_editable", @"Notes says this note cannot be edited (it may be shared read-only or in Recently Deleted).");
+    }
+    if ([note respondsToSelector:SEL_(isSharedReadOnly)] && sendB0(note, SEL_(isSharedReadOnly))) {
+        fail(@"note_not_editable", @"That note is shared with you as view only, so it cannot be changed.");
     }
     if ([note respondsToSelector:SEL_(isDeletedOrInTrash)] && sendB0(note, SEL_(isDeletedOrInTrash))) {
         fail(@"note_deleted", @"That note is in Recently Deleted.");
@@ -618,6 +667,11 @@ static BOOL isLinkUTI(NSString *u) { return [u hasSuffix:@"inlinetextattachment.
 /// Strips the object-replacement characters that stand for attachments.
 static NSString *cleanText(NSString *s) {
     return [[s stringByReplacingOccurrencesOfString:@"￼" withString:@""] stringByTrimmingCharactersInSet:[NSCharacterSet newlineCharacterSet]];
+}
+
+/// `s` without the line feeds around it. Unlike cleanText, it keeps the marks of attachments.
+static NSString *cleanLines(NSString *s) {
+    return [s stringByTrimmingCharactersInSet:[NSCharacterSet newlineCharacterSet]];
 }
 
 static NSString *stripHash(NSString *t) {
@@ -889,12 +943,19 @@ static NSString *savedRevision(id note) {
 }
 
 /// Drops what the writing context holds of a note and its noteData so mutations never operate on stale cached objects.
+/// Notes keeps the note's text in memory through a refresh while that text can be undone or is marked unsaved
+/// (`shouldReleaseTextStorageWhenTurningIntoFault`, `shouldReleaseDocumentWhenTurningIntoFault`), so both are cleared.
 static void reloadNoteInContext(id note, NSManagedObjectContext *m) {
     if (![note isKindOfClass:[NSManagedObject class]]) return;
     NSTimeInterval staleness = m.stalenessInterval;
     m.stalenessInterval = 0;
     @try {
         id data = safeValue(note, @"noteData");
+        if ([note respondsToSelector:SEL_(textStorageWithoutCreating)]) {
+            id storage = send0(note, SEL_(textStorageWithoutCreating));
+            if ([storage respondsToSelector:SEL_(undoManager)]) [(NSUndoManager *)send0(storage, SEL_(undoManager)) removeAllActions];
+        }
+        if ([data respondsToSelector:SEL_(setNeedsToBeSaved:)]) ((VB)objc_msgSend)(data, SEL_(setNeedsToBeSaved:), NO);
         if ([data isKindOfClass:[NSManagedObject class]]) [m refreshObject:data mergeChanges:NO];
         [m refreshObject:note mergeChanges:NO];
     } @finally {
@@ -952,6 +1013,29 @@ static NSDictionary *actionRevision(NSDictionary *args) {
             out[@"folderId"] = nn(noteURI(folder));
         }
         return out;
+    });
+}
+
+static BOOL isCollection(id v);
+
+/// The state of the note that must stay when another is deleted: read fresh, writes nothing. The Swift side refuses the
+/// delete unless the note is active, editable, on this Mac, and not a Quick Note.
+static NSDictionary *actionGuardNote(NSDictionary *args) {
+    NSManagedObjectContext *f = freshContext();
+    return onContext(f, ^id {
+        f.stalenessInterval = 0;
+        id note = findNoteIn(f, args[@"id"]);
+        requireReadable(note);
+        BOOL trashed = boolVal(note, @"markedForDeletion") || ([note respondsToSelector:SEL_(isDeletedOrInTrash)] && sendB0(note, SEL_(isDeletedOrInTrash)));
+        BOOL viewOnly = [note respondsToSelector:SEL_(isSharedReadOnly)] && sendB0(note, SEL_(isSharedReadOnly));
+        BOOL editable = !viewOnly && (![note respondsToSelector:SEL_(isEditable)] || sendB0(note, SEL_(isEditable)));
+        NSDictionary *body = [IMCPNotesRules bodyProblemForNote:note];
+        id attachments = [note respondsToSelector:SEL_(visibleAttachments)] ? send0(note, SEL_(visibleAttachments)) : nil;
+        return @{
+            @"id" : nn(noteURI(note)), @"identifier" : nn(strVal(note, @"identifier")), @"revision" : revisionOf(note),
+            @"active" : YN(!trashed), @"editable" : YN(editable), @"quickNote" : YN(boolVal(note, @"isSystemPaper")),
+            @"bodyProblem" : nn(body[@"message"]), @"attachments" : @(isCollection(attachments) ? [attachments count] : 0),
+        };
     });
 }
 
@@ -1886,8 +1970,10 @@ static NSAttributedString *separatorFor(NSAttributedString *body) {
 static void appendTo(id note, NSAttributedString *text) {
     SEL s = SEL_(appendAttributedString:error:);
     need(note, s);
-    NSError *e = nil;
-    if (!((B1E)objc_msgSend)(note, s, text, &e)) fail(@"edit_failed", [@"Notes refused the edit: " stringByAppendingString:errText(e)]);
+    __block NSError *e = nil;
+    __block BOOL done = NO;
+    editUnsaved(note, ^{ NSError *inner = nil; done = ((B1E)objc_msgSend)(note, s, text, &inner); e = inner; });
+    if (!done) fail(@"edit_failed", [@"Notes refused the edit: " stringByAppendingString:errText(e)]);
 }
 
 /// Whether a request asked for web and mail addresses in its text to become links. They do unless `linkify` is false.
@@ -1924,13 +2010,15 @@ static BOOL hasTag(NSArray *tags, NSString *tag) {
     return NO;
 }
 
+static void replaceInNote(id note, NSRange range, NSAttributedString *with);
+
 /// Adds a tag to a note's body. Returns whether the tag was added (NO when already present).
 static BOOL addTagTo(id note, NSString *tag, NSManagedObjectContext *m) {
     if (hasTag(tagsOf(bodyObjects(note, m, NO)), tag)) return NO;
     id h = hashtagFor(tag, safeValue(note, @"account"));
     SEL s = SEL_(addHashtagToNoteBody:onlyIfMissing:);
     need(note, s);
-    ((F1B)objc_msgSend)(note, s, h, YES);
+    editUnsaved(note, ^{ (void)((F1B)objc_msgSend)(note, s, h, YES); });
     return YES;
 }
 
@@ -1942,14 +2030,7 @@ static NSUInteger removeTagFrom(id note, NSString *tag, NSManagedObjectContext *
         if (!value || !isHashtagUTI(attachmentUTI(value) ?: @"")) return;
         if ([tagText(value, note, moc) caseInsensitiveCompare:tag] == NSOrderedSame) [ranges addObject:[NSValue valueWithRange:range]];
     }];
-    SEL s = SEL_(replaceCharactersInRange:withAttributedString:options:error:);
-    need(note, s);
-    for (NSValue *v in [ranges reverseObjectEnumerator]) {
-        NSError *e = nil;
-        if (!((BReplace)objc_msgSend)(note, s, v.rangeValue, [[NSAttributedString alloc] initWithString:@""], 0, &e)) {
-            fail(@"edit_failed", [@"Notes refused to remove the tag: " stringByAppendingString:errText(e)]);
-        }
-    }
+    for (NSValue *v in [ranges reverseObjectEnumerator]) replaceInNote(note, v.rangeValue, [[NSAttributedString alloc] initWithString:@""]);
     return ranges.count;
 }
 
@@ -2084,10 +2165,7 @@ static NSDictionary *actionParagraphAssign(NSDictionary *args) {
             ((V1)objc_msgSend)(changed, SEL_(setUuid:), identifier);
             [replacement addAttribute:key value:changed range:NSMakeRange(r.location - range.location, r.length)];
         }];
-        SEL sel = SEL_(replaceCharactersInRange:withAttributedString:options:error:);
-        need(note, sel);
-        NSError *e = nil;
-        if (!((BReplace)objc_msgSend)(note, sel, range, replacement, 0, &e)) fail(@"edit_failed", [@"Notes refused the edit: " stringByAppendingString:errText(e)]);
+        replaceInNote(note, range, replacement);
         markChanged(note, @"Assigned paragraph identifier");
         saveContext(m);
         BOOL verified = [readFresh(note, ^id(id fn, NSManagedObjectContext *f) {
@@ -3804,6 +3882,18 @@ static BOOL noteIsInTrash(id note) {
     return [note respondsToSelector:SEL_(isDeletedOrInTrash)] && sendB0(note, SEL_(isDeletedOrInTrash));
 }
 
+/// Refuses a folder that can't hold a new note: a smart folder, a deleted one, or a shared folder the person can only
+/// view, where iCloud would reject what this Mac adds.
+static void requireDestination(id folder) {
+    if (([folder respondsToSelector:SEL_(isTrashFolder)] && sendB0(folder, SEL_(isTrashFolder))) || boolVal(folder, @"markedForDeletion")) {
+        fail(@"invalid_folder", @"Choose a folder that is not Recently Deleted.");
+    }
+    if (smartFolderTypeOf(folder) == 2) fail(@"invalid_folder", @"A smart folder cannot hold notes of its own. Choose an ordinary folder.");
+    if ([folder respondsToSelector:SEL_(isSharedReadOnly)] && sendB0(folder, SEL_(isSharedReadOnly))) {
+        fail(@"invalid_folder", @"That folder is shared with you as view only, so a note cannot be put in it.");
+    }
+}
+
 /// Takes a note out of Recently Deleted into a folder of the same account, and clears any mark on its attachments.
 static NSDictionary *actionRecover(NSDictionary *args) {
     NSManagedObjectContext *m = store();
@@ -3826,9 +3916,7 @@ static NSDictionary *actionRecover(NSDictionary *args) {
             folder = send0(safeValue(note, @"account"), SEL_(defaultFolder));
             if (!folder) fail(@"folder_not_found", @"The note's account has no default folder. Pass folder.");
         }
-        if (([folder respondsToSelector:SEL_(isTrashFolder)] && sendB0(folder, SEL_(isTrashFolder))) || boolVal(folder, @"markedForDeletion")) {
-            fail(@"invalid_folder", @"Choose a folder that is not Recently Deleted.");
-        }
+        requireDestination(folder);
         if (![[accountName(folder) lowercaseString] isEqualToString:[account lowercaseString]]) {
             fail(@"cross_account", [NSString stringWithFormat:@"The note is in the %@ account and that folder is in %@. Recover it into a folder of its own account, then move it.", account, accountName(folder)]);
         }
@@ -3885,7 +3973,6 @@ static id newTodoStyle(BOOL done, NSString **uuidOut) {
 }
 
 /// Replaces text in a note through Notes' own edit. Defined with the edit machinery below.
-static void replaceInNote(id note, NSRange range, NSAttributedString *with);
 
 /// A paragraph's own style, read terminator-first: a paragraph that starts with a chip carries
 /// no style on its first character, so the style on its line feed (or then its first styled
@@ -4024,8 +4111,10 @@ static NSDictionary *actionChecklistAdd(NSDictionary *args) {
             NSArray *cl = [IMCPNotesRules checklistItemsFromBlocks:blocks], *clBefore = [IMCPNotesRules checklistItemsFromBlocks:beforeBlocks];
             BOOL ok = cl.count == clBefore.count + added.count;
             for (NSUInteger i = 0; ok && i < added.count; i++) ok = [cl[clBefore.count + i][@"text"] isEqualToString:added[i]];
-            // The paragraphs that existed before keep their styles.
-            for (NSUInteger i = 0; ok && i < beforeBlocks.count && i < blocks.count; i++) {
+            // The paragraphs that existed before keep their styles, but an empty last line becomes the first new item.
+            NSUInteger kept = beforeBlocks.count;
+            if (kept && [beforeBlocks.lastObject[@"text"] length] == 0 && [beforeBlocks.lastObject[@"objects"] count] == 0) kept--;
+            for (NSUInteger i = 0; ok && i < kept && i < blocks.count; i++) {
                 if (![blocks[i][@"style"] isEqualToString:beforeBlocks[i][@"style"]]) ok = NO;
             }
             return @{ @"ok" : @(ok), @"items" : cl };
@@ -4078,10 +4167,7 @@ static NSDictionary *actionChecklistSet(NSDictionary *args) {
             ((V1)objc_msgSend)(style, SEL_(setTodo:), todo);
             NSMutableAttributedString *replacement = [[body attributedSubstringFromRange:range] mutableCopy];
             [replacement addAttribute:paragraphStyleKey() value:style range:NSMakeRange(0, replacement.length)];
-            SEL sel = SEL_(replaceCharactersInRange:withAttributedString:options:error:);
-            need(note, sel);
-            NSError *e = nil;
-            if (!((BReplace)objc_msgSend)(note, sel, range, replacement, 0, &e)) fail(@"edit_failed", [@"Notes refused the edit: " stringByAppendingString:errText(e)]);
+            replaceInNote(note, range, replacement);
             saveContext(m);
         }
         NSDictionary *item = readFresh(note, ^id(id fn, NSManagedObjectContext *f) {
@@ -4107,7 +4193,9 @@ static NSDictionary *actionTableCreate(NSDictionary *args) {
         SEL add = SEL_(addTableAttachmentWithText:);
         need(note, add);
         NSUInteger linksAdded = 0;
-        id att = ((F1)objc_msgSend)(note, add, linkedFor(args, [[NSAttributedString alloc] initWithString:[lines componentsJoinedByString:@"\n"]], &linksAdded));
+        NSAttributedString *cells = linkedFor(args, [[NSAttributedString alloc] initWithString:[lines componentsJoinedByString:@"\n"]], &linksAdded);
+        __block id att = nil;
+        editUnsaved(note, ^{ att = ((F1)objc_msgSend)(note, add, cells); });
         if (!att) fail(@"table_failed", @"Notes would not create the table.");
         // The attachment row exists but the body has no marker for it yet; place it at the end.
         NSString *ident = strVal(att, @"identifier");
@@ -4216,6 +4304,65 @@ static void insertAfterMatchingParagraph(id note, NSAttributedString *insertion,
     replaceInNote(note, NSMakeRange(NSMaxRange(found), 0), styled);
 }
 
+/// The mark for a link chip from `note` to `target`, which shows the target's title and follows it when it changes.
+/// `attachment` gets the inline attachment behind it, which the caller marks as changed.
+static NSAttributedString *noteLinkChip(id note, id target, NSString *label, id *attachment) {
+    Class ia = cls(@"ICInlineAttachment");
+    id inlineAtt = nil;
+    SEL s3 = SEL_(newLinkAttachmentToNote:fromNote:parentAttachment:);
+    if ([ia respondsToSelector:s3]) {
+        inlineAtt = sendRetained3(ia, s3, target, note, nil);
+    } else {
+        SEL s4 = SEL_(newLinkAttachmentWithIdentifier:toNote:fromNote:parentAttachment:);
+        inlineAtt = sendRetained4(ia, s4, [[NSUUID UUID] UUIDString], target, note, nil);
+    }
+    if (!inlineAtt) fail(@"link_failed", @"Notes would not create the link.");
+    if (label.length && [inlineAtt respondsToSelector:SEL_(setAltText:)]) ((V1)objc_msgSend)(inlineAtt, SEL_(setAltText:), label);
+    id textAtt = send1(cls(@"ICInlineTextAttachment"), SEL_(textAttachmentWithAttachment:), inlineAtt);
+    if (![textAtt isKindOfClass:[NSTextAttachment class]]) fail(@"notes_private_changed", @"NotesShared no longer gives an NSTextAttachment for a note link.");
+    if (attachment) *attachment = inlineAtt;
+    return [NSAttributedString attributedStringWithAttachment:textAtt];
+}
+
+/// The notes that `noteLinks` names (the compose blocks' noteLink runs), by UUID. Refuses before anything is written.
+static NSDictionary<NSString *, id> *noteLinkTargets(NSDictionary *args, id note) {
+    NSMutableDictionary *targets = [NSMutableDictionary dictionary];
+    if (![args[@"noteLinks"] isKindOfClass:[NSArray class]]) return targets;
+    for (NSString *uuid in args[@"noteLinks"]) {
+        id target = findNote(uuid);
+        if (isLocked(target)) fail(@"note_locked", @"A password protected note cannot be linked.");
+        if (boolVal(target, @"markedForDeletion") || ([target respondsToSelector:SEL_(isDeletedOrInTrash)] && sendB0(target, SEL_(isDeletedOrInTrash)))) {
+            fail(@"note_deleted", @"A note in Recently Deleted cannot be linked.");
+        }
+        if (note && [[note objectID] isEqual:[target objectID]]) fail(@"invalid_target", @"A note cannot link to itself.");
+        targets[uuid.uppercaseString] = target;
+    }
+    return targets;
+}
+
+/// Turns each noteLink run in `note`'s text within `range` into a link chip. The block renderer writes such a run as a
+/// link whose text is the target's UUID. Returns how many it made.
+static NSUInteger placeNoteLinkChips(id note, NSDictionary<NSString *, id> *targets, NSRange range) {
+    if (!targets.count) return 0;
+    NSArray<NSDictionary *> *spots = [IMCPNotesRules noteLinkRangesInText:bodyOf(note) range:range targets:targets.allKeys];
+    // From the end, so that the earlier ranges stay right.
+    for (NSDictionary *spot in spots.reverseObjectEnumerator) {
+        id inlineAtt = nil;
+        NSMutableAttributedString *chip = [noteLinkChip(note, targets[spot[@"target"]], nil, &inlineAtt) mutableCopy];
+        // The chip stays in its list item or heading.
+        id style = [bodyOf(note) attribute:paragraphStyleKey() atIndex:[spot[@"location"] unsignedIntegerValue] effectiveRange:nil];
+        if (style) [chip addAttribute:paragraphStyleKey() value:style range:NSMakeRange(0, chip.length)];
+        replaceInNote(note, NSMakeRange([spot[@"location"] unsignedIntegerValue], [spot[@"length"] unsignedIntegerValue]), chip);
+        markChanged(inlineAtt, @"Inserted note link");
+    }
+    for (NSString *uuid in targets) {
+        if (![[spots valueForKey:@"target"] containsObject:uuid]) {
+            fail(@"link_failed", @"Notes' Markdown importer did not keep a note link, so nothing was saved.");
+        }
+    }
+    return spots.count;
+}
+
 static NSDictionary *actionLinkInsert(NSDictionary *args) {
     NSManagedObjectContext *m = store();
     return onContext(m, ^id {
@@ -4234,23 +4381,9 @@ static NSDictionary *actionLinkInsert(NSDictionary *args) {
             if (dryAfterMatch.length) (void)resolveAfterMatchingParagraph(note, dryAfterMatch);
             return @{ @"id" : nn(noteURI(note)), @"targetUrl" : nn(deepLink(target)), @"placement" : dryAfterMatch.length ? @"afterMatch" : @"end", @"afterMatch" : dryAfterMatch.length ? dryAfterMatch : (id)[NSNull null], @"dryRun" : @YES };
         }
-        Class ia = cls(@"ICInlineAttachment");
         id inlineAtt = nil;
-        SEL s3 = SEL_(newLinkAttachmentToNote:fromNote:parentAttachment:);
-        if ([ia respondsToSelector:s3]) {
-            inlineAtt = sendRetained3(ia, s3, target, note, nil);
-        } else {
-            SEL s4 = SEL_(newLinkAttachmentWithIdentifier:toNote:fromNote:parentAttachment:);
-            inlineAtt = sendRetained4(ia, s4, [[NSUUID UUID] UUIDString], target, note, nil);
-        }
-        if (!inlineAtt) fail(@"link_failed", @"Notes would not create the link.");
-        NSString *label = args[@"label"];
-        if (label.length && [inlineAtt respondsToSelector:SEL_(setAltText:)]) ((V1)objc_msgSend)(inlineAtt, SEL_(setAltText:), label);
-        id textAtt = send1(cls(@"ICInlineTextAttachment"), SEL_(textAttachmentWithAttachment:), inlineAtt);
-        if (![textAtt isKindOfClass:[NSTextAttachment class]]) fail(@"notes_private_changed", @"NotesShared no longer gives an NSTextAttachment for a note link.");
+        NSAttributedString *add = noteLinkChip(note, target, args[@"label"], &inlineAtt);
         NSString *afterMatch = [args[@"afterMatch"] isKindOfClass:[NSString class]] ? args[@"afterMatch"] : nil;
-        NSMutableAttributedString *add = [NSMutableAttributedString new];
-        [add appendAttributedString:[NSAttributedString attributedStringWithAttachment:textAtt]];
         if (afterMatch.length) {
             insertAfterMatchingParagraph(note, add, afterMatch);
         } else {
@@ -4312,8 +4445,9 @@ static id newLinkCard(id note, NSURL *url, NSDictionary *args) {
     SEL preview = SEL_(updateAttachmentPreviewImageWithImageData:size:scale:appearanceType:scaleWhenDrawing:metadata:sendNotification:);
     if (png.length && w >= 1 && h >= 1 && [att respondsToSelector:preview]) {
         @try {
-            id image = ((id (*)(id, SEL, id, CGSize, double, unsigned long long, BOOL, id, BOOL))objc_msgSend)(att, preview, png, CGSizeMake(w, h), 1.0, 0ULL, YES, nil, NO);
-            markChanged(image, @"link card preview");
+            // The preview travels in the attachment's own record. Marking the preview image too would leave an upload
+            // that Notes never finishes.
+            ((id (*)(id, SEL, id, CGSize, double, unsigned long long, BOOL, id, BOOL))objc_msgSend)(att, preview, png, CGSizeMake(w, h), 1.0, 0ULL, YES, nil, NO);
         } @catch (NSException *e) {}
     }
     markChanged(att, @"link card");
@@ -4732,13 +4866,19 @@ static NSDictionary *actionLinkSection(NSDictionary *args) {
 
 /// Markdown as the styled text Notes stores (headings, checklists, bold), ready to append.
 /// The importer's own intermediate form only works as input to creating a note.
-static NSAttributedString *styledFromMarkdown(NSString *content) {
+/// Notes' reader for pasted text returns it unread when it finds little Markdown in it: a link alone doesn't count.
+/// `certain` is for text that is known to be Markdown: a bold paragraph goes ahead of it, and comes off again.
+static NSAttributedString *styledFromMarkdown(NSString *content, BOOL certain) {
     Class rep = cls(@"ICMarkdownRepresentation");
     SEL s = SEL_(attributedStringFromPossibleMarkdown:fallback:);
     need(rep, s);
-    id a = ((F2)objc_msgSend)(rep, s, content, [[NSAttributedString alloc] initWithString:content]);
+    NSString *lead = @"iMCP\n\n";
+    NSString *text = certain ? [@"**iMCP**\n\n" stringByAppendingString:content] : content;
+    id a = ((F2)objc_msgSend)(rep, s, text, [[NSAttributedString alloc] initWithString:text]);
     if (![a isKindOfClass:[NSAttributedString class]]) fail(@"markdown_failed", @"Notes could not read that Markdown.");
-    return a;
+    if (!certain) return a;
+    if (![[a string] hasPrefix:lead]) return styledFromMarkdown(content, NO);
+    return [a attributedSubstringFromRange:NSMakeRange(lead.length, [a length] - lead.length)];
 }
 
 static NSAttributedString *attributedFrom(NSString *content, NSString *format) {
@@ -4763,12 +4903,19 @@ static NSDictionary *actionAppend(NSDictionary *args) {
         requireEditable(note);
         NSString *content = args[@"content"];
         NSUInteger linksAdded = 0;
-        NSAttributedString *add = linkedFor(args, [args[@"format"] isEqualToString:@"markdown"] ? styledFromMarkdown(content) : [[NSAttributedString alloc] initWithString:content], &linksAdded);
+        NSAttributedString *add = linkedFor(args, [args[@"format"] isEqualToString:@"markdown"] ? styledFromMarkdown(content, [args[@"blocks"] boolValue]) : [[NSAttributedString alloc] initWithString:content], &linksAdded);
         NSAttributedString *before = bodyOf(note);
         NSString *beforeText = [before.string copy];
         NSUInteger objectsBefore = bodyObjects(note, m, NO).count;
         BOOL prepend = [args[@"position"] isEqualToString:@"start"];
         NSString *needle = cleanText(add.string);
+        NSDictionary<NSString *, id> *linkTargets = noteLinkTargets(args, note);
+        NSUInteger noteLinksAdded = 0;
+        // With chips in it, the new text is what the note holds between the old text's two parts once they are placed.
+        NSString *(^placeChips)(NSUInteger, NSUInteger) = ^NSString *(NSUInteger start, NSUInteger tail) {
+            NSString *now = bodyOf(note).string;
+            return cleanLines([now substringWithRange:NSMakeRange(start, now.length - start - tail)]);
+        };
         NSDictionary *res;
         if (!prepend) {
             NSMutableAttributedString *full = [NSMutableAttributedString new];
@@ -4776,6 +4923,10 @@ static NSDictionary *actionAppend(NSDictionary *args) {
             if (sep) [full appendAttributedString:sep];
             [full appendAttributedString:add];
             appendTo(note, full);
+            if (linkTargets.count) {
+                noteLinksAdded = placeNoteLinkChips(note, linkTargets, NSMakeRange(beforeText.length, bodyOf(note).length - beforeText.length));
+                needle = placeChips(beforeText.length, 0);
+            }
             saveContext(m);
             res = readFresh(note, ^id(id fn, NSManagedObjectContext *f) {
                 NSString *now = bodyOf(fn).string;
@@ -4808,10 +4959,12 @@ static NSDictionary *actionAppend(NSDictionary *args) {
                 insertIndex = 0;
                 [insertion appendAttributedString:add];
             }
-            SEL sel = SEL_(replaceCharactersInRange:withAttributedString:options:error:);
-            need(note, sel);
-            NSError *e = nil;
-            if (!((BReplace)objc_msgSend)(note, sel, NSMakeRange(insertIndex, 0), insertion, 0, &e)) fail(@"edit_failed", [@"Notes refused the edit: " stringByAppendingString:errText(e)]);
+            replaceInNote(note, NSMakeRange(insertIndex, 0), insertion);
+            if (linkTargets.count) {
+                NSUInteger tail = beforeText.length - insertIndex;
+                noteLinksAdded = placeNoteLinkChips(note, linkTargets, NSMakeRange(insertIndex, bodyOf(note).length - insertIndex - tail));
+                needle = placeChips(insertIndex, tail);
+            }
             saveContext(m);
             NSString *prefix = [beforeText substringToIndex:insertIndex];
             NSString *suffix = [beforeText substringFromIndex:insertIndex];
@@ -4830,6 +4983,7 @@ static NSDictionary *actionAppend(NSDictionary *args) {
             @"appendedCharacters" : @(add.length), @"linksAdded" : @(linksAdded), @"length" : res[@"length"],
             @"position" : prepend ? @"start" : @"end",
         } mutableCopy];
+        if (linkTargets.count) result[@"noteLinksAdded"] = @(noteLinksAdded);
         if ([args[@"preserveAttachments"] boolValue]) {
             // The append above never rewrites the existing body, so its attachment objects stay in
             // place and the read-back counted them. Their payloads were not snapshotted or
@@ -4860,14 +5014,18 @@ static NSDictionary *actionCreateMarkdown(NSDictionary *args) {
             folder = send0(account, SEL_(defaultFolder));
             if (!folder) fail(@"folder_not_found", @"The account has no default folder. Pass folder.");
         }
-        if ([folder respondsToSelector:SEL_(isTrashFolder)] && sendB0(folder, SEL_(isTrashFolder))) fail(@"invalid_folder", @"A note cannot be created in Recently Deleted.");
+        requireDestination(folder);
         NSUInteger linksAdded = 0;
         NSAttributedString *attr = linkedFor(args, attributedFrom(args[@"markdown"], @"markdown"), &linksAdded);
+        NSDictionary<NSString *, id> *linkTargets = noteLinkTargets(args, nil);
         Class nc = cls(@"ICNote");
         SEL s = SEL_(newNoteWithAttributedString:inFolder:error:);
-        NSError *e = nil;
-        id note = sendRetained2E(nc, s, attr, folder, &e);
+        __block NSError *e = nil;
+        __block id note = nil;
+        editUnsaved(nil, ^{ NSError *inner = nil; note = sendRetained2E(nc, s, attr, folder, &inner); e = inner; });
         if (!note) fail(@"create_failed", [@"Notes would not create the note: " stringByAppendingString:errText(e)]);
+        [gEditedNotes addObject:note];
+        NSUInteger noteLinksAdded = placeNoteLinkChips(note, linkTargets, NSMakeRange(0, bodyOf(note).length));
         saveContext(m);
         NSDictionary *res = readFresh(note, ^id(id fn, NSManagedObjectContext *f) {
             NSString *firstLine = [[bodyOf(fn).string componentsSeparatedByString:@"\n"] firstObject];
@@ -4876,6 +5034,7 @@ static NSDictionary *actionCreateMarkdown(NSDictionary *args) {
         NSMutableDictionary *out = [res[@"summary"] mutableCopy];
         out[@"blocks"] = res[@"blocks"];
         out[@"linksAdded"] = @(linksAdded);
+        if (linkTargets.count) out[@"noteLinksAdded"] = @(noteLinksAdded);
         return writeResult(out, [res[@"ok"] boolValue], @"The new note did not read back.");
     });
 }
@@ -5127,6 +5286,7 @@ static void adoptEditReplica(id note) {
     if (!gRequestReplica || ![note respondsToSelector:SEL_(setCurrentReplicaID:)]) return;
     if (((NSManagedObject *)note).managedObjectContext != store()) return;
     useReplica(note, gRequestReplica);
+    [gEditedNotes addObject:note];
 }
 
 /// The style number for a name that notes_edit's set_style takes, or NSNotFound.
@@ -5363,10 +5523,7 @@ static void applyFormat(id note, NSMutableAttributedString *source, NSDictionary
         for (NSArray *piece in formattedPieces(replacement, NSMakeRange(0, replacement.length), local, localLink, f, style)) {
             [replacement setAttributes:piece[1] range:[piece[0] rangeValue]];
         }
-        SEL sel = SEL_(replaceCharactersInRange:withAttributedString:options:error:);
-        need(note, sel);
-        NSError *e = nil;
-        if (!((BReplace)objc_msgSend)(note, sel, full, replacement, 0, &e)) fail(@"edit_failed", [@"Notes refused the edit: " stringByAppendingString:errText(e)]);
+        replaceInNote(note, full, replacement);
         [source replaceCharactersInRange:full withAttributedString:replacement];
         return;
     }
@@ -5514,7 +5671,10 @@ static id newEditObject(id note, NSDictionary *spec, NSUInteger *linksAdded) {
         need(note, SEL_(addTableAttachmentWithText:));
         NSUInteger n = 0;
         NSAttributedString *cells = [[NSAttributedString alloc] initWithString:[lines componentsJoinedByString:@"\n"]];
-        att = send1(note, SEL_(addTableAttachmentWithText:), linkedFor(spec, cells, &n));
+        NSAttributedString *linked = linkedFor(spec, cells, &n);
+        __block id made = nil;
+        editUnsaved(note, ^{ made = send1(note, SEL_(addTableAttachmentWithText:), linked); });
+        att = made;
         if (!att) fail(@"table_failed", @"Notes would not create the table.");
         if (!isEqualRows(tableRows(att), spec[@"rows"])) fail(@"table_failed", @"Notes made the table with other cells than asked, so nothing was saved.");
         *linksAdded += n;
@@ -5671,15 +5831,12 @@ static NSDictionary *actionEditApply(NSDictionary *args) {
                 linksAdded += n;
             }
         }
-        SEL sel = SEL_(replaceCharactersInRange:withAttributedString:options:error:);
-        need(note, sel);
         // From the end of the note to its start, so each range is still where it was planned.
         for (NSArray *pair in ranges) {
             NSMutableAttributedString *replacement = [[linkedAfter attributedSubstringFromRange:[pair[1] rangeValue]] mutableCopy];
             // The merge timestamps are Notes' to set, not TopoText's replica's.
             [replacement removeAttribute:@"TTTimestamp" range:NSMakeRange(0, replacement.length)];
-            NSError *e = nil;
-            if (!((BReplace)objc_msgSend)(note, sel, [pair[0] rangeValue], replacement, 0, &e)) fail(@"edit_failed", [@"Notes refused the edit: " stringByAppendingString:errText(e)]);
+            replaceInNote(note, [pair[0] rangeValue], replacement);
         }
         // Formats go on the note as the text edits left it, one paragraph at a time, a paragraph's formats together.
         NSMutableArray *merged = [NSMutableArray array];
@@ -5977,8 +6134,10 @@ static NSAttributedString *attachmentParagraph(NSDictionary *attrs, BOOL leading
 static void replaceInNote(id note, NSRange r, NSAttributedString *with) {
     SEL sel = SEL_(replaceCharactersInRange:withAttributedString:options:error:);
     need(note, sel);
-    NSError *e = nil;
-    if (!((BReplace)objc_msgSend)(note, sel, r, with, 0, &e)) fail(@"edit_failed", [@"Notes refused the edit: " stringByAppendingString:errText(e)]);
+    __block NSError *e = nil;
+    __block BOOL done = NO;
+    editUnsaved(note, ^{ NSError *inner = nil; done = ((BReplace)objc_msgSend)(note, sel, r, with, 0, &inner); e = inner; });
+    if (!done) fail(@"edit_failed", [@"Notes refused the edit: " stringByAppendingString:errText(e)]);
 }
 
 /// Whether the note's text in memory is `want`, with the attachments `ids` in that order. Notes may end a note that ends
@@ -6400,7 +6559,23 @@ static NSDictionary *insertNoteAttachment(id note, NSManagedObjectContext *m, NS
     if ([note respondsToSelector:SEL_(canAddAttachment)] && !sendB0(note, SEL_(canAddAttachment))) fail(@"attachment_limit", @"Notes won't add another attachment to this note.");
     need(note, SEL_(addAttachmentWithFileURL:));
     useEditReplica(note, args);
-    id att = send1(note, SEL_(addAttachmentWithFileURL:), [NSURL fileURLWithPath:path]);
+    id att = nil;
+    NSString *uti = [args[@"uti"] isKindOfClass:[NSString class]] ? args[@"uti"] : nil;
+    if (uti.length) {
+        // The caller's type instead of the one Notes infers from the file's name.
+        NSData *data = [NSData dataWithContentsOfFile:path options:NSDataReadingMappedIfSafe error:nil];
+        if (!data) fail(@"invalid_request", @"The file to attach could not be read.");
+        SEL full = SEL_(addAttachmentWithUTI:data:filename:updateFileBasedAttributes:analytics:regulatoryLogging:);
+        SEL brief = SEL_(addAttachmentWithUTI:data:filename:);
+        if ([note respondsToSelector:full]) {
+            att = ((id (*)(id, SEL, id, id, id, BOOL, BOOL, BOOL))objc_msgSend)(note, full, uti, data, path.lastPathComponent, YES, NO, NO);
+        } else {
+            need(note, brief);
+            att = ((F3)objc_msgSend)(note, brief, uti, data, path.lastPathComponent);
+        }
+    } else {
+        att = send1(note, SEL_(addAttachmentWithFileURL:), [NSURL fileURLWithPath:path]);
+    }
     if (!att) fail(@"attach_failed", @"Notes would not add the file.");
     NSString *ident = strVal(att, @"identifier");
     id marker = markerFor(att, @"public.data");
@@ -7100,10 +7275,10 @@ static NSDictionary *insertDrawing(id note, NSManagedObjectContext *m, NSDiction
         SEL previewSel = SEL_(updateAttachmentPreviewImageWithImageData:size:scale:appearanceType:scaleWhenDrawing:metadata:sendNotification:);
         if ([att respondsToSelector:previewSel]) {
             @try {
-                id previewImage = ((id (*)(id, SEL, id, CGSize, double, unsigned long long, BOOL, id, BOOL))objc_msgSend)(
+                // As for a link card: the preview goes with the attachment's record, so it is not marked itself.
+                ((id (*)(id, SEL, id, CGSize, double, unsigned long long, BOOL, id, BOOL))objc_msgSend)(
                     att, previewSel, previewPNG,
                     CGSizeMake(CGRectGetWidth(previewBounds), CGRectGetHeight(previewBounds)), 2.0, 0ULL, YES, nil, NO);
-                if (previewImage) markChanged(previewImage, @"Added drawing preview");
             } @catch (NSException *ex) {}
         }
         if ([note respondsToSelector:SEL_(didChangeNoteText)]) sendV0(note, SEL_(didChangeNoteText));
@@ -7274,6 +7449,7 @@ static NSDictionary *actionDebug(NSString *action, NSDictionary *args) {
     if ([action isEqualToString:@"edit_decode"]) return actionEditDecode(args);
     if ([action isEqualToString:@"edit_apply"]) return actionEditApply(args);
     if ([action isEqualToString:@"edit_object"]) return actionEditObject(args);
+    if ([action isEqualToString:@"guard_note"]) return actionGuardNote(args);
     if ([action isEqualToString:@"append"]) return actionAppend(args);
     if ([action isEqualToString:@"create_markdown"]) return actionCreateMarkdown(args);
     if ([action isEqualToString:@"smartfolder.create"]) return actionSmartFolderCreate(args);
@@ -7296,6 +7472,8 @@ static NSDictionary *actionDebug(NSString *action, NSDictionary *args) {
             NSDictionary *args = [req[@"args"] isKindOfClass:[NSDictionary class]] ? req[@"args"] : @{};
             @synchronized(self) {
                 gRequestReplica = replicaIn(args);
+                gEditedNotes = [NSMutableSet set];
+                gTouchedNotes = [NSMutableSet set];
                 @try {
                     out = @{ @"ok" : @YES, @"result" : [self dispatch:req[@"action"] args:args] };
                 } @catch (NSException *ex) {

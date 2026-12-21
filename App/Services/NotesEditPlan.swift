@@ -330,7 +330,7 @@ enum NotesEdit {
         "delete_row": ["table", "attachment", "row", "key", "value"],
         "delete_attachment": ["attachment"],
         "move_attachment": ["attachment", "paragraph", "place"],
-        "insert_attachment": ["path", "base64", "filename", "paragraph", "place"],
+        "insert_attachment": ["path", "base64", "filename", "uti", "paragraph", "place"],
         "insert_drawing": ["svg", "drawing", "allow_svg_loss", "svg_analysis_digest"],
         "prune_table": ["orphan_attachment", "visible_table", "orphanAttachment", "visibleTable"],
     ]
@@ -2882,7 +2882,7 @@ extension NotesEdit {
         case deleteRow(table: TableReference, row: Int?, key: String?, value: String?)
         case deleteAttachment(String)
         case moveAttachment(String, to: NoteEdit.ParagraphAnchor, after: Bool)
-        case insertAttachment(AttachmentSource, to: NoteEdit.ParagraphAnchor?, after: Bool)
+        case insertAttachment(AttachmentSource, uti: String? = nil, to: NoteEdit.ParagraphAnchor?, after: Bool)
         /// A Paper/PencilKit drawing at the end of the note, from SVG text or a
         /// drawing object (the engine's `notes_preview_drawing` /
         /// `notes_apply_drawing` pair). `strokes` is the normalized drawing the
@@ -3070,7 +3070,7 @@ extension NotesEdit {
                     "place goes with paragraph. Without one, the attachment goes at the end."
                 )
             }
-            return .insertAttachment(source, to: to, after: try place(object))
+            return .insertAttachment(source, uti: try attachmentType(object["uti"]), to: to, after: try place(object))
         }
     }
 
@@ -3096,6 +3096,19 @@ extension NotesEdit {
             }
             return first
         }
+    }
+
+    /// The type a caller gives a new attachment (a uniform type identifier), or nil to have Notes infer it.
+    private static func attachmentType(_ value: Any?) throws -> String? {
+        guard let value else { return nil }
+        guard let uti = value as? String, uti.utf8.count <= 512, uti.contains("."),
+            uti.unicodeScalars.allSatisfy({
+                $0.isASCII && (CharacterSet.alphanumerics.contains($0) || $0 == "." || $0 == "-")
+            })
+        else {
+            throw fail("invalid_uti", "uti must be a uniform type identifier, such as public.png or com.adobe.pdf.")
+        }
+        return uti
     }
 
     /// The path of a file in the attachments folder that is small enough to attach.
@@ -3340,7 +3353,8 @@ extension NotesEdit {
             args["attachment"] = id
             args["paragraph"] = try paragraphIndex(to, in: before)
             args["after"] = after
-        case .insertAttachment(let source, let to, let after):
+        case .insertAttachment(let source, let uti, let to, let after):
+            if let uti { args["uti"] = uti }
             if let to { args["paragraph"] = try paragraphIndex(to, in: before) }
             args["after"] = after
             switch source {

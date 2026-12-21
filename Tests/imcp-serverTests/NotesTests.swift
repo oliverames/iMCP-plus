@@ -1253,6 +1253,15 @@ final class NotesTests: XCTestCase {
         )
     }
 
+    func testWordCountSplitsScriptsWithoutSpaces() {
+        XCTAssertEqual(noteWordCount("one  two\nthree"), 3)
+        XCTAssertEqual(noteWordCount(""), 0)
+        XCTAssertGreaterThan(noteWordCount("今日は天気がいいですね"), 3)
+        XCTAssertGreaterThan(noteWordCount("สวัสดีชาวโลก"), 1)
+        // Punctuation in such a run is still one word, as any other run is.
+        XCTAssertEqual(noteWordCount("ー"), 1)
+    }
+
     func testMarkdownFromNoteBlocksRefusesBadBlocks() {
         let cases: [([Any], String)] = [
             ([["type": "attachment", "file": "/tmp/x.png"]], "(attachment): files can't be added from blocks"),
