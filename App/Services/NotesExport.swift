@@ -16,6 +16,11 @@ enum NotesHTMLToMarkdown {
         return converter.result()
     }
 
+    /// An attribute value with the entities this converter knows decoded, as a browser reads it.
+    static func decodedAttribute(_ value: String) -> String {
+        Converter.decode(value)
+    }
+
     // MARK: - Converter
 
     private struct Converter {
@@ -327,6 +332,17 @@ enum NotesExportFormat: String, CaseIterable, Sendable {
     case html
 }
 
+/// One page of a gallery: an attachment row inside another attachment, which the note's body
+/// never names (`NotesIDTable.attachmentRecords`), with its file as TopoText finds it, or nil
+/// when Notes keeps it only in iCloud.
+struct NotesExportChildAttachment: Equatable, Sendable {
+    let identifier: String
+    /// The row's key, which orders the pages by creation.
+    let primaryKey: Int64
+    let typeIdentifier: String?
+    let fileURL: URL?
+}
+
 /// One attachment file an HTML export can embed, as the Notes database reports it through
 /// TopoText (`snapshot.fileURL(for:)`): its UUID, its file name, the file itself when it is
 /// downloaded to this Mac, and its type identifier. A nil `url` is a file Notes keeps only
@@ -394,24 +410,50 @@ struct NotesHTMLAssetEmbedder: Sendable {
     /// The body with its media references embedded, followed by the attachments it did not name.
     mutating func embed(bodyHTML: String, assets: [NotesExportAsset]) -> String {
         guard !assets.isEmpty else { return bodyHTML }
+        let placed = Self.place(bodyHTML: bodyHTML, assets: assets) { asset in
+            guard let url = asset.url else { return nil }
+            return dataURI(forFile: url, mimeType: Self.mimeType(for: asset))
+        }
+        for index in placed.notIncluded { recordNotEmbedded(assets[index]) }
+        return placed.html
+    }
+
+    /// The body with each media reference it names pointed at `source`'s URL for that attachment,
+    /// followed by the attachments it did not name. `source` is asked once per attachment, and nil
+    /// keeps the body's reference (or, for an attachment the body does not name, an unavailable
+    /// figure). `notIncluded` lists the indexes of the attachments that got no URL.
+    static func place(
+        bodyHTML: String,
+        assets: [NotesExportAsset],
+        source: (NotesExportAsset) -> String?
+    ) -> (html: String, notIncluded: [Int]) {
         var result = ""
         var matched: Set<Int> = []
-        var embedded: [Int: String] = [:]
-        var failed: Set<Int> = []
+        var resolved: [Int: String?] = [:]
+        func uri(_ assetIndex: Int) -> String? {
+            if let known = resolved[assetIndex] { return known }
+            let value = source(assets[assetIndex])
+            resolved[assetIndex] = value
+            return value
+        }
+        var notIncluded: [Int] = []
+        func miss(_ assetIndex: Int) {
+            if !notIncluded.contains(assetIndex) { notIncluded.append(assetIndex) }
+        }
         var index = bodyHTML.startIndex
         while index < bodyHTML.endIndex {
             if bodyHTML[index] == "<",
-                let (sourceRange, tagEnd) = Self.mediaSource(in: bodyHTML, from: index),
-                let assetIndex = Self.assetIndex(forSource: String(bodyHTML[sourceRange]), in: assets)
+                let (sourceRange, tagEnd) = mediaSource(in: bodyHTML, from: index),
+                let assetIndex = assetIndex(forSource: String(bodyHTML[sourceRange]), in: assets)
             {
                 matched.insert(assetIndex)
-                if let uri = dataURI(for: assetIndex, in: assets, embedded: &embedded, failed: &failed) {
+                if let uri = uri(assetIndex) {
                     result += bodyHTML[index ..< sourceRange.lowerBound]
-                    result += uri
+                    result += NotesHTML.escapeAttribute(uri)
                     index = sourceRange.upperBound
                     continue
                 }
-                recordNotEmbedded(assets[assetIndex])
+                miss(assetIndex)
                 result += bodyHTML[index ... tagEnd]
                 index = bodyHTML.index(after: tagEnd)
                 continue
@@ -420,45 +462,32 @@ struct NotesHTMLAssetEmbedder: Sendable {
             index = bodyHTML.index(after: index)
         }
         for (assetIndex, asset) in assets.enumerated() where !matched.contains(assetIndex) {
-            if let uri = dataURI(for: assetIndex, in: assets, embedded: &embedded, failed: &failed) {
-                result += Self.trailingHTML(for: asset, uri: uri)
+            if let uri = uri(assetIndex) {
+                result += trailingHTML(for: asset, uri: NotesHTML.escapeAttribute(uri))
             } else {
-                recordNotEmbedded(asset)
-                result += Self.unavailableHTML(for: asset)
+                miss(assetIndex)
+                result += unavailableHTML(for: asset)
             }
         }
-        return result
+        return (result, notIncluded)
     }
 
-    /// The data URI for one attachment, or nil when its file is missing, unreadable, over
-    /// the per-file cap, or past the total budget. A file is read and charged once.
-    private mutating func dataURI(
-        for assetIndex: Int,
-        in assets: [NotesExportAsset],
-        embedded: inout [Int: String],
-        failed: inout Set<Int>
-    ) -> String? {
-        if let uri = embedded[assetIndex] { return uri }
-        guard !failed.contains(assetIndex) else { return nil }
-        let asset = assets[assetIndex]
-        let uri: String? = {
-            guard let url = asset.url,
-                let size = try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize,
-                size <= maximumAssetBytes,
-                size <= maximumTotalBytes - embeddedBytes,
-                let data = try? Data(contentsOf: url),
-                data.count <= maximumAssetBytes,
-                data.count <= maximumTotalBytes - embeddedBytes
-            else { return nil }
-            embeddedBytes += data.count
-            return "data:\(Self.mimeType(for: asset));base64,\(data.base64EncodedString())"
-        }()
-        if let uri {
-            embedded[assetIndex] = uri
-        } else {
-            failed.insert(assetIndex)
-        }
-        return uri
+    /// The data URI for one file, or nil when it is missing, unreadable, over the per-file cap,
+    /// or past the total budget. What it embeds is charged to the budget.
+    mutating func dataURI(forFile url: URL, mimeType: String) -> String? {
+        guard let size = try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize,
+            size <= maximumAssetBytes,
+            size <= maximumTotalBytes - embeddedBytes,
+            let data = try? Data(contentsOf: url)
+        else { return nil }
+        return dataURI(for: data, mimeType: mimeType)
+    }
+
+    /// The data URI for generated content, such as a drawing's SVG, within the same caps.
+    mutating func dataURI(for data: Data, mimeType: String) -> String? {
+        guard data.count <= maximumAssetBytes, data.count <= maximumTotalBytes - embeddedBytes else { return nil }
+        embeddedBytes += data.count
+        return "data:\(mimeType);base64,\(data.base64EncodedString())"
     }
 
     private mutating func recordNotEmbedded(_ asset: NotesExportAsset) {
@@ -648,54 +677,937 @@ struct NotesHTMLAssetEmbedder: Sendable {
     ]
 }
 
-enum NotesExporter {
-    static func export(_ items: [NotesExportItem], as format: NotesExportFormat) throws -> String {
-        switch format {
-        case .json: return try json(items)
-        case .markdown: return markdown(items)
-        case .html: return html(items)
+/// Where an HTML export puts the attachment files it shows: embedded as data within the
+/// embedder's caps, copied into a folder beside the page, or nowhere, for an export returned
+/// as text. Every attachment it could not include is named in `notIncluded`; nothing is
+/// left out silently.
+final class NotesHTMLAssets {
+    enum Mode {
+        /// Files embedded as data URIs, within `NotesHTMLAssetEmbedder`'s caps.
+        case embed
+        /// Files copied into `directory`, a new or existing folder beside the page, which links
+        /// to them by relative path. A file there is never replaced.
+        case sidecar(directory: URL)
+        /// No files: the page names what it left out.
+        case omit
+    }
+
+    let mode: Mode
+    private var embedder: NotesHTMLAssetEmbedder
+    /// The names of the attachments the page shows as unavailable or keeps as a bare reference.
+    private(set) var notIncluded: [String] = []
+    /// The files a sidecar export wrote, in the order it wrote them.
+    private(set) var writtenFiles: [URL] = []
+    private var createdDirectory = false
+    private var reservedNames: Set<String> = []
+
+    init(mode: Mode, embedder: NotesHTMLAssetEmbedder = NotesHTMLAssetEmbedder()) {
+        self.mode = mode
+        self.embedder = embedder
+    }
+
+    func noteNotIncluded(_ name: String) {
+        if !notIncluded.contains(name) { notIncluded.append(name) }
+    }
+
+    /// The URL the page uses for a file, or nil when it can't be included.
+    func source(file url: URL, name: String, mimeType: String) -> String? {
+        switch mode {
+        case .embed: return embedder.dataURI(forFile: url, mimeType: mimeType)
+        case .sidecar: return sidecar(named: name) { try FileManager.default.copyItem(at: url, to: $0) }
+        case .omit: return nil
         }
     }
 
-    /// A note as Markdown. A note locked with a password has no text to convert.
-    static func markdown(_ item: NotesExportItem) -> String {
-        item.isPasswordProtected ? "" : NotesHTMLToMarkdown.markdown(fromHTML: item.bodyHTML)
+    /// The URL the page uses for generated content, such as a drawing's SVG, or nil.
+    func source(content: Data, name: String, mimeType: String) -> String? {
+        switch mode {
+        case .embed: return embedder.dataURI(for: content, mimeType: mimeType)
+        case .sidecar: return sidecar(named: name) { try content.write(to: $0, options: .withoutOverwriting) }
+        case .omit: return nil
+        }
     }
 
-    static func json(_ items: [NotesExportItem]) throws -> String {
-        struct Entry: Encodable {
-            let identifier: String?
-            let scriptIdentifier: String
-            let title: String
-            let folder: String
-            let account: String
-            let created: String?
-            let modified: String?
-            let plainText: String
-            let html: String
-            let locked: Bool
-        }
-        let entries = items.map {
-            Entry(
-                identifier: $0.uuid,
-                scriptIdentifier: $0.id,
-                title: $0.title,
-                folder: $0.folder,
-                account: $0.account,
-                created: NotesDates.iso($0.created),
-                modified: NotesDates.iso($0.modified),
-                plainText: $0.plainText,
-                html: $0.bodyHTML,
-                locked: $0.isPasswordProtected
+    /// A scripting body with its media pointed at the files, as `NotesHTMLAssetEmbedder.place`
+    /// places them, after its links are checked.
+    func place(bodyHTML: String, assets: [NotesExportAsset]) -> String {
+        let checked = NotesHTMLLinks.filtered(bodyHTML)
+        guard !assets.isEmpty else { return checked }
+        let placed = NotesHTMLAssetEmbedder.place(bodyHTML: checked, assets: assets) { asset in
+            guard let url = asset.url else { return nil }
+            return source(
+                file: url,
+                name: asset.fileName.isEmpty ? url.lastPathComponent : asset.fileName,
+                mimeType: NotesHTMLAssetEmbedder.mimeType(for: asset)
             )
         }
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
-        return String(decoding: try encoder.encode(entries), as: UTF8.self)
+        for index in placed.notIncluded { noteNotIncluded(assets[index].displayName) }
+        return placed.html
+    }
+
+    /// Removes the files a sidecar export wrote, and its folder when the export made it, for a
+    /// page that was never written.
+    func removeWrittenFiles() {
+        for file in writtenFiles { try? FileManager.default.removeItem(at: file) }
+        writtenFiles = []
+        if createdDirectory, case .sidecar(let directory) = mode,
+            (try? FileManager.default.contentsOfDirectory(atPath: directory.path))?.isEmpty == true
+        {
+            try? FileManager.default.removeItem(at: directory)
+        }
+    }
+
+    /// Writes one file into the sidecar folder under a name no file has, and returns the page's
+    /// relative, percent-encoded link to it, or nil when it could not be written.
+    private func sidecar(named rawName: String, write: (URL) throws -> Void) -> String? {
+        guard case .sidecar(let directory) = mode else { return nil }
+        do {
+            var info = stat()
+            if lstat(directory.path, &info) == 0 {
+                // An existing folder is used as it is; a link or a file in its place is refused.
+                guard info.st_mode & S_IFMT == S_IFDIR else { return nil }
+            } else {
+                try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+                createdDirectory = true
+            }
+            let safe = NotesExportFilename.safeAssetName(rawName)
+            let (stem, suffix) = NotesExportFilename.split(safe)
+            for counter in 1 ..< 1000 {
+                let name =
+                    counter == 1
+                    ? safe
+                    : NotesExportFilename.safeAssetName("\(stem.isEmpty ? "attachment" : stem)-\(counter)\(suffix)")
+                guard !reservedNames.contains(name) else { continue }
+                let target = directory.appendingPathComponent(name)
+                if lstat(target.path, &info) == 0 { continue }
+                do {
+                    try write(target)
+                } catch let error as CocoaError where error.code == .fileWriteFileExists {
+                    continue
+                }
+                reservedNames.insert(name)
+                writtenFiles.append(target)
+                return Self.percentEncoded(directory.lastPathComponent + "/" + name)
+            }
+        } catch {
+            return nil
+        }
+        return nil
+    }
+
+    private static let portableCharacters = CharacterSet(
+        charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789/._~-"
+    )
+
+    private static func percentEncoded(_ path: String) -> String {
+        path.addingPercentEncoding(withAllowedCharacters: portableCharacters) ?? path
+    }
+}
+
+/// The links an exported HTML page may carry: a web, mail, phone, FTP, or Notes address, or a
+/// relative one. Anything else, such as a `javascript:` or `data:` link, is left out, so a page
+/// opened from disk can't run a script that a note's link carries. Ported from the Notes
+/// engine's `_safe_href` (MIT, Federico Viticci; see App/THIRD-PARTY-NOTICES.md).
+enum NotesHTMLLinks {
+    static let allowedSchemes: Set<String> = [
+        "http", "https", "mailto", "applenotes", "notes", "tel", "ftp", "x-coredata",
+    ]
+
+    /// The link escaped for an attribute, or nil when its scheme is not allowed.
+    static func safeHref(_ url: String) -> String? {
+        let trimmed = url.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard isAllowed(trimmed) else { return nil }
+        return NotesHTML.escapeAttribute(trimmed)
+    }
+
+    /// Whether a link, as a browser would read it, has an allowed scheme or none.
+    static func isAllowed(_ url: String, alsoAllowing extra: Set<String> = []) -> Bool {
+        // A browser ignores whitespace and control characters inside a scheme.
+        let compact = String(url.unicodeScalars.filter { $0.value > 0x20 && $0.value != 0x7F }).lowercased()
+        let end = compact.firstIndex { $0 == "/" || $0 == "?" || $0 == "#" } ?? compact.endIndex
+        let head = compact[..<end]
+        guard let colon = head.firstIndex(of: ":") else {
+            // An entity before any path could spell a colon.
+            return !head.contains("&")
+        }
+        let scheme = String(head[..<colon])
+        return !scheme.contains("&") && (allowedSchemes.contains(scheme) || extra.contains(scheme))
+    }
+
+    /// HTML from Notes' scripting interface with every link and source whose scheme is not
+    /// allowed removed, along with event-handler attributes and script elements, which a note
+    /// never needs. Media sources may also be `data:` or `cid:`, which name embedded files.
+    static func filtered(_ html: String) -> String {
+        var result = ""
+        var index = html.startIndex
+        while index < html.endIndex {
+            guard html[index] == "<", let end = tagEnd(in: html, from: index) else {
+                result.append(html[index])
+                index = html.index(after: index)
+                continue
+            }
+            let tag = String(html[index ... end])
+            let name = tagName(tag)
+            if name == "script" {
+                // The element and everything in it, up to its closing tag.
+                let rest = html[html.index(after: end)...]
+                if let close = rest.range(of: "</script", options: .caseInsensitive),
+                    let closeEnd = tagEnd(in: html, from: close.lowerBound)
+                {
+                    index = html.index(after: closeEnd)
+                } else {
+                    index = html.endIndex
+                }
+                continue
+            }
+            result += name.isEmpty ? tag : checkedTag(tag, name: name)
+            index = html.index(after: end)
+        }
+        return result
+    }
+
+    private static func tagName(_ tag: String) -> String {
+        String(tag.dropFirst().prefix { $0.isLetter || $0.isNumber }).lowercased()
+    }
+
+    /// One start tag with its unsafe attributes left out.
+    private static func checkedTag(_ tag: String, name: String) -> String {
+        let characters = Array(tag)
+        var output = "<"
+        var index = 1
+        while index < characters.count, characters[index].isLetter || characters[index].isNumber {
+            output.append(characters[index])
+            index += 1
+        }
+        while index < characters.count {
+            let start = index
+            while index < characters.count, characters[index].isWhitespace { index += 1 }
+            let nameStart = index
+            while index < characters.count,
+                !characters[index].isWhitespace, characters[index] != "=", characters[index] != ">",
+                !(characters[index] == "/" && index + 1 < characters.count && characters[index + 1] == ">")
+            {
+                index += 1
+            }
+            let attribute = String(characters[nameStart ..< index]).lowercased()
+            var value: String?
+            var probe = index
+            while probe < characters.count, characters[probe].isWhitespace { probe += 1 }
+            if !attribute.isEmpty, probe < characters.count, characters[probe] == "=" {
+                probe += 1
+                while probe < characters.count, characters[probe].isWhitespace { probe += 1 }
+                if probe < characters.count, characters[probe] == "\"" || characters[probe] == "'" {
+                    let quote = characters[probe]
+                    let valueStart = probe + 1
+                    var valueEnd = valueStart
+                    while valueEnd < characters.count, characters[valueEnd] != quote { valueEnd += 1 }
+                    value = String(characters[valueStart ..< min(valueEnd, characters.count)])
+                    index = min(valueEnd + 1, characters.count)
+                } else {
+                    let valueStart = probe
+                    while probe < characters.count, !characters[probe].isWhitespace, characters[probe] != ">" {
+                        probe += 1
+                    }
+                    value = String(characters[valueStart ..< probe])
+                    index = probe
+                }
+            }
+            if attribute.isEmpty {
+                if index == start { index += 1 }
+                output += String(characters[start ..< index])
+                continue
+            }
+            if isUnsafe(attribute: attribute, value: value, tag: name) { continue }
+            output += String(characters[start ..< index])
+        }
+        return output
+    }
+
+    /// Whether an attribute could run a script or load a page: an event handler, inline frame
+    /// content, or a link or source with a scheme not allowed. An image may also show embedded
+    /// image data, which can't run a script there.
+    private static func isUnsafe(attribute: String, value: String?, tag: String) -> Bool {
+        if attribute.hasPrefix("on") || attribute == "srcdoc" { return true }
+        guard let value else { return false }
+        let decoded = NotesHTMLToMarkdown.decodedAttribute(value)
+        switch attribute {
+        case "href", "action", "formaction", "xlink:href", "data", "background":
+            return !isAllowed(decoded)
+        case "src", "poster", "srcset":
+            let compact = String(decoded.unicodeScalars.filter { $0.value > 0x20 && $0.value != 0x7F }).lowercased()
+            if compact.hasPrefix("data:") {
+                return tag != "img" || !compact.hasPrefix("data:image/")
+            }
+            return !isAllowed(decoded, alsoAllowing: ["cid"])
+        default:
+            return false
+        }
+    }
+
+    private static func tagEnd(in html: String, from start: String.Index) -> String.Index? {
+        var quote: Character?
+        var index = html.index(after: start)
+        while index < html.endIndex {
+            let character = html[index]
+            if let open = quote {
+                if character == open { quote = nil }
+            } else if character == "\"" || character == "'" {
+                quote = character
+            } else if character == ">" {
+                return index
+            }
+            index = html.index(after: index)
+        }
+        return nil
+    }
+}
+
+/// Renders a note's database record (`NotesTemplateExporter.topoRecord`) as HTML: headings,
+/// paragraphs with their run formatting, nested lists, checklists with their state, code,
+/// quotes, dividers, tables, link cards, inline tags and note links, and each attachment at its
+/// place in the body, with what no marker placed after it in creation order. Files go through
+/// `assets`; a drawing shows its SVG, else its fallback image; anything that can't be shown is
+/// an unavailable figure, named in `assets.notIncluded`. Every value is escaped and every link
+/// checked. Ported from the Notes engine's `html_export.py` (MIT, Federico Viticci; see
+/// App/THIRD-PARTY-NOTICES.md).
+final class NotesHTMLRenderer {
+    private static let listKinds: Set<String> = ["bulleted", "dashed", "numbered", "checklist"]
+    private static let nestedListTags: [String: (tag: String, cssClass: String)] = [
+        "bulleted": ("ul", ""), "dashed": ("ul", " dashed"), "numbered": ("ol", ""),
+    ]
+    private static let headingTags = ["title": "h1", "heading": "h2", "subheading": "h3"]
+    private static let highlightClasses: Set<String> = ["Purple", "Pink", "Orange", "Mint", "Blue"]
+    private static let inlineTokenPrefix = "com.apple.notes.inlinetextattachment."
+    private static let dividerUTI = "com.apple.notes.inlinetextattachment.dividerline"
+    private static let galleryUTI = "com.apple.notes.gallery"
+
+    private let assets: NotesHTMLAssets
+    private var attachments: [[String: Any]] = []
+    private var attachmentByIdentifier: [String: [String: Any]] = [:]
+    private var tokenByIdentifier: [String: [String: Any]] = [:]
+    private var placed: Set<String> = []
+
+    init(assets: NotesHTMLAssets) {
+        self.assets = assets
+    }
+
+    /// The note's body as HTML.
+    func body(of record: [String: Any]) -> String {
+        attachments = Self.dictionaries(record["attachments"])
+        attachmentByIdentifier = [:]
+        for attachment in Self.flattened(attachments) where !Self.string(attachment["identifier"]).isEmpty {
+            attachmentByIdentifier[Self.string(attachment["identifier"]).lowercased()] = attachment
+        }
+        tokenByIdentifier = [:]
+        for token in Self.dictionaries(record["tokenRuns"]) where !Self.string(token["identifier"]).isEmpty {
+            tokenByIdentifier[Self.string(token["identifier"]).lowercased()] = token
+        }
+        placed = []
+
+        var parts: [String] = []
+        let blocks = Self.dictionaries(record["blocks"])
+        if !blocks.isEmpty {
+            parts.append(renderBlocks(blocks))
+        } else if !Self.string(record["markdown"]).isEmpty {
+            parts.append(Self.markdownFallback(Self.string(record["markdown"])))
+        } else if !Self.string(record["title"]).isEmpty {
+            parts.append("<p>\(NotesHTML.escape(Self.string(record["title"])))</p>")
+        }
+        // What no marker placed, in creation order: numeric ids first, then the rest as listed.
+        let trailing = attachments.enumerated().sorted { lhs, rhs in
+            let left = Self.int(lhs.element["id"]).map { (0, $0) } ?? (1, lhs.offset)
+            let right = Self.int(rhs.element["id"]).map { (0, $0) } ?? (1, rhs.offset)
+            return left == right ? lhs.offset < rhs.offset : left < right
+        }
+        for (_, attachment) in trailing where !Self.isInlineToken(attachment) {
+            let rendered = renderAttachmentOnce(attachment, inline: false)
+            if !rendered.isEmpty { parts.append(rendered) }
+        }
+        return parts.filter { !$0.isEmpty }.joined(separator: "\n")
+    }
+
+    // MARK: Blocks
+
+    private func renderBlocks(_ input: [[String: Any]]) -> String {
+        let blocks = Self.mergingCodeBlocks(input)
+        var out: [String] = []
+        var index = 0
+        while index < blocks.count {
+            let kind = Self.kind(blocks[index])
+            if Self.listKinds.contains(kind) {
+                var group: [[String: Any]] = []
+                while index < blocks.count {
+                    let next = Self.kind(blocks[index])
+                    guard
+                        next == kind
+                            || (Self.nestedListTags[kind] != nil && Self.nestedListTags[next] != nil)
+                    else { break }
+                    group.append(blocks[index])
+                    index += 1
+                }
+                out.append(renderList(kind, group))
+                continue
+            }
+            out.append(renderBlock(blocks[index]))
+            index += 1
+        }
+        return out.filter { !$0.isEmpty }.joined(separator: "\n")
+    }
+
+    private func renderBlock(_ block: [String: Any]) -> String {
+        if let standalone = renderStandaloneAttachment(block) { return standalone }
+        let kind = Self.kind(block)
+        let text = renderRuns(block, inline: true)
+        let style = Self.styleAttribute(block)
+        if let tag = Self.headingTags[kind] {
+            return "<\(tag)\(style)>\(text)</\(tag)>"
+        }
+        if kind == "code" {
+            let inner =
+                text.isEmpty
+                ? NotesHTML.escape(Self.string(block["text"]).replacingOccurrences(of: "\u{FFFC}", with: "")) : text
+            return "<pre\(style)><code>\(inner)</code></pre>"
+        }
+        if Self.flag(block["blockQuote"]) || kind == "quote" {
+            return "<blockquote\(style)>\(text.isEmpty ? "<p></p>" : text)</blockquote>"
+        }
+        return "<p\(style)>\(text)</p>"
+    }
+
+    /// A paragraph that holds one attachment and nothing else renders as that attachment alone.
+    private func renderStandaloneAttachment(_ block: [String: Any]) -> String? {
+        let runs = Self.dictionaries(block["runs"])
+        guard !runs.isEmpty else { return nil }
+        var marker: [String: Any]?
+        for run in runs {
+            if Self.isMarker(run) {
+                if marker != nil { return nil }
+                marker = run
+            } else if !Self.string(run["text"]).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                return nil
+            }
+        }
+        guard let marker else { return nil }
+        let rest = Self.string(block["text"])
+            .replacingOccurrences(of: "\u{FFFC}", with: "")
+            .replacingOccurrences(of: "[attachment]", with: "")
+        guard rest.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+        return renderMarker(marker, inline: false)
+    }
+
+    private func renderList(_ kind: String, _ items: [[String: Any]]) -> String {
+        if kind == "checklist" {
+            let rows = items.map { item -> String in
+                let checked = Self.flag(item["checked"])
+                return "<li class=\"checklist-item\(checked ? " checked" : "")\">"
+                    + "<input type=\"checkbox\" disabled\(checked ? " checked" : "")> "
+                    + "<span class=\"checklist-text\">\(renderRuns(item, inline: true))</span></li>"
+            }
+            return "<ul class=\"checklist\">\(rows.joined())</ul>"
+        }
+        // A deeper item opens a list inside the item before it, so each level keeps its own
+        // list type and numbering. An indent with no parent item is shown as a margin.
+        var parts: [String] = []
+        var open: [(level: Int, kind: String)] = []
+        for item in items {
+            let itemKind = Self.kind(item)
+            let level = Self.indent(item)
+            while let last = open.last, last.level > level || (last.level == level && last.kind != itemKind) {
+                parts.append("</li></\(Self.nestedListTags[open.removeLast().kind]?.tag ?? "ul")>")
+            }
+            if let last = open.last, last.level == level {
+                parts.append("</li>")
+            } else {
+                let tags = Self.nestedListTags[itemKind] ?? ("ul", "")
+                let extra = level - (open.last?.level ?? -1) - 1
+                let margin = extra > 0 ? " style=\"margin-left: \(Double(extra) * 1.5)em\"" : ""
+                parts.append("<\(tags.tag) class=\"note-list\(tags.cssClass)\"\(margin)>")
+                open.append((level, itemKind))
+            }
+            parts.append("<li>\(renderRuns(item, inline: true))")
+        }
+        while let last = open.popLast() {
+            parts.append("</li></\(Self.nestedListTags[last.kind]?.tag ?? "ul")>")
+        }
+        return parts.joined()
+    }
+
+    // MARK: Runs
+
+    private func renderRuns(_ block: [String: Any], inline: Bool) -> String {
+        let runs = Self.dictionaries(block["runs"])
+        let text = Self.string(block["text"])
+        guard !runs.isEmpty else {
+            return NotesHTML.escape(text.replacingOccurrences(of: "\u{FFFC}", with: ""))
+        }
+        var parts: [String] = []
+        for run in runs {
+            if Self.isMarker(run) {
+                let rendered = renderMarker(run, inline: inline)
+                if !rendered.isEmpty { parts.append(rendered) }
+                continue
+            }
+            let segment = NotesHTML.escape(Self.string(run["text"]).replacingOccurrences(of: "\u{FFFC}", with: ""))
+            if !segment.isEmpty { parts.append(Self.wrap(segment, run)) }
+        }
+        return parts.joined()
+    }
+
+    private static func wrap(_ text: String, _ run: [String: Any]) -> String {
+        var segment = text
+        switch int(run["superscript"]) {
+        case 1: segment = "<sup>\(segment)</sup>"
+        case -1: segment = "<sub>\(segment)</sub>"
+        default: break
+        }
+        if let color = run["color"] as? String, color.count == 7, color.hasPrefix("#"),
+            color.dropFirst().allSatisfy(\.isHexDigit)
+        {
+            segment = "<span style=\"color: \(color)\">\(segment)</span>"
+        }
+        if let highlight = run["highlight"] as? String, highlightClasses.contains(highlight) {
+            segment = "<mark class=\"hl-\(highlight)\">\(segment)</mark>"
+        }
+        if flag(run["strikethrough"]) || flag(run["strike"]) { segment = "<s>\(segment)</s>" }
+        if flag(run["underlined"]) || flag(run["underline"]) { segment = "<u>\(segment)</u>" }
+        if flag(run["italic"]) { segment = "<em>\(segment)</em>" }
+        if flag(run["bold"]) { segment = "<strong>\(segment)</strong>" }
+        if let href = NotesHTMLLinks.safeHref(string(run["link"])), !string(run["link"]).isEmpty {
+            segment = "<a href=\"\(href)\" rel=\"noopener noreferrer\">\(segment)</a>"
+        }
+        return segment
+    }
+
+    private static func isMarker(_ run: [String: Any]) -> Bool {
+        guard flag(run["attachmentMarker"]) else { return false }
+        let text = string(run["text"])
+        return text == "[attachment]" || text == "\u{FFFC}" || string(run["attachmentUti"]).hasPrefix(inlineTokenPrefix)
+    }
+
+    private func renderMarker(_ run: [String: Any], inline: Bool) -> String {
+        let identifier = Self.string(run["attachmentIdentifier"])
+        let uti = Self.string(run["attachmentUti"])
+        if uti == Self.dividerUTI { return "<hr class=\"native-divider\">" }
+        if uti.hasPrefix(Self.inlineTokenPrefix) {
+            guard let token = tokenByIdentifier[identifier.lowercased()] else {
+                // A token with no metadata still shows the text the body gives it.
+                return NotesHTML.escape(Self.string(run["text"]))
+            }
+            return renderInlineToken(token, uti: uti)
+        }
+        guard !identifier.isEmpty, let attachment = attachmentByIdentifier[identifier.lowercased()] else {
+            assets.noteNotIncluded(identifier.isEmpty ? "Attachment" : identifier)
+            return inline
+                ? "<span class=\"attachment unavailable inline\">Attachment unavailable</span>"
+                : "<figure class=\"attachment unavailable\"><figcaption>Attachment unavailable</figcaption></figure>"
+        }
+        return renderAttachmentOnce(attachment, inline: inline)
+    }
+
+    private func renderInlineToken(_ token: [String: Any], uti: String) -> String {
+        var display = Self.string(token["displayText"])
+        if display.isEmpty { display = Self.string(token["altText"]) }
+        let target = Self.string(token["tokenContentIdentifier"])
+        if uti.hasSuffix(".hashtag"), display.isEmpty, !target.isEmpty {
+            display = "#" + target.drop { $0 == "#" }
+        } else if display.isEmpty, !target.isEmpty, !uti.hasSuffix(".link") {
+            display = target
+        }
+        let escaped = NotesHTML.escape(display)
+        if uti.hasSuffix(".link"), !escaped.isEmpty, !target.isEmpty, let href = NotesHTMLLinks.safeHref(target) {
+            return "<a href=\"\(href)\" rel=\"noopener noreferrer\">\(escaped)</a>"
+        }
+        return escaped
+    }
+
+    // MARK: Attachments
+
+    private func renderAttachmentOnce(_ attachment: [String: Any], inline: Bool) -> String {
+        let key = Self.key(attachment)
+        guard placed.insert(key).inserted, !Self.isInlineToken(attachment) else { return "" }
+        if Self.string(attachment["uti"]).lowercased() == Self.galleryUTI {
+            return renderGallery(attachment, inline: inline)
+        }
+        switch Self.string(attachment["kind"]).lowercased() {
+        case "table": return renderTable(attachment)
+        case "drawing": return renderDrawing(attachment, inline: inline)
+        case "url": return renderLinkCard(attachment)
+        default: return renderMedia(attachment, inline: inline)
+        }
+    }
+
+    private func renderGallery(_ attachment: [String: Any], inline: Bool) -> String {
+        let children = Self.dictionaries(attachment["children"]).sorted {
+            (Self.int($0["id"]) ?? 0) < (Self.int($1["id"]) ?? 0)
+        }
+        let rendered = children.map { renderAttachmentOnce($0, inline: inline) }.filter { !$0.isEmpty }
+        guard !rendered.isEmpty else { return unavailable(attachment, label: "Gallery") }
+        let wrapper = inline ? "span" : "div"
+        return "<\(wrapper) class=\"attachment gallery\">\(rendered.joined())</\(wrapper)>"
+    }
+
+    private func renderTable(_ attachment: [String: Any]) -> String {
+        let rows = (attachment["rows"] as? [Any] ?? []).map { ($0 as? [Any] ?? []).map(Self.string) }
+        let columns = rows.map(\.count).max() ?? 0
+        guard !rows.isEmpty, columns > 0 else { return unavailable(attachment, label: "Table") }
+        func cell(_ text: String) -> String {
+            text.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
+                .components(separatedBy: "\n").map { NotesHTML.escape($0) }.joined(separator: "<br>")
+        }
+        func padded(_ row: [String]) -> [String] { row + Array(repeating: "", count: columns - row.count) }
+        let header = padded(rows[0]).map { "<th scope=\"col\">\(cell($0))</th>" }.joined()
+        let body = rows.dropFirst().map { row in
+            "<tr>" + padded(row).map { "<td>\(cell($0))</td>" }.joined() + "</tr>"
+        }.joined()
+        return "<figure class=\"attachment table\"><table class=\"native-table\"><thead><tr>\(header)</tr></thead>"
+            + (body.isEmpty ? "" : "<tbody>\(body)</tbody>") + "</table></figure>"
+    }
+
+    private func renderDrawing(_ attachment: [String: Any], inline: Bool) -> String {
+        let alt = Self.alt(attachment, fallback: "Drawing")
+        let svg = Self.string(attachment["svg"])
+        if !svg.isEmpty {
+            let stem = NotesExportFilename.split(Self.string(attachment["filename"])).stem
+            let identifier = Self.string(attachment["identifier"])
+            let name = (stem.isEmpty ? (identifier.isEmpty ? "drawing" : identifier) : stem) + ".svg"
+            if let source = assets.source(content: Data(svg.utf8), name: name, mimeType: "image/svg+xml") {
+                return Self.image(source, alt: alt, kind: "drawing", inline: inline)
+            }
+        } else if let file = Self.existingFile(attachment["paths"]),
+            let source = assets.source(
+                file: file,
+                name: file.lastPathComponent,
+                mimeType: Self.mimeType(file, attachment)
+            )
+        {
+            // No strokes decoded: the image Notes keeps of the drawing stands in.
+            return Self.image(source, alt: alt, kind: "drawing", inline: inline)
+        }
+        return unavailable(attachment, label: nil)
+    }
+
+    private func renderMedia(_ attachment: [String: Any], inline: Bool) -> String {
+        guard let file = Self.existingFile(attachment["paths"]) else { return unavailable(attachment, label: nil) }
+        let mime = Self.mimeType(file, attachment)
+        guard let source = assets.source(file: file, name: file.lastPathComponent, mimeType: mime) else {
+            return unavailable(attachment, label: nil)
+        }
+        let kind = Self.string(attachment["kind"]).lowercased()
+        let alt = Self.alt(attachment, fallback: file.lastPathComponent)
+        if kind == "image" || mime.hasPrefix("image/") {
+            return Self.image(source, alt: alt, kind: kind.isEmpty ? "image" : kind, inline: inline)
+        }
+        if mime.hasPrefix("audio/") {
+            return
+                "<figure class=\"attachment audio\"><audio controls preload=\"metadata\" src=\"\(source)\"></audio></figure>"
+        }
+        if mime.hasPrefix("video/") {
+            return
+                "<figure class=\"attachment video\"><video controls preload=\"metadata\" src=\"\(source)\"></video></figure>"
+        }
+        if mime == "application/pdf" {
+            return
+                "<figure class=\"attachment pdf\"><iframe src=\"\(source)\" title=\"\(alt)\" class=\"pdf-frame\"></iframe></figure>"
+        }
+        let wrapper = inline ? "span" : "figure"
+        return
+            "<\(wrapper) class=\"attachment other\"><a href=\"\(source)\" class=\"file-link\">\(alt)</a></\(wrapper)>"
+    }
+
+    private func renderLinkCard(_ attachment: [String: Any]) -> String {
+        let url = Self.string(attachment["url"])
+        let domain = Self.domain(url)
+        var title = Self.string(attachment["title"])
+        if title.isEmpty { title = Self.string(attachment["filename"]) }
+        if title.isEmpty { title = domain }
+        let body =
+            "<div class=\"link-card-body\"><div class=\"link-card-title\">\(NotesHTML.escape(title))</div>"
+            + "<div class=\"link-card-domain\">\(NotesHTML.escape(domain))</div></div>"
+        guard !url.isEmpty, let href = NotesHTMLLinks.safeHref(url) else {
+            return "<div class=\"link-card\">\(body)</div>"
+        }
+        return "<a class=\"link-card\" href=\"\(href)\" rel=\"noopener noreferrer\">\(body)</a>"
+    }
+
+    private func unavailable(_ attachment: [String: Any], label: String?) -> String {
+        let name = label ?? Self.plainAlt(attachment, fallback: "Attachment")
+        assets.noteNotIncluded(name)
+        return
+            "<figure class=\"attachment unavailable\"><figcaption>\(NotesHTML.escape(name)) unavailable</figcaption></figure>"
+    }
+
+    private static func image(_ source: String, alt: String, kind: String, inline: Bool) -> String {
+        let wrapper = inline ? "span" : "figure"
+        return "<\(wrapper) class=\"attachment \(NotesHTML.escapeAttribute(kind))\(inline ? " inline" : "")\">"
+            + "<img src=\"\(source)\" alt=\"\(alt)\"></\(wrapper)>"
+    }
+
+    // MARK: Values
+
+    private static func plainAlt(_ attachment: [String: Any], fallback: String) -> String {
+        var label = ""
+        for key in ["filename", "title", "identifier"] where label.isEmpty {
+            label = string(attachment[key])
+        }
+        label = label.replacingOccurrences(of: "\0", with: "")
+        if label.isEmpty || label.lowercased().hasPrefix("file:") { return fallback }
+        if label.hasPrefix("/") {
+            let name = (label as NSString).lastPathComponent
+            return name.isEmpty ? fallback : name
+        }
+        return label
+    }
+
+    private static func alt(_ attachment: [String: Any], fallback: String) -> String {
+        NotesHTML.escapeAttribute(plainAlt(attachment, fallback: fallback))
+    }
+
+    private static func mimeType(_ file: URL, _ attachment: [String: Any]) -> String {
+        NotesHTMLAssetEmbedder.mimeType(
+            for: NotesExportAsset(
+                identifier: nil,
+                fileName: file.lastPathComponent,
+                url: file,
+                typeIdentifier: string(attachment["uti"]).isEmpty ? nil : string(attachment["uti"])
+            )
+        )
+    }
+
+    private static func existingFile(_ paths: Any?) -> URL? {
+        for path in (paths as? [Any] ?? []).map(string) where !path.isEmpty {
+            var isDirectory = ObjCBool(false)
+            if FileManager.default.fileExists(atPath: path, isDirectory: &isDirectory), !isDirectory.boolValue {
+                return URL(fileURLWithPath: path)
+            }
+        }
+        return nil
+    }
+
+    private static func domain(_ url: String) -> String {
+        guard let components = URLComponents(string: url) else { return url }
+        var host = components.host ?? components.path
+        if host.hasPrefix("www.") { host.removeFirst(4) }
+        return host.isEmpty ? url : host
+    }
+
+    private static func key(_ attachment: [String: Any]) -> String {
+        let identifier = string(attachment["identifier"])
+        if !identifier.isEmpty { return "identifier:" + identifier.lowercased() }
+        if let id = attachment["id"], !(id is NSNull) { return "id:" + string(id) }
+        return "object:" + UUID().uuidString
+    }
+
+    private static func isInlineToken(_ attachment: [String: Any]) -> Bool {
+        string(attachment["uti"]).hasPrefix(inlineTokenPrefix)
+    }
+
+    private static func kind(_ block: [String: Any]) -> String {
+        var kind = string(block["type"])
+        if kind.isEmpty { kind = string(block["style"]) }
+        if kind.isEmpty || kind == "paragraph" { return "body" }
+        return kind == "monospaced" ? "code" : kind
+    }
+
+    private static func indent(_ block: [String: Any]) -> Int {
+        min(max(int(block["indent"]) ?? 0, 0), 32)
+    }
+
+    private static func styleAttribute(_ block: [String: Any]) -> String {
+        var rules: [String] = []
+        let indent = indent(block)
+        if indent > 0 { rules.append("margin-left: \(Double(indent) * 1.5)em") }
+        switch string(block["alignment"]) {
+        case "center": rules.append("text-align: center")
+        case "right": rules.append("text-align: right")
+        case "justified": rules.append("text-align: justify")
+        default: break
+        }
+        return rules.isEmpty ? "" : " style=\"\(rules.joined(separator: "; "))\""
+    }
+
+    /// Notes keeps each line of code as its own paragraph: lines with the same indent and quote
+    /// state join into one block, and a blank line between two code blocks keeps them apart.
+    private static func mergingCodeBlocks(_ blocks: [[String: Any]]) -> [[String: Any]] {
+        var merged: [[String: Any]] = []
+        var previous: [String: Any]?
+        for block in blocks {
+            guard kind(block) == "code" else {
+                merged.append(block)
+                previous = nil
+                continue
+            }
+            if let last = previous, indent(last) == indent(block),
+                flag(last["blockQuote"]) == flag(block["blockQuote"]),
+                (int(block["lineBreaksBefore"]) ?? 0) <= 1 || string(last["text"]).isEmpty
+                    || string(block["text"]).isEmpty
+            {
+                var head = merged.removeLast()
+                if !dictionaries(head["runs"]).isEmpty || !dictionaries(block["runs"]).isEmpty {
+                    head["runs"] = codeRuns(head) + [["text": "\n"]] + codeRuns(block)
+                }
+                head["text"] = string(head["text"]) + "\n" + string(block["text"])
+                merged.append(head)
+            } else {
+                merged.append(block)
+            }
+            previous = block
+        }
+        return merged
+    }
+
+    private static func codeRuns(_ block: [String: Any]) -> [[String: Any]] {
+        let runs = dictionaries(block["runs"])
+        if !runs.isEmpty { return runs }
+        let text = string(block["text"])
+        return text.isEmpty ? [] : [["text": text]]
+    }
+
+    private static func markdownFallback(_ markdown: String) -> String {
+        let escaped = NotesHTML.escape(
+            markdown.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
+        )
+        let paragraphs = escaped.components(separatedBy: "\n\n")
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+            .map { "<p>\($0.replacingOccurrences(of: "\n", with: "<br>\n"))</p>" }
+        return paragraphs.isEmpty
+            ? "<pre class=\"markdown-fallback\">\(escaped)</pre>" : paragraphs.joined(separator: "\n")
+    }
+
+    private static func flattened(_ attachments: [[String: Any]]) -> [[String: Any]] {
+        attachments.flatMap { [$0] + flattened(dictionaries($0["children"])) }
+    }
+
+    private static func dictionaries(_ value: Any?) -> [[String: Any]] {
+        (value as? [Any] ?? []).compactMap { $0 as? [String: Any] }
+    }
+
+    private static func string(_ value: Any?) -> String {
+        switch value {
+        case let text as String: return text
+        case let number as NSNumber: return number.stringValue
+        case let number as Int: return String(number)
+        default: return ""
+        }
+    }
+
+    private static func int(_ value: Any?) -> Int? {
+        switch value {
+        case let bool as Bool: return bool ? 1 : 0
+        case let number as Int: return number
+        case let number as Int64: return Int(number)
+        case let number as NSNumber: return number.intValue
+        case let text as String: return Int(text)
+        default: return nil
+        }
+    }
+
+    private static func flag(_ value: Any?) -> Bool {
+        switch value {
+        case let bool as Bool: return bool
+        case let number as NSNumber: return number.boolValue
+        case let text as String: return !text.isEmpty
+        default: return false
+        }
+    }
+
+    /// The page styles: enough for checklists, highlights, tables, link cards, and attachments
+    /// to read as Notes shows them, in light and dark appearance.
+    static let css = """
+        body { max-width: 720px; margin: 0 auto; padding: 2rem 1.25rem; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif; line-height: 1.5; color: #1c1c1e; background: #fffef8; }
+        @media (prefers-color-scheme: dark) { body { color: #f2f2f7; background: #1c1c1e; } .native-table, pre, .link-card { background: #2c2c2e; } }
+        blockquote { margin: 0.75rem 0; padding: 0.25rem 0 0.25rem 1rem; border-left: 4px solid #fdb515; }
+        pre { padding: 0.75rem 1rem; overflow-x: auto; border-radius: 8px; border: 1px solid #e5e5ea; }
+        ul.checklist { list-style: none; padding-left: 0; }
+        .checklist-item.checked .checklist-text { color: #6c6c70; }
+        ul.note-list.dashed { list-style-type: "– "; }
+        mark.hl-Purple { background: #e8d4f8; } mark.hl-Pink { background: #ffd6e8; } mark.hl-Orange { background: #ffe4c4; }
+        mark.hl-Mint { background: #c8f0e0; } mark.hl-Blue { background: #cce0ff; }
+        .attachment img, .attachment video { max-width: 100%; height: auto; border-radius: 8px; }
+        .attachment.unavailable { color: #6c6c70; }
+        .native-table { border-collapse: collapse; } .native-table th, .native-table td { padding: 0.5rem 0.65rem; border: 1px solid #e5e5ea; text-align: left; vertical-align: top; }
+        .pdf-frame { width: 100%; min-height: 480px; }
+        .link-card { display: block; margin: 1rem 0; padding: 0.75rem 1rem; border: 1px solid #e5e5ea; border-radius: 12px; text-decoration: none; color: inherit; }
+        .link-card-title { font-weight: 600; } .link-card-domain { font-size: 0.85rem; color: #6c6c70; }
+        """
+}
+
+/// What an export produced: its content, the attachments it could not include, and the notes it
+/// had to read through Notes' scripting interface because their database record couldn't be read.
+struct NotesExportOutput: Sendable {
+    let content: String
+    let notEmbeddedAttachments: [String]
+    let scriptingFallbackNotes: [String]
+}
+
+enum NotesExporter {
+    static func export(_ items: [NotesExportItem], as format: NotesExportFormat) throws -> String {
+        try text(items, as: format).content
+    }
+
+    /// An export returned as text. Each note with a database record in `records` (by scripting id,
+    /// as `NotesTemplateRecordLookup` builds it) is written from that record: JSON gains its
+    /// blocks, tags, links, attachments, and checklist counts, Markdown takes the record's own
+    /// Markdown, and HTML is rendered from its blocks. Other notes use what scripting reports and
+    /// are named in `scriptingFallbackNotes`. HTML returned as text embeds no files; it names
+    /// every attachment it left out.
+    static func text(
+        _ items: [NotesExportItem],
+        as format: NotesExportFormat,
+        records: [String: [String: Any]] = [:]
+    ) throws -> NotesExportOutput {
+        let fallback = scriptingFallbackNotes(items, records: records)
+        switch format {
+        case .json:
+            return NotesExportOutput(
+                content: try json(items, records: records),
+                notEmbeddedAttachments: [],
+                scriptingFallbackNotes: fallback
+            )
+        case .markdown:
+            return NotesExportOutput(
+                content: markdown(items, records: records),
+                notEmbeddedAttachments: [],
+                scriptingFallbackNotes: fallback
+            )
+        case .html:
+            let assets = NotesHTMLAssets(mode: .omit)
+            let page = html(items, title: "Notes", records: records, assets: assets, assetsByNoteID: [:])
+            return NotesExportOutput(
+                content: page,
+                notEmbeddedAttachments: assets.notIncluded,
+                scriptingFallbackNotes: fallback
+            )
+        }
+    }
+
+    /// The titles of the notes an export reads through scripting: not locked, and with no record.
+    static func scriptingFallbackNotes(
+        _ items: [NotesExportItem],
+        records: [String: [String: Any]]
+    ) -> [String] {
+        items.filter { !$0.isPasswordProtected && records[$0.id] == nil }.map(\.title)
+    }
+
+    /// A note as Markdown: its record's Markdown when there is one, else converted from its
+    /// scripting HTML. A note locked with a password has no text to convert.
+    static func markdown(_ item: NotesExportItem, record: [String: Any]? = nil) -> String {
+        if item.isPasswordProtected { return "" }
+        if let markdown = record?["markdown"] as? String { return markdown }
+        return NotesHTMLToMarkdown.markdown(fromHTML: item.bodyHTML)
+    }
+
+    static func json(_ items: [NotesExportItem], records: [String: [String: Any]] = [:]) throws -> String {
+        let entries = items.map { item -> [String: Any] in
+            var entry = baseEntry(item, record: records[item.id])
+            entry["html"] = item.bodyHTML
+            return entry
+        }
+        return try encodedJSON(entries)
     }
 
     /// Each note as Markdown after a block of front matter, with a line between notes.
-    static func markdown(_ items: [NotesExportItem]) -> String {
+    static func markdown(_ items: [NotesExportItem], records: [String: [String: Any]] = [:]) -> String {
         items.map { item in
             var front = ["---", "title: \(quoted(item.title))"]
             if let uuid = item.uuid { front.append("id: \(quoted(uuid))") }
@@ -705,39 +1617,32 @@ enum NotesExporter {
             if let created = NotesDates.iso(item.created) { front.append("created: \(created)") }
             if let modified = NotesDates.iso(item.modified) { front.append("modified: \(modified)") }
             front.append("---")
-            return front.joined(separator: "\n") + "\n\n" + markdown(item) + "\n"
+            return front.joined(separator: "\n") + "\n\n" + markdown(item, record: records[item.id]) + "\n"
         }.joined(separator: "\n")
     }
 
-    /// One page with a section for each note, titled for the export it is written for.
-    static func html(_ items: [NotesExportItem], title: String = "Notes") -> String {
-        html(items, title: title, assetsByNoteID: [:]).html
-    }
-
-    /// The Downloads HTML page, with each note's attachment files embedded as data where
-    /// `assetsByNoteID` provides them, and the names of the attachments that could not be
-    /// embedded (missing, too large, or past the embedding budget) kept as references.
-    static func downloadsHTML(
+    /// One page with a section for each note, titled for the export it is written for. A note
+    /// with a record is rendered from its blocks by `NotesHTMLRenderer`; any other note keeps
+    /// its scripting HTML, with its links checked and the files in `assetsByNoteID` placed.
+    /// Files go where `assets` puts them.
+    static func html(
         _ items: [NotesExportItem],
         title: String,
+        records: [String: [String: Any]],
+        assets: NotesHTMLAssets,
         assetsByNoteID: [String: [NotesExportAsset]]
-    ) -> (html: String, notEmbeddedAttachments: [String]) {
-        html(items, title: title, assetsByNoteID: assetsByNoteID)
-    }
-
-    private static func html(
-        _ items: [NotesExportItem],
-        title: String,
-        assetsByNoteID: [String: [NotesExportAsset]]
-    ) -> (html: String, notEmbeddedAttachments: [String]) {
-        var embedder = NotesHTMLAssetEmbedder()
-        var notEmbedded: [String] = []
+    ) -> String {
+        let renderer = NotesHTMLRenderer(assets: assets)
         let sections = items.map { item -> String in
             let meta = [item.account, item.folder, NotesDates.iso(item.modified)]
                 .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " / ")
-            var body = item.isPasswordProtected ? "<p>This note is locked with a password.</p>" : item.bodyHTML
-            if !item.isPasswordProtected, let assets = assetsByNoteID[item.id], !assets.isEmpty {
-                body = embedder.embed(bodyHTML: body, assets: assets)
+            let body: String
+            if item.isPasswordProtected {
+                body = "<p>This note is locked with a password.</p>"
+            } else if let record = records[item.id] {
+                body = renderer.body(of: record)
+            } else {
+                body = assets.place(bodyHTML: item.bodyHTML, assets: assetsByNoteID[item.id] ?? [])
             }
             return """
                 <article data-note-id="\(attribute(item.uuid ?? item.id))" data-note-script-id="\(attribute(item.id))">
@@ -746,19 +1651,16 @@ enum NotesExporter {
                 </article>
                 """
         }
-        notEmbedded = embedder.notEmbeddedAttachments
-        return (
-            """
+        return """
             <!DOCTYPE html>
             <html>
-            <head><meta charset="utf-8"><title>\(escape(title))</title></head>
+            <head><meta charset="utf-8"><title>\(escape(title))</title>
+            <style>\(NotesHTMLRenderer.css)</style></head>
             <body>
             \(sections.joined(separator: "\n<hr>\n"))
             </body>
             </html>
-            """,
-            notEmbedded
-        )
+            """
     }
 
     // MARK: - Downloads exports, in the Notes engine's shapes
@@ -766,30 +1668,48 @@ enum NotesExporter {
     /// An export written to the Downloads folder, in the shape the Notes engine's
     /// `notes_export_notes` wrote there: Markdown with an id/folder/modified header per note,
     /// a JSON envelope of format, count, and notes, and an HTML page titled for the export.
+    /// Notes with a record in `records` are written from it, as `text` writes them.
     ///
-    /// For HTML, `assetsByNoteID` (keyed by each item's scripting id) embeds each note's
-    /// attachment files as data, as the engine's HTML export does; an attachment whose file
-    /// is missing or too large keeps the body's own reference (or, when the body names no
-    /// media for it, an unavailable figure) and is named in the returned
-    /// `notEmbeddedAttachments`, so the degradation is never silent.
+    /// For HTML, `assets` decides where attachment files go: embedded as data by default, as
+    /// the engine's HTML export does, or copied beside the page. `assetsByNoteID` (keyed by
+    /// each item's scripting id) serves the notes with no record. An attachment that can't be
+    /// included keeps the body's own reference (or shows as unavailable) and is named in the
+    /// output's `notEmbeddedAttachments`, so the degradation is never silent.
     static func downloadsExport(
         _ items: [NotesExportItem],
         as format: NotesExportFormat,
         title: String,
+        records: [String: [String: Any]] = [:],
+        assets: NotesHTMLAssets = NotesHTMLAssets(mode: .embed),
         assetsByNoteID: [String: [NotesExportAsset]] = [:]
-    ) throws -> (content: String, notEmbeddedAttachments: [String]) {
+    ) throws -> NotesExportOutput {
+        let fallback = scriptingFallbackNotes(items, records: records)
         switch format {
-        case .json: return (try downloadsJSON(items), [])
-        case .markdown: return (downloadsMarkdown(items), [])
+        case .json:
+            return NotesExportOutput(
+                content: try downloadsJSON(items, records: records),
+                notEmbeddedAttachments: [],
+                scriptingFallbackNotes: fallback
+            )
+        case .markdown:
+            return NotesExportOutput(
+                content: downloadsMarkdown(items, records: records),
+                notEmbeddedAttachments: [],
+                scriptingFallbackNotes: fallback
+            )
         case .html:
-            let page = downloadsHTML(items, title: title, assetsByNoteID: assetsByNoteID)
-            return (page.html, page.notEmbeddedAttachments)
+            let page = html(items, title: title, records: records, assets: assets, assetsByNoteID: assetsByNoteID)
+            return NotesExportOutput(
+                content: page,
+                notEmbeddedAttachments: assets.notIncluded,
+                scriptingFallbackNotes: fallback
+            )
         }
     }
 
     /// The engine's `render_markdown_export` (MIT, Federico Viticci;
-    /// see App/THIRD-PARTY-NOTICES.md), over notes read through scripting.
-    static func downloadsMarkdown(_ items: [NotesExportItem]) -> String {
+    /// see App/THIRD-PARTY-NOTICES.md).
+    static func downloadsMarkdown(_ items: [NotesExportItem], records: [String: [String: Any]] = [:]) -> String {
         let chunks = items.map { item in
             var lines = [
                 "# \(item.title)",
@@ -801,7 +1721,9 @@ enum NotesExporter {
             if item.attachmentCount > 0 {
                 lines.append("- Attachments: \(item.attachmentCount)")
             }
-            lines.append(contentsOf: ["", bodyWithoutTitleLine(markdown(item), title: item.title)])
+            lines.append(
+                contentsOf: ["", bodyWithoutTitleLine(markdown(item, record: records[item.id]), title: item.title)]
+            )
             return lines.joined(separator: "\n")
         }
         return chunks.isEmpty ? "" : chunks.joined(separator: "\n\n---\n\n") + "\n"
@@ -824,51 +1746,63 @@ enum NotesExporter {
         return rest.hasPrefix("\n") ? String(rest.dropFirst()) : String(rest)
     }
 
-    /// The engine's JSON envelope: format, count, and the notes with what scripting reads of them.
-    static func downloadsJSON(_ items: [NotesExportItem]) throws -> String {
-        struct Entry: Encodable {
-            let id: String
-            let identifier: String?
-            let scriptIdentifier: String
-            let title: String
-            let folder: String
-            let account: String
-            let created: String?
-            let modified: String?
-            let markdown: String
-            let plainText: String
-            let html: String
-            let locked: Bool
-            let attachmentCount: Int
+    /// The engine's JSON envelope: format, count, and the notes, each with what scripting reads
+    /// of it and, when it has a record, the record's structure.
+    static func downloadsJSON(_ items: [NotesExportItem], records: [String: [String: Any]] = [:]) throws -> String {
+        let entries = items.map { item -> [String: Any] in
+            var entry = baseEntry(item, record: records[item.id])
+            entry["id"] = item.uuid ?? item.id
+            entry["markdown"] = markdown(item, record: records[item.id])
+            entry["html"] = item.bodyHTML
+            entry["attachmentCount"] = item.attachmentCount
+            return entry
         }
-        struct Envelope: Encodable {
-            let format: String
-            let count: Int
-            let notes: [Entry]
+        return try encodedJSON(["format": "json", "count": entries.count, "notes": entries]) + "\n"
+    }
+
+    /// The keys every JSON entry has, plus the record's structure: blocks, tags, token runs,
+    /// links, attachments without the paths of files on this Mac, and checklist and drawing facts.
+    private static func baseEntry(_ item: NotesExportItem, record: [String: Any]?) -> [String: Any] {
+        var entry: [String: Any] = [
+            "scriptIdentifier": item.id,
+            "title": item.title,
+            "folder": item.folder,
+            "account": item.account,
+            "plainText": item.plainText,
+            "locked": item.isPasswordProtected,
+        ]
+        if let uuid = item.uuid { entry["identifier"] = uuid }
+        if let created = NotesDates.iso(item.created) { entry["created"] = created }
+        if let modified = NotesDates.iso(item.modified) { entry["modified"] = modified }
+        if let record {
+            for key in [
+                "blocks", "tags", "tokenRuns", "links", "attachments", "checklistTotal", "checklistDone", "hasDrawing",
+            ] {
+                if let value = record[key] { entry[key] = withoutHostPaths(value) }
+            }
         }
-        let entries = items.map {
-            Entry(
-                id: $0.uuid ?? $0.id,
-                identifier: $0.uuid,
-                scriptIdentifier: $0.id,
-                title: $0.title,
-                folder: $0.folder,
-                account: $0.account,
-                created: NotesDates.iso($0.created),
-                modified: NotesDates.iso($0.modified),
-                markdown: markdown($0),
-                plainText: $0.plainText,
-                html: $0.bodyHTML,
-                locked: $0.isPasswordProtected,
-                attachmentCount: $0.attachmentCount
-            )
+        return entry
+    }
+
+    /// A value with the paths of files on this Mac, and decoded drawing SVG, left out at any depth.
+    private static func withoutHostPaths(_ value: Any) -> Any {
+        if let object = value as? [String: Any] {
+            return object.filter { !["path", "paths", "assetPaths", "previewPath", "svg"].contains($0.key) }
+                .mapValues(withoutHostPaths)
         }
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
-        return String(
-            decoding: try encoder.encode(Envelope(format: "json", count: entries.count, notes: entries)),
-            as: UTF8.self
-        ) + "\n"
+        if let list = value as? [Any] { return list.map(withoutHostPaths) }
+        return value
+    }
+
+    private static func encodedJSON(_ value: Any) throws -> String {
+        guard JSONSerialization.isValidJSONObject(value) else {
+            throw NotesWriteError.invalid("a note's record could not be written as JSON")
+        }
+        let data = try JSONSerialization.data(
+            withJSONObject: value,
+            options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
+        )
+        return String(decoding: data, as: UTF8.self)
     }
 
     private static func escape(_ text: String) -> String {
@@ -934,7 +1868,8 @@ struct NotesTemplateRenderResult: Equatable, Sendable {
 /// for a table, `svg` for a drawing, as `topoRecord` below builds them), and
 /// a table or drawing with neither warns `table_decode_failed` /
 /// `drawing_decode_failed` and is omitted instead of fabricated, mirroring
-/// the engine's warnings. Hosted capability outputs are
+/// the engine's warnings; a drawing whose record has a file (its fallback
+/// image) uses that instead, with a `drawing_raster_fallback` warning. Hosted capability outputs are
 /// not modelled: asset files are written directly, with the engine's direct
 /// mode protections (no writing through a symlinked assets root or onto a
 /// symlinked destination, and a template assets directory that escapes the
@@ -1065,11 +2000,17 @@ enum NotesTemplateExporter {
     /// name, title, URL, and the file `fileURLs` found for the asset resolver
     /// (keyed by uppercased attachment UUID; an attachment with no entry has
     /// no readable file and renders a `missing_asset` warning). Inline
-    /// attachments become token runs. A table attachment carries its decoded
-    /// `rows` when TopoText decoded its cells, and a drawing carries `svg`
-    /// when `drawingSVG` (keyed likewise) decoded its strokes; without them
-    /// the renderer warns and omits, as the engine does for a blob it cannot
-    /// decode. Nothing here fabricates a decode.
+    /// attachments become token runs; a link to another note shows the linked
+    /// note's current title from `linkedNoteTitles` (keyed likewise) when it
+    /// has one, and a link with no target has no URL. A table attachment
+    /// carries its decoded `rows` when TopoText decoded its cells, and a
+    /// drawing carries `svg` when `drawingSVG` (keyed likewise) decoded its
+    /// strokes; without them the renderer warns and omits a table, and shows a
+    /// drawing's fallback image when it has one, as the engine does. A gallery
+    /// carries its pages from `children` (keyed by the gallery's uppercased
+    /// UUID), which the body never names. Nothing here fabricates a decode.
+    /// The record also carries the note's checklist counts, whether it has a
+    /// drawing, and its links, as the engine's note record does.
     static func topoRecord(
         identifier: String,
         numericID: Int64?,
@@ -1083,15 +2024,24 @@ enum NotesTemplateExporter {
         content: TopoText.Note.Content,
         fileURLs: [String: URL] = [:],
         attachmentNumericIDs: [String: Int64] = [:],
-        drawingSVG: [String: String] = [:]
+        drawingSVG: [String: String] = [:],
+        children: [String: [NotesExportChildAttachment]] = [:],
+        linkedNoteTitles: [String: String] = [:]
     ) -> [String: Any] {
         let blocks = noteBlocks(in: content, identifier: identifier, folderIdentifier: folderIdentifier)
             .compactMap { NotesOrganizeTools.templatePlain($0) as? [String: Any] }
+        var links: [[String: Any]] = []
+        var linkedURLs: Set<String> = []
         var attachments: [[String: Any]] = []
         var tokenRuns: [[String: Any]] = []
         var seenAttachments: Set<TopoText.Note.Attachment.ID> = []
         var seenTokens: Set<TopoText.Note.Attachment.ID> = []
         for paragraph in content.paragraphs {
+            for run in paragraph.runs where run.attachment == nil {
+                if let link = run.link, !link.isEmpty, linkedURLs.insert(link).inserted {
+                    links.append(["kind": "inline", "url": link, "text": run.text])
+                }
+            }
             for attachment in paragraph.runs.compactMap(\.attachment) {
                 let key = attachment.id.description.uppercased()
                 if attachment.kind.isInline {
@@ -1101,24 +2051,49 @@ enum NotesTemplateExporter {
                         "uti": attachment.typeIdentifier ?? "",
                     ]
                     if let displayText = attachment.displayText {
-                        token["displayText"] = displayText
                         token["altText"] = displayText
                     }
-                    if let tokenContent = attachment.tokenIdentifier ?? attachment.displayText {
-                        token["tokenContentIdentifier"] = tokenContent
+                    // What Notes shows: a note link's current title, not the text stored with it.
+                    if let displayText = linkedNoteTitles[key] ?? attachment.displayText {
+                        token["displayText"] = displayText
+                    }
+                    // A note link's target is its link alone; its label is never a URL.
+                    let target =
+                        attachment.kind == .noteLink
+                        ? attachment.tokenIdentifier : attachment.tokenIdentifier ?? attachment.displayText
+                    if let target {
+                        token["tokenContentIdentifier"] = target
+                    }
+                    if let linked = attachment.linkedNoteID {
+                        token["linkedNoteID"] = linked.description
                     }
                     tokenRuns.append(token)
                     continue
                 }
                 guard seenAttachments.insert(attachment.id).inserted else { continue }
-                attachments.append(
-                    topoAttachmentRecord(
-                        attachment,
-                        fileURL: fileURLs[key],
-                        numericID: attachmentNumericIDs[key],
-                        svg: drawingSVG[key]
-                    )
+                var record = topoAttachmentRecord(
+                    attachment,
+                    fileURL: fileURLs[key],
+                    numericID: attachmentNumericIDs[key],
+                    svg: drawingSVG[key]
                 )
+                if let pages = children[key], !pages.isEmpty {
+                    record["children"] = pages.map(childAttachmentRecord)
+                }
+                if attachment.kind == .webLink, let url = attachment.url?.absoluteString,
+                    linkedURLs.insert(url).inserted
+                {
+                    var card: [String: Any] = ["kind": "card", "url": url]
+                    if let title = attachment.title { card["title"] = title }
+                    links.append(card)
+                }
+                attachments.append(record)
+            }
+        }
+        let counts = checklistCounts(in: content)
+        let hasDrawing = attachments.contains { attachment in
+            ([attachment] + (attachment["children"] as? [[String: Any]] ?? [])).contains {
+                $0["kind"] as? String == "drawing"
             }
         }
         var record: [String: Any] = [
@@ -1131,7 +2106,11 @@ enum NotesTemplateExporter {
             "blocks": blocks,
             "attachments": attachments,
             "tokenRuns": tokenRuns,
+            "links": links,
             "markdown": content.markdown(),
+            "checklistTotal": counts.total,
+            "checklistDone": counts.done,
+            "hasDrawing": hasDrawing,
         ]
         if let created = NotesDates.iso(created) { record["created"] = created }
         if let modified = NotesDates.iso(modified) { record["modified"] = modified }
@@ -1160,6 +2139,23 @@ enum NotesTemplateExporter {
             record["rows"] = table.rows.map { row in row.map(tableCellText) }
         }
         if let svg, !svg.isEmpty { record["svg"] = svg }
+        return record
+    }
+
+    /// One page of a gallery, as the gallery record's `children` list it.
+    private static func childAttachmentRecord(_ child: NotesExportChildAttachment) -> [String: Any] {
+        let uti = child.typeIdentifier ?? ""
+        var record: [String: Any] = [
+            "identifier": child.identifier,
+            "id": NSNumber(value: child.primaryKey),
+            // A page with no type is one of the gallery's images.
+            "kind": topoAttachmentKind(uti: uti, kind: .image),
+            "uti": uti,
+        ]
+        if let fileURL = child.fileURL {
+            record["filename"] = fileURL.lastPathComponent
+            record["paths"] = [fileURL.path]
+        }
         return record
     }
 
@@ -2086,18 +3082,29 @@ enum NotesTemplateExporter {
             } else if ruleID.hasPrefix("attachment.drawing.") {
                 if configString(assetsConfig["mode"]) == "omit" { return "" }
                 let svg = pyStr(firstTruthy(attachment["svg"], attachment["svgContent"]))
-                if svg.isEmpty {
+                if svg.isEmpty, let source = firstExistingPath(attachment["paths"]) {
+                    // No strokes decoded: the image Notes keeps of the drawing stands in, as the
+                    // engine wraps a Paper drawing's fallback image.
+                    warn(
+                        "drawing_raster_fallback",
+                        "Drawing strokes are not available, so its fallback image was used",
+                        attachment: attachment
+                    )
+                    guard let target = try materializeSourceAsset(box, source: source) else { return "" }
+                    path = try markdownPathForAsset(target)
+                } else if svg.isEmpty {
                     warn(
                         "drawing_decode_failed",
                         "Could not decode drawing attachment: drawing data is not available to the native renderer",
                         attachment: attachment
                     )
                     return ""
+                } else {
+                    guard let target = try writeGeneratedAsset(box, content: svg, suffix: ".svg") else {
+                        return ""
+                    }
+                    path = try markdownPathForAsset(target)
                 }
-                guard let target = try writeGeneratedAsset(box, content: svg, suffix: ".svg") else {
-                    return ""
-                }
-                path = try markdownPathForAsset(target)
             } else if ruleID == "attachment.url" || ruleID == "attachment.url.image" || ruleID == "attachment.map" {
                 // Remote references need no asset file.
             } else {
@@ -2503,7 +3510,7 @@ enum NotesTemplateExporter {
         }
 
         private func destinationPath(for box: AttachmentBox, root: String, rawName: String) -> String {
-            let filename = Self.safeFilename(rawName)
+            let filename = NotesExportFilename.safeAssetName(rawName, bounded: false)
             let identity = [
                 pyStr(firstTruthy(note["identifier"])),
                 pyStr(firstTruthy(box.value["identifier"])),
@@ -2536,17 +3543,6 @@ enum NotesTemplateExporter {
                 stem.removeLast()
             }
             return stem + tail
-        }
-
-        private static func safeFilename(_ rawName: String) -> String {
-            var name = fileNameComponent(rawName.replacingOccurrences(of: "\\", with: "/"))
-            name = name.replacingOccurrences(of: "\0", with: "")
-            name = String(
-                name.filter { scalar in
-                    scalar.unicodeScalars.allSatisfy { $0.value >= 0x20 && $0.value != 0x7F }
-                }
-            ).trimmingCharacters(in: .whitespacesAndNewlines)
-            return ["", ".", ".."].contains(name) ? "attachment" : name
         }
 
         private static func fileNameComponent(_ path: String) -> String {
@@ -3005,6 +4001,28 @@ enum NotesExportFilename {
         let (stem, suffix) = split(name)
         let keptSuffix = String(suffix.prefix(20))
         return String(stem.prefix(180 - keptSuffix.count)) + keptSuffix
+    }
+
+    /// An attachment file's name, safe to write: its last path component with control characters
+    /// removed, "attachment" for a name that is empty or a dot path, and, when `bounded`, no
+    /// longer than a file name may be (a long one keeps its suffix and gains a digest).
+    static func safeAssetName(_ rawName: String, bounded: Bool = true) -> String {
+        let components = rawName.replacingOccurrences(of: "\\", with: "/")
+            .split(separator: "/", omittingEmptySubsequences: true)
+        var name = String(components.last ?? "").replacingOccurrences(of: "\0", with: "")
+        name = String(
+            name.filter { character in
+                character.unicodeScalars.allSatisfy { $0.value >= 0x20 && $0.value != 0x7F }
+            }
+        ).trimmingCharacters(in: .whitespacesAndNewlines)
+        if ["", ".", ".."].contains(name) { name = "attachment" }
+        guard bounded, name.utf8.count > 255 else { return name }
+        var (stem, suffix) = split(name)
+        if suffix.utf8.count > 32 { suffix = "" }
+        let digest = SHA256.hash(data: Data(name.utf8)).map { String(format: "%02x", $0) }.joined().prefix(12)
+        let tail = "-\(digest)\(suffix)"
+        while !stem.isEmpty, stem.utf8.count > 255 - tail.utf8.count { stem.removeLast() }
+        return (stem.isEmpty ? "asset" : stem) + tail
     }
 
     /// Splits a file name into stem and suffix at its last dot, as Python's `splitext` does:

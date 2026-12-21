@@ -1205,13 +1205,15 @@ final class NotesService: NSObject, Service, NSOpenSavePanelDelegate {
 
     /// The attachment files an HTML export can embed for a note named by its scripting id:
     /// each image or file attachment's file, as TopoText finds it, or no file when Notes
-    /// keeps it only in iCloud. Drawings and tables have no file to embed, and link cards
-    /// are not files, so they are left out; the export's own references cover them.
+    /// keeps it only in iCloud. A gallery has no file of its own, so each of its pages takes
+    /// its place. Drawings and tables have no file to embed, and link cards are not files,
+    /// so they are left out; the export's own references cover them.
     func exportAssets(ofScriptedNote scriptingID: String) async throws -> [NotesExportAsset] {
         guard let uuid = try await idMapper.uuids(forScriptIDs: [scriptingID])[scriptingID],
             let id = TopoText.Note.ID(uuid)
         else { return [] }
         try checkDatabaseAccess()
+        let rows = (try? await attachmentRecords(ofNotes: [id.description]))?[id.description.uppercased()] ?? []
         return try await withStore { store in
             try await store.withSnapshot { snapshot in
                 let content = try snapshot.content(for: id)
@@ -1224,6 +1226,25 @@ final class NotesService: NSObject, Service, NSOpenSavePanelDelegate {
                         case .image, .scannedDocument, .pdf, .audio, .video, .file:
                             break
                         default:
+                            continue
+                        }
+                        let pages = rows.filter {
+                            $0.parentIdentifier?.caseInsensitiveCompare(attachment.id.description) == .orderedSame
+                        }
+                        if attachment.typeIdentifier?.lowercased() == "com.apple.notes.gallery", !pages.isEmpty {
+                            for page in pages {
+                                let url = TopoText.Note.Attachment.ID(page.identifier).flatMap {
+                                    try? snapshot.fileURL(for: $0)
+                                }
+                                assets.append(
+                                    NotesExportAsset(
+                                        identifier: page.identifier,
+                                        fileName: url?.lastPathComponent ?? "",
+                                        url: url,
+                                        typeIdentifier: page.typeIdentifier
+                                    )
+                                )
+                            }
                             continue
                         }
                         // A missing file is normal: Notes keeps some attachments only in iCloud.
@@ -1243,26 +1264,32 @@ final class NotesService: NSObject, Service, NSOpenSavePanelDelegate {
         }
     }
 
-    /// The engine-shaped record a templated export renders for a note named by its scripting id,
-    /// built from one database snapshot: the note's contents as blocks, its snapshot tags, and each
-    /// attachment's file as TopoText finds it. Tables carry the rows TopoText decoded (none when it
-    /// could not, and the renderer warns `table_decode_failed`); drawings carry SVG decoded through
-    /// the NotesShared bridge (`drawing.get`, as `notes_list_drawings` reads it, then
-    /// `NotesDrawingSVG`), and a drawing with no strokes decoded — Private Notes features off, the
-    /// bridge missing or refusing, or a Paper fallback image — carries none, so the renderer warns
-    /// `drawing_decode_failed` instead of fabricating an asset. Nil when the note has no database
-    /// record or is locked; the caller then falls back to the note's scripting body.
+    /// The engine-shaped record an export renders for a note named by its scripting id, built from
+    /// one database snapshot: the note's contents as blocks, its snapshot tags, each attachment's file
+    /// as TopoText finds it (for a drawing, the image Notes keeps of it), the pages inside each
+    /// gallery, which the body never names, and the current title of each note a link points to.
+    /// Tables carry the rows TopoText decoded (none when it could not, and the renderer warns
+    /// `table_decode_failed`); drawings carry SVG decoded through the NotesShared bridge
+    /// (`drawing.get`, as `notes_list_drawings` reads it, then `NotesDrawingSVG`), and a drawing with
+    /// no strokes decoded (Private Notes features off, the bridge missing or refusing, or a Paper
+    /// fallback image) carries none, so the renderer uses its file instead or warns. Nil when the
+    /// note has no database record or is locked; the caller then falls back to the note's scripting
+    /// body.
     func templateRecord(ofScriptedNote scriptingID: String) async throws -> [String: Any]? {
         guard let uuid = try await idMapper.uuids(forScriptIDs: [scriptingID])[scriptingID],
             let id = TopoText.Note.ID(uuid)
         else { return nil }
         try checkDatabaseAccess()
+        // The pages inside a gallery are rows of their own; a store that can't list them still
+        // gives the rest of the record.
+        let rows = (try? await attachmentRecords(ofNotes: [id.description]))?[id.description.uppercased()] ?? []
         let gathered = try await withStore { store in
             try await store.withSnapshot {
                 snapshot
                     -> (
                         note: TopoText.Note, content: TopoText.Note.Content, folders: [TopoText.Folder],
-                        tags: [TopoText.Note.Tag], fileURLs: [String: URL], attachmentIDs: [String]
+                        tags: [TopoText.Note.Tag], fileURLs: [String: URL], attachmentIDs: [String],
+                        children: [String: [NotesExportChildAttachment]], linkedTitles: [String: String]
                     )?
                 in
                 let note = try snapshot.note(for: id)
@@ -1274,22 +1301,48 @@ final class NotesService: NSObject, Service, NSOpenSavePanelDelegate {
                 let tags = try readIfSupported { try snapshot.tags(for: [id]) }?[id] ?? []
                 var fileURLs: [String: URL] = [:]
                 var attachmentIDs: [String] = []
+                var children: [String: [NotesExportChildAttachment]] = [:]
+                var linkedTitles: [String: String] = [:]
                 var seen: Set<TopoText.Note.Attachment.ID> = []
                 for paragraph in content.paragraphs {
                     for attachment in paragraph.runs.compactMap(\.attachment)
-                    where !attachment.kind.isInline && seen.insert(attachment.id).inserted {
-                        attachmentIDs.append(attachment.id.description.uppercased())
+                    where seen.insert(attachment.id).inserted {
+                        let key = attachment.id.description.uppercased()
+                        if attachment.kind.isInline {
+                            if let linked = attachment.linkedNoteID,
+                                case .found(let title) = try LinkedNote(lookingUp: {
+                                    try snapshot.note(for: linked).title
+                                }),
+                                !title.isEmpty
+                            {
+                                linkedTitles[key] = title
+                            }
+                            continue
+                        }
+                        attachmentIDs.append(key)
                         // A missing file is normal: Notes keeps some attachments only in iCloud.
                         if let url = try? snapshot.fileURL(for: attachment.id) {
-                            fileURLs[attachment.id.description.uppercased()] = url
+                            fileURLs[key] = url
+                        }
+                        let pages = rows.filter { $0.parentIdentifier?.uppercased() == key }
+                        if !pages.isEmpty {
+                            children[key] = pages.map { row in
+                                NotesExportChildAttachment(
+                                    identifier: row.identifier,
+                                    primaryKey: row.primaryKey,
+                                    typeIdentifier: row.typeIdentifier,
+                                    fileURL: TopoText.Note.Attachment.ID(row.identifier)
+                                        .flatMap { try? snapshot.fileURL(for: $0) }
+                                )
+                            }
                         }
                     }
                 }
-                return (note, content, folders, tags, fileURLs, attachmentIDs)
+                return (note, content, folders, tags, fileURLs, attachmentIDs, children, linkedTitles)
             }
         }
         guard let gathered else { return nil }
-        let (note, content, folders, tags, fileURLs, attachmentIDs) = gathered
+        let (note, content, folders, tags, fileURLs, attachmentIDs, children, linkedTitles) = gathered
 
         // Drawing SVG, decoded by the bridge the way notes_list_drawings decodes it. Only a note
         // with a drawing asks the bridge, and any failure leaves the drawing without SVG (the
@@ -1350,7 +1403,9 @@ final class NotesService: NSObject, Service, NSOpenSavePanelDelegate {
             content: content,
             fileURLs: fileURLs,
             attachmentNumericIDs: attachmentNumericIDs,
-            drawingSVG: drawingSVG
+            drawingSVG: drawingSVG,
+            children: children,
+            linkedNoteTitles: linkedTitles
         )
     }
 
