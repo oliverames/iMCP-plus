@@ -552,7 +552,7 @@ final class RemindersService: Service {
         Tool(
             name: "reminders_fetch",
             description:
-                "Get reminders from the reminders app with flexible filtering options. With Private Reminders features on, up to 200 matches also carry tags, links, flag, urgent state, section, and parent.",
+                "Get reminders from the reminders app with flexible filtering options. With Private Reminders features on, up to 200 matches also carry tags, links, flag, urgent state, section, and parent; privateNote says when some or all of them don't.",
             inputSchema: .object(
                 properties: [
                     "completed": .boolean(
@@ -717,6 +717,7 @@ final class RemindersService: Service {
                 limit: filters.paging == nil ? Self.fetchEnrichLimit : Self.enrichLimit,
                 base: { try self.payload(for: $0, isListItem: true) }
             )
+            if let note = records.note { notes["privateNote"] = .string(note) }
             return JSONLDGraph(records.items, properties: notes)
         }
 
