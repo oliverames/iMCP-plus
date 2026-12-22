@@ -1727,19 +1727,7 @@ final class RemindersService: Service {
                 "isSubscribed": .bool(list.isSubscribed),
                 "activeCount": .int(active.count),
                 "completedCount": .int(reminders.count - active.count),
-                "overdueCount": .int(
-                    active.filter {
-                        RemindersQuery.Views.isOverdue(
-                            RemindersRecord.shown(
-                                due: $0.dueDateComponents,
-                                absoluteAlarms: Self.absoluteAlarms($0),
-                                calendar: calendar
-                            ),
-                            now: now,
-                            calendar: calendar
-                        )
-                    }.count
-                ),
+                "overdueCount": .int(active.filter { Self.isOverdue($0, now: now, calendar: calendar) }.count),
             ]
             #if os(macOS)
                 fields["color"] = .string(list.color.accessibilityName)
@@ -2261,7 +2249,7 @@ final class RemindersService: Service {
     }
 
     /// The count of reminders in each list by status, keyed by list identifier.
-    private static func listCounts(_ reminders: [EKReminder]) -> [String: Value] {
+    static func listCounts(_ reminders: [EKReminder]) -> [String: Value] {
         let now = Date()
         let calendar = Calendar.current
         var tally: [String: (active: Int, completed: Int, overdue: Int)] = [:]
@@ -2272,9 +2260,7 @@ final class RemindersService: Service {
                 counts.completed += 1
             } else {
                 counts.active += 1
-                if RemindersQuery.Views.isOverdue(reminder.dueDateComponents, now: now, calendar: calendar) {
-                    counts.overdue += 1
-                }
+                if isOverdue(reminder, now: now, calendar: calendar) { counts.overdue += 1 }
             }
             tally[id] = counts
         }
@@ -3756,73 +3742,62 @@ final class RemindersService: Service {
         return (plan.unique, plan.duplicatesIgnored)
     }
 
-    private enum ViewKind {
+    enum ViewKind {
         case today(includeOverdue: Bool)
         case upcoming(days: Int)
         case overdue
     }
 
     private func view(_ kind: ViewKind) async throws -> Value {
-        let calendar = Calendar.current
-        let now = Date()
-        let startOfToday = calendar.startOfDay(for: now)
-        let upperBound: Int
-        switch kind {
-        case .today, .overdue: upperBound = 1
-        case .upcoming(let days): upperBound = days + 1
-        }
-        guard let end = calendar.date(byAdding: .day, value: upperBound, to: startOfToday) else {
-            return .array([])
-        }
         let lists = sharedLists()
         guard !lists.isEmpty else {
             return Value.object(["items": .array([]), "count": .int(0)])
         }
-        // Over-fetch past the end of the window and decide each reminder's
-        // view locally, so all-day and timed reminders follow the same rules.
-        // A reminder shown at an alarm later than its due time is fetched with a day to spare.
-        let fetchEnd = calendar.date(byAdding: .day, value: 1, to: end) ?? end
+        // EventKit can bound a fetch only by the due date, and a reminder can be shown at an alarm
+        // days before it, so every incomplete reminder is fetched and its view is decided here.
         let reminders = try await fetch(
             eventStore.predicateForIncompleteReminders(
                 withDueDateStarting: nil,
-                ending: fetchEnd,
+                ending: nil,
                 calendars: lists
             )
         )
-        let placed = reminders.map {
-            (
-                reminder: $0,
-                shown: RemindersRecord.shown(
-                    due: $0.dueDateComponents,
-                    absoluteAlarms: Self.absoluteAlarms($0),
-                    calendar: calendar
-                )
-            )
-        }
-        let selected = placed.filter { entry in
-            switch kind {
-            case .today(let includeOverdue):
-                return RemindersQuery.Views.isDueToday(entry.shown, now: now, calendar: calendar)
-                    || (includeOverdue
-                        && RemindersQuery.Views.isOverdue(entry.shown, now: now, calendar: calendar))
-            case .upcoming(let days):
-                return RemindersQuery.Views.isUpcoming(entry.shown, days: days, now: now, calendar: calendar)
-            case .overdue:
-                return RemindersQuery.Views.isOverdue(entry.shown, now: now, calendar: calendar)
-            }
-        }
-        .sorted {
-            RemindersRecord.viewOrder(
-                ($0.shown, $0.reminder.calendarItemIdentifier),
-                ($1.shown, $1.reminder.calendarItemIdentifier),
-                calendar: calendar
-            )
-        }
-        let records = try await completeRecords(selected.map(\.reminder))
+        let selected = Self.selected(reminders, for: kind, now: Date(), calendar: .current)
+        let records = try await completeRecords(selected)
         return Self.withNote(
             Value.object(["items": .array(records.items), "count": .int(selected.count)]),
             records.note
         )
+    }
+
+    /// The reminders that a view shows, in its order.
+    static func selected(
+        _ reminders: [EKReminder],
+        for kind: ViewKind,
+        now: Date,
+        calendar: Calendar
+    ) -> [EKReminder] {
+        reminders.map { (reminder: $0, shown: shown($0, calendar: calendar)) }
+            .filter { entry in
+                switch kind {
+                case .today(let includeOverdue):
+                    return RemindersQuery.Views.isDueToday(entry.shown, now: now, calendar: calendar)
+                        || (includeOverdue
+                            && RemindersQuery.Views.isOverdue(entry.shown, now: now, calendar: calendar))
+                case .upcoming(let days):
+                    return RemindersQuery.Views.isUpcoming(entry.shown, days: days, now: now, calendar: calendar)
+                case .overdue:
+                    return RemindersQuery.Views.isOverdue(entry.shown, now: now, calendar: calendar)
+                }
+            }
+            .sorted {
+                RemindersRecord.viewOrder(
+                    ($0.shown, $0.reminder.calendarItemIdentifier),
+                    ($1.shown, $1.reminder.calendarItemIdentifier),
+                    calendar: calendar
+                )
+            }
+            .map(\.reminder)
     }
 
     /// The flagged or urgent reminders in the lists that clients may see, complete records, by due date.
@@ -4459,17 +4434,7 @@ final class RemindersService: Service {
         let now = Date()
         let calendar = Calendar.current
         let active = reminders.filter { !$0.isCompleted }
-        let overdue = active.filter {
-            RemindersQuery.Views.isOverdue(
-                RemindersRecord.shown(
-                    due: $0.dueDateComponents,
-                    absoluteAlarms: Self.absoluteAlarms($0),
-                    calendar: calendar
-                ),
-                now: now,
-                calendar: calendar
-            )
-        }.count
+        let overdue = active.filter { Self.isOverdue($0, now: now, calendar: calendar) }.count
         var flagged = 0
         var urgent = 0
         var sections = 0
@@ -4557,6 +4522,19 @@ final class RemindersService: Service {
 
     private static func absoluteAlarms(_ reminder: EKReminder) -> [Date] {
         (reminder.alarms ?? []).compactMap(\.absoluteDate)
+    }
+
+    private static func shown(_ reminder: EKReminder, calendar: Calendar) -> DateComponents? {
+        RemindersRecord.shown(
+            due: reminder.dueDateComponents,
+            absoluteAlarms: absoluteAlarms(reminder),
+            calendar: calendar
+        )
+    }
+
+    /// Overdue by where Reminders shows the reminder, for the view and for every count.
+    private static func isOverdue(_ reminder: EKReminder, now: Date, calendar: Calendar) -> Bool {
+        RemindersQuery.Views.isOverdue(shown(reminder, calendar: calendar), now: now, calendar: calendar)
     }
 
     /// How many reminders `reminders_fetch` adds ReminderKit's fields to. Past it, reading each one costs too much.

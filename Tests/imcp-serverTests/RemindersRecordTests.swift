@@ -1,3 +1,4 @@
+import EventKit
 import Foundation
 import MCP
 import XCTest
@@ -50,6 +51,46 @@ final class RemindersRecordTests: XCTestCase {
         )
         XCTAssertEqual(shown?.hour, 12)
         XCTAssertEqual(shown?.day, 8)
+    }
+
+    /// A reminder that is never saved, in a list that is never saved.
+    private func reminder(due: DateComponents, alarm: Date) -> EKReminder {
+        let store = EKEventStore()
+        let reminder = EKReminder(eventStore: store)
+        reminder.calendar = EKCalendar(for: .reminder, eventStore: store)
+        reminder.dueDateComponents = due
+        reminder.alarms = [EKAlarm(absoluteDate: alarm)]
+        return reminder
+    }
+
+    func testViewsPlaceAReminderAtItsAlarmDaysBeforeItIsDue() {
+        let early = reminder(due: components(18, 17), alarm: date(11, 9))
+        func selected(_ kind: RemindersService.ViewKind, now: Date) -> Bool {
+            !RemindersService.selected([early], for: kind, now: now, calendar: calendar).isEmpty
+        }
+        XCTAssertTrue(selected(.today(includeOverdue: false), now: date(11, 8)))
+        XCTAssertTrue(selected(.upcoming(days: 1), now: date(10, 8)))
+        XCTAssertTrue(selected(.overdue, now: date(12, 8)))
+        XCTAssertFalse(selected(.today(includeOverdue: true), now: date(10, 8)))
+    }
+
+    func testAListCountsAReminderOverdueByWhereItIsShown() throws {
+        let hour: TimeInterval = 3600
+        func due(_ date: Date) -> DateComponents {
+            Calendar.current.dateComponents([.year, .month, .day, .hour, .minute], from: date)
+        }
+        let later = reminder(
+            due: due(Date(timeIntervalSinceNow: -48 * hour)),
+            alarm: Date(timeIntervalSinceNow: 24 * hour)
+        )
+        let passed = reminder(
+            due: due(Date(timeIntervalSinceNow: 48 * hour)),
+            alarm: Date(timeIntervalSinceNow: -24 * hour)
+        )
+        for (item, overdue) in [(later, 0), (passed, 1)] {
+            let id = try XCTUnwrap(item.calendar?.calendarIdentifier)
+            XCTAssertEqual(RemindersService.listCounts([item])[id]?.objectValue?["overdue"], .int(overdue))
+        }
     }
 
     func testAnAlarmAtTheDueTimeOrNoAlarmLeavesTheDueDateAlone() {
