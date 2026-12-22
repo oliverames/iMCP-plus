@@ -30,6 +30,7 @@ final class MobileLinkTests: XCTestCase {
                 url: directory.appendingPathComponent("cache.sqlite"),
                 key: SymmetricKey(size: .bits256)
             ),
+            activityStore: try? MobileActivityStore(url: directory.appendingPathComponent("activity.json")),
             pairings: pairings,
             defaults: defaults,
             reconnectGrace: .milliseconds(500),
@@ -768,16 +769,39 @@ final class MobileRetryTests: XCTestCase {
         await service.stop()
     }
 
-    func testAnotherDeviceReplacesTheLink() async throws {
+    func testAnotherDeviceTakesTheCallsAndBothStayConnected() async throws {
         let first = FakeLink(device: "iphone") { _, _ in "{}" }
         let other = FakeLink(device: "ipad") { _, _ in "{}" }
         await attach(first)
         let attached = await attach(other)
         XCTAssertTrue(attached)
-        let connected = await service.connectedDevice
+        var connected = await service.connectedDevice
         XCTAssertEqual(connected?.id, "ipad")
-        for _ in 0 ..< 100 where first.closeCount == 0 { try await Task.sleep(for: .milliseconds(10)) }
-        XCTAssertEqual(first.closeCount, 1)
+        let transports = await service.connectedTransports
+        XCTAssertEqual(Set(transports.keys), ["iphone", "ipad"])
+        XCTAssertEqual(first.closeCount, 0)
+
+        // Both get new activity.
+        await service.recordActivity(
+            MobileActivityEvent(
+                clientName: "Claude",
+                serviceName: "Notes",
+                toolName: "notes_get",
+                isWrite: false,
+                outcome: .succeeded
+            )
+        )
+        for link in [first, other] {
+            for _ in 0 ..< 100 where !link.calls.contains(where: { $0.tool == MobileActivityLink.syncTool }) {
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            XCTAssertTrue(link.calls.contains { $0.tool == MobileActivityLink.syncTool })
+        }
+
+        // The calls go back to the first when the other leaves.
+        await service.detach(other)
+        connected = await service.connectedDevice
+        XCTAssertEqual(connected?.id, "iphone")
     }
 
     func testAnswersTreatsPhoneErrorsAsAlive() async {

@@ -252,6 +252,12 @@ final class PhoneConnection: ObservableObject {
                 Task { await PhoneBackend.shared.applyDomainPreferences(domains, times: times) }
             }
         }
+        if let held = current.configuration, !configuration.isFromSameMac(as: held) {
+            // Another of the owner's Macs, reached through the hub. The phone takes its synced switches
+            // and keeps its own Mac's routes.
+            applyDomains()
+            return MobileConfigApplyResponse(revision: configuration.revision, applied: false)
+        }
         guard let updated = current.applying(configuration) else {
             let currentRevision = current.configuration?.revision ?? 0
             // The welcome on reconnect saved this same revision before the Mac could read phone status;

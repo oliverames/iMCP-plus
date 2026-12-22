@@ -208,6 +208,23 @@ final class MobileConfigurationTests: XCTestCase {
         XCTAssertTrue(learned.candidates(for: .cloudflare).isEmpty)
     }
 
+    func testAnotherMacsConfigurationNeverReplacesThePhonesOwn() throws {
+        func configuration(_ mac: String?, _ service: String, revision: Int) -> MobileConfiguration {
+            var configuration = MobileConfigurationBuilder.build(state(), revision: revision)
+            configuration.mac = mac
+            configuration.service = service
+            return configuration
+        }
+        let own = configuration("a", "iMCP on Studio", revision: 5)
+        XCTAssertFalse(configuration("b", "iMCP on Mini", revision: 90).supersedes(own))
+        // A new name doesn't make it another Mac.
+        XCTAssertTrue(configuration("a", "iMCP on Desk", revision: 6).supersedes(own))
+        // What the phone saved before Macs were told apart goes by the service.
+        let saved = configuration(nil, "iMCP on Studio", revision: 5)
+        XCTAssertTrue(configuration("a", "iMCP on Studio", revision: 6).supersedes(saved))
+        XCTAssertFalse(configuration("b", "iMCP on Mini", revision: 90).supersedes(saved))
+    }
+
     func testAWelcomeWithoutAConfigurationStillMergesEndpoints() {
         let held = MobilePhoneRoutes(service: "iMCP on Studio")
         let merged = held.updating(

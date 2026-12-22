@@ -17,6 +17,52 @@ final class MobileActivityAndTransportTests: XCTestCase {
         try? FileManager.default.removeItem(at: directory)
     }
 
+    // MARK: - MobileActivityHistory
+
+    private func event(_ sequence: Int64, at seconds: TimeInterval) -> MobileActivityEvent {
+        MobileActivityEvent(
+            sequence: sequence,
+            timestamp: Date(timeIntervalSince1970: seconds),
+            clientName: "Claude",
+            serviceName: "Notes",
+            toolName: "notes_get",
+            isWrite: false,
+            outcome: .succeeded
+        )
+    }
+
+    func testClearingOneMacsActivityKeepsAnotherMacsLowerNumbers() {
+        var history = MobileActivityHistory()
+        let old = event(500, at: 100)
+        XCTAssertEqual(history.add(.init(events: [old], source: "a"), limit: 10), 500)
+        history.clear()
+        let other = event(40, at: 200)
+        XCTAssertEqual(history.add(.init(events: [other], source: "b"), limit: 10), 40)
+        // The cleared event stays away, and a new one from the same Mac arrives.
+        let new = event(501, at: 150)
+        _ = history.add(.init(events: [old, new], source: "a"), limit: 10)
+        XCTAssertEqual(history.events.map(\.id), [other.id, new.id])
+    }
+
+    func testActivitySavedBeforeMacsWereToldApartIsKept() throws {
+        let kept = event(7, at: 100)
+        let encodedEvents = try MobileCoding.encoder.encode([kept])
+        let saved = Data(
+            #"{"events":\#(String(decoding: encodedEvents, as: UTF8.self)),"highestAckedSequence":7,"clearedThroughSequence":5}"#
+                .utf8
+        )
+        // One event arrived before the saved history could be read, and the person had cleared it.
+        var history = MobileActivityHistory()
+        _ = history.add(.init(events: [event(4, at: 50)]), limit: 10)
+        history.restore(try MobileCoding.decoder.decode(MobileActivityHistory.self, from: saved), limit: 10)
+        XCTAssertEqual(history.events.map(\.id), [kept.id])
+        let reloaded = try MobileCoding.decoder.decode(
+            MobileActivityHistory.self,
+            from: MobileCoding.encoder.encode(history)
+        )
+        XCTAssertEqual(reloaded, history)
+    }
+
     // MARK: - MobileActivityStore
 
     /// A phone on this version reads events from an older Mac, which sends no title,
@@ -401,8 +447,8 @@ final class MobileActivityAndTransportTests: XCTestCase {
         for _ in 0 ..< 100 where await !service.isConnected {
             try await Task.sleep(for: .milliseconds(25))
         }
-        let connectedTransport = await service.connectedTransport
-        XCTAssertEqual(connectedTransport, .cloudflare)
+        let transports = await service.connectedTransports
+        XCTAssertEqual(Array(transports.values), [.cloudflare])
 
         let liveResult = try await service.call("alarms_list", [:])
         XCTAssertEqual(liveResult.objectValue?["transport"], "websocket")

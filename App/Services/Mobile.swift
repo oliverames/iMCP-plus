@@ -23,12 +23,15 @@ actor MobileActivityStore {
         var nextSequence: Int64
         var events: [MobileActivityEvent]
         var ackedByDevice: [String: Int64]
+        var source: String?
     }
 
     private let url: URL
     private let maxEvents: Int
     private let saveDebounce: Duration
     private var nextSequence: Int64 = 1
+    /// Names this numbering of events, so that a phone doesn't take it for another Mac's or for one that was lost.
+    private(set) var source = UUID().uuidString
     private var events: [MobileActivityEvent] = []
     private var ackedByDevice: [String: Int64] = [:]
     private var saveTask: Task<Void, Never>?
@@ -45,6 +48,7 @@ actor MobileActivityStore {
                 self.nextSequence = max(1, snapshot.nextSequence)
                 self.events = Array(snapshot.events.suffix(self.maxEvents))
                 self.ackedByDevice = snapshot.ackedByDevice
+                if let source = snapshot.source { self.source = source }
                 if let maxSeq = self.events.map(\.sequence).max(), self.nextSequence <= maxSeq {
                     self.nextSequence = maxSeq + 1
                 }
@@ -143,7 +147,12 @@ actor MobileActivityStore {
     }
 
     private func writeSnapshot() {
-        let snapshot = Snapshot(nextSequence: nextSequence, events: events, ackedByDevice: ackedByDevice)
+        let snapshot = Snapshot(
+            nextSequence: nextSequence,
+            events: events,
+            ackedByDevice: ackedByDevice,
+            source: source
+        )
         let data: Data
         do {
             data = try MobileCoding.encoder.encode(snapshot)
@@ -210,14 +219,18 @@ actor MobileService: MobileBackend {
     private var port: NWEndpoint.Port = .any
     private var pendingPairing: (code: MobilePairingCode, expires: Date)?
     private var expiryTask: Task<Void, Never>?
-    private var link: (any MobilePeerLink)?
+    /// The live connections, one for each device, the latest last. Every one syncs.
+    private var links: [any MobilePeerLink] = []
+    /// The connection that calls go to: the device that connected last.
+    private var link: (any MobilePeerLink)? { links.last }
     /// Waits to start the listeners again after one failed.
     private var listenerRetry: Task<Void, Never>?
-    private var syncTask: Task<Void, Never>?
-    private var draining = false
-    private var needsDrain = false
-    private var syncingActivity = false
-    private var needsActivitySync = false
+    private var syncTasks: [String: Task<Void, Never>] = [:]
+    /// The devices whose sync is running, and those that need another pass after it.
+    private var draining: Set<String> = []
+    private var needsDrain: Set<String> = []
+    private var syncingActivity: Set<String> = []
+    private var needsActivitySync: Set<String> = []
     private var lastPairingError: String?
     private var advertisedTailnetHost: String?
     private var advertisedFunnelURL: String?
@@ -473,7 +486,18 @@ actor MobileService: MobileBackend {
 
     var connectedDevice: MobileDevice? { link?.device }
 
-    var connectedTransport: MobileTransportMode? { link?.transportMode }
+    /// How each connected device reaches this Mac, by device ID.
+    var connectedTransports: [String: MobileTransportMode] {
+        Dictionary(links.map { ($0.device.id, $0.transportMode) }, uniquingKeysWith: { _, latest in latest })
+    }
+
+    private func liveLink(to device: String) -> (any MobilePeerLink)? {
+        links.last { $0.device.id == device }
+    }
+
+    private func isLive(_ link: any MobilePeerLink) -> Bool {
+        links.contains { $0 === link }
+    }
 
     var devices: [MobileDevice] { pairings.devices() }
 
@@ -527,11 +551,7 @@ actor MobileService: MobileBackend {
         _ = await listenerUpdate?.result
         await stopListener()
         await stopWebSocketListener()
-        syncTask?.cancel()
-        syncTask = nil
-        let current = link
-        link = nil
-        await current?.close()
+        await disconnect()
     }
 
     // MARK: - Listener
@@ -812,9 +832,8 @@ actor MobileService: MobileBackend {
         }
         ledger.forget(device)
         await activityStore?.resetAcknowledgement(for: device)
-        if let current = link, current.device.id == device {
-            link = nil
-            syncTask?.cancel()
+        if let current = liveLink(to: device) {
+            detach(current)
             await current.close()
         }
         await closeToolSessions(for: device)
@@ -1401,7 +1420,9 @@ actor MobileService: MobileBackend {
 
     // MARK: - Links
 
-    /// Makes `link` the connection that calls go to, replacing any other.
+    /// Makes `link` the connection that calls go to, replacing any other from the same device.
+    /// Another device keeps its connection and goes on syncing: closing it would only make it connect
+    /// again and close this one.
     ///
     /// A second connection from the device that already has a live one
     /// (the phone dials from two places, or a Tailscale and a Local Network path race)
@@ -1411,8 +1432,8 @@ actor MobileService: MobileBackend {
     /// Returns whether `link` is now the connection; if not, it has been closed.
     @discardableResult
     func attach(_ link: any MobilePeerLink) async -> Bool {
-        if let current = self.link, current !== link, current.device.id == link.device.id,
-            await current.answers(within: livenessTimeout), self.link === current
+        if let current = liveLink(to: link.device.id), current !== link,
+            await current.answers(within: livenessTimeout), isLive(current)
         {
             await link.close()
             return false
@@ -1425,12 +1446,13 @@ actor MobileService: MobileBackend {
             await link.close()
             return false
         }
-        let previous = self.link
-        self.link = link
+        let previous = links.filter { $0.device.id == link.device.id }
+        links.removeAll { $0.device.id == link.device.id }
+        links.append(link)
         noteSeen(link.device.id)
-        if let previous, previous !== link { Task { await previous.close() } }
-        syncTask?.cancel()
-        syncTask = Task { [weak self] in await self?.syncLoop(link) }
+        for old in previous where old !== link { Task { await old.close() } }
+        syncTasks[link.device.id]?.cancel()
+        syncTasks[link.device.id] = Task { [weak self] in await self?.syncLoop(link) }
         return true
     }
 
@@ -1448,19 +1470,26 @@ actor MobileService: MobileBackend {
     }
 
     func detach(_ link: any MobilePeerLink) {
-        guard self.link === link else { return }
-        self.link = nil
+        guard isLive(link) else { return }
+        let tookCalls = self.link === link
+        links.removeAll { $0 === link }
         noteSeen(link.device.id)
-        syncTask?.cancel()
-        syncTask = nil
+        syncTasks.removeValue(forKey: link.device.id)?.cancel()
         log.notice("The iPhone or iPad disconnected")
+        // The status in the cache is the one of the device that calls go to.
+        if tookCalls, let next = self.link { Task { await self.refreshPhoneStatus(next) } }
     }
 
-    /// Closes the current connection. The phone reconnects when it can.
+    /// Closes every connection. The phones reconnect when they can.
     func disconnect() async {
-        guard let current = link else { return }
-        detach(current)
-        await current.close()
+        let current = links
+        links = []
+        for task in syncTasks.values { task.cancel() }
+        syncTasks = [:]
+        for link in current {
+            noteSeen(link.device.id)
+            await link.close()
+        }
     }
 
     /// Waits for `device` to reconnect.
@@ -1469,21 +1498,25 @@ actor MobileService: MobileBackend {
     private func waitForLink(to device: MobileDevice) async -> (any MobilePeerLink)? {
         let deadline = ContinuousClock.now.advanced(by: reconnectGrace)
         while ContinuousClock.now < deadline {
-            if let link, link.device.id == device.id { return link }
+            if let link = liveLink(to: device.id) { return link }
             try? await Task.sleep(for: .milliseconds(50))
         }
-        guard let link, link.device.id == device.id else { return nil }
-        return link
+        return liveLink(to: device.id)
     }
 
     // MARK: - Sync
 
-    /// Asks the phone for its status and remembers it for answers from the cache.
+    /// Asks the phone for its status and, if calls go to it, remembers it for answers from the cache.
     @discardableResult
     private func refreshPhoneStatus(_ link: any MobilePeerLink) async -> Value? {
         guard let text = try? await link.call(MobileTools.statusTool, [:]),
             let status = try? JSONDecoder().decode(Value.self, from: Data(text.utf8))
         else { return nil }
+        guard self.link === link else {
+            // Only a stamped toggle counts: the status in the cache is another device's.
+            recordPhonePreferences(from: status, previous: nil)
+            return status
+        }
         let cache: MobileCache?
         do {
             cache = try openCache()
@@ -1546,7 +1579,7 @@ actor MobileService: MobileBackend {
     private func syncLoop(_ link: any MobilePeerLink) async {
         // pushConfiguration reads fresh phone status first, so calling it here covers both.
         await pushConfiguration(to: link)
-        while !Task.isCancelled, self.link === link {
+        while !Task.isCancelled, isLive(link) {
             // Activity first: it is small, and a long drain of queued batches
             // must not keep the phone's history empty if the connection is short.
             await syncActivity(link)
@@ -1557,10 +1590,11 @@ actor MobileService: MobileBackend {
 
     // MARK: - Configuration
 
-    /// Sends the current configuration to the connected phone, if there is one.
+    /// Sends the current configuration to every connected phone.
     func pushConfiguration() async {
-        guard let link else { return }
-        await pushConfiguration(to: link)
+        await withTaskGroup(of: Void.self) { group in
+            for link in links { group.addTask { await self.pushConfiguration(to: link) } }
+        }
     }
 
     /// Calls `config_apply` on `link` and records the revision the phone says it holds.
@@ -1600,7 +1634,7 @@ actor MobileService: MobileBackend {
         return store
     }
 
-    /// Records a tool call in the Mac's activity history and pushes it to the connected phone.
+    /// Records a tool call in the Mac's activity history and pushes it to the connected phones.
     func recordActivity(_ event: MobileActivityEvent) async {
         let store: MobileActivityStore
         do {
@@ -1610,8 +1644,8 @@ actor MobileService: MobileBackend {
             return
         }
         _ = await store.record(event)
-        if let link {
-            await syncActivity(link)
+        await withTaskGroup(of: Void.self) { group in
+            for link in links { group.addTask { await self.syncActivity(link) } }
         }
     }
 
@@ -1637,21 +1671,21 @@ actor MobileService: MobileBackend {
             log.error("Couldn't open the mobile activity store: \(error.localizedDescription, privacy: .private)")
             return
         }
-        if syncingActivity {
-            needsActivitySync = true
+        let device = link.device.id
+        guard syncingActivity.insert(device).inserted else {
+            needsActivitySync.insert(device)
             return
         }
-        syncingActivity = true
-        defer { syncingActivity = false }
+        defer { syncingActivity.remove(device) }
 
         var activeLink: (any MobilePeerLink)? = link
         repeat {
-            needsActivitySync = false
-            while let current = activeLink, self.link === current {
+            needsActivitySync.remove(device)
+            while let current = activeLink, isLive(current) {
                 let pending = await store.pendingEvents(for: current.device.id)
                 guard !pending.isEmpty else { break }
                 do {
-                    let request = MobileActivitySyncRequest(events: pending)
+                    let request = MobileActivitySyncRequest(events: pending, source: await store.source)
                     let arguments = try JSONDecoder().decode(
                         [String: Value].self,
                         from: MobileCoding.encoder.encode(request)
@@ -1675,28 +1709,28 @@ actor MobileService: MobileBackend {
                     return
                 }
             }
-            activeLink = self.link
-        } while needsActivitySync && activeLink != nil
+            activeLink = liveLink(to: device)
+        } while needsActivitySync.contains(device) && activeLink != nil
     }
 
     /// Pulls queued batches from the phone, applies each to the cache,
     /// and acknowledges it so that the phone can drop it.
     private func drain(_ link: any MobilePeerLink) async {
-        guard !draining else {
-            needsDrain = true
+        let device = link.device.id
+        guard draining.insert(device).inserted else {
+            needsDrain.insert(device)
             return
         }
-        draining = true
-        defer { draining = false }
+        defer { draining.remove(device) }
         var activeLink: (any MobilePeerLink)? = link
         repeat {
-            needsDrain = false
-            guard let current = activeLink, self.link === current else { break }
+            needsDrain.remove(device)
+            guard let current = activeLink, isLive(current) else { break }
             do {
                 let cache = try openCache()
                 var cacheID = try await cache.cacheID()
                 for _ in 0 ..< 1_000 {
-                    guard self.link === current else { break }
+                    guard isLive(current) else { break }
                     let text = try await current.call(MobileLink.pullTool, ["cache": .string(cacheID)])
                     let batch = try MobileCoding.decoder.decode(MobileBatch.self, from: Data(text.utf8))
                     guard batch.sequence > 0 else { break }
@@ -1721,8 +1755,8 @@ actor MobileService: MobileBackend {
                 }
                 break
             }
-            activeLink = self.link
-        } while needsDrain && activeLink != nil
+            activeLink = liveLink(to: device)
+        } while needsDrain.contains(device) && activeLink != nil
     }
 
     // MARK: - Approvals
@@ -2153,16 +2187,27 @@ struct MobileConfigurationLedger: @unchecked Sendable {
     private static let log = Logger.service("mobile")
 
     let defaults: UserDefaults
+    static let macKey = "mobileConfigMac"
     static let revisionKey = "mobileConfigRevision"
     static let contentKey = "mobileConfigContent"
     static let appliedKey = "mobileConfigApplied"
 
     var revision: Int { defaults.integer(forKey: Self.revisionKey) }
 
+    /// Names this Mac in its configurations.
+    private var mac: String {
+        if let saved = defaults.string(forKey: Self.macKey) { return saved }
+        let new = UUID().uuidString
+        defaults.set(new, forKey: Self.macKey)
+        return new
+    }
+
     func configuration(for state: MobileMacState) -> MobileConfiguration {
+        var configuration = MobileConfigurationBuilder.build(state, revision: 0)
+        configuration.mac = mac
         let content: Data
         do {
-            content = try MobileCoding.encoder.encode(MobileConfigurationBuilder.build(state, revision: 0))
+            content = try MobileCoding.encoder.encode(configuration)
         } catch {
             Self.log.error(
                 "Couldn't encode the mobile configuration content: \(error.localizedDescription, privacy: .private)"
@@ -2175,7 +2220,8 @@ struct MobileConfigurationLedger: @unchecked Sendable {
             defaults.set(revision, forKey: Self.revisionKey)
             defaults.set(content, forKey: Self.contentKey)
         }
-        return MobileConfigurationBuilder.build(state, revision: revision)
+        configuration.revision = revision
+        return configuration
     }
 
     func appliedRevision(for device: String) -> Int? {

@@ -92,6 +92,9 @@ struct MobileConfiguration: Codable, Equatable, Sendable {
     var schema = MobileConfiguration.schema
     /// Goes up by one each time the Mac's offer changes. A phone never applies an older one.
     var revision: Int
+    /// Tells this Mac from the owner's others, which share the phone's pairing and count their own revisions.
+    /// Unlike the names, it stays the same. Absent from an older Mac.
+    var mac: String?
     var macName: String
     /// The Mac's Bonjour service name.
     var service: String
@@ -124,7 +127,7 @@ struct MobileConfiguration: Codable, Equatable, Sendable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case schema, revision, macName, service, recommendedMode, routes, disabledRoutes, features
+        case schema, revision, mac, macName, service, recommendedMode, routes, disabledRoutes, features
     }
 
     /// A route from a newer Mac that this phone doesn't know decodes to nil and is skipped.
@@ -139,6 +142,7 @@ struct MobileConfiguration: Codable, Equatable, Sendable {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         schema = try container.decodeIfPresent(Int.self, forKey: .schema) ?? 1
         revision = try container.decode(Int.self, forKey: .revision)
+        mac = try container.decodeIfPresent(String.self, forKey: .mac)
         macName = try container.decodeIfPresent(String.self, forKey: .macName) ?? ""
         service = try container.decode(String.self, forKey: .service)
         let mode = try container.decodeIfPresent(String.self, forKey: .recommendedMode)
@@ -151,10 +155,17 @@ struct MobileConfiguration: Codable, Equatable, Sendable {
     }
 
     /// Whether a phone holding `current` should replace it with this one.
-    /// An equal or older revision never replaces a newer one.
+    /// An equal or older revision never replaces a newer one, and neither does another Mac's configuration:
+    /// a phone that reached it through the hub goes on trying its own Mac first.
     func supersedes(_ current: MobileConfiguration?) -> Bool {
         guard let current else { return true }
-        return revision > current.revision
+        return isFromSameMac(as: current) && revision > current.revision
+    }
+
+    func isFromSameMac(as other: MobileConfiguration) -> Bool {
+        if let mac, let otherMac = other.mac { return mac == otherMac }
+        // One of them was saved or sent by an app from before `mac` existed.
+        return mac == nil && other.mac == nil || service == other.service
     }
 
     func route(_ kind: MobileRouteKind) -> MobileRoute? {

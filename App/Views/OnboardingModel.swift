@@ -21,7 +21,7 @@ final class OnboardingModel: ObservableObject {
 
     @Published private(set) var navigator: OnboardingNavigator
     @Published private(set) var pairedDevices: [MobileDevice] = []
-    @Published private(set) var connectedDevice: MobileDevice?
+    @Published private(set) var connectedDevices: Set<String> = []
     @Published private(set) var pairingCode: MobilePairingCode?
     @Published private(set) var pairingExpires: Date?
     @Published private(set) var pairingError: String?
@@ -299,7 +299,7 @@ final class OnboardingModel: ObservableObject {
     private func refreshDevices() async {
         let devices = await MobileService.shared.devices
         pairedDevices = devices
-        connectedDevice = await MobileService.shared.connectedDevice
+        connectedDevices = Set(await MobileService.shared.connectedTransports.keys)
     }
 
     /// While the iPhone step is showing, watch for a phone to pair and move on by itself when one does.

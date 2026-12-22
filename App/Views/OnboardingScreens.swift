@@ -525,7 +525,7 @@ struct IPhoneScreen: View {
                 } else {
                     ForEach(model.pairedDevices) { device in
                         Label(
-                            device.name + (model.connectedDevice?.id == device.id ? ", connected" : ", paired"),
+                            device.name + (model.connectedDevices.contains(device.id) ? ", connected" : ", paired"),
                             systemImage: "iphone"
                         )
                         .font(.headline)

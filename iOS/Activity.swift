@@ -13,18 +13,13 @@ final class PhoneActivityStore: ObservableObject {
 
     private static let log = Logger(subsystem: "co.dododo.iMCP.iOS", category: "activity")
 
-    private struct Snapshot: Codable {
-        var events: [MobileActivityEvent]
-        var highestAckedSequence: Int64
-        var clearedThroughSequence: Int64
-    }
-
     @Published private(set) var events: [MobileActivityEvent] = []
 
     private let url: URL?
     private let maxEvents: Int
-    private var highestAckedSequence: Int64 = 0
-    private var clearedThroughSequence: Int64 = 0
+    private var history = MobileActivityHistory() {
+        didSet { events = history.events }
+    }
     /// Whether the saved history has been read. A launch while the phone is locked can't read it,
     /// and saving before it has been read would replace the history with what arrived since.
     private var loaded = false
@@ -39,44 +34,19 @@ final class PhoneActivityStore: ObservableObject {
     }
 
     func sync(_ request: MobileActivitySyncRequest) -> MobileActivitySyncResponse {
-        let maxIncoming = request.events.map(\.sequence).max() ?? 0
-        // If the Mac sequence restarted (e.g. Mac cache/activity reset), allow new sequence range.
-        if maxIncoming > 0, maxIncoming < clearedThroughSequence,
-            request.events.contains(where: { $0.sequence == 1 })
-        {
-            clearedThroughSequence = 0
-            highestAckedSequence = 0
-        }
-
-        let eligible = request.events.filter { $0.sequence > clearedThroughSequence }
-        if !eligible.isEmpty {
-            var byID = Dictionary(events.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-            for event in eligible {
-                byID[event.id] = event
-            }
-            let sorted = byID.values.sorted {
-                if $0.sequence != $1.sequence { return $0.sequence > $1.sequence }
-                return $0.timestamp > $1.timestamp
-            }
-            events = Array(sorted.prefix(maxEvents))
-        }
-
-        highestAckedSequence = max(highestAckedSequence, maxIncoming)
+        let acked = history.add(request, limit: maxEvents)
         save()
-        // Only what this Mac sent: another paired Mac counts its events on its own.
-        return MobileActivitySyncResponse(ackedSequence: maxIncoming)
+        return MobileActivitySyncResponse(ackedSequence: acked)
     }
 
     func clear() {
-        clearedThroughSequence = max(clearedThroughSequence, highestAckedSequence)
-        events = []
+        loadIfNeeded()
+        history.clear()
         save()
     }
 
     func reset() {
-        events = []
-        highestAckedSequence = 0
-        clearedThroughSequence = 0
+        history = MobileActivityHistory()
         if let url {
             try? FileManager.default.removeItem(at: url)
         }
@@ -113,27 +83,14 @@ final class PhoneActivityStore: ObservableObject {
         loaded = true
         // Files from earlier builds had the default protection.
         try? FileManager.default.setAttributes([.protectionKey: Self.protection], ofItemAtPath: url.path)
-        let snapshot: Snapshot
         do {
-            snapshot = try MobileCoding.decoder.decode(Snapshot.self, from: data)
+            let saved = try MobileCoding.decoder.decode(MobileActivityHistory.self, from: data)
+            history.restore(saved, limit: maxEvents)
         } catch {
             Self.log.error(
                 "Couldn't decode the saved activity history at \(url.path, privacy: .private): \(error.localizedDescription, privacy: .private)"
             )
-            return
         }
-        // Events that arrived before the history could be read come first, then the saved ones.
-        highestAckedSequence = max(highestAckedSequence, snapshot.highestAckedSequence)
-        clearedThroughSequence = max(clearedThroughSequence, snapshot.clearedThroughSequence)
-        let saved = snapshot.events.filter { $0.sequence > clearedThroughSequence }
-        let byID = Dictionary((events + saved).map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-        events = Array(
-            byID.values.sorted {
-                if $0.sequence != $1.sequence { return $0.sequence > $1.sequence }
-                return $0.timestamp > $1.timestamp
-            }
-            .prefix(maxEvents)
-        )
     }
 
     /// Reads the saved history if a launch while the phone was locked couldn't.
@@ -147,14 +104,9 @@ final class PhoneActivityStore: ObservableObject {
             load()
             guard loaded else { return }
         }
-        let snapshot = Snapshot(
-            events: events,
-            highestAckedSequence: highestAckedSequence,
-            clearedThroughSequence: clearedThroughSequence
-        )
         let data: Data
         do {
-            data = try MobileCoding.encoder.encode(snapshot)
+            data = try MobileCoding.encoder.encode(history)
         } catch {
             Self.log.error(
                 "Couldn't encode the activity history to save at \(url.path, privacy: .private): \(error.localizedDescription, privacy: .private)"

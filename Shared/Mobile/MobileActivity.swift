@@ -105,8 +105,99 @@ enum ToolDescription {
 
 struct MobileActivitySyncRequest: Codable, Equatable, Sendable {
     var events: [MobileActivityEvent]
+    /// Which history the events' sequence numbers count in: each Mac numbers its own, and starts a new one
+    /// when its history is lost. Absent from an older Mac.
+    var source: String?
 }
 
 struct MobileActivitySyncResponse: Codable, Equatable, Sendable {
     var ackedSequence: Int64
+}
+
+/// The activity that a phone keeps from every Mac it works for, and how far the person cleared each one's.
+struct MobileActivityHistory: Codable, Equatable, Sendable {
+    private(set) var events: [MobileActivityEvent] = []
+    private var highest: [String: Int64] = [:]
+    private var cleared: [String: Int64] = [:]
+    /// Where each event came from, by event ID.
+    private var sources: [String: String] = [:]
+
+    private enum CodingKeys: String, CodingKey {
+        case events, highest, cleared, sources
+        // What a phone saved when it kept one position for all Macs.
+        case highestAckedSequence, clearedThroughSequence
+    }
+
+    /// The source of events from a Mac that doesn't name one.
+    private static let unnamed = ""
+
+    init() {}
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        events = try container.decode([MobileActivityEvent].self, forKey: .events)
+        sources = try container.decodeIfPresent([String: String].self, forKey: .sources) ?? [:]
+        highest =
+            try container.decodeIfPresent([String: Int64].self, forKey: .highest)
+            ?? [Self.unnamed: container.decodeIfPresent(Int64.self, forKey: .highestAckedSequence) ?? 0]
+        cleared =
+            try container.decodeIfPresent([String: Int64].self, forKey: .cleared)
+            ?? [Self.unnamed: container.decodeIfPresent(Int64.self, forKey: .clearedThroughSequence) ?? 0]
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(events, forKey: .events)
+        try container.encode(highest, forKey: .highest)
+        try container.encode(cleared, forKey: .cleared)
+        try container.encode(sources, forKey: .sources)
+    }
+
+    /// Takes the events that a Mac sent, and returns the number to acknowledge.
+    mutating func add(_ request: MobileActivitySyncRequest, limit: Int) -> Int64 {
+        let source = request.source ?? Self.unnamed
+        let newest = request.events.map(\.sequence).max() ?? 0
+        // An older Mac doesn't say that its numbering started over.
+        if request.source == nil, newest > 0, newest < cleared[source] ?? 0,
+            request.events.contains(where: { $0.sequence == 1 })
+        {
+            cleared[source] = 0
+            highest[source] = 0
+        }
+        for event in request.events { sources[event.id.uuidString] = source }
+        highest[source] = max(highest[source] ?? 0, newest)
+        merge(request.events, limit: limit)
+        return newest
+    }
+
+    /// Removes every event, and keeps the ones removed from coming back if a Mac sends them again.
+    mutating func clear() {
+        cleared.merge(highest) { max($0, $1) }
+        events = []
+        sources = [:]
+    }
+
+    /// Adds what was saved earlier to what arrived before it could be read.
+    mutating func restore(_ saved: MobileActivityHistory, limit: Int) {
+        highest.merge(saved.highest) { max($0, $1) }
+        cleared.merge(saved.cleared) { max($0, $1) }
+        sources.merge(saved.sources) { current, _ in current }
+        merge(saved.events, limit: limit)
+    }
+
+    /// Newest first. Sequences from different Macs don't compare, so the time decides.
+    private mutating func merge(_ added: [MobileActivityEvent], limit: Int) {
+        let byID = Dictionary((added + events).map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        events = Array(
+            byID.values
+                .filter { $0.sequence > cleared[sources[$0.id.uuidString] ?? Self.unnamed] ?? 0 }
+                .sorted {
+                    if $0.timestamp != $1.timestamp { return $0.timestamp > $1.timestamp }
+                    return $0.sequence > $1.sequence
+                }
+                .prefix(limit)
+        )
+        let kept = Set(events.map(\.id.uuidString))
+        sources = sources.filter { kept.contains($0.key) }
+    }
 }

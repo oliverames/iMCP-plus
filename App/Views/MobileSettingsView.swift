@@ -6,8 +6,8 @@ import SwiftUI
 struct MobileSettingsView: View {
     @ObservedObject var serverController: ServerController
     @State private var devices: [MobileDevice] = []
-    @State private var connected: MobileDevice?
-    @State private var connectedTransport: MobileTransportMode?
+    /// How each connected device reaches this Mac, by device ID.
+    @State private var connected: [String: MobileTransportMode] = [:]
     @State private var code: MobilePairingCode?
     @State private var expires: Date?
     @State private var error: String?
@@ -179,7 +179,7 @@ struct MobileSettingsView: View {
     // MARK: Rows
 
     private func deviceRow(_ device: MobileDevice) -> some View {
-        let isConnected = connected?.id == device.id
+        let isConnected = connected[device.id] != nil
         return VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 10) {
                 SettingsIcon(
@@ -201,8 +201,8 @@ struct MobileSettingsView: View {
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                         }
-                        if isConnected, let connectedTransport {
-                            Text("via \(connectedTransport.shortLabel)")
+                        if let transport = connected[device.id] {
+                            Text("via \(transport.shortLabel)")
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                         }
@@ -305,8 +305,7 @@ struct MobileSettingsView: View {
         let service = MobileService.shared
         let before = devices
         devices = await service.devices
-        connected = await service.connectedDevice
-        connectedTransport = await service.connectedTransport
+        connected = await service.connectedTransports
         routes = MobileConfigurationBuilder.entries(await service.currentState)
         siriWritesDevices = Set(UserDefaults.standard.stringArray(forKey: SiriWrites.defaultsKey) ?? [])
         let pairing = await service.isPairing
