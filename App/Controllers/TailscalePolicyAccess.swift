@@ -712,7 +712,9 @@ final class TailscaleAccessController: ObservableObject {
         do {
             let snapshot = try await makeService(credential).fetchPolicy()
             switch try TailscalePolicyEdit.apply(to: snapshot.data, target: target) {
-            case .alreadyAllowed: phase = .alreadyAllowed
+            case .alreadyAllowed:
+                phase = .alreadyAllowed
+                discardCredential()
             case .updated(let data): phase = .review(Plan(target: target, newPolicy: data, etag: snapshot.etag))
             }
         } catch {
@@ -738,6 +740,7 @@ final class TailscaleAccessController: ObservableObject {
                 return
             }
             phase = .done
+            discardCredential()
         } catch {
             fail(error)
         }
@@ -746,9 +749,23 @@ final class TailscaleAccessController: ObservableObject {
     func cancelReview() { phase = .idle }
 
     func removeCredential() {
-        try? vault.remove()
-        hasCredential = false
+        discardCredential()
         phase = .idle
+    }
+
+    /// Each window has its own controller, so another one may have saved or removed the credential.
+    func refreshCredential() {
+        hasCredential = ((try? vault.load()) ?? nil) != nil
+    }
+
+    /// The credential can rewrite the whole policy, so it doesn't stay once the change is made.
+    private func discardCredential() {
+        do {
+            try vault.remove()
+        } catch {
+            log.error("Couldn't remove the Tailscale credential: \(error.localizedDescription, privacy: .public)")
+        }
+        refreshCredential()
     }
 
     private func fail(_ error: Error) {

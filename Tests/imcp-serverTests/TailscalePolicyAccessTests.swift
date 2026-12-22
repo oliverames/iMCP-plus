@@ -203,14 +203,18 @@ final class TailscaleAccessControllerTests: XCTestCase {
         XCTAssertEqual(controller.phase, .done)
         XCTAssertEqual(service.replaced.count, 1)
         XCTAssertEqual(service.replaced[0].1, "\"e1\"")
+        XCTAssertNil(try store.read(), "the token is used once")
+        XCTAssertFalse(controller.hasCredential)
     }
 
-    func testAlreadyAllowedWritesNothing() async {
+    func testAlreadyAllowedWritesNothing() async throws {
         let service = FakePolicyService(policy: #"{"nodeAttrs":[{"target":["*"],"attr":["funnel"]}]}"#)
-        let (controller, _) = make(service)
+        let (controller, store) = make(service)
         await controller.useCredential("tskey-api-1", target: target)
         XCTAssertEqual(controller.phase, .alreadyAllowed)
         XCTAssertTrue(service.replaced.isEmpty)
+        XCTAssertNil(try store.read())
+        XCTAssertFalse(controller.hasCredential)
     }
 
     func testHuJSONPolicyIsEditedAndVerified() async {
@@ -232,6 +236,7 @@ final class TailscaleAccessControllerTests: XCTestCase {
         await controller.useCredential("tskey-api-1", target: target)
         await controller.confirm()
         XCTAssertEqual(controller.phase, .failed(TailscaleAPIError.policyChanged.localizedDescription))
+        XCTAssertTrue(controller.hasCredential, "the person can try again")
     }
 
     func testReadBackThatLacksTheChangeIsAFailure() async {

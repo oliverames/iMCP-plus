@@ -734,6 +734,8 @@ final class ServerController: ObservableObject {
 
     /// Logs iMCP's node out of the tailnet.
     func logOutOfRemoteAccess() {
+        // Earlier builds kept this after its one use.
+        try? TailscaleCredentialVault().remove()
         afterRemoteAccessConfiguration { await $0.logOut() }
     }
 

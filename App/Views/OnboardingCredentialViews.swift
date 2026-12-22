@@ -150,7 +150,7 @@ struct TailscaleAutoEnable: View {
     private func credentialEntry(target: String) -> some View {
         VStack(alignment: .leading, spacing: OnboardingSpacing.small) {
             Text(
-                "Paste a Tailscale API access token, or the secret of an OAuth client, that can edit access controls. iMCP keeps it in your Keychain."
+                "Paste a Tailscale API access token, or the secret of an OAuth client, that can edit access controls. iMCP+ keeps it in your Keychain only until the change is made."
             )
             .font(.caption)
             .foregroundStyle(.secondary)
@@ -188,6 +188,7 @@ struct TailscaleAutoEnable: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
         }
+        .onAppear { access.refreshCredential() }
     }
 
     private func review(_ plan: TailscaleAccessController.Plan) -> some View {
