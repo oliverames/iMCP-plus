@@ -3343,6 +3343,51 @@ final class CloudflareTunnelTests: XCTestCase {
         XCTAssertEqual(runner.terminatedCount, 1)
     }
 
+    @MainActor
+    func testLoggingOutLastsUntilTheNextSignIn() async throws {
+        let suite = "CloudflareTests.\(UUID())"
+        let defaults = try XCTUnwrap(TestDefaults.suite(named: suite))
+        let folder = FileManager.default.temporaryDirectory.appending(path: suite)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        addTeardownBlock {
+            defaults.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: folder)
+        }
+        let certs = (container: folder.appending(path: "cert.pem"), own: folder.appending(path: "own.pem"))
+        for url in [certs.container, certs.own] {
+            try Self.makeCertPEM(accountID: "acc", zoneID: "zone", apiToken: "api")
+                .write(to: url, atomically: true, encoding: .utf8)
+        }
+        let secrets = InMemoryCloudflareSecretStorage()
+        let api = cloudflareAPI(token: LockedBox("token"))
+        func launch() -> CloudflareTunnelController {
+            CloudflareTunnelController(
+                secretStorage: secrets,
+                defaults: defaults,
+                httpTransport: api.transport,
+                processRunner: FakeCloudflareProcessRunner(),
+                containerCertURL: certs.container,
+                certSearchURLs: [certs.container, certs.own],
+                computerName: "Test Mac"
+            )
+        }
+        let first = launch()
+        XCTAssertNotNil(first.account)
+        first.logOut()
+        XCTAssertFalse(FileManager.default.fileExists(atPath: certs.container.path))
+
+        let second = launch()
+        XCTAssertNil(second.account)
+        XCTAssertNil(try secrets.load())
+        // The person's own certificate is offered, not used.
+        XCTAssertEqual(second.detectedCertURL, certs.own)
+
+        await second.useDetectedCert()
+        XCTAssertNotNil(second.account)
+        try secrets.clear()
+        XCTAssertNotNil(launch().account)
+    }
+
     // MARK: Starting without Cloudflare's API
 
     /// Answers like Cloudflare with one zone and one tunnel, whose run token is `token`. Fails while that is `nil`.

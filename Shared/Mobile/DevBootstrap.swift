@@ -50,6 +50,8 @@ enum DevBootstrap {
     static let macCloudflareHostMigratedKey = "devBootstrap.macCloudflareHostMigrated.v2"
     /// Asks `CloudflareTunnelController` to replace its saved account with the bootstrap's `cert.pem`.
     static let macReplaceCloudflareAccountKey = "devBootstrap.replaceCloudflareAccount"
+    /// Set while the owner is logged out of Cloudflare, so that nothing signs this Mac in again by itself.
+    static let macCloudflareSignedOutKey = "cloudflareSignedOut"
     static let macFailoverSeededKey = "devBootstrap.macFailoverSeeded"
 
     static var deviceID: String {
@@ -207,7 +209,7 @@ enum DevBootstrap {
                 }
             }
 
-            if let certData = cloudflareCertData,
+            if let certData = cloudflareCertData, !defaults.bool(forKey: macCloudflareSignedOutKey),
                 !FileManager.default.fileExists(atPath: containerCertURL.path)
             {
                 let dir = containerCertURL.deletingLastPathComponent()
@@ -347,7 +349,9 @@ enum DevBootstrap {
         /// Moves a Mac that the old bootstrap seeded (or that has no hostname) to the bootstrap's current hostname,
         /// mobile URL, and Cloudflare account. A hostname the owner chose is left alone.
         static func migrateLegacyCloudflareHostIfNeeded(defaults: UserDefaults, containerCertURL: URL) {
-            guard isConfigured, !defaults.bool(forKey: macCloudflareHostMigratedKey) else { return }
+            guard isConfigured, !defaults.bool(forKey: macCloudflareHostMigratedKey),
+                !defaults.bool(forKey: macCloudflareSignedOutKey)
+            else { return }
             defer { defaults.set(true, forKey: macCloudflareHostMigratedKey) }
             guard let host = cloudflareHostname else { return }
             let current = (defaults.string(forKey: "cloudflareTunnelHostname") ?? "")

@@ -1403,10 +1403,12 @@ final class CloudflareTunnelController: ObservableObject {
                     let account = try? CloudflareAccount.parseCertPEM(data: data)
                 {
                     try? secretStorage.save(account)
+                    defaults.removeObject(forKey: DevBootstrap.macCloudflareSignedOutKey)
                 }
                 defaults.removeObject(forKey: DevBootstrap.macReplaceCloudflareAccountKey)
             }
             if let token = DevBootstrap.cloudflareTunnelToken,
+                !defaults.bool(forKey: DevBootstrap.macCloudflareSignedOutKey),
                 let keychain = secretStorage as? KeychainCloudflareSecretStorage,
                 (try? keychain.loadRunToken()) == nil
             {
@@ -1560,7 +1562,9 @@ final class CloudflareTunnelController: ObservableObject {
             Task { [weak self] in
                 await self?.refreshZones()
             }
-        } else if let discovered = CloudflareAccount.discoverLocalCertAccount(searchURLs: certSearchURLs) {
+        } else if !defaults.bool(forKey: DevBootstrap.macCloudflareSignedOutKey),
+            let discovered = CloudflareAccount.discoverLocalCertAccount(searchURLs: certSearchURLs)
+        {
             detectedCertURL = discovered.url
             account = discovered.account
             try? secretStorage.save(discovered.account)
@@ -1729,6 +1733,10 @@ final class CloudflareTunnelController: ObservableObject {
     func logOut() {
         disconnect()
         try? secretStorage.clear()
+        // The browser sign-in's copy of the account. One in ~/.cloudflared belongs to the person's own cloudflared.
+        try? FileManager.default.removeItem(at: containerCertURL)
+        defaults.set(true, forKey: DevBootstrap.macCloudflareSignedOutKey)
+        refreshEnvironment()
         defaults.removeObject(forKey: DefaultsKey.hostname)
         defaults.removeObject(forKey: DefaultsKey.zoneID)
         defaults.removeObject(forKey: DefaultsKey.tunnelID)
@@ -2085,6 +2093,7 @@ final class CloudflareTunnelController: ObservableObject {
     private func saveAndActivateAccount(_ newAccount: CloudflareAccount) throws {
         try secretStorage.save(newAccount)
         try? secretStorage.saveTunnel(nil)
+        defaults.removeObject(forKey: DevBootstrap.macCloudflareSignedOutKey)
         account = newAccount
     }
 

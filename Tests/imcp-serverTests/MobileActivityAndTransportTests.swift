@@ -699,6 +699,11 @@ final class MobileActivityAndTransportTests: XCTestCase {
             if let certData = DevBootstrap.cloudflareCertData {
                 XCTAssertTrue(FileManager.default.fileExists(atPath: certURL.path))
                 XCTAssertNoThrow(try CloudflareAccount.parseCertPEM(data: certData))
+
+                try FileManager.default.removeItem(at: certURL)
+                defaults.set(true, forKey: DevBootstrap.macCloudflareSignedOutKey)
+                DevBootstrap.seedMacDefaultsAndCertIfNeeded(defaults: defaults, containerCertURL: certURL)
+                XCTAssertFalse(FileManager.default.fileExists(atPath: certURL.path))
             }
 
             // Explicit unpairing prevents re-seeding on later launches.
