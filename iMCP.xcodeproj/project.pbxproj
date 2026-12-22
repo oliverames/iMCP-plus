@@ -281,6 +281,7 @@
 		E7C200000000000000112070 /* PermissionCheckTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = E7C100000000000000112070 /* PermissionCheckTests.swift */; };
 		E91000000000000000000002 /* ../../App/Services/NotesWorkspace.swift in Sources */ = {isa = PBXBuildFile; fileRef = E91000000000000000000001 /* ../../App/Services/NotesWorkspace.swift */; };
 		E92000000000000000000002 /* ../../App/Services/NotesTemplateDraft.swift in Sources */ = {isa = PBXBuildFile; fileRef = E92000000000000000000001 /* ../../App/Services/NotesTemplateDraft.swift */; };
+		E94000000000000000000002 /* ../../App/Views/NotesTemplateEditorModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = E94000000000000000000001 /* ../../App/Views/NotesTemplateEditorModel.swift */; };
 		E93000000000000000000002 /* ../../App/Services/NotesWorkspaceView.swift in Sources */ = {isa = PBXBuildFile; fileRef = E93000000000000000000001 /* ../../App/Services/NotesWorkspaceView.swift */; };
 		E91000000000000000000004 /* ../../App/Services/NotesWorkspaceMutate.swift in Sources */ = {isa = PBXBuildFile; fileRef = E91000000000000000000003 /* ../../App/Services/NotesWorkspaceMutate.swift */; };
 		E91000000000000000000006 /* NotesWorkspaceTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = E91000000000000000000005 /* NotesWorkspaceTests.swift */; };
@@ -643,6 +644,7 @@
 		E7C100000000000000112070 /* PermissionCheckTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PermissionCheckTests.swift; sourceTree = "<group>"; };
 		E91000000000000000000001 /* ../../App/Services/NotesWorkspace.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../App/Services/NotesWorkspace.swift; sourceTree = "<group>"; };
 		E92000000000000000000001 /* ../../App/Services/NotesTemplateDraft.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../App/Services/NotesTemplateDraft.swift; sourceTree = "<group>"; };
+		E94000000000000000000001 /* ../../App/Views/NotesTemplateEditorModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../App/Views/NotesTemplateEditorModel.swift; sourceTree = "<group>"; };
 		E93000000000000000000001 /* ../../App/Services/NotesWorkspaceView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../App/Services/NotesWorkspaceView.swift; sourceTree = "<group>"; };
 		E91000000000000000000003 /* ../../App/Services/NotesWorkspaceMutate.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../App/Services/NotesWorkspaceMutate.swift; sourceTree = "<group>"; };
 		E91000000000000000000005 /* NotesWorkspaceTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NotesWorkspaceTests.swift; sourceTree = "<group>"; };
@@ -1149,6 +1151,7 @@
 				D2E000000000000000000011 /* ../../App/Services/NotesInline.swift */,
 				E91000000000000000000001 /* ../../App/Services/NotesWorkspace.swift */,
 				E92000000000000000000001 /* ../../App/Services/NotesTemplateDraft.swift */,
+				E94000000000000000000001 /* ../../App/Views/NotesTemplateEditorModel.swift */,
 				E93000000000000000000001 /* ../../App/Services/NotesWorkspaceView.swift */,
 				E91000000000000000000003 /* ../../App/Services/NotesWorkspaceMutate.swift */,
 				E91000000000000000000005 /* NotesWorkspaceTests.swift */,
@@ -1858,6 +1861,7 @@
 				D2E000000000000000000021 /* ../../App/Services/NotesInline.swift in Sources */,
 				E91000000000000000000002 /* ../../App/Services/NotesWorkspace.swift in Sources */,
 				E92000000000000000000002 /* ../../App/Services/NotesTemplateDraft.swift in Sources */,
+				E94000000000000000000002 /* ../../App/Views/NotesTemplateEditorModel.swift in Sources */,
 				E93000000000000000000002 /* ../../App/Services/NotesWorkspaceView.swift in Sources */,
 				E91000000000000000000004 /* ../../App/Services/NotesWorkspaceMutate.swift in Sources */,
 				E91000000000000000000006 /* NotesWorkspaceTests.swift in Sources */,

@@ -812,6 +812,51 @@ final class NotesOrganizeTests: XCTestCase {
 
     // MARK: The workspace page
 
+    @MainActor
+    func testTemplateEditorSavesImportsAndDeletes() throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("imcp-template-editor-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let model = NotesTemplateEditorModel(store: NotesTemplateStore(directory: directory))
+        XCTAssertFalse(model.isDirty)
+        model.draft.name = "Mine"
+        XCTAssertTrue(model.isDirty)
+        XCTAssertTrue(model.save(as: "mine", replacing: false))
+        XCTAssertEqual(model.savedNames, ["mine"])
+        XCTAssertFalse(model.isDirty)
+
+        // A name that is taken is replaced only on request.
+        XCTAssertFalse(model.save(as: "mine", replacing: false))
+        XCTAssertNotNil(model.errorMessage)
+        XCTAssertTrue(model.save(as: "mine", replacing: true))
+        XCTAssertNil(model.errorMessage)
+
+        let file = directory.appendingPathComponent("import.txt")
+        try model.draft.json(full: true).write(to: file, atomically: true, encoding: .utf8)
+        model.startNew()
+        XCTAssertNil(model.openName)
+        model.importFile(file)
+        XCTAssertNil(model.errorMessage)
+        XCTAssertEqual(model.draft.name, "Mine")
+        XCTAssertTrue(model.isDirty)
+
+        // A file that isn't a template changes nothing.
+        let before = model.draft
+        try "not json".write(to: file, atomically: true, encoding: .utf8)
+        model.importFile(file)
+        XCTAssertNotNil(model.errorMessage)
+        XCTAssertEqual(model.draft, before)
+
+        // After a delete, what was open stays in the window and counts as unsaved.
+        model.open("mine")
+        XCTAssertEqual(model.openName, "mine")
+        model.deleteOpen()
+        XCTAssertEqual(model.savedNames, [])
+        XCTAssertNil(model.openName)
+        XCTAssertEqual(model.draft.name, "Mine")
+        XCTAssertTrue(model.isDirty)
+    }
+
     func testWorkspaceOpensToOneThing() throws {
         let id = noteUUID
         XCTAssertEqual(try NotesWorkspaceViewTools.target([:]), [:])

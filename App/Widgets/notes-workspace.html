@@ -953,9 +953,10 @@ function askText({ heading, label, placeholder, action, run }) {
     return { heading, body: [el("p", { class: "muted" }, label), input], buttons: [el("button", { class: "btn primary", onclick: submit }, action)] };
   });
 }
-function newFolder(account = S.boot.accounts[0]) {
-  if (account) askText({ heading: "New Folder", label: `In ${account.name}`, placeholder: "Name", action: "Create", async run(name) {
-    await Host.change("notes_mkfolder", { name, account: account.identifier || account.name });
+/// Notes picks its default account when none is named.
+function newFolder(account) {
+  askText({ heading: "New Folder", label: account ? `In ${account.name}` : "In your default account", placeholder: "Name", action: "Create", async run(name) {
+    await Host.change("notes_mkfolder", { name, ...(account && { account: account.name }) });
     say(`Created ${name}`);
     await loadBoot();
   } });

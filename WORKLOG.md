@@ -14,6 +14,8 @@ The page was tried in a browser against made-up notes, in light and dark and at 
 
 254 tests passed in the Notes, tool-list, card and server-skill classes, and the Mac app builds. The template window was rendered in light and dark with `--settings-tab=templates`. Snapshots leave out the sidebar of any split view, the Settings window's too, so its element list hasn't been seen yet. Neither screen has been installed, and the page hasn't been opened in an AI app or against real notes.
 
+A second pass covered new notes and folders, moves (one, several and by dragging), pins, tags, exports, saved files, transcripts, settings, saved searches, paging and the inline size. It found that the page named a new folder's account by its identifier, which `notes_create_folder` doesn't take; it now sends the account's name. The made-up notes had accepted either, so compare the page's arguments with the tools' own code, not only with a mock. Saving, replacing, importing and deleting a template are covered by a test of the editor's model.
+
 ## 2026-12-21 - Audit for vulnerabilities, bugs and slow paths
 
 **What changed**
