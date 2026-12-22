@@ -101,6 +101,13 @@ struct RemoteAccessSettingsView: View {
                 RowLabel(title: "Tailscale is on", subtitle: "iMCP+ is a device on your tailnet") {
                     SettingsIcon(symbol: "lock.shield", color: .indigo)
                 }
+                if let expires = endpoint.signInExpires, expires < Date.now.addingTimeInterval(14 * 24 * 3600) {
+                    Label(
+                        "Your Tailscale sign-in ends on \(expires.formatted(date: .long, time: .omitted)). Devices can't connect after that until you sign in again.",
+                        systemImage: "calendar.badge.exclamationmark"
+                    )
+                    .foregroundStyle(.secondary)
+                }
                 if remote.remoteSelection == .funnel, endpoint.funnelCapabilityGranted == false {
                     FunnelACLGuidanceView(ipv4Address: endpoint.ipv4Address)
                     TailscaleAutoEnable(access: tailscaleAccess, target: endpoint.ipv4Address, compact: true)

@@ -1122,6 +1122,19 @@ final class TailnetStatusTests: XCTestCase {
         XCTAssertEqual(me.hostNames, ["100.64.0.1", "mac-imcp.example.ts.net", "mac-imcp"])
     }
 
+    func testKeyExpiryIsReadWhenTheNodeHasOne() throws {
+        func expiry(_ field: String) throws -> Date? {
+            let node = #""ID":"nSelf","TailscaleIPs":["100.64.0.1"],"UserID":7"#
+            return try TailnetStatus(json: Data(#"{"BackendState":"Running","Self":{\#(node)\#(field)}}"#.utf8))
+                .keyExpiry
+        }
+        let date = Date(timeIntervalSince1970: 1_800_000_000)
+        XCTAssertEqual(try expiry(#","KeyExpiry":"2027-01-15T08:00:00Z""#), date)
+        XCTAssertEqual(try expiry(#","KeyExpiry":"2027-01-15T08:00:00.000Z""#), date)
+        // Tailscale leaves it out when key expiry is turned off.
+        XCTAssertNil(try expiry(""))
+    }
+
     func testTaggedNode() throws {
         let json = #"""
             {"BackendState":"Running","Self":{"ID":"nSelf","TailscaleIPs":["100.64.0.1"],"UserID":9,"Tags":["tag:server"]}}

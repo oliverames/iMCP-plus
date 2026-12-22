@@ -101,6 +101,8 @@ struct TailnetStatus: Equatable, Sendable {
     var peerNames: [String: String] = [:]
     /// Whether the tailnet policy grants this node the `funnel` capability, when reported in status JSON.
     var funnelCapabilityGranted: Bool? = nil
+    /// When the node's sign-in ends, or `nil` if it doesn't.
+    var keyExpiry: Date? = nil
 
     init(state: State, peerNames: [String: String] = [:], funnelCapabilityGranted: Bool? = nil) {
         self.state = state
@@ -118,6 +120,7 @@ struct TailnetStatus: Equatable, Sendable {
             var UserID: Int64?
             var Tags: [String]?
             var Capabilities: [String]?
+            var KeyExpiry: String?
         }
         struct Status: Decodable {
             var BackendState: String
@@ -162,6 +165,10 @@ struct TailnetStatus: Equatable, Sendable {
                 funnelCapabilityGranted = capabilities.contains {
                     $0 == "funnel" || $0.hasSuffix("/funnel")
                 }
+            }
+            keyExpiry = node.KeyExpiry.flatMap {
+                (try? Date($0, strategy: .iso8601))
+                    ?? (try? Date($0, strategy: Date.ISO8601FormatStyle(includingFractionalSeconds: true)))
             }
             state = .running(
                 TailnetSelf(
@@ -281,6 +288,8 @@ actor RemoteAccessServer {
         var funnelCapabilityGranted: Bool? = nil
         /// The public WebSocket URL for iMCP for iOS when Funnel is active.
         var mobileWebSocketURL: String? = nil
+        /// When the node's Tailscale sign-in ends, or `nil` if it doesn't.
+        var signInExpires: Date? = nil
     }
 
     /// Whether the server is open to the internet.
@@ -807,7 +816,8 @@ actor RemoteAccessServer {
                 ipv6Address: me.ipv6Address,
                 funnel: funnelState,
                 funnelCapabilityGranted: status.funnelCapabilityGranted,
-                mobileWebSocketURL: tailscaleFunnelHost.map(FunnelPolicy.mobileWebSocketURL(host:))
+                mobileWebSocketURL: tailscaleFunnelHost.map(FunnelPolicy.mobileWebSocketURL(host:)),
+                signInExpires: status.keyExpiry
             )
         )
     }
