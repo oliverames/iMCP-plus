@@ -467,7 +467,7 @@ final class RemindersService: Service {
         Tool(
             name: "reminders_lists",
             description:
-                "List available reminder lists with their color and whether they are editable. With Private Reminders features on, each list also carries its icon (symbol) or emoji, group, whether it is a Groceries list, whether it is pinned, and its sharing state; without it, a list says details is basic. counts true adds the number of active, completed, and overdue reminders in each list, subtasks included.",
+                "List available reminder lists with their color and whether they are editable. With Private Reminders features on, each list also carries its icon (symbol) or emoji, group, whether it is a Groceries list, whether it is pinned, and its sharing state; without it, a list says details is basic. An iCloud list has deepLink, which opens it in Reminders, and infoLink, which opens its List Info. counts true adds the number of active, completed, and overdue reminders in each list, subtasks included.",
             inputSchema: .object(
                 properties: [
                     "counts": .boolean(description: "Include the number of reminders in each list by status")
@@ -514,6 +514,7 @@ final class RemindersService: Service {
                 #if os(macOS)
                     row["color"] = .string(reminderList.color.accessibilityName)
                 #endif
+                row.merge(Self.links(for: reminderList)) { $1 }
                 if let found = counts[reminderList.calendarIdentifier] {
                     row["counts"] = found
                 } else if wantsCounts {
@@ -1420,6 +1421,7 @@ final class RemindersService: Service {
             #if os(macOS)
                 created["color"] = .string(list.color.accessibilityName)
             #endif
+            created.merge(Self.links(for: list)) { $1 }
             if let options {
                 created["options"] = try await Self.applyPrivateListOptions(
                     options,
@@ -1818,6 +1820,7 @@ final class RemindersService: Service {
                 "completedCount": .int(reminders.count - active.count),
                 "overdueCount": .int(active.filter { Self.isOverdue($0, now: now, calendar: calendar) }.count),
             ]
+            fields.merge(Self.links(for: list)) { $1 }
             #if os(macOS)
                 fields["color"] = .string(list.color.accessibilityName)
                 if RemindersPrivate.isEnabled() {
@@ -2188,6 +2191,7 @@ final class RemindersService: Service {
             #if os(macOS)
                 updated["color"] = .string(list.color.accessibilityName)
             #endif
+            updated.merge(Self.links(for: list)) { $1 }
             if let options {
                 // A failed private change puts the title and color back, so the call changes all or nothing.
                 var rollback: (() throws -> String)?
@@ -2310,6 +2314,15 @@ final class RemindersService: Service {
     }
 
     /// Why a client can't use this reminder, or nil when its list is shared.
+    /// The links that open an iCloud list in Reminders. No link is known to work for lists in other accounts.
+    private static func links(for list: EKCalendar) -> [String: Value] {
+        guard !list.isSubscribed, list.source?.sourceType == .calDAV, list.source?.title == "iCloud" else { return [:] }
+        return [
+            "deepLink": .string(RemindersDeepLink.listLink(for: list.calendarIdentifier)),
+            "infoLink": .string(RemindersDeepLink.listInfoLink(for: list.calendarIdentifier)),
+        ]
+    }
+
     private func listRefusal(for reminder: EKReminder) -> String? {
         guard let list = reminder.calendar else { return nil }
         do {
