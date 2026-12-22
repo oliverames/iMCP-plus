@@ -836,6 +836,19 @@ final class RemoteAccessBindingTests: XCTestCase {
         XCTAssertEqual(ping.headers[HTTPHeaderName.sessionID], sessionID)
         XCTAssertEqual(stream.statusCode, 200)
 
+        // A client that asks for its listening stream from where it was gets a new one,
+        // but one that asks for the rest of a call's reply is told that it's gone.
+        let again = launch()
+        func resume(_ eventID: String) async -> Int {
+            var message = request(secret: secret, method: "GET", sessionID: sessionID)
+            message.headers["Last-Event-ID"] = eventID
+            return await again.respond(to: message, from: first).statusCode
+        }
+        let reply = await resume("n5_12")
+        XCTAssertEqual(reply, 400)
+        let listening = await resume("g_57")
+        XCTAssertEqual(listening, 200)
+
         // A deleted or re-rolled token takes its sessions with it.
         await restarted.closeSessions(forToken: token.id)
         let gone = await launch().respond(to: rpc("ping", secret: secret, sessionID: sessionID), from: first)

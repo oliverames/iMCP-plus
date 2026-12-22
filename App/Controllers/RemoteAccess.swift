@@ -337,6 +337,8 @@ actor RemoteAccessServer {
         var pendingCalls = 0
         /// Whether the next answered request also tells the client that the tool list changed.
         var announcesToolList = false
+        /// Whether the session was started again under the ID of one that iMCP+ lost.
+        let isRestored: Bool
     }
 
     /// The server that answers the requests of one caller that carry no session (MCP 2026-07-28 and later).
@@ -1679,6 +1681,20 @@ actor RemoteAccessServer {
             let rpcMethod = message.method == "POST" ? Self.rpcMethod(of: message.body) : nil
             if rpcMethod != nil { sessions[sessionID]?.pendingCalls += 1 }
             var response = await session.transport.handleRequest(request)
+            var reopensNotices = false
+            if response.statusCode == 400, session.isRestored, message.method == "GET",
+                request.value(forHeader: HTTPHeaderName.lastEventID)?.hasPrefix("g_") == true
+            {
+                // The client's listening stream was lost with the old session, so give it a new one.
+                // An ID from the reply to one call keeps the 400: a new stream would never bring that reply.
+                let headers = request.headers.filter {
+                    $0.key.caseInsensitiveCompare(HTTPHeaderName.lastEventID) != .orderedSame
+                }
+                response = await session.transport.handleRequest(
+                    MCP.HTTPRequest(method: request.method, headers: headers, body: request.body, path: request.path)
+                )
+                reopensNotices = true
+            }
             if case .stream(let stream) = response.body {
                 sessions[sessionID]?.openStreams += 1
                 if rpcMethod != nil {
@@ -1689,7 +1705,7 @@ actor RemoteAccessServer {
             }
             if rpcMethod == "tools/list", response.statusCode == 200 {
                 await toolListWasFetched(by: caller.id)
-            } else if rpcMethod != nil, sessions[sessionID]?.announcesToolList == true,
+            } else if rpcMethod != nil || reopensNotices, sessions[sessionID]?.announcesToolList == true,
                 case .stream(let stream) = response.body
             {
                 // A client that keeps no stream open for notices (claude.ai keeps none) hears it here.
@@ -2088,7 +2104,8 @@ actor RemoteAccessServer {
             transport: transport,
             server: server,
             lastActivity: Date(),
-            openStreams: openStreams
+            openStreams: openStreams,
+            isRestored: restoredID != nil
         )
         // A client that fetched another list last time, on an older build or under other settings,
         // is told to fetch it again. It is told on every new session until it does.
