@@ -369,6 +369,7 @@ actor RemoteAccessServer {
     /// How long iMCP trusts a whois answer before it asks again.
     private let peerLifetime: TimeInterval
     private let idleSessionTimeout: TimeInterval
+    private let lateAnswerDelay: Duration
     private let makeLocalListener: @Sendable () async throws -> any LocalForwardListener
     /// The OAuth authorization server for public access.
     private let oauthEndpoints: OAuthEndpoints
@@ -445,6 +446,7 @@ actor RemoteAccessServer {
         sessionRecords: RemoteSessionRecords? = RemoteSessionRecords(),
         peerLifetime: TimeInterval = 60,
         idleSessionTimeout: TimeInterval = RemoteAccessServer.sessionIdleTimeout,
+        lateAnswerDelay: Duration = .seconds(20),
         makeLocalListener: @escaping @Sendable () async throws -> any LocalForwardListener = {
             try await LoopbackListener.start()
         },
@@ -460,6 +462,7 @@ actor RemoteAccessServer {
         self.sessionRecords = sessionRecords
         self.peerLifetime = peerLifetime
         self.idleSessionTimeout = idleSessionTimeout
+        self.lateAnswerDelay = lateAnswerDelay
         self.makeLocalListener = makeLocalListener
     }
 
@@ -1628,11 +1631,87 @@ actor RemoteAccessServer {
         }
         guard let running = statelessServers[key] else { return Self.unavailableResponse }
         statelessServers[key]?.lastActivity = Date()
-        let response = await running.transport.handleRequest(request)
+        let response = await Self.answering(request, before: lateAnswerDelay) {
+            await running.transport.handleRequest(request)
+        }
+        statelessServers[key]?.lastActivity = Date()
         if response.statusCode == 200, message.method == "POST", Self.rpcMethod(of: message.body) == "tools/list" {
             await toolListWasFetched(by: caller.id)
         }
         return response
+    }
+
+    /// The answer to `request`, or, if it takes longer than `delay`, a stream that ends with that answer.
+    ///
+    /// Cloudflare gives up on a request that gets no response in about two minutes. A stream starts the response
+    /// right away, and the connection keeps it busy until the answer is there. A client that doesn't take
+    /// event streams waits for the plain answer.
+    static func answering(
+        _ request: MCP.HTTPRequest,
+        before delay: Duration,
+        with handle: @escaping @Sendable () async -> MCP.HTTPResponse
+    ) async -> MCP.HTTPResponse {
+        let accepted = request.value(forHeader: HTTPHeaderName.accept)?.lowercased() ?? ""
+        guard request.method.uppercased() == "POST", accepted.contains("text/event-stream") else {
+            return await handle()
+        }
+        let answer = Task { await handle() }
+        let (firsts, first) = AsyncStream<MCP.HTTPResponse?>.makeStream()
+        let relay = Task { first.yield(await answer.value) }
+        let timer = Task {
+            try await Task.sleep(for: delay)
+            first.yield(nil)
+        }
+        defer {
+            relay.cancel()
+            timer.cancel()
+        }
+        let early: MCP.HTTPResponse?? = await withTaskCancellationHandler {
+            for await response in firsts { return .some(response) }
+            return .none
+        } onCancel: {
+            // The client left, so the call ends too.
+            answer.cancel()
+            first.finish()
+        }
+        guard let early else { return await answer.value }
+        if let early { return early }
+
+        let stream = AsyncThrowingStream<Data, Swift.Error> { continuation in
+            let forwarding = Task {
+                let response = await withTaskCancellationHandler {
+                    await answer.value
+                } onCancel: {
+                    answer.cancel()
+                }
+                if case .stream(let events) = response.body {
+                    do {
+                        for try await event in events { continuation.yield(event) }
+                    } catch {
+                        continuation.finish(throwing: error)
+                        return
+                    }
+                } else if let body = response.bodyData, !body.isEmpty {
+                    continuation.yield(Self.serverSentEvent(body))
+                }
+                continuation.finish()
+            }
+            continuation.onTermination = { _ in forwarding.cancel() }
+        }
+        return .stream(
+            stream,
+            headers: [HTTPHeaderName.contentType: "text/event-stream", "Cache-Control": "no-cache, no-transform"]
+        )
+    }
+
+    /// A JSON-RPC message as a server-sent event.
+    private static func serverSentEvent(_ message: Data) -> Data {
+        var event = Data("event: message\n".utf8)
+        for line in message.split(whereSeparator: { $0 == 0x0A || $0 == 0x0D }) {
+            event.append(Data("data: ".utf8) + line + Data("\n".utf8))
+        }
+        event.append(0x0A)
+        return event
     }
 
     /// Starts the server for a caller's requests without a session, and returns the answer to give if it can't.

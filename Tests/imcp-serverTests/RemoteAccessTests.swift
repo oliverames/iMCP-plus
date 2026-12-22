@@ -611,6 +611,61 @@ final class RemoteAccessBindingTests: XCTestCase {
         return String(decoding: response.bodyData ?? Data(), as: UTF8.self)
     }
 
+    /// Cloudflare gives up on a response that hasn't started in about two minutes.
+    func testALateAnswerWithoutASessionComesAsAStream() async throws {
+        let request = MCP.HTTPRequest(
+            method: "POST",
+            headers: ["Accept": "application/json, text/event-stream"],
+            body: Data("{}".utf8),
+            path: "/mcp"
+        )
+        let body = Data(#"{"jsonrpc":"2.0","id":1,"result":{}}"#.utf8)
+        let slow: @Sendable () async -> MCP.HTTPResponse = {
+            try? await Task.sleep(for: .milliseconds(300))
+            return .data(body, headers: ["Content-Type": "application/json"])
+        }
+
+        let late = await RemoteAccessServer.answering(request, before: .milliseconds(20), with: slow)
+        guard case .stream(let stream) = late.body else { return XCTFail("The answer should be a stream.") }
+        XCTAssertEqual(late.headers["Content-Type"], "text/event-stream")
+        var sent = Data()
+        for try await event in stream { sent.append(event) }
+        XCTAssertEqual(
+            String(decoding: sent, as: UTF8.self),
+            "event: message\ndata: \(String(decoding: body, as: UTF8.self))\n\n"
+        )
+
+        let quick = await RemoteAccessServer.answering(request, before: .seconds(20), with: slow)
+        XCTAssertEqual(quick.bodyData, body)
+        let plain = MCP.HTTPRequest(
+            method: "POST",
+            headers: ["Accept": "application/json"],
+            body: request.body,
+            path: "/mcp"
+        )
+        let waited = await RemoteAccessServer.answering(plain, before: .milliseconds(20), with: slow)
+        XCTAssertEqual(waited.bodyData, body)
+    }
+
+    func testALateAnswerIsCancelledWhenTheClientLeaves() async throws {
+        let request = MCP.HTTPRequest(
+            method: "POST",
+            headers: ["Accept": "application/json, text/event-stream"],
+            body: Data("{}".utf8),
+            path: "/mcp"
+        )
+        let cancelled = expectation(description: "The call was cancelled.")
+        let late = await RemoteAccessServer.answering(request, before: .milliseconds(20)) {
+            do { try await Task.sleep(for: .seconds(30)) } catch { cancelled.fulfill() }
+            return .accepted()
+        }
+        guard case .stream(let stream) = late.body else { return XCTFail("The answer should be a stream.") }
+        let reader = Task { for try await _ in stream {} }
+        try await Task.sleep(for: .milliseconds(50))
+        reader.cancel()
+        await fulfillment(of: [cancelled], timeout: 5)
+    }
+
     /// Claude Code asks for skills only over the MCP revision without sessions.
     func testRequestsWithoutASessionGetTheSkillsOfTheToolsTheTokenAllowsNow() async throws {
         let store = try makeStore()
