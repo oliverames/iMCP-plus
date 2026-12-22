@@ -2454,7 +2454,8 @@ extension HTTPRequestMessage {
     var logName: String {
         var name = "\(method) \(path)"
         if let rpc = (try? JSONSerialization.jsonObject(with: body) as? [String: Any])?["method"] as? String {
-            name += " \(rpc.prefix(64))"
+            // Anyone can send this, so it can't start a new line in the log.
+            name += " \(rpc.prefix(64).filter { !$0.isNewline })"
         }
         guard let session = header(HTTPHeaderName.sessionID) else { return "\(name), no session" }
         let hash = SHA256.hash(data: Data(session.utf8)).prefix(4).map { String(format: "%02x", $0) }.joined()

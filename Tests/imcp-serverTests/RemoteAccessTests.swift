@@ -2442,6 +2442,7 @@ final class RemoteAccessAuthorizationTests: XCTestCase {
         let notice = HTTPServerConnection.cutReplyNotice(for: call, delivered: false, after: .seconds(1)) ?? ""
         XCTAssertTrue(notice.contains("tools/call"), notice)
         XCTAssertFalse(notice.contains("session-1"), notice)
+        XCTAssertFalse(message("POST", #"{"id":1,"method":"ping\nforged"}"#).logName.contains("\n"))
     }
 
     func testFunnelConnectionClosesWhenTheRequestTakesTooLong() async throws {
