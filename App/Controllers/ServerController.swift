@@ -2842,6 +2842,9 @@ actor ServerNetworkManager {
                     return await policy(tool.isWrite ? ToolCallApproval.reading(tool) : tool)
                 }
                 dispatcherOffered = Set(offered.map(\.name))
+            } else if params.name == "messages_draft" {
+                // Its card's Send button calls another tool, which this client may not have.
+                dispatcherOffered = await self.offeredNativeToolNames(isToolAllowed: isToolAllowed)
             } else {
                 dispatcherOffered = nil
             }

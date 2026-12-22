@@ -31,6 +31,8 @@ description: Read, search, export and send iMessage, SMS and RCS conversations w
 2. If the user hasn't agreed to the exact words, call `messages_draft` once. It shows a card with a Send button, and the user sends it there. Don't also call `messages_send`.
 3. If they agreed to the words in the chat, or the card has no Send button, call `messages_send`.
 
+If `messages_send` isn't listed, or a draft says `canSend: false`, "Allow tools that make changes" for Messages or this client's access is off. `messages_draft` still shows the text, but its card can't send. The `access` skill says which one it is.
+
 - Give one destination: `recipient`, a phone number or email, or `chatId`, which is the only way to write to a group.
 - Unless **Approve automatically** is on, the user confirms each message in a window on the Mac. It shows the number or email, with the contact's name when iMCP+ can read Contacts. Without an answer, nothing is sent.
 - Success means that Messages accepted the message. Check delivery with `messages_fetch`.

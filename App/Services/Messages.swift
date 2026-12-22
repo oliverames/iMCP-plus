@@ -544,7 +544,8 @@ final class MessageService: NSObject, Service, NSOpenSavePanelDelegate {
                 Use it whenever the user should look at a message first. It sends nothing itself. \
                 Takes the same destination and text as messages_send. Call it once for each message, and again for a new wording. \
                 The user sends it by pressing Send on the card, so don't ask them to type that they approve, and don't call messages_send for the same message. \
-                If they say the card has no Send button, or agree in the chat instead, call messages_send.
+                If they say the card has no Send button, or agree in the chat instead, call messages_send. \
+                canSend false means that this client can't send messages now, and status says why.
                 """,
             inputSchema: .object(
                 properties: [
@@ -571,24 +572,41 @@ final class MessageService: NSObject, Service, NSOpenSavePanelDelegate {
             let request = try SendRequest(arguments: arguments)
             let chat = try self.chatDetails(for: request)
             let target = try Self.resolvedTarget(for: request, chat: chat)
-            let (id, key) = await self.drafts.add(request, target: target)
-            ToolCallContext.viewData?.set("draft", ["id": .string(id), "key": .string(key)])
             var recipient: [String: Value] = ["@id": .string(target.recipient)]
             let names: MessagesContactNames? = MessagesContactNames.isAuthorized ? .shared : nil
             if case .recipient(let handle, _) = request.destination, let name = names?.name(for: handle) {
                 recipient["name"] = .string(name)
             }
             var result: [String: Value] = [
-                "status": "Not sent. The user can send it with the card's Send button.",
-                "draftId": .string(id),
                 "recipient": .object(recipient),
                 "service": .string(target.service),
                 "text": .string(request.text),
             ]
+            if let obstacle = self.cardSendObstacle {
+                result["status"] = .string("Not sent. This card has no Send button, because \(obstacle).")
+                result["canSend"] = false
+            } else {
+                let (id, key) = await self.drafts.add(request, target: target)
+                ToolCallContext.viewData?.set("draft", ["id": .string(id), "key": .string(key)])
+                result["status"] = "Not sent. The user can send it with the card's Send button."
+                result["draftId"] = .string(id)
+            }
             Self.addConversationName(of: request, chat: chat, to: &result)
             Self.addServiceReason(serviceReason, to: &result)
             return result
         }
+    }
+
+    /// Why the Send button of a draft's card wouldn't work for this client, or `nil` when it would.
+    /// The button calls `messages_send_draft`, which makes changes, while drafting only reads.
+    private var cardSendObstacle: String? {
+        guard areWritesEnabled(defaults: defaults) else {
+            return "\"Allow tools that make changes\" is off in iMCP+'s Messages settings"
+        }
+        if let offered = ToolCallContext.offeredToolNames, !offered.contains("messages_send_draft") {
+            return "iMCP+ doesn't let this client send messages"
+        }
+        return nil
     }
 
     /// The conversation a draft was for is no longer the one its card showed.

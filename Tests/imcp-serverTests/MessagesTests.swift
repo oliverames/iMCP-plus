@@ -1116,6 +1116,36 @@ final class MessagesTests: XCTestCase {
         XCTAssertEqual(confirmer.requests.map(\.body), ["Hi"])
     }
 
+    /// The Send button would only be refused, so the result says that it isn't there and no draft waits for it.
+    func testADraftThatThisClientCantSendHasNoSendButton() async throws {
+        let sendTools: Set<String> = ["messages_draft", "messages_send_draft"]
+        for (writes, offered, canSend) in [
+            (true, sendTools, true), (false, sendTools, false), (true, ["messages_draft"], false),
+        ] {
+            let defaults = try writesDefaults(enabled: writes)
+            let service = MessageService(
+                confirmer: Answering(.declined),
+                drafts: MessageDrafts(),
+                defaults: defaults,
+                automationCheck: {}
+            )
+            let box = ToolViewDataBox()
+            let shown = try await ToolCallContext.$viewData.withValue(box) {
+                try await ToolCallContext.$offeredToolNames.withValue(offered) {
+                    try await service.call(
+                        tool: "messages_draft",
+                        with: ["recipient": "+15551234567", "text": "Hi"],
+                        defaults: defaults
+                    )
+                }
+            }?.objectValue
+            XCTAssertEqual(shown?["canSend"], canSend ? nil : false)
+            XCTAssertEqual(shown?["draftId"] != nil, canSend)
+            XCTAssertEqual(box.data["draft"] != nil, canSend)
+            XCTAssertEqual(shown?["text"], "Hi")
+        }
+    }
+
     /// A card that never got its key can still send, but the person is asked even with Send from message cards on.
     func testADraftSentWithoutItsKeyAlwaysAsks() async throws {
         let confirmer = Answering(.declined)

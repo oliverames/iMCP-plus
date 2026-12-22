@@ -262,9 +262,9 @@ public enum ToolCallContext {
     @TaskLocal public static var mayMakeChanges: Bool = false
 
     /// The names of the tools offered to this client for this call, or nil when the server did not
-    /// set them (an internal call, or a test). A tool that runs other tools' changes, such as the
-    /// Notes workspace dispatcher, refuses a change whose inner tool is not in this set, as an
-    /// engine relay refuses a change to a tool the client was not offered.
+    /// set them (an internal call, a test, or a tool that doesn't need them). A tool that runs other
+    /// tools' changes, such as the Notes workspace dispatcher, refuses a change whose inner tool is not
+    /// in this set, as an engine relay refuses a change to a tool the client was not offered.
     @TaskLocal public static var offeredToolNames: Set<String>?
 
     /// Where a tool puts data that only the view of its result reads, such as calendar colors.

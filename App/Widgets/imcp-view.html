@@ -1219,7 +1219,7 @@ body {
     if (name) card.append(el("div", "to", "To: ", el("b", null, name)));
     const box = el("div", "msg me" + (/sms|rcs/i.test(str(data && data.service, 20)) ? " sms" : ""));
     box.append(el("div", "bubble", str(data && data.text, 20000) || " "));
-    const status = el("div", "status", "Not sent");
+    const status = el("div", "status", data && data.canSend === false ? oneLine(str(data.status, 300), 300) : "Not sent");
     box.append(status);
     card.append(box);
     const draft = viewDraft;
@@ -3134,7 +3134,7 @@ body {
         const data = dataFrom(result);
         let kind = meta[VIEW_KEY];
         // Some hosts leave out _meta. A draft is still known by its own fields; without its key, Send asks on the Mac.
-        if (!kind && data && typeof data.draftId === "string" && /^Not sent/.test(data.status)) {
+        if (!kind && data && (typeof data.draftId === "string" || data.canSend === false) && /^Not sent/.test(data.status)) {
           kind = "messages-draft";
           viewDraft = { id: data.draftId };
         }
