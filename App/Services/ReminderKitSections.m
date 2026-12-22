@@ -40,16 +40,14 @@ NSDictionary *rkActionSections(NSDictionary *args) {
         if (!listID) rkFail(@"read_failed", @"The reminder's list could not be determined.");
         id list = [store fetchListWithObjectID:rkObjectIDFor(@"REMList", listID) error:nil];
         if (!list) rkFail(@"not_found", @"The reminder's list could not be fetched.");
-        NSUUID *group = [[NSUUID alloc] initWithUUIDString:current[@"id"]];
-        if (!group) rkFail(@"read_failed", @"The reminder's section identifier could not be read.");
         id save = rkNewSave();
         id lc = [save updateList:list];
         id sctx = [lc sectionsContextChangeItem];
         NEED(sctx, setUnsavedMembershipsOfRemindersInSections:);
         NEED(sctx, setShouldUpdateSectionsOrdering:);
         NSUUID *member = [[reminder remObjectID] uuid];
-        // An obsolete membership is how ReminderKit records that a reminder left a section.
-        id m = [[rkCls(@"REMMembership") alloc] initWithMemberIdentifier:member groupIdentifier:group isObsolete:YES modifiedOn:[NSDate date]];
+        // A membership without a group is what Reminders' own Move to Section > None records. It ignores an obsolete one (#123).
+        id m = [[rkCls(@"REMMembership") alloc] initWithMemberIdentifier:member groupIdentifier:nil isObsolete:NO modifiedOn:[NSDate date]];
         id ms = [[rkCls(@"REMMemberships") alloc] initWithMemberships:@[ m ]];
         [sctx setUnsavedMembershipsOfRemindersInSections:ms];
         [sctx setShouldUpdateSectionsOrdering:NO];

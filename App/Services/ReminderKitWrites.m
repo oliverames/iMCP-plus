@@ -297,14 +297,13 @@ NSDictionary *rkActionReminderFields(NSDictionary *args) {
                     id store = rkTheStore();
                     id list = [store fetchListWithObjectID:rkObjectIDFor(@"REMList", listID) error:nil];
                     if (!list) rkFail(@"not_found", @"The reminder's list could not be fetched.");
-                    NSUUID *group = [[NSUUID alloc] initWithUUIDString:current[@"id"]];
-                    if (!group) rkFail(@"read_failed", @"The reminder's section identifier could not be read.");
                     id lc = [save updateList:list];
                     id sctx = [lc sectionsContextChangeItem];
                     NEED(sctx, setUnsavedMembershipsOfRemindersInSections:);
                     NEED(sctx, setShouldUpdateSectionsOrdering:);
                     NSUUID *member = [[reminder remObjectID] uuid];
-                    id m = [[rkCls(@"REMMembership") alloc] initWithMemberIdentifier:member groupIdentifier:group isObsolete:YES modifiedOn:[NSDate date]];
+                    // No group, as in rkActionSections: Reminders ignores an obsolete membership (#123).
+                    id m = [[rkCls(@"REMMembership") alloc] initWithMemberIdentifier:member groupIdentifier:nil isObsolete:NO modifiedOn:[NSDate date]];
                     id ms = [[rkCls(@"REMMemberships") alloc] initWithMemberships:@[ m ]];
                     [sctx setUnsavedMembershipsOfRemindersInSections:ms];
                     [sctx setShouldUpdateSectionsOrdering:NO];
