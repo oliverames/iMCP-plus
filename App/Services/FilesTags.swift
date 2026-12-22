@@ -84,7 +84,8 @@ enum FilesTags {
 
     /// The tags argument: an array of names, or of objects with a name and an optional color.
     /// A client that sends the array as JSON text is understood too.
-    static func requests(in arguments: [String: Value]) throws -> [Request] {
+    /// Names that differ only in case are one tag, which keeps the first one's place and the last color given.
+    static func requests(in arguments: [String: Value], maximum: Int) throws -> [Request] {
         guard var value = arguments["tags"], !value.isNull else { throw FilesError.invalidArgument("tags is required") }
         if let text = value.stringValue, let data = text.data(using: .utf8),
             let decoded = try? JSONDecoder().decode(Value.self, from: data), decoded.arrayValue != nil
@@ -92,7 +93,13 @@ enum FilesTags {
             value = decoded
         }
         guard let items = value.arrayValue else { throw FilesError.invalidArgument("tags must be an array") }
+        guard items.count <= maximum else {
+            throw FilesError.invalidArgument("tags must have at most \(maximum) tags")
+        }
         var requests: [Request] = []
+        // Where the names with the same folded form are in `requests`. Names that compare as equal always share one,
+        // but a few Greek names share one without comparing as equal, so the comparison still decides.
+        var indexes: [String: [Int]] = [:]
         for item in items {
             let request: Request
             if let name = item.stringValue {
@@ -109,9 +116,13 @@ enum FilesTags {
                 throw FilesError.invalidArgument("the tag name \"\(name)\" has a line break")
             }
             guard name.utf8.count <= 255 else { throw FilesError.invalidArgument("a tag name is over 255 bytes") }
-            if let index = requests.firstIndex(where: { $0.name.caseInsensitiveCompare(name) == .orderedSame }) {
+            let key = name.folding(options: .caseInsensitive, locale: nil)
+            if let index = indexes[key]?.first(where: {
+                requests[$0].name.caseInsensitiveCompare(name) == .orderedSame
+            }) {
                 requests[index].color = request.color ?? requests[index].color
             } else {
+                indexes[key, default: []].append(requests.count)
                 requests.append(Request(name: name, color: request.color))
             }
         }
@@ -188,13 +199,22 @@ enum FilesTags {
         return data.prefix(read)
     }
 
-    private static func setAttribute(_ name: String, _ data: Data?, on descriptor: Int32, displayPath: String) throws {
+    /// Stores an extended attribute, or removes it if there is no data, and returns 0 or the error's number.
+    /// Tests replace it to make a write fail.
+    nonisolated(unsafe) static var writeAttribute: (_ name: String, _ data: Data?, _ descriptor: Int32) -> Int32 = {
+        name,
+        data,
+        descriptor in
         if let data {
             let result = data.withUnsafeBytes { fsetxattr(descriptor, name, $0.baseAddress, data.count, 0, 0) }
-            guard result == 0 else { throw FilesError.posix(errno, displayPath) }
-        } else if fremovexattr(descriptor, name, 0) != 0, errno != ENOATTR {
-            throw FilesError.posix(errno, displayPath)
+            return result == 0 ? 0 : errno
         }
+        return fremovexattr(descriptor, name, 0) == 0 || errno == ENOATTR ? 0 : errno
+    }
+
+    private static func setAttribute(_ name: String, _ data: Data?, on descriptor: Int32, displayPath: String) throws {
+        let code = writeAttribute(name, data, descriptor)
+        guard code == 0 else { throw FilesError.posix(code, displayPath) }
     }
 
     static func tags(of item: FilesAccess.Resolved) throws -> [Tag] {
@@ -246,48 +266,80 @@ enum FilesTags {
     }
 
     /// Held from reading an item's tags to writing them, so that overlapping calls don't lose each other's tags.
-    private static let changes = NSLock()
+    /// Tests hold it to make a change wait.
+    static let changes = NSLock()
 
+    /// Throws if a file has another hard link.
+    /// Tags belong to the file, not to its name, so another link outside the shared folders would change too.
+    private static func refuseHardLinks(_ descriptor: Int32, displayPath: String) throws {
+        var status = stat()
+        guard fstat(descriptor, &status) == 0 else { throw FilesError.posix(errno, displayPath) }
+        guard !status.isRegularFile || status.st_nlink <= 1 else { throw FilesError.hardLinked(displayPath) }
+    }
+
+    /// Changes an item's tags, and its color label to match them.
+    ///
+    /// The label is updated even if the tags already match, so that a call repairs one that an earlier call left
+    /// behind. If the tags change and the label can't, the result has `partial` and the reason in `error`.
+    ///
+    /// Another change can hold the lock for a while, so `checkAllowed` runs after the wait, right before the first
+    /// change, and stops the change if it throws.
     static func set(
         _ item: FilesAccess.Resolved,
         requests: [Request],
         mode: Mode,
         catalog: [String: Int],
-        labels: [String]
+        labels: [String],
+        checkAllowed: () throws -> Void
     ) throws -> Value {
         let descriptor = try open(item)
         defer { close(descriptor) }
-        // Tags belong to the file, not to its name, so another link outside the shared folders would change too.
-        var info = stat()
-        guard fstat(descriptor, &info) == 0 else { throw FilesError.posix(errno, item.displayPath) }
-        guard !info.isRegularFile || info.st_nlink <= 1 else { throw FilesError.hardLinked(item.displayPath) }
+        try refuseHardLinks(descriptor, displayPath: item.displayPath)
 
         changes.lock()
         defer { changes.unlock() }
         let current = try currentTags(of: descriptor, displayPath: item.displayPath)
         let tags = merged(current, requests, mode: mode, catalog: catalog, labels: labels)
-        if tags != current {
+        let currentInfo = try attribute(finderInfoAttribute, of: descriptor, displayPath: item.displayPath)
+        let info = finderInfo(currentInfo, color: tags.first { $0.color != 0 }?.color ?? 0)
+        let tagsChange = tags != current
+        let labelChanges = info != currentInfo
+        if tagsChange || labelChanges {
+            try checkAllowed()
+            try refuseHardLinks(descriptor, displayPath: item.displayPath)
+        }
+        if tagsChange {
             try setAttribute(
                 tagsAttribute,
                 tags.isEmpty ? nil : try encode(tags),
                 on: descriptor,
                 displayPath: item.displayPath
             )
-            let existingInfo = try attribute(finderInfoAttribute, of: descriptor, displayPath: item.displayPath)
-            let label = tags.first { $0.color != 0 }?.color ?? 0
-            let newInfo = finderInfo(existingInfo, color: label)
-            if newInfo != existingInfo {
-                try setAttribute(finderInfoAttribute, newInfo, on: descriptor, displayPath: item.displayPath)
+        }
+        var labelError: (any Error)?
+        if labelChanges {
+            do {
+                try setAttribute(finderInfoAttribute, info, on: descriptor, displayPath: item.displayPath)
+            } catch {
+                // Without a change to the tags, nothing changed, so this is an ordinary failure.
+                guard tagsChange else { throw error }
+                labelError = error
             }
         }
         var result: [String: Value] = [
             "path": .string(item.displayPath),
             "tags": .array(tags.map(\.value)),
-            "changed": .bool(tags != current),
+            "changed": .bool(tagsChange || labelChanges),
         ]
+        if let labelError {
+            result["partial"] = true
+            result["error"] = .string(
+                "The tags changed, but the item's color label didn't. Make the same call again to update it. The error was: \(labelError.localizedDescription)"
+            )
+        }
         // iCloud Drive stores every tag's color as gray about a minute after a write. Finder still shows each tag
         // in the color it has in Finder's tag list, which files_tags reports.
-        if tags != current, tags.contains(where: { $0.color > 1 }),
+        if tagsChange, tags.contains(where: { $0.color > 1 }),
             (try? item.url.resourceValues(forKeys: [.isUbiquitousItemKey]))?.isUbiquitousItem == true
         {
             result["iCloudDrive"] = true

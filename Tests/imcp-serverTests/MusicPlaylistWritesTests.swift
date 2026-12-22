@@ -420,7 +420,12 @@ final class MusicPlaylistWritesTests: XCTestCase {
     /// A removal by date takes only songs some playlist holds unless asked otherwise, and the dry run and the
     /// removal choose the same songs.
     func testLibraryRemovalSelection() throws {
-        func track(_ id: String, day: Double, inLibrary: Bool = true) -> MusicLibrarySnapshot.Track {
+        func track(
+            _ id: String,
+            day: Double,
+            inLibrary: Bool = true,
+            mediaKind: MusicLibrarySnapshot.Track.MediaKind = .song
+        ) -> MusicLibrarySnapshot.Track {
             .init(
                 id: id,
                 name: id,
@@ -431,12 +436,14 @@ final class MusicPlaylistWritesTests: XCTestCase {
                 catalogID: nil,
                 contentRating: nil,
                 inLibrary: inLibrary,
+                mediaKind: mediaKind,
                 duration: nil
             )
         }
+        // V is a music video, which a removal by date leaves alone.
         let tracks = [
             "A": track("A", day: 10), "B": track("B", day: 11), "C": track("C", day: 12),
-            "D": track("D", day: 12, inLibrary: false),
+            "D": track("D", day: 12, inLibrary: false), "V": track("V", day: 12, mediaKind: .musicVideo),
         ]
         let snapshot = MusicLibrarySnapshot(
             tracks: tracks,
@@ -446,7 +453,7 @@ final class MusicPlaylistWritesTests: XCTestCase {
                     name: "Station",
                     kind: "user",
                     parentID: nil,
-                    trackIDs: ["B", "D"],
+                    trackIDs: ["B", "D", "V"],
                     dateAdded: nil,
                     globalID: nil
                 ),

@@ -901,14 +901,14 @@ enum NotesScripts {
         				set matched to false
         				try
         					if (name of candidate) is childName then
-        						-- A deleted folder stays listed until Notes purges it, but its id no longer resolves.
+        						-- Notes lists a deleted folder until it purges it, but its reference no longer resolves.
         						if (id of (container of candidate)) is parentID then
         							set resolved to contents of candidate
         							if exists resolved then set matched to true
         						end if
         					end if
         				end try
-        				if matched then return contents of candidate
+        				if matched then return resolved
         			end repeat
         		end considering
         	end tell

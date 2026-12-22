@@ -225,8 +225,8 @@ final class LocationService: NSObject, Service, CLLocationManagerDelegate {
             description: "Convert geographic coordinates to an address",
             inputSchema: .object(
                 properties: [
-                    "latitude": .number(),
-                    "longitude": .number(),
+                    "latitude": .latitude,
+                    "longitude": .longitude,
                 ],
                 required: ["latitude", "longitude"]
             ),
@@ -236,23 +236,8 @@ final class LocationService: NSObject, Service, CLLocationManagerDelegate {
                 openWorldHint: true
             )
         ) { arguments in
-            guard let latitude = arguments["latitude"]?.doubleValue ?? arguments["latitude"]?.intValue.map(Double.init),
-                let longitude = arguments["longitude"]?.doubleValue
-                    ?? arguments["longitude"]?.intValue.map(Double.init),
-                latitude.isFinite, longitude.isFinite,
-                (-90.0 ... 90.0).contains(latitude),
-                (-180.0 ... 180.0).contains(longitude)
-            else {
-                log.error("Invalid coordinates")
-                throw NSError(
-                    domain: "LocationServiceError",
-                    code: 5,
-                    userInfo: [
-                        NSLocalizedDescriptionKey:
-                            "Invalid coordinates (latitude must be -90...90, longitude -180...180)"
-                    ]
-                )
-            }
+            let coordinate = try arguments.coordinate()
+            let (latitude, longitude) = (coordinate.latitude, coordinate.longitude)
 
             #if os(iOS)
                 return try await Self.reverseModern(latitude: latitude, longitude: longitude)

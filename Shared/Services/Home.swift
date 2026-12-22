@@ -208,28 +208,62 @@ actor HomeService: Service, HomeBackend {
 
     // MARK: - HomeBackend
 
-    /// Calls a Home tool in iMCP Helper. A change is approved on the Mac first:
+    /// Calls a Home tool in iMCP Helper.
+    ///
+    /// A change is approved on the Mac first:
     /// the helper acts on whatever it receives, so the approval can't wait until then.
+    /// A change with too many parts, or with arguments that the helper would refuse,
+    /// is refused before anything is looked up.
+    /// Then this connects before it asks, so that the person isn't asked about a change
+    /// that can't be sent, and so that the window can name what the change refers to.
     func call(_ tool: String, _ input: [String: Value]) async throws -> Value {
-        guard tools.first(where: { $0.name == tool })?.isWrite ?? true else { return try await perform(tool, input) }
-        // Connect first, so that the person isn't asked about a change that can't be made.
+        guard let definition = tools.first(where: { $0.name == tool }) else {
+            throw HomeError("Unknown Home tool: \(tool)")
+        }
+        guard definition.isWrite else { return try await perform(tool, input) }
+        try HomeConfirmation.checkItemCount(of: input)
+        try ToolInput.validate(input, schema: definition.inputSchema)
         try await activate()
         let names = try await HomeConfirmation.names(for: input) { try await perform($0, $1) }
-        try await confirmer.approve(
-            try HomeConfirmation.request(tool: tool, input: input, names: names, clientName: ToolCallContext.clientName)
-        ) {}
-        return try await perform(tool, input)
+        return try await HomeConfirmation.approve(
+            try HomeConfirmation.request(
+                tool: tool,
+                input: input,
+                names: names,
+                clientName: ToolCallContext.clientName
+            ),
+            tool: tool,
+            confirmer: confirmer,
+            connect: { try await activate() },
+            areWritesEnabled: { areWritesEnabled() },
+            send: { try await send(tool, input) }
+        )
     }
 
     /// Approves one Home write that the paired iPhone will perform, with names resolved by the caller.
     func approveHomeWrite(tool: String, input: [String: Value], names: [UUID: String]) async throws {
-        try await confirmer.approve(
-            try HomeConfirmation.request(tool: tool, input: input, names: names, clientName: ToolCallContext.clientName)
-        ) {}
+        try await HomeConfirmation.approve(
+            try HomeConfirmation.request(
+                tool: tool,
+                input: input,
+                names: names,
+                clientName: ToolCallContext.clientName
+            ),
+            tool: tool,
+            confirmer: confirmer,
+            connect: {},
+            areWritesEnabled: { areWritesEnabled() },
+            send: {}
+        )
     }
 
     private func perform(_ tool: String, _ input: [String: Value]) async throws -> Value {
         try await activate()
+        return try await send(tool, input)
+    }
+
+    /// Sends a call to the connected helper, and reconnects for a read whose connection was lost.
+    private func send(_ tool: String, _ input: [String: Value]) async throws -> Value {
         guard let active = connection else { throw HomeError("iMCP+ Helper is not connected.") }
         do { return try await send(tool, input, over: active) } catch is ConnectionLost {
             drop(active)
@@ -740,9 +774,80 @@ enum HomeConfirmation {
         }
     }
 
+    /// Asks the person to approve `request`, then sends the change
+    /// if "Allow tools that make changes" is still on.
+    ///
+    /// The person can turn the setting off while the window is open,
+    /// and the caller can cancel while `connect` runs,
+    /// so both are checked after approval, once `connect` has finished,
+    /// immediately before `send`.
+    static func approve<T>(
+        _ request: OutboundConfirmationRequest,
+        tool: String,
+        confirmer: any OutboundConfirming,
+        connect: () async throws -> Void,
+        areWritesEnabled: () -> Bool,
+        send: () async throws -> T,
+        isolation: isolated (any Actor)? = #isolation
+    ) async throws -> T {
+        try await confirmer.approve(request) {
+            try await connect()
+            guard areWritesEnabled() else { throw WritesDisabledError(tool: tool) }
+            // `connect` can wait for a shared connection task, which finishes even if this call is cancelled.
+            try Task.checkCancellation()
+            return try await send()
+        }
+    }
+
     /// The most characters that one line of the window shows.
     /// A change with a longer line is refused rather than cut short.
     static let lineLength = 1000
+
+    /// The most UTF-8 bytes that one line of the window shows.
+    /// One character can have any number of combining marks, so `lineLength` alone doesn't limit a line.
+    static let lineByteCount = 4 * lineLength
+
+    /// The most arguments that a change can have. Each has a row in the window, and the rows don't scroll.
+    static let detailCount = 10
+
+    /// The most keys that a change can have in all of its objects.
+    static let keyCount = 600
+
+    /// The most values that a change can have, counting each string, number, true or false, null,
+    /// and empty list or object in every list and object,
+    /// so that the person can read the whole change before the window times out.
+    /// A change with more is refused before anything is looked up.
+    static let itemCount = 500
+
+    /// The most characters that the window's body shows.
+    /// A change with a longer body is refused rather than cut short.
+    static let bodyLength = 20_000
+
+    /// The most UTF-8 bytes of text from the change and the client that the window shows,
+    /// in its rows and its body together.
+    static let textByteCount = 4 * bodyLength
+
+    /// Throws when `input` has more than `detailCount` arguments, `keyCount` keys, or `itemCount` values.
+    static func checkItemCount(of input: [String: Value]) throws {
+        let tooMany = HomeError("This change has too many parts for iMCP+ to show, so nothing was changed.")
+        guard input.count <= detailCount else { throw tooMany }
+        var remainingKeys = keyCount
+        var remainingItems = itemCount
+        func count(_ value: Value) throws {
+            switch value {
+            case .array(let items) where !items.isEmpty:
+                try items.forEach(count)
+            case .object(let object) where !object.isEmpty:
+                remainingKeys -= object.count
+                guard remainingKeys >= 0 else { throw tooMany }
+                try object.values.forEach(count)
+            default:
+                remainingItems -= 1
+                guard remainingItems >= 0 else { throw tooMany }
+            }
+        }
+        try count(.object(input))
+    }
 
     /// The identifiers in `input`, read the way the helper reads them, so any spelling of a UUID counts.
     static func identifiers(in input: [String: Value]) -> [UUID] {
@@ -831,13 +936,16 @@ enum HomeConfirmation {
     ///
     /// Each argument has a row. A list or an object, such as a scene's actions, has a row that says
     /// how much there is, and the window's body, which scrolls, has a line for each part of it.
-    /// Throws when a line is too long to show in full.
+    /// Throws when the change has too many parts, as `checkItemCount(of:)` counts them,
+    /// or when a line, the body, or all of the text is too long to show in full.
     static func request(
         tool: String,
         input: [String: Value],
         names: [UUID: String],
         clientName: String?
     ) throws -> OutboundConfirmationRequest {
+        try checkItemCount(of: input)
+        let tooLong = HomeError("This change is too long for iMCP+ to show in full, so nothing was changed.")
         func describe(_ value: Value) -> String {
             switch value {
             case .string(let text): UUID(uuidString: text).flatMap { names[$0] }.map { "\($0) (\(text))" } ?? text
@@ -853,9 +961,7 @@ enum HomeConfirmation {
         }
         func line(_ text: String) throws -> String {
             let line = OutboundConfirmationRequest.sanitized(text, maxLength: .max)
-            guard line.count <= lineLength else {
-                throw HomeError("This change is too long for iMCP+ to show in full, so nothing was changed.")
-            }
+            guard line.utf8.count <= lineByteCount, line.count <= lineLength else { throw tooLong }
             return line
         }
         var details: [OutboundConfirmationRequest.Detail] = []
@@ -882,12 +988,20 @@ enum HomeConfirmation {
             }
             details.append(.init(label: label, value: summary, maxLength: lineLength))
         }
-        return OutboundConfirmationRequest(
+        let body = sections.isEmpty ? nil : sections.joined(separator: "\n\n")
+        guard (body?.count ?? 0) <= bodyLength else { throw tooLong }
+        let request = OutboundConfirmationRequest(
             action: action(for: tool),
             clientName: clientName,
             details: details,
-            body: sections.isEmpty ? nil : sections.joined(separator: "\n\n")
+            body: body
         )
+        // The labels and the client's name are cut to a number of characters, which can still be many bytes.
+        let lines = [request.clientName ?? ""] + request.details.flatMap { [$0.label, $0.value] }
+        guard lines.allSatisfy({ $0.utf8.count <= lineByteCount }),
+            lines.reduce(request.body?.utf8.count ?? 0, { $0 + $1.utf8.count }) <= textByteCount
+        else { throw tooLong }
+        return request
     }
 
     /// A label for an argument, such as "Add Rooms" for `add_rooms`.

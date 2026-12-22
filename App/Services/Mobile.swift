@@ -2009,6 +2009,7 @@ actor MobileService: MobileBackend {
             )
         }
         if domain == .home && matched.isWrite {
+            try HomeConfirmation.checkItemCount(of: input)
             let names = try await HomeConfirmation.names(for: input) {
                 try await send($0, $1, readOnly: true, to: link)
             }

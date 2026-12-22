@@ -134,7 +134,7 @@ Choose your team under Signing & Capabilities, then run the **iMCP** scheme. On 
       <img src="Assets/home.svg" width="48" height="48" alt="" role="presentation"/>
     </th>
     <td><strong>Home</strong></td>
-    <td>Find homes, rooms, accessories, scenes, and automations, read and control accessories, and organize rooms and zones. The public download includes <a href="#imcp-helper">iMCP+ Helper</a> without the HomeKit entitlement Apple doesn't allow there, so its Home tools explain that and change nothing; Home works in a build signed with a team that has the HomeKit capability.</td>
+    <td>Find homes, rooms, accessories, scenes, and automations, read and control accessories, and organize rooms and zones. iMCP+ asks you before each change. The public download includes <a href="#imcp-helper">iMCP+ Helper</a> without the HomeKit entitlement Apple doesn't allow there, so its Home tools explain that and change nothing; Home works in a build signed with a team that has the HomeKit capability.</td>
   </tr>
   <tr>
     <th width="48">
@@ -172,7 +172,7 @@ Choose your team under Signing & Capabilities, then run the **iMCP** scheme. On 
       <img src="Assets/music.svg" width="48" height="48" alt="" role="presentation"/>
     </th>
     <td><strong>Music</strong></td>
-    <td>See what's playing in the Music app, control playback, list your playlists and their tracks, search the Apple Music catalog, and add songs, albums, playlists, and music videos from the catalog to your library. With "Allow tools that make changes" on in the service's settings, create playlists and folders and add, reorder, replace, or remove tracks in your playlists. There is no tool to delete a playlist. Playback and playlist tools need Automation permission for Music; catalog tools need Apple Music access, and adding to your library or playlists needs an Apple Music subscription with Sync Library on.</td>
+    <td>See what's playing in the Music app, control playback, list your playlists, folders, and their tracks, list and filter the songs in your library, search the Apple Music catalog, and add songs, albums, playlists, and music videos from the catalog to your library. With "Allow tools that make changes" on in the service's settings, create, move, and delete playlists, create folders, and add, reorder, replace, or remove tracks in your playlists. Playback and playlist tools need Automation permission for Music; the catalog tools and the library's song and folder lists need Apple Music access, and adding to your library or playlists needs an Apple Music subscription with Sync Library on.</td>
   </tr>
   <tr>
     <th width="48">

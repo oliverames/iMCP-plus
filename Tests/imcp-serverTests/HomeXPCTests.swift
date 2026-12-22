@@ -355,6 +355,42 @@ final class HomeServiceRegistrationTests: XCTestCase {
         let activated = try await service.activateAskingUser()
         XCTAssertFalse(activated)
     }
+
+    /// A change that the helper would refuse stops before iMCP connects to look anything up, or asks.
+    /// The bundle has no helper, so a call that gets as far as connecting fails there.
+    func testInvalidChangesAreRefusedBeforeConnecting() async throws {
+        let fixture = try Fixture(bundled: false)
+        defer { fixture.remove() }
+        let confirmer = ConfirmationRecorder()
+        let service = fixture.service(agent: FakeAgent(status: .notFound), confirmer: confirmer)
+        let extraKeys = Dictionary(uniqueKeysWithValues: (0 ..< 10_000).map { ("key\($0)", Value.array([])) })
+        let calls: [(String, [String: Value], String)] = [
+            ("rooms_create", ["name": "Den", "surprise": []], "Unknown argument"),
+            (
+                "scenes_create", ["name": "Night", "actions": [["surprise": [], "characteristic": "id", "value": 1]]],
+                "Unknown argument"
+            ),
+            ("rooms_create", extraKeys.merging(["name": "Den"]) { $1 }, "too many parts"),
+            ("not_a_home_tool", [:], "Unknown Home tool"),
+        ]
+        for (tool, input, message) in calls {
+            do {
+                _ = try await service.call(tool, input)
+                XCTFail("\(tool) must be refused.")
+            } catch {
+                XCTAssertTrue(error.localizedDescription.contains(message), "\(tool): \(error)")
+            }
+        }
+
+        // A valid change gets as far as connecting.
+        do {
+            _ = try await service.call("rooms_create", ["name": "Den"])
+            XCTFail("The change must stop when iMCP can't connect.")
+        } catch {
+            XCTAssertEqual(error as? HomeService.SetupError, .notBundled, "\(error)")
+        }
+        XCTAssertEqual(confirmer.requests.value, 0)
+    }
 }
 
 // MARK: - Helpers
@@ -369,6 +405,15 @@ private actor RecordingBackend: HomeBackend {
 
 private struct FailingBackend: HomeBackend {
     func call(_ tool: String, _ input: [String: Value]) async throws -> Value { throw HomeError("HomeKit refused.") }
+}
+
+/// Counts what it is asked and approves nothing.
+private struct ConfirmationRecorder: OutboundConfirming {
+    let requests = OSAllocatedCounter()
+    func confirm(_ request: OutboundConfirmationRequest) async -> OutboundConfirmationAnswer {
+        requests.increment()
+        return .declined
+    }
 }
 
 private final class FakeAgent: HomeAgentControlling, @unchecked Sendable {
@@ -457,8 +502,11 @@ private struct Fixture {
         try Data("<plist version=\"1.0\"><dict/></plist>".utf8).write(to: url)
     }
 
-    func service(agent: any HomeAgentControlling) -> HomeService {
-        HomeService(bundleURL: bundle, appBundleIdentifier: appIdentifier, agent: agent)
+    func service(
+        agent: any HomeAgentControlling,
+        confirmer: any OutboundConfirming = MacOutboundConfirmer()
+    ) -> HomeService {
+        HomeService(bundleURL: bundle, appBundleIdentifier: appIdentifier, agent: agent, confirmer: confirmer)
     }
 
     func remove() { try? FileManager.default.removeItem(at: root) }

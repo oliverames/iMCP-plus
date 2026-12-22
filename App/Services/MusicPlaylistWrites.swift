@@ -127,7 +127,7 @@ enum MusicPlaylistWrites {
     }
 
     /// Checks a list of Apple Music catalog song IDs, as music_catalog_search returns them:
-    /// up to ``maximumTracks`` IDs made of digits, without repeats. Absent or null is no IDs.
+    /// up to ``maximumTracks`` IDs made of digits, counting repeats, which are merged. Absent or null is no IDs.
     static func validatedCatalogIDs(from value: Value?) throws -> [String] {
         try MusicLibraryQuery.catalogIDs(from: value)
     }

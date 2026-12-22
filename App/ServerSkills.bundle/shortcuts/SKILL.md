@@ -18,7 +18,7 @@ A shortcut can do anything: send, delete, buy, unlock. Its name doesn't tell you
 
 Unless **Approve automatically** is on, each run opens a window on the Mac with the shortcut's name and input, and nothing runs until the user approves it.
 
-After a timeout, the shortcut can still be running. Check its effect before you run it again.
+A run times out after 5 minutes. What the shortcut started can still be running then. Check its effect before you run it again.
 
 ## Create
 

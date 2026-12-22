@@ -28,8 +28,8 @@ final class WeatherService: Service {
                 "Get current weather for a location",
             inputSchema: .object(
                 properties: [
-                    "latitude": .number(),
-                    "longitude": .number(),
+                    "latitude": .latitude,
+                    "longitude": .longitude,
                 ],
                 required: ["latitude", "longitude"],
                 additionalProperties: false
@@ -41,9 +41,9 @@ final class WeatherService: Service {
             ),
             meta: AppWidget.view.toolMeta(kind: "weather-current")
         ) { arguments in
-            let (latitude, longitude) = try Self.coordinates(from: arguments)
+            let coordinate = try arguments.coordinate()
 
-            let location = CLLocation(latitude: latitude, longitude: longitude)
+            let location = CLLocation(latitude: coordinate.latitude, longitude: coordinate.longitude)
             let currentWeather = try await self.weatherService.weather(
                 for: location,
                 including: .current
@@ -57,8 +57,8 @@ final class WeatherService: Service {
             description: "Get daily weather forecast for a location",
             inputSchema: .object(
                 properties: [
-                    "latitude": .number(),
-                    "longitude": .number(),
+                    "latitude": .latitude,
+                    "longitude": .longitude,
                     "days": .integer(
                         description: "Number of forecast days (max 10)",
                         default: 7,
@@ -76,11 +76,11 @@ final class WeatherService: Service {
             ),
             meta: AppWidget.view.toolMeta(kind: "weather-daily")
         ) { arguments in
-            let (latitude, longitude) = try Self.coordinates(from: arguments)
+            let coordinate = try arguments.coordinate()
 
             let days = Self.clampedCount(arguments["days"], default: 7, range: 1 ... 10)
 
-            let location = CLLocation(latitude: latitude, longitude: longitude)
+            let location = CLLocation(latitude: coordinate.latitude, longitude: coordinate.longitude)
             let dailyForecast = try await self.weatherService.weather(
                 for: location,
                 including: .daily
@@ -97,8 +97,8 @@ final class WeatherService: Service {
             description: "Get hourly weather forecast for a location",
             inputSchema: .object(
                 properties: [
-                    "latitude": .number(),
-                    "longitude": .number(),
+                    "latitude": .latitude,
+                    "longitude": .longitude,
                     "hours": .integer(
                         description: "Number of hours to forecast",
                         default: 24,
@@ -116,11 +116,11 @@ final class WeatherService: Service {
             ),
             meta: AppWidget.view.toolMeta(kind: "weather-hourly")
         ) { arguments in
-            let (latitude, longitude) = try Self.coordinates(from: arguments)
+            let coordinate = try arguments.coordinate()
 
             let hours = Self.clampedCount(arguments["hours"], default: 24, range: 1 ... 240)
 
-            let location = CLLocation(latitude: latitude, longitude: longitude)
+            let location = CLLocation(latitude: coordinate.latitude, longitude: coordinate.longitude)
             let hourlyForecasts = try await self.weatherService.weather(
                 for: location,
                 including: .hourly
@@ -137,8 +137,8 @@ final class WeatherService: Service {
             description: "Get minute-by-minute weather forecast for a location",
             inputSchema: .object(
                 properties: [
-                    "latitude": .number(),
-                    "longitude": .number(),
+                    "latitude": .latitude,
+                    "longitude": .longitude,
                     "minutes": .integer(
                         description: "Number of minutes to forecast",
                         default: 60,
@@ -155,11 +155,11 @@ final class WeatherService: Service {
                 openWorldHint: true
             )
         ) { arguments in
-            let (latitude, longitude) = try Self.coordinates(from: arguments)
+            let coordinate = try arguments.coordinate()
 
             let minutes = Self.clampedCount(arguments["minutes"], default: 60, range: 1 ... 120)
 
-            let location = CLLocation(latitude: latitude, longitude: longitude)
+            let location = CLLocation(latitude: coordinate.latitude, longitude: coordinate.longitude)
             guard
                 let minuteByMinuteForecast = try await self.weatherService.weather(
                     for: location,
@@ -180,31 +180,6 @@ final class WeatherService: Service {
         }
     }
 
-    private static func coordinates(from arguments: [String: Value]) throws -> (Double, Double) {
-        let lat: Double? =
-            switch arguments["latitude"] {
-            case .double(let value): value
-            case .int(let value): Double(value)
-            default: nil
-            }
-        let lon: Double? =
-            switch arguments["longitude"] {
-            case .double(let value): value
-            case .int(let value): Double(value)
-            default: nil
-            }
-        guard let lat, let lon, lat.isFinite, lon.isFinite, (-90 ... 90).contains(lat), (-180 ... 180).contains(lon)
-        else {
-            log.error("Invalid coordinates")
-            throw NSError(
-                domain: "WeatherServiceError",
-                code: 1,
-                userInfo: [NSLocalizedDescriptionKey: "Invalid coordinates"]
-            )
-        }
-        return (lat, lon)
-    }
-
     private static func clampedCount(_ value: Value?, default defaultValue: Int, range: ClosedRange<Int>) -> Int {
         switch value {
         case .int(let count):
@@ -218,8 +193,8 @@ final class WeatherService: Service {
     }
 }
 
-extension Int {
-    fileprivate func clamped(to range: ClosedRange<Int>) -> Int {
+extension Comparable {
+    fileprivate func clamped(to range: ClosedRange<Self>) -> Self {
         return Swift.max(range.lowerBound, Swift.min(self, range.upperBound))
     }
 }

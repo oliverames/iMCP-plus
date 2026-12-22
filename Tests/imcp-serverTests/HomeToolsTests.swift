@@ -281,6 +281,128 @@ final class HomeToolsTests: XCTestCase {
         }
     }
 
+    /// A change with more values than a person can read in time is refused, however short each one is.
+    func testConfirmationsRefuseTooManyItems() throws {
+        let id = Value.string(UUID().uuidString)
+        let many: [String: Value] = [
+            "room": id, "accessories": .array(Array(repeating: id, count: 100_000)),
+        ]
+        XCTAssertThrowsError(try HomeConfirmation.checkItemCount(of: many)) {
+            XCTAssertTrue($0.localizedDescription.contains("too many parts"))
+        }
+        XCTAssertThrowsError(
+            try HomeConfirmation.request(tool: "accessories_assign_room", input: many, names: [:], clientName: nil)
+        ) { XCTAssertTrue($0.localizedDescription.contains("nothing was changed")) }
+
+        // Values in nested lists and objects count too.
+        let actions = Value.array(
+            Array(repeating: ["characteristic": id, "value": true], count: HomeConfirmation.itemCount / 2 + 1)
+        )
+        XCTAssertThrowsError(try HomeConfirmation.checkItemCount(of: ["add_actions": actions]))
+
+        let most: [String: Value] = ["accessories": .array(Array(repeating: "a", count: HomeConfirmation.itemCount))]
+        XCTAssertNoThrow(try HomeConfirmation.checkItemCount(of: most))
+        XCTAssertThrowsError(try HomeConfirmation.checkItemCount(of: most.merging(["room": id]) { $1 }))
+    }
+
+    /// A body longer than a person can read in time is refused, from one long item or from many shorter ones.
+    func testConfirmationsRefuseALongBody() throws {
+        let long = Value.string(String(repeating: "a", count: 5_000_000))
+        XCTAssertThrowsError(
+            try HomeConfirmation.request(
+                tool: "accessories_assign_room",
+                input: ["accessories": [long]],
+                names: [:],
+                clientName: nil
+            )
+        ) { XCTAssertTrue($0.localizedDescription.contains("nothing was changed")) }
+
+        let line = Value.string(String(repeating: "a", count: HomeConfirmation.lineLength - 10))
+        let count = HomeConfirmation.bodyLength / HomeConfirmation.lineLength + 1
+        XCTAssertLessThan(count, HomeConfirmation.itemCount)
+        XCTAssertThrowsError(
+            try HomeConfirmation.request(
+                tool: "accessories_assign_room",
+                input: ["accessories": .array(Array(repeating: line, count: count))],
+                names: [:],
+                clientName: nil
+            )
+        ) { XCTAssertTrue($0.localizedDescription.contains("too long")) }
+
+        let shorter = try HomeConfirmation.request(
+            tool: "accessories_assign_room",
+            input: ["accessories": .array(Array(repeating: line, count: count - 2))],
+            names: [:],
+            clientName: nil
+        )
+        XCTAssertLessThanOrEqual(try XCTUnwrap(shorter.body).count, HomeConfirmation.bodyLength)
+    }
+
+    /// Keys and empty lists count too, so a change can't fill the window with rows that have no value.
+    func testConfirmationsRefuseTooManyKeys() throws {
+        func assertRefused(_ input: [String: Value], line: UInt = #line) {
+            XCTAssertThrowsError(try HomeConfirmation.checkItemCount(of: input), line: line) {
+                XCTAssertTrue($0.localizedDescription.contains("too many parts"), line: line)
+            }
+            XCTAssertThrowsError(
+                try HomeConfirmation.request(tool: "rooms_create", input: input, names: [:], clientName: nil),
+                line: line
+            ) { XCTAssertTrue($0.localizedDescription.contains("nothing was changed"), line: line) }
+        }
+        func emptyLists(_ count: Int) -> [String: Value] {
+            Dictionary(uniqueKeysWithValues: (0 ..< count).map { ("key\($0)", []) })
+        }
+        assertRefused(emptyLists(10_000).merging(["name": "Den"]) { $1 })
+        assertRefused(emptyLists(HomeConfirmation.detailCount + 1))
+        XCTAssertNoThrow(try HomeConfirmation.checkItemCount(of: emptyLists(HomeConfirmation.detailCount)))
+        assertRefused(["trigger": .object(emptyLists(10_000))])
+        assertRefused(["rooms": .array(Array(repeating: [], count: 10_000))])
+
+        // The largest scene that the number of values allows also fits the number of keys.
+        let action: Value = ["characteristic": "id", "value": true]
+        let actions = Value.array(Array(repeating: action, count: HomeConfirmation.itemCount / 2 - 1))
+        XCTAssertNoThrow(try HomeConfirmation.checkItemCount(of: ["name": "Night", "home": "id", "actions": actions]))
+
+        for tool in HomeTools.tools(backend: backend) {
+            let properties = try Value(encoding: tool.inputSchema).objectValue?["properties"]?.objectValue ?? [:]
+            XCTAssertLessThanOrEqual(properties.count, HomeConfirmation.detailCount, tool.name)
+        }
+    }
+
+    /// One character can have any number of combining marks, so the window's text is limited in bytes too.
+    func testConfirmationsRefuseTooManyBytes() throws {
+        func request(_ input: [String: Value], names: [UUID: String] = [:], clientName: String? = nil) throws
+            -> OutboundConfirmationRequest
+        {
+            try HomeConfirmation.request(tool: "zones_create", input: input, names: names, clientName: clientName)
+        }
+        let marked = "a" + String(repeating: "\u{301}", count: 50_000)
+        XCTAssertEqual(marked.count, 1)
+        let id = UUID()
+        let requests: [() throws -> OutboundConfirmationRequest] = [
+            { try request(["name": .string(marked)]) },
+            { try request(["name": "Up", "rooms": [.string(marked)]]) },
+            { try request([marked: "Up"]) },
+            { try request(["home": .string(id.uuidString)], names: [id: marked]) },
+            { try request(["name": "Up"], clientName: marked) },
+        ]
+        for (index, request) in requests.enumerated() {
+            XCTAssertThrowsError(try request(), "\(index)") {
+                XCTAssertTrue($0.localizedDescription.contains("too long"), "\(index)")
+            }
+        }
+
+        // Lines that each fit can still be too many bytes together.
+        let line = "a" + String(repeating: "\u{301}", count: HomeConfirmation.lineByteCount / 2 - 10)
+        let count = HomeConfirmation.textByteCount / HomeConfirmation.lineByteCount + 1
+        XCTAssertNoThrow(try request(["rooms": .array(Array(repeating: .string(line), count: count - 2))]))
+        XCTAssertThrowsError(try request(["rooms": .array(Array(repeating: .string(line), count: count))]))
+
+        // A long name in a script with three bytes for each character still fits.
+        let name = String(repeating: "家", count: HomeConfirmation.lineLength)
+        XCTAssertEqual(try request(["name": .string(name)]).details.map(\.value), [name])
+    }
+
     private func validate(_ name: String, _ input: [String: Value]) throws {
         let tool = try XCTUnwrap(HomeTools.tools(backend: backend).first { $0.name == name })
         try ToolInput.validate(input, schema: tool.inputSchema)

@@ -541,10 +541,10 @@ extension MusicService {
     func removeFromLibrary(_ arguments: [String: Value]) async throws -> Value {
         func date(_ key: String) throws -> Date? {
             guard let raw = arguments[key]?.stringValue, !raw.isEmpty else { return nil }
-            guard let parsed = ISO8601DateFormatter.parsedLenientISO8601Date(fromISO8601String: raw) else {
+            guard let date = MusicLibraryQuery.date(fromISO8601String: raw) else {
                 throw MusicPlaylistWriteError.invalid("\(key) must be an ISO 8601 date or time")
             }
-            return parsed.date
+            return date
         }
         guard arguments["dryRun"]?.boolValue == true else { return try await removeListedSongs(arguments) }
         var ids: [String]?
@@ -584,7 +584,7 @@ extension MusicService {
             "onNoPlaylist": .int(plan.remove.filter { memberships[$0.id] == nil }.count),
             "keptOnNoPlaylist": .array(plan.keptOnNoPlaylist.map(entry)),
             "notInLibrary": .array(plan.notInLibrary.map(Value.string)),
-            "libraryTrackCount": .int(snapshot.tracks.values.filter(\.inLibrary).count),
+            "libraryTrackCount": .int(snapshot.songCount),
             "tracks": .array(plan.remove.map(entry)),
             "note": .string(
                 token == nil
@@ -708,7 +708,7 @@ extension MusicService {
         }
         return [
             "removed": .int(results.filter { $0.objectValue?["status"] == "removed" }.count),
-            "libraryTrackCount": .int(after.tracks.values.filter(\.inLibrary).count),
+            "libraryTrackCount": .int(after.songCount),
             "results": .array(results),
         ] as Value
     }

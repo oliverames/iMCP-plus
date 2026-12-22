@@ -420,6 +420,8 @@ enum FilesTools {
 
     static let maximumTagReads = 200
     static let maximumTagWrites = 500
+    /// The most tags that one call can name.
+    static let maximumTags = 100
 
     /// Finder's color labels by color, as the person named them.
     private static func labelsValue() -> Value {
@@ -717,7 +719,7 @@ enum FilesTools {
             Tool(
                 name: "files_set_tags",
                 description:
-                    "Set the Finder tags of a file or folder, or of up to \(maximumTagWrites) of them with paths, in one call. mode add (the default) adds the tags and keeps the others, replace makes them the only tags, and remove takes them off. Each tag is a name, with an optional color (none, gray, green, purple, blue, yellow, red, or orange). A tag without a color takes the color the person gave it in Finder; if it has none there, it keeps the color the item already has for it, and a tag named like one of Finder's color labels (see files_tags) takes that label's color. Items in iCloud Drive say so (iCloudDrive): iCloud stores tag colors as gray, and Finder still shows each tag in the color it has in Finder's tag list. Paths that can't be tagged are listed in failed, and the others are still tagged. If the call is cancelled or changes are turned off partway, it stops: stopped says why, items lists what was already done, and notAttempted lists the rest. A file with more than one hard link is refused. Allowed only while \(settingName) is on.",
+                    "Set the Finder tags of a file or folder, or of up to \(maximumTagWrites) of them with paths, in one call. mode add (the default) adds the tags and keeps the others, replace makes them the only tags, and remove takes them off. Each tag is a name, with an optional color (none, gray, green, purple, blue, yellow, red, or orange). A tag without a color takes the color the person gave it in Finder; if it has none there, it keeps the color the item already has for it, and a tag named like one of Finder's color labels (see files_tags) takes that label's color. Items in iCloud Drive say so (iCloudDrive): iCloud stores tag colors as gray, and Finder still shows each tag in the color it has in Finder's tag list. Paths that can't be tagged are listed in failed, and the others are still tagged. An item with partial true has its new tags, but its color label didn't change: error says why, and the same call again updates it. If the call is cancelled or changes are turned off partway, it stops: stopped says why, items lists what was already done, and notAttempted lists the rest. A file with more than one hard link is refused. Allowed only while \(settingName) is on.",
                 inputSchema: .object(
                     properties: [
                         "path": .string(description: pathDescription),
@@ -727,7 +729,7 @@ enum FilesTools {
                             maxItems: maximumTagWrites
                         ),
                         "tags": .array(
-                            description: "The tags. For remove, only the names matter",
+                            description: "The tags, up to \(maximumTags). For remove, only the names matter",
                             items: .object(
                                 properties: [
                                     "name": .string(description: "The tag's name, such as \"Work\" or \"Red\""),
@@ -739,7 +741,8 @@ enum FilesTools {
                                 ],
                                 required: ["name"],
                                 additionalProperties: false
-                            )
+                            ),
+                            maxItems: maximumTags
                         ),
                         "mode": .string(
                             description:
@@ -761,7 +764,7 @@ enum FilesTools {
             ) { arguments in
                 try requireEnabled(isEnabled(), tool: "files_set_tags")
                 let (paths, isBatch) = try FilesTags.paths(in: arguments, maximum: maximumTagWrites)
-                let requests = try FilesTags.requests(in: arguments)
+                let requests = try FilesTags.requests(in: arguments, maximum: maximumTags)
                 let modeName = try string("mode", in: arguments) ?? FilesTags.Mode.add.rawValue
                 guard let mode = FilesTags.Mode(rawValue: modeName) else {
                     throw FilesError.invalidArgument("mode must be add, replace, or remove")
@@ -782,7 +785,8 @@ enum FilesTools {
                             requests: requests,
                             mode: mode,
                             catalog: catalog,
-                            labels: labels
+                            labels: labels,
+                            checkAllowed: checkAllowed
                         )
                     }
                     var items: [Value] = []
@@ -792,21 +796,21 @@ enum FilesTools {
                     for path in paths {
                         do {
                             try checkAllowed()
-                        } catch {
-                            guard !items.isEmpty else { throw error }
-                            stopped = isCancelled() ? "The call was cancelled." : error.localizedDescription
-                            break
-                        }
-                        do {
                             let result = try FilesTags.set(
                                 try access.resolve(path),
                                 requests: requests,
                                 mode: mode,
                                 catalog: catalog,
-                                labels: labels
+                                labels: labels,
+                                checkAllowed: checkAllowed
                             )
                             if result.objectValue?["changed"]?.boolValue == true { changed += 1 }
                             items.append(result)
+                        } catch let error where error is CancellationError || error is WritesDisabledError {
+                            guard !items.isEmpty else { throw error }
+                            stopped =
+                                error is CancellationError ? "The call was cancelled." : error.localizedDescription
+                            break
                         } catch {
                             failed.append(["path": .string(path), "error": .string(error.localizedDescription)])
                         }

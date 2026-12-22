@@ -36,6 +36,14 @@
 		50F7ED0000000000000000A2 /* LocalizedNameOrderTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 50F7ED0000000000000000A1 /* LocalizedNameOrderTests.swift */; };
 		544F4F000000000000000025 /* ContactsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 544F4F000000000000000015 /* ContactsTests.swift */; };
 		544F4F000000000000000026 /* ../../Shared/Services/CoordinateArguments.swift in Sources */ = {isa = PBXBuildFile; fileRef = 544F4F000000000000000016 /* ../../Shared/Services/CoordinateArguments.swift */; };
+		46600A7E0000000000000106 /* ../../App/Services/PhotoRequest.swift in Sources */ = {isa = PBXBuildFile; fileRef = 46600A7E0000000000000006 /* ../../App/Services/PhotoRequest.swift */; };
+		46600A7E0000000000000105 /* CaptureTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 46600A7E0000000000000005 /* CaptureTests.swift */; };
+		46600A7E0000000000000104 /* ../../Shared/Services/Weather.swift in Sources */ = {isa = PBXBuildFile; fileRef = 46600A7E0000000000000004 /* ../../Shared/Services/Weather.swift */; };
+		46600A7E0000000000000103 /* ../../Shared/Services/MapKitExtensions.swift in Sources */ = {isa = PBXBuildFile; fileRef = 46600A7E0000000000000003 /* ../../Shared/Services/MapKitExtensions.swift */; };
+		46600A7E0000000000000102 /* ../../Shared/Services/Location.swift in Sources */ = {isa = PBXBuildFile; fileRef = 46600A7E0000000000000002 /* ../../Shared/Services/Location.swift */; };
+		46600A7E0000000000000101 /* ../../Shared/Services/Maps.swift in Sources */ = {isa = PBXBuildFile; fileRef = 46600A7E0000000000000001 /* ../../Shared/Services/Maps.swift */; };
+		50C7000000000000A0000120 /* ProcessOutputTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 50C7000000000000A0000110 /* ProcessOutputTests.swift */; };
+		50C7000000000000A0000020 /* ../../App/Shared/Process+Output.swift in Sources */ = {isa = PBXBuildFile; fileRef = 50C7000000000000A0000010 /* ../../App/Shared/Process+Output.swift */; };
 		5A1F00000000000000000040 /* ToolArgumentsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A1F00000000000000000010 /* ToolArgumentsTests.swift */; };
 		5A1F00000000000000000041 /* ISO8601DateTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A1F00000000000000000011 /* ISO8601DateTests.swift */; };
 		5A1F00000000000000000042 /* PhoneTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A1F00000000000000000012 /* PhoneTests.swift */; };
@@ -422,6 +430,14 @@
 		528763F26319BDDB15541474 /* ../../Shared/Mobile/MobileDatabase.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../Shared/Mobile/MobileDatabase.swift; sourceTree = "<group>"; };
 		544F4F000000000000000015 /* ContactsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ContactsTests.swift; sourceTree = "<group>"; };
 		544F4F000000000000000016 /* ../../Shared/Services/CoordinateArguments.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../Shared/Services/CoordinateArguments.swift; sourceTree = "<group>"; };
+		46600A7E0000000000000006 /* ../../App/Services/PhotoRequest.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../App/Services/PhotoRequest.swift; sourceTree = "<group>"; };
+		46600A7E0000000000000005 /* CaptureTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CaptureTests.swift; sourceTree = "<group>"; };
+		46600A7E0000000000000004 /* ../../Shared/Services/Weather.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../Shared/Services/Weather.swift; sourceTree = "<group>"; };
+		46600A7E0000000000000003 /* ../../Shared/Services/MapKitExtensions.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../Shared/Services/MapKitExtensions.swift; sourceTree = "<group>"; };
+		46600A7E0000000000000002 /* ../../Shared/Services/Location.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../Shared/Services/Location.swift; sourceTree = "<group>"; };
+		46600A7E0000000000000001 /* ../../Shared/Services/Maps.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../Shared/Services/Maps.swift; sourceTree = "<group>"; };
+		50C7000000000000A0000110 /* ProcessOutputTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProcessOutputTests.swift; sourceTree = "<group>"; };
+		50C7000000000000A0000010 /* ../../App/Shared/Process+Output.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "../../App/Shared/Process+Output.swift"; sourceTree = "<group>"; };
 		59DE6C73F45F5069A5C32229 /* ../../Shared/Mobile/MobileAlarmRequest.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../Shared/Mobile/MobileAlarmRequest.swift; sourceTree = "<group>"; };
 		5A1F00000000000000000010 /* ToolArgumentsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ToolArgumentsTests.swift; sourceTree = "<group>"; };
 		5A1F00000000000000000011 /* ISO8601DateTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ISO8601DateTests.swift; sourceTree = "<group>"; };
@@ -972,6 +988,14 @@
 				5A1F00000000000000000012 /* PhoneTests.swift */,
 				5A1F00000000000000000013 /* ../../Shared/Services/ToolArguments.swift */,
 				544F4F000000000000000016 /* ../../Shared/Services/CoordinateArguments.swift */,
+				46600A7E0000000000000006 /* ../../App/Services/PhotoRequest.swift */,
+				46600A7E0000000000000005 /* CaptureTests.swift */,
+				46600A7E0000000000000004 /* ../../Shared/Services/Weather.swift */,
+				46600A7E0000000000000003 /* ../../Shared/Services/MapKitExtensions.swift */,
+				46600A7E0000000000000002 /* ../../Shared/Services/Location.swift */,
+				46600A7E0000000000000001 /* ../../Shared/Services/Maps.swift */,
+				50C7000000000000A0000110 /* ProcessOutputTests.swift */,
+				50C7000000000000A0000010 /* ../../App/Shared/Process+Output.swift */,
 				5A1F00000000000000000014 /* ../../App/Shared/PhoneNumberMatch.swift */,
 				5A1F00000000000000000015 /* ../../App/Services/Phone.swift */,
 				5A1F00000000000000000016 /* ../../Shared/Services/Calendar.swift */,
@@ -1683,6 +1707,14 @@
 				5A1F00000000000000000042 /* PhoneTests.swift in Sources */,
 				5A1F00000000000000000043 /* ../../Shared/Services/ToolArguments.swift in Sources */,
 				544F4F000000000000000026 /* ../../Shared/Services/CoordinateArguments.swift in Sources */,
+				46600A7E0000000000000106 /* ../../App/Services/PhotoRequest.swift in Sources */,
+				46600A7E0000000000000105 /* CaptureTests.swift in Sources */,
+				46600A7E0000000000000104 /* ../../Shared/Services/Weather.swift in Sources */,
+				46600A7E0000000000000103 /* ../../Shared/Services/MapKitExtensions.swift in Sources */,
+				46600A7E0000000000000102 /* ../../Shared/Services/Location.swift in Sources */,
+				46600A7E0000000000000101 /* ../../Shared/Services/Maps.swift in Sources */,
+				50C7000000000000A0000120 /* ProcessOutputTests.swift in Sources */,
+				50C7000000000000A0000020 /* ../../App/Shared/Process+Output.swift in Sources */,
 				5A1F00000000000000000044 /* ../../App/Shared/PhoneNumberMatch.swift in Sources */,
 				5A1F00000000000000000045 /* ../../App/Services/Phone.swift in Sources */,
 				5A1F00000000000000000046 /* ../../Shared/Services/Calendar.swift in Sources */,
