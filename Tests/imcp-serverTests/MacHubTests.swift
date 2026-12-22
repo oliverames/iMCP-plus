@@ -1,3 +1,4 @@
+import AppKit
 import CryptoKit
 import Foundation
 import MCP
@@ -846,7 +847,11 @@ private final class FakeHub: @unchecked Sendable {
     private var signingKeys: [String: String] = [:]
     private var macs: [String: Any]?
     private(set) var tokens: [String] = []
+    private var leavingMarks: [Bool] = []
     var now: Double = 1_000_000
+
+    /// Whether each sync so far said that its Mac is leaving.
+    var leaving: [Bool] { lock.withLock { leavingMarks } }
 
     /// The Mac whose change the hub holds for `key`.
     func node(of key: String) -> String? { lock.withLock { settings[key]?["node"] as? String } }
@@ -916,6 +921,7 @@ private final class FakeHub: @unchecked Sendable {
 
     private func sync(_ body: [String: Any], token: String?) -> [String: Any] {
         tokens.append(token ?? "")
+        leavingMarks.append(body["leaving"] as? Bool ?? false)
         now += 1
         let node = body["node"] as? String ?? ""
         seen[node] = now
@@ -974,7 +980,9 @@ final class HubControllerTests: XCTestCase {
         oauth: OAuthAuthority,
         resources: Set<String>? = nil,
         autoTrusted: Set<String> = ["mac-a", "mac-b", "mac-c", "mac-d"],
-        restarting saved: UserDefaults? = nil
+        restarting saved: UserDefaults? = nil,
+        syncTiming: HubController.SyncTiming = .init(),
+        workspaceNotifications: NotificationCenter = NotificationCenter()
     ) throws -> (
         HubController, UserDefaults
     ) {
@@ -999,7 +1007,9 @@ final class HubControllerTests: XCTestCase {
             computerName: node,
             calendarNames: { [:] },
             publicResources: resources.map { set in { set } },
-            autoTrustedNodes: autoTrusted
+            autoTrustedNodes: autoTrusted,
+            syncTiming: syncTiming,
+            workspaceNotifications: workspaceNotifications
         )
         controller.useKey(Data(repeating: 4, count: 32))
         return (controller, defaults)
@@ -1743,6 +1753,68 @@ final class HubControllerTests: XCTestCase {
 
         await macA.setPaused("mac-b", false)
         XCTAssertEqual(macA.macs.paused, [])
+    }
+
+    // MARK: Sleep
+
+    private func waitForSyncs(_ hub: FakeHub, _ condition: ([Bool]) -> Bool) async throws {
+        for _ in 0 ..< 500 where !condition(hub.leaving) { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertTrue(condition(hub.leaving), "\(hub.leaving)")
+    }
+
+    func testASleepingMacSaysSoOnceAndSyncsAgainOnlyWhenItWakes() async throws {
+        let hub = FakeHub()
+        let center = NotificationCenter()
+        let (mac, _) = try makeMac(
+            "mac-a",
+            role: .primary,
+            hub: hub,
+            oauth: OAuthAuthority(storage: InMemoryOAuthGrantStorage()),
+            syncTiming: .init(interval: .milliseconds(20)),
+            workspaceNotifications: center
+        )
+        mac.start()
+        defer { mac.stop() }
+        try await waitForSyncs(hub) { $0.count >= 2 && !$0.contains(true) }
+
+        center.post(name: NSWorkspace.willSleepNotification, object: nil)
+        try await waitForSyncs(hub) { $0.last == true }
+        let asleep = hub.leaving.count
+        try await Task.sleep(for: .milliseconds(200))
+        XCTAssertEqual(hub.leaving.count, asleep)
+        XCTAssertEqual(hub.leaving.filter { $0 }.count, 1)
+
+        center.post(name: NSWorkspace.didWakeNotification, object: nil)
+        try await waitForSyncs(hub) { $0.count >= asleep + 2 && $0.last == false }
+    }
+
+    func testAMacThatStaysAwakeSyncsAgainWithoutAWakeNotice() async throws {
+        let hub = FakeHub()
+        let center = NotificationCenter()
+        let (mac, _) = try makeMac(
+            "mac-a",
+            role: .primary,
+            hub: hub,
+            oauth: OAuthAuthority(storage: InMemoryOAuthGrantStorage()),
+            syncTiming: .init(interval: .milliseconds(20), awakeBeforeResuming: .milliseconds(200)),
+            workspaceNotifications: center
+        )
+        mac.start()
+        defer { mac.stop() }
+        try await waitForSyncs(hub) { !$0.isEmpty }
+        center.post(name: NSWorkspace.willSleepNotification, object: nil)
+        try await waitForSyncs(hub) { $0.contains(true) && $0.last == false }
+    }
+
+    func testShortWakesDoNotAddUpToBeingAwake() {
+        var streak = AwakeStreak()
+        for _ in 0 ..< 100 {
+            streak.add(elapsed: .seconds(10), awake: .seconds(10))
+            streak.add(elapsed: .seconds(120), awake: .seconds(10))
+        }
+        XCTAssertEqual(streak.length, .zero)
+        for _ in 0 ..< 3 { streak.add(elapsed: .seconds(10), awake: .seconds(10)) }
+        XCTAssertEqual(streak.length, .seconds(30))
     }
 
     // MARK: Joining and leaving

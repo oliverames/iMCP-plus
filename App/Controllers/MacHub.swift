@@ -1,3 +1,4 @@
+import AppKit
 import Combine
 import CryptoKit
 import EventKit
@@ -781,6 +782,19 @@ struct HubSyncRequest: Encodable, Sendable {
     /// False while this Mac's `cloudflared` isn't connected, so its sessions may move. Omitted when unknown, which
     /// counts as ready.
     var tunnelReady: Bool? = nil
+    /// True once this Mac is going to sleep, so the hub counts it as gone at once.
+    var leaving: Bool? = nil
+}
+
+/// How long a Mac has been awake without a break. macOS wakes a sleeping Mac for some seconds at a time, up to dozens
+/// of times an hour, and tells apps nothing about it. Awake time alone would add those up.
+struct AwakeStreak {
+    private(set) var length: Duration = .zero
+
+    /// Adds a stretch of `elapsed` time, of which the Mac was awake for `awake`.
+    mutating func add(elapsed: Duration, awake: Duration) {
+        length = elapsed - awake > .seconds(1) ? .zero : length + awake
+    }
 }
 
 struct HubPeer: Decodable, Equatable, Sendable {
@@ -1086,7 +1100,12 @@ final class HubController: ObservableObject {
         set { defaults.set(Int(newValue), forKey: Self.acceptedArrangementUpdatedAtDefaultsKey) }
     }
 
-    static let syncInterval: Duration = .seconds(10)
+    struct SyncTiming: Sendable {
+        var interval: Duration = .seconds(10)
+        /// After it was told that the Mac goes to sleep, the loop starts again by itself once the Mac has been awake
+        /// this long without a break, in case the notice of a wake never came.
+        var awakeBeforeResuming: Duration = .seconds(300)
+    }
 
     /// What to tell a remote client about this Mac's answer, or nil when there is nothing to tell.
     func answerNote(isWrite: Bool, failed: Bool) -> String? {
@@ -1135,6 +1154,11 @@ final class HubController: ObservableObject {
     private var lastUploadedGrantsHash: String?
     private var knownGrants: [String: String] = [:]
     private var loop: Task<Void, Never>?
+    private let syncTiming: SyncTiming
+    private let workspaceNotifications: NotificationCenter
+    private var sleepObservers: [any NSObjectProtocol] = []
+    /// Set from the notice that the Mac goes to sleep until it is awake for good.
+    private var isGoingToSleep = false
     private var isSyncing = false
     private var startedSyncs = 0
     private var finishedSyncs = 0
@@ -1161,8 +1185,12 @@ final class HubController: ObservableObject {
         computerName: String? = LocalHostName.localizedName,
         calendarNames: @escaping @MainActor () -> [String: CalendarNames] = { CalendarPortability.currentNames() },
         publicResources: (@MainActor () -> Set<String>)? = nil,
-        autoTrustedNodes: Set<String>? = nil
+        autoTrustedNodes: Set<String>? = nil,
+        syncTiming: SyncTiming = SyncTiming(),
+        workspaceNotifications: NotificationCenter = NSWorkspace.shared.notificationCenter
     ) {
+        self.syncTiming = syncTiming
+        self.workspaceNotifications = workspaceNotifications
         self.autoTrustedNodes = autoTrustedNodes ?? HubController.bootstrapNodes
         self.publicResources = publicResources
         self.tunnel = tunnel
@@ -1201,6 +1229,11 @@ final class HubController: ObservableObject {
             defaults.data(forKey: HubSettingsState.defaultsKey)
             .flatMap { try? JSONDecoder().decode(HubSettingsState.self, from: $0) } ?? HubSettingsState()
         tunnel.configureHub(nodeHostname: identity?.nodeHost)
+        observeSleep()
+    }
+
+    deinit {
+        for observer in sleepObservers { workspaceNotifications.removeObserver(observer) }
     }
 
     /// For tests: a key that isn't in the Keychain.
@@ -1320,12 +1353,51 @@ final class HubController: ObservableObject {
     /// Starts the sync loop. Called once the server is up.
     func start() {
         guard loop == nil else { return }
-        loop = Task { [weak self] in
+        loop = Task { [weak self, interval = syncTiming.interval] in
+            var streak = AwakeStreak()
+            var last = (ContinuousClock.now, SuspendingClock.now)
             while !Task.isCancelled {
-                await self?.syncNow()
-                try? await Task.sleep(for: Self.syncInterval)
+                let now = (ContinuousClock.now, SuspendingClock.now)
+                streak.add(elapsed: now.0 - last.0, awake: now.1 - last.1)
+                last = now
+                if self?.isGoingToSleep != true { streak = AwakeStreak() }
+                await self?.syncUnlessAsleep(awakeFor: streak.length)
+                try? await Task.sleep(for: interval)
             }
         }
+    }
+
+    private func syncUnlessAsleep(awakeFor: Duration) async {
+        if isGoingToSleep {
+            guard awakeFor >= syncTiming.awakeBeforeResuming else { return }
+            log.notice("The Mac stayed awake without a notice, syncing with the hub again")
+            isGoingToSleep = false
+        }
+        await syncNow()
+    }
+
+    /// Tells the hub that this Mac goes to sleep, and holds the loop until it wakes for good. In the short wakes
+    /// between, a heartbeat would pull sessions back to a Mac that is asleep again seconds later.
+    private func observeSleep() {
+        func observe(_ name: Notification.Name, _ action: @escaping @MainActor (HubController) -> Void) {
+            sleepObservers.append(
+                workspaceNotifications.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                    MainActor.assumeIsolated {
+                        if let self { action(self) }
+                    }
+                }
+            )
+        }
+        observe(NSWorkspace.willSleepNotification) { $0.setGoingToSleep(true) }
+        observe(NSWorkspace.didWakeNotification) { $0.setGoingToSleep(false) }
+    }
+
+    /// The last sync is best effort: the Mac may be asleep before it is sent.
+    private func setGoingToSleep(_ goingToSleep: Bool) {
+        guard isGoingToSleep != goingToSleep else { return }
+        isGoingToSleep = goingToSleep
+        guard loop != nil else { return }
+        Task { await syncFresh() }
     }
 
     func stop() {
@@ -1585,7 +1657,8 @@ final class HubController: ObservableObject {
             knownGrants: knownGrants,
             signingKey: signingPublicKey,
             mobileDomains: providedDomains.isEmpty ? nil : providedDomains,
-            tunnelReady: tunnel.isTunnelReady
+            tunnelReady: tunnel.isTunnelReady,
+            leaving: isGoingToSleep ? true : nil
         )
         let client = HubClient(host: identity.hubHost, token: HubKeyStore.token(for: key), transport: transport)
         let response: HubSyncResponse
