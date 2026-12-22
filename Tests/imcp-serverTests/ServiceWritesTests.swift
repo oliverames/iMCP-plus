@@ -1,6 +1,7 @@
 import Foundation
 import MCP
 import XCTest
+import os
 
 /// These tests use a private `UserDefaults` suite and fake services; they change no real data.
 final class ServiceWritesTests: XCTestCase {
@@ -535,6 +536,38 @@ final class ServiceWritesTests: XCTestCase {
         } catch {
             XCTAssertEqual(error as? WritesDisabledError, WritesDisabledError(tool: "messages_send_attachment"))
         }
+    }
+
+    /// An email alarm can send the event to someone else, so the person sees every address. Other alarms don't ask.
+    func testAnEmailAlarmIsApprovedFirst() async throws {
+        struct Declining: OutboundConfirming {
+            let asked: OSAllocatedUnfairLock<[OutboundConfirmationRequest]>
+            func confirm(_ request: OutboundConfirmationRequest) async -> OutboundConfirmationAnswer {
+                asked.withLock { $0.append(request) }
+                return .declined
+            }
+        }
+        let asked = OSAllocatedUnfairLock<[OutboundConfirmationRequest]>(initialState: [])
+        func approve(_ alarms: Value?) async throws {
+            try await CalendarService.shared.approveEmailAlarms(
+                in: alarms.map { ["alarms": $0] } ?? [:],
+                tool: "events_create",
+                action: "Create Event",
+                title: "Lunch",
+                notes: "Bring cash",
+                confirmer: Declining(asked: asked)
+            )
+        }
+        try await approve(nil)
+        try await approve([["minutes": 5]])
+        XCTAssertTrue(asked.withLock { $0.isEmpty })
+        do {
+            try await approve([["minutes": 5], ["minutes": 0, "emailAddress": "a@example.com"]])
+            XCTFail("A declined email alarm went ahead")
+        } catch is OutboundConfirmationError {}
+        let request = try XCTUnwrap(asked.withLock { $0.first })
+        XCTAssertEqual(request.details.map(\.value), ["a@example.com", "Lunch"])
+        XCTAssertEqual(request.body, "Bring cash")
     }
 
     func testAListInvitationStopsWhenWritesAreTurnedOffWhileTheWindowIsOpen() async throws {
