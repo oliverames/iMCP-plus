@@ -4298,8 +4298,12 @@ final class RemindersService: Service {
     /// engine's export writes, with native identifiers: an envelope naming the format, and
     /// flat rows (subtasks are rows with `parentID`, as the engine exports them, which `importRows` nests again).
     private func exportReminders(_ arguments: [String: Value]) async throws -> Value {
-        try Self.rejectUnknownKeys(arguments, allowed: ["list", "list_id", "completed", "format"])
+        try Self.rejectUnknownKeys(arguments, allowed: ["list", "list_id", "completed", "format", "offset"])
         let lists = try scopedLists(arguments)
+        let offset = try arguments.integer("offset") ?? 0
+        guard offset >= 0 else {
+            throw RemindersInputError(code: "invalid_offset", message: "offset must be 0 or more.")
+        }
         let includeCompleted = try arguments.bool("completed") ?? false
         let format = (try arguments.string("format"))?.lowercased() ?? "json"
         guard format == "json" || format == "csv" else {
@@ -4387,15 +4391,8 @@ final class RemindersService: Service {
             row["subtaskCount"] = subtaskCounts[reminder.calendarItemIdentifier] ?? 0
             rows.append(row)
         }
-        rows.sort {
-            let leftList = $0["list"] as? String ?? ""
-            let rightList = $1["list"] as? String ?? ""
-            if leftList != rightList { return leftList < rightList }
-            let leftDue = $0["dueDate"] as? String ?? ""
-            let rightDue = $1["dueDate"] as? String ?? ""
-            if leftDue != rightDue { return leftDue < rightDue }
-            return ($0["title"] as? String ?? "") < ($1["title"] as? String ?? "")
-        }
+        let total = rows.count
+        rows = Array(Self.exportOrder(rows).dropFirst(offset))
 
         let content: String
         var truncated = false
@@ -4447,7 +4444,9 @@ final class RemindersService: Service {
             "format": .string(format),
             "content": .string(content),
             "count": .int(rows.count),
+            "total": .int(total),
             "truncated": .bool(truncated),
+            "nextOffset": truncated ? .int(offset + rows.count) : .null,
         ]
         if format == "json" {
             let imported = Self.importRows(
@@ -4459,6 +4458,24 @@ final class RemindersService: Service {
             }
         }
         return .object(result)
+    }
+
+    /// The rows by list, due date, and title, with a reminder's subtasks right after it, so a page seldom
+    /// parts them. The identifier settles ties, so the pages of one export fit together.
+    static func exportOrder(_ rows: [[String: Any]]) -> [[String: Any]] {
+        func key(_ row: [String: Any]) -> [String] {
+            ["list", "listId", "dueDate", "title", "id"].map { row[$0] as? String ?? "" }
+        }
+        let sorted = rows.map { (key: key($0), row: $0) }
+            .sorted { $0.key.lexicographicallyPrecedes($1.key) }
+            .map(\.row)
+        let ids = Set(rows.compactMap { $0["id"] as? String })
+        func parent(_ row: [String: Any]) -> String? {
+            (row["parentID"] as? String).flatMap { ids.contains($0) && $0 != row["id"] as? String ? $0 : nil }
+        }
+        let children = Dictionary(grouping: sorted.filter { parent($0) != nil }) { parent($0) ?? "" }
+        return sorted.filter { parent($0) == nil }
+            .flatMap { [$0] + (children[$0["id"] as? String ?? ""] ?? []) }
     }
 
     /// One new reminder of an import: its place in the file, the entry with its subtask rows nested in it,

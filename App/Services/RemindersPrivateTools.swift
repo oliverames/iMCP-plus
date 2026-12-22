@@ -484,7 +484,7 @@ enum RemindersPrivateTools {
             name: "reminders_export",
             title: "Export Reminders",
             description:
-                "Export reminders as JSON or CSV text in the result (no file is written on the Mac). Pass list or list_id to export one list, or neither for every shared list; completed true also includes completed reminders (default false). The reply carries format, content, count, and truncated when the text was cut at the size cap. With Private Reminders features on, exported records also carry tags, links, flag, urgent state, section, and early reminder, and a subtask is a row with its parent's id in parentID. reminders_import takes the JSON form back, nesting the subtasks again; note says what it can't bring back. CSV has the main fields only.",
+                "Export reminders as JSON or CSV text in the result (no file is written on the Mac). Pass list or list_id to export one list, or neither for every shared list; completed true also includes completed reminders (default false). The reply carries format, content, count, and total. When truncated is true the text was cut at the size cap: call again with offset set to nextOffset, and join the reminders arrays before an import. With Private Reminders features on, exported records also carry tags, links, flag, urgent state, section, and early reminder, and a subtask is a row with its parent's id in parentID. reminders_import takes the JSON form back, nesting the subtasks again; note says what it can't bring back. CSV has the main fields only.",
             properties: [
                 "list": .string(description: "List name"),
                 "list_id": .string(description: "List identifier"),
@@ -493,6 +493,7 @@ enum RemindersPrivateTools {
                     description: "json (default) or csv",
                     enum: [.string("json"), .string("csv")]
                 ),
+                "offset": .integer(description: "How many reminders to skip, from nextOffset", minimum: 0),
             ],
             read: read
         )

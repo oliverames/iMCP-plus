@@ -1235,6 +1235,21 @@ final class RemindersListsTests: XCTestCase {
     }
 
     /// An exported row for each kind of thing that used to be lost on the way back in.
+    func testAnExportsOrderIsTheSameEachTimeAndKeepsSubtasksWithTheirParent() {
+        func row(_ id: String, _ title: String, parent: String? = nil) -> [String: Any] {
+            var row: [String: Any] = ["id": id, "list": "Home", "listId": "L", "title": title]
+            row["parentID"] = parent
+            return row
+        }
+        let rows = [
+            row("5", "A step", parent: "2"), row("4", "Same"), row("3", "Same"), row("2", "Trip"),
+            row("6", "Lost", parent: "9"), row("1", "A step", parent: "2"),
+        ]
+        let expected = ["6", "3", "4", "2", "1", "5"]
+        XCTAssertEqual(RemindersService.exportOrder(rows).map { $0["id"] as? String }, expected)
+        XCTAssertEqual(RemindersService.exportOrder(rows.reversed()).map { $0["id"] as? String }, expected)
+    }
+
     func testExportedRowsImportWithTheirSubtasksStartAndAlarms() async throws {
         let entries: [Value] = [
             .object([
