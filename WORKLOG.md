@@ -18,7 +18,13 @@ An independent review of each part found a crash on the second request over a re
 
 **Installed**: build 123 on the MacBook Pro and home-server, from identical copies. Both tunnels connected and the iPhone reconnected to the MacBook Pro over the internet. Reminders reports all 170 ReminderKit classes and selectors present on macOS 27.4. At its first sync, home-server dropped the built-in iPhone pairing that had been unpaired on another Mac on December 18; the phone paired with a code stayed.
 
-Not tried: writes to real Reminders or Music, real sleep and wake, a real Cloudflare outage, the new offline notification, and the new iPhone screens.
+**Tried on the real Reminders account** (build 123, with two throwaway lists that were deleted afterwards): an import with subtasks, start dates, tags and flags; an export imported into a second list; a smart list made from plain rules with an emoji, edited to need two tags at once, and its contents; manual order and paging; delete, Recently Deleted with notes and due dates, and restore with the subtask. All of it worked, and the lists that were there before are unchanged.
+
+**imcp.dev**: http is redirected to https, TLS 1.2 is the minimum, and browsers are told to use https (HSTS, 180 days, this name only). DNSSEC is signed, and the DS record comes from the registrar. The iPhone reconnected after the change.
+
+**Upstream**: mattt/iMCP#440 is cut down to creating a playlist and adding songs. New are #474 (`messages_chats`), #475 (`events_fetch` over more than four years) and #476 (a tool error's own message). What could be offered next is on #12.
+
+Not tried: writes to a real Music library, sections, templates and attachments in Reminders, real sleep and wake, a real Cloudflare outage, the new offline notification, and the new iPhone screens.
 
 **Good to know**
 
