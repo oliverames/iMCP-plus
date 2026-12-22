@@ -814,9 +814,9 @@ struct KeychainCloudflareSecretStorage: CloudflareSecretStorage {
     }
 
     func clear() throws {
-        try delete(baseQuery)
         try? clearRunToken()
         try? saveTunnel(nil)
+        try delete(baseQuery)
     }
 
     /// The bootstrap's run token. It doesn't say which tunnel it is for, so nothing starts from it.
@@ -1352,7 +1352,9 @@ final class CloudflareTunnelController: ObservableObject {
     /// Compares a tunnel that started from its saved setup with Cloudflare.
     private var checkTask: Task<Void, Never>?
     private var startedFromSaved = false
-    /// Set when a tunnel that started from its saved setup exited soon, so the next start asks Cloudflare.
+    /// What the running tunnel was started for.
+    private var runningSetup: CloudflareSavedTunnel.Setup?
+    /// Makes the next start ask Cloudflare first, such as after a tunnel from its saved setup exited soon.
     private var skipsSaved = false
     private var readinessTask: Task<Void, Never>?
     private var readiness: Bool?
@@ -1768,7 +1770,9 @@ final class CloudflareTunnelController: ObservableObject {
             return
         }
 
-        try? secretStorage.saveTunnel(nil)
+        if configuredHostname != resolved { try? secretStorage.saveTunnel(nil) }
+        // Set up at Cloudflare first. The saved setup is what is left when that can't be reached.
+        skipsSaved = true
         hostnameDraft = resolved
         let changed = configuredHostname != resolved || !isEnabled
         configuredHostname = resolved
@@ -1819,6 +1823,7 @@ final class CloudflareTunnelController: ObservableObject {
 
     /// Called by `ServerController` when the shared `RemoteAccessServer` loopback listener changes state.
     func handleLoopbackPortChange(_ port: UInt16?) {
+        let isSamePort = port == currentLoopbackPort
         currentLoopbackPort = port
         if let port { defaults.set(Int(port), forKey: DefaultsKey.loopbackPort) }
         guard isEnabled else {
@@ -1831,6 +1836,12 @@ final class CloudflareTunnelController: ObservableObject {
             connectTask = nil
             stopProcess()
             state = account == nil ? .off : .ready
+            return
+        }
+        // Every change to remote access reports the port again, and starting again would drop open sessions.
+        if isSamePort, processHandle != nil, let account, let hostname = activeHostname,
+            runningSetup == tunnelSetup(account: account, hostname: hostname, localPort: port)
+        {
             return
         }
         connectTask?.cancel()
@@ -1964,6 +1975,7 @@ final class CloudflareTunnelController: ObservableObject {
             }
         }
         processHandle = handle
+        runningSetup = tunnel.setup
         tunnelStartedAt = Date()
         watchReadiness(
             of: handle,
@@ -2018,7 +2030,8 @@ final class CloudflareTunnelController: ObservableObject {
             )
             guard current == generation, !Task.isCancelled, tunnel != saved else { return true }
             log.notice("The Cloudflare Tunnel changed, starting it again")
-            try? secretStorage.saveTunnel(tunnel)
+            // If it can't be saved, the old one must not start again.
+            skipsSaved = (try? secretStorage.saveTunnel(tunnel)) == nil
             connectTask?.cancel()
             connectTask = Task { [weak self] in await self?.connect(localPort: saved.setup.localPort) }
             return true

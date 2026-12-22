@@ -3507,6 +3507,56 @@ final class CloudflareTunnelTests: XCTestCase {
     }
 
     @MainActor
+    func testReportingTheSamePortAgainLeavesTheTunnelRunning() async throws {
+        let runner = FakeCloudflareProcessRunner()
+        let controller = try restartedController(
+            api: cloudflareAPI(token: LockedBox("saved")),
+            runner: runner,
+            secrets: InMemoryCloudflareSecretStorage(),
+            untilChecked: .seconds(600)
+        )
+        controller.handleLoopbackPortChange(5000)
+        try await waitUntil { await controller.isTunnelReady == true }
+        controller.handleLoopbackPortChange(5000)
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(runner.terminatedCount, 0)
+        XCTAssertEqual(runner.startedTokens, ["saved"])
+
+        // Back on its port before the move began: the tunnel must not follow the port in between.
+        controller.handleLoopbackPortChange(6000)
+        controller.handleLoopbackPortChange(5000)
+        try await waitUntil { runner.startedTokens == ["saved", "saved"] }
+        controller.handleLoopbackPortChange(5000)
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(runner.startedTokens, ["saved", "saved"])
+
+        // This Mac's own address in the hub has to reach Cloudflare, so the tunnel is set up again.
+        controller.configureHub(nodeHostname: "mac.example.com")
+        try await waitUntil { runner.startedTokens == ["saved", "saved", "saved"] }
+        XCTAssertEqual(runner.terminatedCount, 2)
+        controller.disconnect()
+    }
+
+    @MainActor
+    func testTurningTheTunnelOnDuringAnOutageFallsBackToTheSavedSetup() async throws {
+        let runner = FakeCloudflareProcessRunner()
+        let token = LockedBox<String?>("saved")
+        let controller = try restartedController(
+            api: cloudflareAPI(token: token),
+            runner: runner,
+            secrets: InMemoryCloudflareSecretStorage(),
+            untilChecked: .seconds(600)
+        )
+        controller.handleLoopbackPortChange(5000)
+        try await waitUntil { await !controller.zones.isEmpty && runner.startedTokens == ["saved"] }
+        token.value = nil
+        await controller.provisionAndConnect()
+        XCTAssertNil(controller.state.activeURL)
+        try await waitUntil { runner.startedTokens == ["saved", "saved"] }
+        controller.disconnect()
+    }
+
+    @MainActor
     func testASavedTunnelThatExitsSoonIsSetUpAgain() async throws {
         let runner = FakeCloudflareProcessRunner()
         let controller = try restartedController(
