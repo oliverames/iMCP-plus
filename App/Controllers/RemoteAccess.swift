@@ -1477,7 +1477,13 @@ actor RemoteAccessServer {
                 permissions: allowed.permissions
             )
         case .allowedOAuth(let grant):
-            caller = Caller(id: grant.id, name: grant.displayName, token: nil, permissions: grant.permissions)
+            caller = Caller(
+                id: grant.id,
+                name: grant.displayName,
+                token: nil,
+                permissions: grant.permissions,
+                reusesEndedSessions: grant.knownApp?.client == .gemini
+            )
         case .unauthorized:
             return (
                 .mcp(
@@ -1539,6 +1545,9 @@ actor RemoteAccessServer {
         /// The access token, which a tailnet device can bind itself to. `nil` for an OAuth grant.
         var token: AccessToken?
         var permissions: ToolPermissions
+        /// Whether the app keeps a session ID from a connection its owner removed, and fails to connect on a 404.
+        /// Gemini does: after a new sign-in, its first request carries the old connection's session.
+        var reusesEndedSessions = false
     }
 
     /// Handles a request whose token and origin are checked.
@@ -1554,6 +1563,14 @@ actor RemoteAccessServer {
             return await answerStateless(message, request, caller: caller, peer: peer, validator: validator)
         }
         if let sessionID = request.value(forHeader: HTTPHeaderName.sessionID) {
+            if caller.reusesEndedSessions,
+                let owner = sessions[sessionID]?.tokenID ?? sessionRecords?.record(sessionID)?.tokenID,
+                owner != caller.id, tokenStore.token(id: owner) == nil,
+                !oauthEndpoints.authority.allGrants.contains(where: { $0.id == owner })
+            {
+                // Signing in again replaced the grant, so nothing can use its sessions any more.
+                await closeSessions(forToken: owner)
+            }
             if sessions[sessionID] == nil {
                 await restoreSession(sessionID, for: message, request, caller: caller, peer: peer, validator: validator)
             }
@@ -1819,12 +1836,21 @@ actor RemoteAccessServer {
         peer: TailnetPeer?,
         validator: OriginValidator
     ) async {
-        guard let record = sessionRecords?.record(sessionID), record.tokenID == caller.id,
-            record.deviceID == peer?.stableID
-        else { return }
-        guard message.method != "DELETE" else {
-            sessionRecords?.forget { id, _ in id == sessionID }
-            return
+        let record = sessionRecords?.record(sessionID)
+        let body: Data
+        if let record {
+            guard record.tokenID == caller.id, record.deviceID == peer?.stableID else { return }
+            guard message.method != "DELETE" else {
+                sessionRecords?.forget { id, _ in id == sessionID }
+                return
+            }
+            body = record.initialize
+        } else {
+            // The ID opens nothing of the old session: the new one runs with this caller's own permissions.
+            guard caller.reusesEndedSessions, message.method == "POST", UUID(uuidString: sessionID) != nil,
+                let standIn = Self.standInInitialize(for: request, clientName: caller.name)
+            else { return }
+            body = standIn
         }
         if let running = restoringSessions[sessionID] { return await running.value }
         let replaced = [HTTPHeaderName.sessionID, HTTPHeaderName.accept, HTTPHeaderName.contentType]
@@ -1835,7 +1861,7 @@ actor RemoteAccessServer {
         let initialize = MCP.HTTPRequest(
             method: "POST",
             headers: headers,
-            body: record.initialize,
+            body: body,
             path: request.path
         )
         let restoring = Task {
@@ -1855,6 +1881,27 @@ actor RemoteAccessServer {
         restoringSessions[sessionID] = restoring
         await restoring.value
         restoringSessions[sessionID] = nil
+        if record == nil, sessions[sessionID]?.tokenID == caller.id {
+            sessionRecords?.remember(
+                .init(tokenID: caller.id, deviceID: peer?.stableID, initialize: body, startedAt: Date()),
+                as: sessionID
+            )
+        }
+    }
+
+    /// The initialize request for a client that skips its own, in the protocol version its request names.
+    private static func standInInitialize(for request: MCP.HTTPRequest, clientName: String) -> Data? {
+        let version = request.value(forHeader: HTTPHeaderName.protocolVersion) ?? "2025-11-25"
+        return try? JSONSerialization.data(withJSONObject: [
+            "jsonrpc": "2.0",
+            "id": "restore",
+            "method": "initialize",
+            "params": [
+                "protocolVersion": version,
+                "capabilities": [String: Any](),
+                "clientInfo": ["name": clientName, "version": "1"],
+            ],
+        ])
     }
 
     private func startSession(
