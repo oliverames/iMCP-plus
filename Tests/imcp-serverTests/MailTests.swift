@@ -2629,6 +2629,14 @@ final class MailTierDTests: XCTestCase {
         XCTAssertTrue(runner.calls.isEmpty)
     }
 
+    /// Clients ask before a tool that says it can destroy something. A move can go to Trash.
+    func testMovesAreMarkedDestructive() throws {
+        let move = try XCTUnwrap(
+            MailService(mailDirectoryURL: tempDirectory()).tools.first { $0.name == "mail_messages_move" }
+        )
+        XCTAssertEqual(move.annotations.destructiveHint, true)
+    }
+
     // MARK: template delete and message open (Tier E)
 
     func testTemplateStoreDelete() throws {

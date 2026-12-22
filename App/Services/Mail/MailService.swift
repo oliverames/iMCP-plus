@@ -1824,7 +1824,8 @@ final class MailService: NSObject, Service, NSOpenSavePanelDelegate, Sendable {
             annotations: .init(
                 title: "Move Mail",
                 readOnlyHint: false,
-                destructiveHint: false,
+                // The destination can be Trash or Junk.
+                destructiveHint: true,
                 idempotentHint: true,
                 openWorldHint: false
             )
