@@ -534,14 +534,14 @@ enum RemindersPrivateTools {
             name: "reminders_assign",
             title: "Assign Reminder",
             description:
-                "Assign a reminder to a person the list is shared with, or clear its assignment. Actions: set (id, and exactly one of sharee_id from reminders_sharees, address, or name; \"me\" names the list's owner) and clear (id only). Works only on shared lists, where the person must be one of its sharees. Verified by reading the assignment back. The complete record carries the assignment as assignee and originator.",
+                "Assign a reminder to a person the list is shared with, or clear its assignment. Actions: set (id, and exactly one of sharee_id from reminders_sharees, address, or name; \"me\" is the person using iMCP+ on a list they own, and on someone else's list it is refused unless Reminders says which person that is) and clear (id only). Works only on shared lists, where the person must be one of its sharees. Verified by reading the assignment back. The complete record carries the assignment as assignee and originator.",
             properties: [
                 "action": actions(["set", "clear"]),
                 "id": .string(description: idHelp),
                 "sharee_id": .string(description: "For set: the person's id from reminders_sharees"),
                 "address": .string(description: "For set: their email address or phone number"),
                 "name": .string(
-                    description: "For set: their name as reminders_sharees shows it, or me for the list's owner"
+                    description: "For set: their name as reminders_sharees shows it, or me on a list you own"
                 ),
             ],
             required: ["action", "id"]

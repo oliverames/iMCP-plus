@@ -395,7 +395,7 @@ private let reminderProperties: OrderedDictionary<String, JSONSchema> = [
     ),
     "assign": .string(
         description:
-            "Assign the reminder to a person the list is shared with: their sharee_id from reminders_sharees, their email address or phone number, their name, or me for the list's owner. Needs Private Reminders features and a shared list."
+            "Assign the reminder to a person the list is shared with: their sharee_id from reminders_sharees, their email address or phone number, their name, or me on a list you own (on someone else's list, pass sharee_id if me is refused). Needs Private Reminders features and a shared list."
     ),
     "early_reminder": .string(
         description:

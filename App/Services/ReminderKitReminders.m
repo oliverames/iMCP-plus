@@ -182,8 +182,13 @@ id rkAssignmentShareeFor(NSDictionary *args, id reminder, id *ownerOut) {
                 id current = rkSafeValue(s, @"isCurrentUser");
                 if ([current respondsToSelector:@selector(boolValue)] && [current boolValue]) return s;
             }
-            if (owner) return owner;
-            rkFail(@"not_found", [NSString stringWithFormat:@"No one matching '%@' shares this list. reminders_sharees lists the people.", descriptor]);
+            // ReminderKit doesn't always say who the current user is. The owner is "me" only on a list of theirs;
+            // guessing on someone else's list would assign the reminder to that person.
+            id mine = rkSafeValue(list, @"isOwnedByMe"), theirs = rkSafeValue(list, @"isSharedToMe");
+            BOOL notMine = ([mine isKindOfClass:[NSNumber class]] && ![mine boolValue])
+                || ([theirs isKindOfClass:[NSNumber class]] && [theirs boolValue]);
+            if (owner && !notMine) return owner;
+            rkFail(@"not_found", @"iMCP+ can't tell which person on this list is you. Pass sharee_id from reminders_sharees.");
         }
         NSMutableArray *exact = [NSMutableArray array];
         NSMutableArray *partial = [NSMutableArray array];
