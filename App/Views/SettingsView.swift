@@ -305,10 +305,16 @@ struct GeneralSettingsView: View {
         }
         .formStyle(.grouped)
         .navigationTitle("General")
-        .onAppear { loginItemStatus = SMAppService.mainApp.status }
+        .onAppear { refreshLoginItem() }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
-            loginItemStatus = SMAppService.mainApp.status
+            refreshLoginItem()
         }
+    }
+
+    private func refreshLoginItem() {
+        loginItemStatus = SMAppService.mainApp.status
+        // The person can have turned it on in System Settings since it failed here.
+        if loginItemStatus == .enabled { loginItemError = nil }
     }
 
     private func setLaunchAtLogin(_ isOn: Bool) {

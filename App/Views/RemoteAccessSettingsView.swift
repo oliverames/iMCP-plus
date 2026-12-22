@@ -352,6 +352,9 @@ struct RemoteAccessSettingsView: View {
     private func refreshDomains() async {
         domainRefresh = .running
         domainRefresh = await cloudflare.refreshZones() ? .done : .failed
+        // The result is about this refresh, so it doesn't stay for whatever happens to the account later.
+        try? await Task.sleep(for: .seconds(8))
+        if domainRefresh != .running { domainRefresh = .idle }
     }
 
     private var isHostnameDirty: Bool {

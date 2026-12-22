@@ -140,7 +140,8 @@ struct ServiceSettingsView: View {
                 .animation(.default, value: isOn)
             }
 
-            if !sections.writeTools.isEmpty {
+            // The switch in its header stays while the filter hides the tools.
+            if tools.contains(where: \.isWrite) {
                 WritesSection(
                     serverController: serverController,
                     service: config.service,
