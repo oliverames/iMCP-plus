@@ -98,9 +98,13 @@ struct AdvancedSettingsView: View {
                     }
                     if cloudflareEnabled {
                         LabeledContent {
-                            TextField("wss://example.com/mobile", text: $cloudflareURL)
-                                .labelsHidden()
-                                .multilineTextAlignment(.trailing)
+                            TextField(
+                                "Cloudflare address",
+                                text: $cloudflareURL,
+                                prompt: Text("wss://example.com/mobile")
+                            )
+                            .labelsHidden()
+                            .multilineTextAlignment(.trailing)
                         } label: {
                             RowLabel(title: "Cloudflare address") {
                                 SettingsIcon(symbol: "link", color: .orange)

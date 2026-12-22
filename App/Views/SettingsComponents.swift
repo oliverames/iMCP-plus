@@ -198,7 +198,7 @@ struct ToolFilterField: View {
     let hasMatches: Bool
 
     var body: some View {
-        TextField("Filter by name", text: $filter)
+        TextField("Filter by name", text: $filter, prompt: Text("Filter by name"))
             .textFieldStyle(.roundedBorder)
             .labelsHidden()
         if !hasMatches {
