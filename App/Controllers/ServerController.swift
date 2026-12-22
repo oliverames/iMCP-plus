@@ -3167,13 +3167,7 @@ actor ServerNetworkManager {
             "Updated service bindings: \(newBindings.count) services, on: \(enabled.joined(separator: ", "), privacy: .public)"
         )
 
-        // Notify clients that tool availability may have changed.
-        Task {
-            for (_, connectionManager) in connections {
-                await connectionManager.notifyToolListChanged()
-            }
-            await remoteAccessIfStarted?.notifyToolListChanged()
-        }
+        announceToolList()
     }
 
     // Update the disabled tool set, discarding out-of-order deliveries.
@@ -3184,13 +3178,16 @@ actor ServerNetworkManager {
         guard disabledTools != newDisabledTools else { return }
         self.disabledTools = newDisabledTools
 
-        // Notify clients that tool availability may have changed.
-        Task {
-            for (_, connectionManager) in connections {
-                await connectionManager.notifyToolListChanged()
-            }
-            await remoteAccessIfStarted?.notifyToolListChanged()
+        announceToolList()
+    }
+
+    /// Tells every client that tool availability may have changed. Each is told on its own, so that one that
+    /// stopped reading doesn't keep the news from the others.
+    private func announceToolList() {
+        for connectionManager in connections.values {
+            Task { await connectionManager.notifyToolListChanged() }
         }
+        Task { await remoteAccessIfStarted?.notifyToolListChanged() }
     }
 }
 
