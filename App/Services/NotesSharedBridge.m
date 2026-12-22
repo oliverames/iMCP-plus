@@ -2305,6 +2305,7 @@ static NSDictionary *actionTagsChange(NSDictionary *args) {
 }
 
 static NSSet *storedParagraphIdentifiers(id note, NSString *key);
+static void setParagraphIdentifier(id note, NSRange enclosing, NSUUID *uuid, NSString *key);
 
 static NSDictionary *actionParagraphList(NSDictionary *args) {
     NSManagedObjectContext *f = freshContext();
@@ -2359,16 +2360,7 @@ static NSDictionary *actionParagraphAssign(NSDictionary *args) {
         if (!found || ![cleanText([s substringWithRange:NSMakeRange(start, contentsEnd - start)]) isEqualToString:args[@"text"]]) {
             fail(@"paragraph_changed", @"The paragraph changed since it was read. Nothing was written.");
         }
-        NSRange range = NSMakeRange(start, end - start);
-        NSMutableAttributedString *replacement = [[body attributedSubstringFromRange:range] mutableCopy];
-        [body enumerateAttribute:key inRange:range options:0 usingBlock:^(id style, NSRange r, BOOL *stop) {
-            id base = style ?: send0(cls(@"ICTTParagraphStyle"), SEL_(defaultParagraphStyle));
-            id changed = sendRetained0(base, SEL_(mutableCopy));
-            need(changed, SEL_(setUuid:));
-            ((V1)objc_msgSend)(changed, SEL_(setUuid:), identifier);
-            [replacement addAttribute:key value:changed range:NSMakeRange(r.location - range.location, r.length)];
-        }];
-        replaceInNote(note, range, replacement);
+        setParagraphIdentifier(note, NSMakeRange(start, end - start), identifier, key);
         markChanged(note, @"Assigned paragraph identifier");
         saveContext(m);
         BOOL verified = [readFresh(note, ^id(id fn, NSManagedObjectContext *f) {
@@ -4892,26 +4884,32 @@ static NSRange findSectionParagraph(NSAttributedString *body, NSString *heading,
     return foundRange;
 }
 
-/// The paragraph at `enclosing` with `uuid` on every styled run, terminator included, and
-/// nothing else changed. A paragraph with no styled run becomes Body with the UUID.
-static NSAttributedString *paragraphWithStyleUUID(NSAttributedString *body, NSRange enclosing, NSUUID *uuid, NSString *key) {
-    NSMutableAttributedString *replacement = [[body attributedSubstringFromRange:enclosing] mutableCopy];
-    __block BOOL styled = NO;
-    [body enumerateAttribute:key inRange:enclosing options:0 usingBlock:^(id style, NSRange r, BOOL *stop) {
-        if (!style) return;
-        styled = YES;
-        id changed = sendRetained0(style, SEL_(mutableCopy));
-        need(changed, SEL_(setUuid:));
-        ((V1)objc_msgSend)(changed, SEL_(setUuid:), uuid);
-        [replacement addAttribute:key value:changed range:NSMakeRange(r.location - enclosing.location, r.length)];
-    }];
-    if (!styled) {
-        id style = newBodyParagraphStyle();
+/// Puts `uuid` on the style of the whole paragraph at `enclosing`, terminator included, and changes nothing else.
+///
+/// It sets attributes on the note's text storage. The note's own replace keeps or makes up the identifier of a Body
+/// paragraph and drops the one it is given, so several paragraphs that share one could never get their own (macOS 27.4).
+static void setParagraphIdentifier(id note, NSRange enclosing, NSUUID *uuid, NSString *key) {
+    id storage = send0(note, SEL_(textStorage));
+    need(storage, SEL_(setAttributes:range:));
+    need(storage, SEL_(beginEditing));
+    need(storage, SEL_(endEditing));
+    if (![storage isKindOfClass:[NSAttributedString class]] || ![[storage string] isEqualToString:bodyOf(note).string]) fail(@"stale", kStaleMessage);
+    NSMutableArray *pieces = [NSMutableArray array];
+    [storage enumerateAttributesInRange:enclosing options:0 usingBlock:^(NSDictionary *attrs, NSRange r, BOOL *stop) {
+        id style = attrs[key] ? sendRetained0(attrs[key], SEL_(mutableCopy)) : newBodyParagraphStyle();
         need(style, SEL_(setUuid:));
         ((V1)objc_msgSend)(style, SEL_(setUuid:), uuid);
-        [replacement addAttribute:key value:style range:NSMakeRange(0, replacement.length)];
-    }
-    return replacement;
+        NSMutableDictionary *changed = [attrs mutableCopy];
+        changed[key] = style;
+        [pieces addObject:@[ [NSValue valueWithRange:r], changed ]];
+    }];
+    editUnsaved(note, ^{
+        sendV0(storage, SEL_(beginEditing));
+        for (NSArray *piece in pieces) {
+            ((void (*)(id, SEL, id, NSRange))objc_msgSend)(storage, SEL_(setAttributes:range:), piece[1], [piece[0] rangeValue]);
+        }
+        sendV0(storage, SEL_(endEditing));
+    });
 }
 
 /// The inline link attachment a section chip stands on: Notes draws the chip from its token,
@@ -5012,7 +5010,7 @@ static NSDictionary *actionLinkSection(NSDictionary *args) {
         NSString *token = [NSString stringWithFormat:@"applenotes://showNote?identifier=%@&paragraphID=%@", targetUUID, paraUUIDString];
         if (!sectionName.length) sectionName = normalizedParagraphTextForMatch([[targetBody string] substringWithRange:contentsRange]);
         if (minted) {
-            replaceInNote(target, enclosingRange, paragraphWithStyleUUID(targetBody, enclosingRange, paraUUID, key));
+            setParagraphIdentifier(target, enclosingRange, paraUUID, key);
             markChanged(target, @"Assigned paragraph identifier");
         }
         NSString *inlineId = [[[NSUUID UUID] UUIDString] uppercaseString];

@@ -1622,6 +1622,27 @@ final class RemoteAccessAuthorizationTests: XCTestCase {
         XCTAssertTrue([200, 404].contains(icon.statusCode), "\(icon.statusCode)")
         let home = await server.respondPublic(to: publicMessage("/", host: "mac-a.imcp.dev"))
         XCTAssertEqual(home.statusCode, 200)
+        // A paragraph's web link takes no token either, but only a served host's own page may ask.
+        let link = "/p/\(UUID().uuidString)"
+        let elsewhere = await server.respondPublic(to: publicMessage(link, host: "evil.example.com", method: "POST"))
+        XCTAssertEqual(elsewhere.statusCode, 421)
+        let crossSite = await server.respondPublic(
+            to: HTTPRequestMessage(
+                method: "POST",
+                path: link,
+                headers: ["Host": "mac-a.imcp.dev", "Origin": "https://evil.example.com"],
+                body: Data(),
+                keepAlive: false
+            )
+        )
+        XCTAssertEqual(crossSite.statusCode, 403)
+        var codes: Set<Int> = []
+        for _ in 0 ..< 31 {
+            codes.insert(
+                await server.respondPublic(to: publicMessage(link, host: "mac-a.imcp.dev", method: "POST")).statusCode
+            )
+        }
+        XCTAssertEqual(codes, [404, 429])
         // The old Mac-to-Mac peer path is gone: it gets the token challenge like any other path.
         let peer = await server.respondPublic(
             to: publicMessage("/.well-known/imcp-peer/status", host: "mac-a.imcp.dev")

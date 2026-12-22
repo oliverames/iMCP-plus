@@ -1587,7 +1587,15 @@ Making, repairing, and opening a link through the tools needs **Allow tools that
 A link that you click needs Notes and Private Notes features,
 and while changes are off it opens only if the paragraph still has its identifier.
 The records, which hold the linked paragraphs' text, stay in iMCP+'s own folder on this Mac,
-so a link opens only on this Mac.
+so an `imcp-notes` link opens only on this Mac.
+
+On a Mac that joined a hub, the tools also give a `webLink`, `https://<hub>/p/<record>#<note>/<paragraph>`,
+which opens the paragraph on your other devices.
+The hub's page asks the Macs where the paragraph is now, repairing the link as a click does, and opens Notes there.
+Browsers don't send the part after `#`, which is the paragraph's last known place;
+the page offers it when no Mac answers.
+Following a web link takes no sign-in, so treat it like the paragraph's address:
+whoever has it learns the identifiers that Notes uses, never the note's title or text.
 The way a paragraph is found again follows
 [apple-notes-mcp](https://github.com/sweetrb/apple-notes-mcp) (MIT); none of its code is used.
 

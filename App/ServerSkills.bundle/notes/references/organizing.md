@@ -55,3 +55,11 @@ Send a file as `base64` with its name. A path works inside iMCP+'s own attachmen
 ## Show something in Notes
 
 `notes_show`, `notes_show_folder` and `notes_show_attachment` open it on the Mac. Use them when the user wants to see it. `notes_deep_link` gives a link to a note.
+
+`notes_paragraph_link` with `action: create` gives a link to one paragraph:
+
+- `link` opens on this Mac only, and still finds the paragraph after edits.
+- `webLink` does the same on the user's other devices, while a Mac is on. It is there only on a Mac in a hub.
+- `noteLink` opens on any device with no Mac, until Notes replaces the paragraph's identifier.
+
+Creating one can give the paragraph a hidden identifier. Its text stays the same.

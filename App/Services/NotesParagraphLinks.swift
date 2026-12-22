@@ -10,6 +10,8 @@ import OrderedCollections
 /// iMCP keeps a record of each link with the paragraph's text and its neighbours,
 /// finds the paragraph again from that, and gives it a new identifier when it needs one.
 /// A link looks like `imcp-notes://link/<UUID>`, and iMCP opens it.
+/// A Mac that joined a hub also gives a web link, which opens on the person's other devices
+/// (see ``NotesParagraphWebLinks``).
 ///
 /// Finding a paragraph again follows the approach of the paragraph anchors in
 /// sweetrb/apple-notes-mcp (MIT). No code from that project is used.
@@ -81,6 +83,7 @@ enum NotesParagraphLinks {
         {
             return id.uuidString
         }
+        if let id = NotesParagraphWebLinks.recordID(inLink: trimmed) { return id }
         throw failure("invalid_link", "A paragraph link looks like \(scheme)://\(host)/<UUID>.")
     }
 
@@ -273,6 +276,76 @@ enum NotesParagraphLinks {
             label: label,
             created: created,
             updated: now
+        )
+    }
+}
+
+/// Web links to a paragraph, for a Mac that joined a hub: `https://<hub>/p/<record>#<note>/<paragraph>`.
+///
+/// The hub serves the page behind the link. The page asks the Macs where the paragraph is now, and opens Notes there.
+/// What follows `#` is where the paragraph was when the link was made. A browser never sends it,
+/// so it stays off the network, and the page opens it when no Mac answers.
+///
+/// Nobody signs in to follow a link. Its record's random UUID is the only way to a paragraph,
+/// and the answer has the identifiers that Notes opens, never a title or text.
+enum NotesParagraphWebLinks {
+    static let pathPrefix = "/p/"
+
+    static func link(hub: String, record: NotesParagraphLinks.Record) -> String {
+        "https://\(hub)\(pathPrefix)\(record.id.lowercased())#\(record.note)/\(record.paragraph)"
+    }
+
+    /// The record's identifier in a path such as `/p/<UUID>`.
+    static func recordID(inPath path: String) -> String? {
+        guard path.hasPrefix(pathPrefix) else { return nil }
+        let text = String(path.dropFirst(pathPrefix.count))
+        return text.utf8.count == 36 ? UUID(uuidString: text)?.uuidString : nil
+    }
+
+    static func recordID(inLink text: String) -> String? {
+        guard let parts = URLComponents(string: text), parts.scheme?.lowercased() == "https", parts.user == nil,
+            parts.password == nil, parts.query == nil
+        else { return nil }
+        return recordID(inPath: parts.path)
+    }
+
+    /// Says where a link's paragraph is now. Like a click, it changes the note only if `mayRepair`.
+    ///
+    /// A 404 means that this Mac has no such link, so the hub asks the next one.
+    static func response(
+        for message: HTTPRequestMessage,
+        service: NotesParagraphLinkService,
+        refusal: String?,
+        mayRepair: Bool
+    ) async -> ServedResponse {
+        guard let id = recordID(inPath: message.path) else { return answer(404, [:]) }
+        guard message.method == "POST" else {
+            return .raw(status: 405, headers: ["Allow": "POST"], body: Data())
+        }
+        guard refusal == nil else { return answer(404, [:]) }
+        do {
+            let link = NotesParagraphLinks.link(for: id)
+            let outcome = mayRepair ? try await service.repair(link) : try await service.state(of: link)
+            var fields = ["status": outcome.status.rawValue, "note": outcome.record.note]
+            if outcome.noteLink != nil { fields["paragraph"] = outcome.record.paragraph }
+            return answer(200, fields)
+        } catch let failure as NotesPrivate.Failure where failure.code == "link_not_found" {
+            return answer(404, [:])
+        } catch {
+            // Notes' own error can name the note, so it stays here.
+            return answer(503, ["status": "unavailable"])
+        }
+    }
+
+    private static func answer(_ status: Int, _ fields: [String: String]) -> ServedResponse {
+        .raw(
+            status: status,
+            headers: [
+                "Content-Type": "application/json",
+                "Cache-Control": "no-store",
+                "X-Content-Type-Options": "nosniff",
+            ],
+            body: (try? JSONEncoder().encode(fields)) ?? Data()
         )
     }
 }
@@ -705,19 +778,20 @@ enum NotesParagraphLinkTools {
         return Tool(
             name: "notes_paragraph_links",
             description:
-                "Read the links to single paragraphs that iMCP+ keeps. Without link, lists them. With link, says where it points now: ready (with the noteLink that Notes opens), needs_repair, ambiguous, or missing. It changes nothing. Requires Private Notes features.",
+                "Read the links to single paragraphs that iMCP+ keeps. Without link, lists them. With link, says where it points now: ready (with the noteLink that Notes opens), needs_repair, ambiguous, or missing. webLink, when this Mac is in a hub, opens the paragraph on other devices too. It changes nothing. Requires Private Notes features.",
             inputSchema: .object(
-                properties: ["link": .string(description: "A paragraph link that iMCP+ made")],
+                properties: ["link": .string(description: "A paragraph link or web link that iMCP+ made")],
                 additionalProperties: false
             ),
             annotations: .init(title: "Read Paragraph Links", readOnlyHint: true, openWorldHint: false)
         ) { arguments -> Value in
             try Self.requirePrivateFeatures(settings.defaults)
             if let link = try Self.text(arguments, "link") {
-                return Self.value(try await service.state(of: link))
+                return Self.value(try await service.state(of: link), hub: Self.hub(settings.defaults))
             }
             let records = try await service.records()
-            return Value.object(["links": .array(records.map { .object(Self.fields($0)) })])
+            let hub = Self.hub(settings.defaults)
+            return Value.object(["links": .array(records.map { .object(Self.fields($0, hub: hub)) })])
         }
     }
 
@@ -726,7 +800,7 @@ enum NotesParagraphLinkTools {
         return Tool(
             name: "notes_paragraph_link",
             description:
-                "Links to one paragraph of a note that keep working after the note is edited. Actions: create (id and text name the paragraph; returns a link that opens it from anywhere on this Mac), open (show the paragraph in Notes), repair (point the link at its paragraph again), and delete (forget the link; the note is untouched). create, open, and repair may give the paragraph a new hidden identifier, never new text. When two paragraphs fit a link equally well, none is chosen. Needs Private Notes features and Allow tools that make changes.",
+                "Links to one paragraph of a note that keep working after the note is edited. Actions: create (id and text name the paragraph; returns a link that opens it from anywhere on this Mac, noteLink, which opens on any device until Notes replaces the paragraph's identifier, and, when this Mac is in a hub, webLink, which opens on any device and finds the paragraph again if a Mac is on), open (show the paragraph in Notes), repair (point the link at its paragraph again), and delete (forget the link; the note is untouched). create, open, and repair may give the paragraph a new hidden identifier, never new text. When two paragraphs fit a link equally well, none is chosen. Needs Private Notes features and Allow tools that make changes.",
             inputSchema: .object(
                 properties: [
                     "action": .string(
@@ -739,7 +813,7 @@ enum NotesParagraphLinkTools {
                         description: "Which of several matching paragraphs, counted from 0, for create"
                     ),
                     "label": .string(description: "A name to keep with the link, for create"),
-                    "link": .string(description: "The paragraph link, for open, repair, and delete"),
+                    "link": .string(description: "The paragraph link or its web link, for open, repair, and delete"),
                 ],
                 required: ["action"],
                 additionalProperties: false
@@ -756,6 +830,7 @@ enum NotesParagraphLinkTools {
                 throw NotesParagraphLinks.failure("writes_disabled", NotesPrivate.writesDisabledMessage)
             }
             let action = try Self.text(arguments, "action") ?? ""
+            let hub = Self.hub(settings.defaults)
             func required(_ key: String) throws -> String {
                 guard let found = try Self.text(arguments, key) else {
                     throw NotesParagraphLinks.failure("missing_\(key)", "\(key) is required.")
@@ -777,11 +852,12 @@ enum NotesParagraphLinkTools {
                         text: try required("text"),
                         choice: choice,
                         label: try Self.text(arguments, "label")
-                    )
+                    ),
+                    hub: hub
                 )
-            case "open": return Self.value(try await service.open(try required("link")))
-            case "repair": return Self.value(try await service.repair(try required("link")))
-            case "delete": return Self.value(try await service.delete(try required("link")))
+            case "open": return Self.value(try await service.open(try required("link")), hub: hub)
+            case "repair": return Self.value(try await service.repair(try required("link")), hub: hub)
+            case "delete": return Self.value(try await service.delete(try required("link")), hub: hub)
             default:
                 throw NotesParagraphLinks.failure(
                     "invalid_action",
@@ -813,19 +889,25 @@ enum NotesParagraphLinkTools {
         return text
     }
 
-    private static func fields(_ record: NotesParagraphLinks.Record) -> [String: Value] {
+    /// The shared address of the hub that this Mac joined.
+    private static func hub(_ defaults: UserDefaults) -> String? {
+        HubIdentity.joined(defaults: defaults)?.hubHost
+    }
+
+    private static func fields(_ record: NotesParagraphLinks.Record, hub: String?) -> [String: Value] {
         var fields: [String: Value] = [
             "link": .string(NotesParagraphLinks.link(for: record.id)),
             "note": .string(record.note),
             "text": .string(record.text),
         ]
+        if let hub { fields["webLink"] = .string(NotesParagraphWebLinks.link(hub: hub, record: record)) }
         if let title = record.noteTitle { fields["noteTitle"] = .string(title) }
         if let label = record.label { fields["label"] = .string(label) }
         return fields
     }
 
-    private static func value(_ outcome: NotesParagraphLinkService.Outcome) -> Value {
-        var fields = fields(outcome.record)
+    private static func value(_ outcome: NotesParagraphLinkService.Outcome, hub: String?) -> Value {
+        var fields = fields(outcome.record, hub: outcome.status == .deleted ? nil : hub)
         fields["status"] = .string(outcome.status.rawValue)
         if let link = outcome.noteLink { fields["noteLink"] = .string(link) }
         return .object(fields)

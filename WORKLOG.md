@@ -2,7 +2,7 @@
 
 **What changed**
 
-NotesCTL 1.0.0 was compared with iMCP+ by reading its source; none of it runs in iMCP+. Of 75 confirmed gaps, 74 are closed and one is left out (below).
+NotesCTL 1.0.0 was compared with iMCP+ by reading its source; none of it runs in iMCP+. All 75 confirmed gaps are closed.
 
 - Compose blocks in `notes_create_markdown` and `notes_append_rich` are built with Notes' own styles instead of going through Markdown, which dropped colors, highlights and dashed lists and read literal `**` as bold.
 - Moves and deletes check where the note ended up. Shared notes, notes already in Recently Deleted, and moves into a smart or shared folder are refused. Delete tokens are `v2` and also hold the attachments; a `v1` token is refused.
@@ -30,13 +30,16 @@ A review of the merged branches found 15 defects. The ones worth remembering: a 
 - The HTML that Notes gives for a note is written afresh from a list of allowed tags and attributes, not copied with bad parts removed. Attachment files go in while each tag is written: reading the finished page a second time, by other rules, could turn a title's text into attributes. Checked against WebKit with 1.77 million random inputs.
 - Tests keep their preferences in a temporary folder (`TestDefaults`). The preferences daemon writes a deleted suite's file again, so every run left files in `~/Library/Preferences`. iMCP+ itself writes no log files; its logs are in the system log.
 
-117 is installed on both Macs.
+**Added in build 118**
 
-**Left out**
+- `notes_paragraph_link` also gives a `webLink` on a Mac in a hub: `https://<hub>/p/<record>#<note>/<paragraph>`. It matches NotesCTL's resilient link, and needs no Tailscale (#128). The hub's page (`../imcp-hub/src/paragraph.js`) posts to each Mac until one has the record; the Mac finds or repairs the paragraph and answers with identifiers only. A GET never reaches a Mac, so a link preview can't make one read a note.
+- Fixed: a link to a Body paragraph without its own identifier always failed with `not_verified`. Notes' own replace keeps or makes up a Body paragraph's identifier and drops the one it is given; setting attributes on the text storage works. Section links used the same replace.
+- NotesCTL's other kind, a plain `applenotes://` link, is the `noteLink` that iMCP+ already gave.
+- Not checked on a real note, at Oliver's choice: gallery scans and hand-drawn Paper shapes. Tests cover both.
 
-- Paragraph links that open on another device need a new network endpoint (#128).
+118 is installed on both Macs.
 
-**Verified**: 669 tests in the Notes, server-skill and tool-list classes. Live on the MacBook Pro with throwaway iCloud notes, builds 113 and 114: blocks, formatting, appends, edits, dividers, tables, link cards, note links, an SVG drawing, moves, deletes, guarded deletes and scope guards; folder counts match the Notes sidebar.
+**Verified**: 669 tests in the Notes, server-skill and tool-list classes. Live on the MacBook Pro with throwaway iCloud notes, builds 113 and 114: blocks, formatting, appends, edits, dividers, tables, link cards, note links, an SVG drawing, moves, deletes, guarded deletes and scope guards; folder counts match the Notes sidebar. On 118, 440 tests in the changed areas, and live: a Body paragraph got its link, the web link answered through the hub in about 0.3 s and was repaired after its paragraph was deleted and typed again elsewhere, and an unknown link gives 404. A section link between headings works; giving a paragraph a new identifier for a section link was not checked live, but uses the same code as paragraph links.
 
 **Not verified**: see #13. Exports to Downloads need the folder grant. Fonts were checked on 116 against Notes' own HTML for a throwaway note. Shapes were read from a PDF that PaperKit drew, not yet from a note. `notes_sync_push` with Notes closed works on 115: it opened Notes and confirmed the folder.
 

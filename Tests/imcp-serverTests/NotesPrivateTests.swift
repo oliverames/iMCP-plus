@@ -4093,6 +4093,82 @@ final class NotesParagraphLinkTests: XCTestCase {
         XCTAssertEqual(records.count, 1)
     }
 
+    func testAWebLinkSaysWhereItsParagraphIsNowAndNothingElse() async throws {
+        let editor = FakeParagraphEditor(lines)
+        let service = service(editor)
+        let made = try await service.create(note: "n", text: "electrician", choice: nil, label: "Private name")
+        let link = NotesParagraphWebLinks.link(hub: "hub.example.com", record: made.record)
+        XCTAssertEqual(
+            link,
+            "https://hub.example.com/p/\(made.record.id.lowercased())#\(made.record.note)/\(made.record.paragraph)"
+        )
+        XCTAssertEqual(try NotesParagraphLinks.recordID(link), made.record.id)
+        for bad in ["/p/", "/p/x", "/p/\(made.record.id)/x", "/q/\(made.record.id)", "/p/{\(made.record.id)}"] {
+            XCTAssertNil(NotesParagraphWebLinks.recordID(inPath: bad), bad)
+        }
+
+        func ask(_ id: String, method: String = "POST", refusal: String? = nil, mayRepair: Bool = true) async
+            -> (status: Int, fields: [String: String])
+        {
+            let message = HTTPRequestMessage(
+                method: method,
+                path: "/p/\(id)",
+                headers: [:],
+                body: Data(),
+                keepAlive: false
+            )
+            let response = await NotesParagraphWebLinks.response(
+                for: message,
+                service: service,
+                refusal: refusal,
+                mayRepair: mayRepair
+            )
+            guard case .raw(let status, _, let body) = response else { return (0, [:]) }
+            return (status, (try? JSONDecoder().decode([String: String].self, from: body)) ?? [:])
+        }
+
+        let ready = await ask(made.record.id)
+        XCTAssertEqual(ready.status, 200)
+        XCTAssertEqual(
+            ready.fields,
+            ["status": "ready", "note": FakeParagraphEditor.noteID, "paragraph": made.record.paragraph]
+        )
+
+        // The paragraph lost its identifier. While changes are off, the note is left alone.
+        await editor.rewrite([("Plans", first), ("Order lumber", nil), ("Call the electrician", nil)])
+        let blocked = await ask(made.record.id, mayRepair: false)
+        XCTAssertEqual(blocked.fields, ["status": "needs_repair", "note": FakeParagraphEditor.noteID])
+        var writes = await editor.assigned.count
+        XCTAssertEqual(writes, 1)
+        let repaired = await ask(made.record.id)
+        XCTAssertEqual(repaired.fields["status"], "repaired")
+        XCTAssertNotEqual(repaired.fields["paragraph"], made.record.paragraph)
+        writes = await editor.assigned.count
+        XCTAssertEqual(writes, 2)
+
+        // A link preview's GET, an unknown link, and Notes being off all give nothing away.
+        let preview = await ask(made.record.id, method: "GET")
+        XCTAssertEqual(preview.status, 405)
+        let unknown = await ask(UUID().uuidString)
+        let off = await ask(made.record.id, refusal: "off")
+        XCTAssertEqual([unknown.status, off.status], [404, 404])
+        XCTAssertTrue(unknown.fields.isEmpty && off.fields.isEmpty)
+    }
+
+    func testTheToolsGiveAWebLinkOnlyOnAMacInAHub() async throws {
+        let defaults = try XCTUnwrap(TestDefaults.suite(named: "NotesParagraphLinkTests.\(UUID().uuidString)"))
+        defaults.set(true, forKey: NotesPrivate.settingKey)
+        NotesWriteTools.setWritesEnabled(true, in: defaults)
+        let tools = NotesParagraphLinkTools.all(defaults: defaults, service: service(FakeParagraphEditor(lines)))
+        let create: [String: Value] = ["action": "create", "id": "n", "text": "Plans"]
+        let alone = try await tools[1](create)
+        XCTAssertNil(alone.objectValue?["webLink"])
+        defaults.set("hub.example.com", forKey: HubIdentity.DefaultsKey.nodeDomain)
+        defaults.set("mac-a", forKey: HubIdentity.DefaultsKey.ownNode)
+        let joined = try await tools[1](create)
+        XCTAssertEqual(joined.objectValue?["webLink"]?.stringValue?.hasPrefix("https://hub.example.com/p/"), true)
+    }
+
     func testASharedIdentifierIsReplacedBeforeTheLinkIsGiven() async throws {
         let editor = FakeParagraphEditor(lines)
         let made = try await service(editor).create(note: "n", text: "paint", choice: nil, label: nil)

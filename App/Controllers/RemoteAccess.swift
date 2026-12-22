@@ -421,6 +421,8 @@ actor RemoteAccessServer {
     private var funnelEnableTask: Task<String, any Error>?
     /// Failed token counts, one per sender address where it's known (Cloudflare), and shared where it isn't (Funnel).
     private var failedAuth = KeyedAuthLimiter()
+    /// Following a paragraph's web link needs no token, and each one reads a note.
+    private var paragraphLinks = KeyedAuthLimiter(maximumFailures: 30)
     private var peers: [String: (peer: TailnetPeer?, expires: Date)] = [:]
     private var sessions: [String: Session] = [:]
     private var statelessServers: [StatelessKey: StatelessServer] = [:]
@@ -1375,6 +1377,26 @@ actor RemoteAccessServer {
             isInitializeRequest: false,
             supportedProtocolVersions: MCP.Version.supported
         )
+
+        if NotesParagraphWebLinks.recordID(inPath: message.path) != nil {
+            // Only the hub's own page may ask, so another site can't have a visitor's browser do it.
+            if let rejection = validator.validate(request, context: context) { return (.mcp(rejection), false) }
+            let sender = senderAddress(
+                of: message,
+                matchedHost: FunnelPolicy.matchedHost(in: message.header("Host"), allowedHosts: hosts)
+            )
+            if let wait = paragraphLinks.admit(key: sender) {
+                return (.raw(status: 429, headers: ["Retry-After": String(wait)], body: Data()), false)
+            }
+            return (
+                await NotesParagraphWebLinks.response(
+                    for: message,
+                    service: .shared,
+                    refusal: NotesParagraphLinkTools.clickRefusal(defaults: .standard),
+                    mayRepair: NotesWriteTools.writesEnabled(in: .standard)
+                ), false
+            )
+        }
 
         if OAuthEndpoints.handles(path: message.path) {
             // A browser's top-level navigation and a server-side client send no `Origin`,
