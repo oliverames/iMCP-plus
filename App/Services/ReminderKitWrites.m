@@ -74,6 +74,58 @@ static id smartListSectionContext(id save, NSString *smartListIDText) {
     return sectionContext;
 }
 
+/// Adds a section after the existing ones, and returns its object id.
+static id addSmartListSection(id save, id sctx, NSString *name, NSArray *existingIDs) {
+    if (![rkCls(@"REMSaveRequest") instancesRespondToSelector:@selector(addSmartListSectionWithDisplayName:toSmartListSectionContextChangeItem:)]) {
+        rkFail(@"reminderkit_changed", @"Smart-list section creation is unavailable on this macOS version.");
+    }
+    NEED(sctx, setUnsavedSectionIDsOrdering:);
+    NEED(sctx, setShouldUpdateSectionsOrdering:);
+    id sc = [save addSmartListSectionWithDisplayName:name toSmartListSectionContextChangeItem:sctx];
+    if (!sc) rkFail(@"reminderkit_changed", @"addSmartListSectionWithDisplayName returned nil");
+    id newOID = [sc remObjectID];
+    if (!newOID) rkFail(@"reminderkit_changed", @"Could not create a smart-list section identifier.");
+    NSMutableArray *ordering = [NSMutableArray array];
+    Class oidCls = rkCls(@"REMObjectID");
+    NEED(oidCls, objectIDWithURL:);
+    for (NSString *sid in existingIDs ?: @[]) {
+        if (!sid.length) continue;
+        NSURL *url = [NSURL URLWithString:[@"x-apple-reminderkit://REMCDSmartListSection/" stringByAppendingString:sid]];
+        id oid = [oidCls objectIDWithURL:url];
+        if (oid) [ordering addObject:oid];
+    }
+    [ordering addObject:newOID];
+    [sctx setUnsavedSectionIDsOrdering:ordering];
+    [sctx setShouldUpdateSectionsOrdering:YES];
+    return newOID;
+}
+
+/// Creates an empty section in a custom smart list. The new order replaces the old one,
+/// so it is refused when the existing sections can't be read.
+NSDictionary *rkActionSmartSectionCreate(NSDictionary *args) {
+    NSString *name = args[@"name"];
+    NSDictionary *before = rkActionSmartSectionsList(args);
+    if (![before[@"sectionsReadable"] boolValue]) {
+        rkFail(@"read_failed", @"The smart list's existing sections could not be read, so nothing was changed.");
+    }
+    NSMutableArray *existing = [NSMutableArray array];
+    for (NSDictionary *section in before[@"sections"]) {
+        if ([section[@"name"] caseInsensitiveCompare:name] == NSOrderedSame) {
+            rkFail(@"duplicate", [NSString stringWithFormat:@"A section named '%@' already exists in that smart list.", name]);
+        }
+        [existing addObject:section[@"id"]];
+    }
+    NSString *smartListID = before[@"smartListId"];
+    id save = rkNewSave();
+    NSString *sectionID = rkUuidString(addSmartListSection(save, smartListSectionContext(save, smartListID), name, existing));
+    rkCommit(save);
+    NSArray *after = rkActionSmartSectionsList(@{ @"smart_list_id" : smartListID })[@"sections"];
+    BOOL found = NO;
+    for (NSDictionary *section in after) if ([section[@"id"] isEqual:sectionID] && [section[@"name"] isEqual:name]) found = YES;
+    BOOL verified = found && after.count == existing.count + 1;
+    return @{ @"smartListId" : smartListID, @"section" : @{ @"id" : sectionID, @"name" : name }, @"verified" : @(verified) };
+}
+
 /// One membership change in a smart-list sections context: into a section, or out of every
 /// section when sectionObjectID is nil. Mirrors RemCTL's setSectionMembership.
 static void setSmartSectionMembership(id sectionContext, id reminder, id sectionObjectID) {
@@ -225,32 +277,10 @@ NSDictionary *rkActionReminderFields(NSDictionary *args) {
             if (!name.length) rkFail(@"invalid_arguments", @"Pass newSectionName to create a section.");
             expectedSectionName = name;
             if (sectionIsSmart) {
-                Class saveCls = rkCls(@"REMSaveRequest");
-                if (![saveCls instancesRespondToSelector:@selector(addSmartListSectionWithDisplayName:toSmartListSectionContextChangeItem:)]) {
-                    rkFail(@"reminderkit_changed", @"Smart-list section creation is unavailable on this macOS version.");
-                }
                 id sctx = smartListSectionContext(save, smartListIDText);
-                NEED(save, addSmartListSectionWithDisplayName:toSmartListSectionContextChangeItem:);
-                id sc = [save addSmartListSectionWithDisplayName:name toSmartListSectionContextChangeItem:sctx];
-                if (!sc) rkFail(@"reminderkit_changed", @"addSmartListSectionWithDisplayName returned nil");
-                id newOID = [sc remObjectID];
-                if (!newOID) rkFail(@"reminderkit_changed", @"Could not create a smart-list section identifier.");
+                id newOID = addSmartListSection(save, sctx, name, existingSmartSectionIDs);
                 expectedSmartSectionOID = newOID;
                 expectedSectionID = rkUuidString(newOID);
-                NSMutableArray *ordering = [NSMutableArray array];
-                Class oidCls = rkCls(@"REMObjectID");
-                NEED(oidCls, objectIDWithURL:);
-                for (NSString *sid in existingSmartSectionIDs ?: @[]) {
-                    if (!sid.length) continue;
-                    NSURL *url = [NSURL URLWithString:[@"x-apple-reminderkit://REMCDSmartListSection/" stringByAppendingString:sid]];
-                    id oid = [oidCls objectIDWithURL:url];
-                    if (oid) [ordering addObject:oid];
-                }
-                [ordering addObject:newOID];
-                NEED(sctx, setUnsavedSectionIDsOrdering:);
-                NEED(sctx, setShouldUpdateSectionsOrdering:);
-                [sctx setUnsavedSectionIDsOrdering:ordering];
-                [sctx setShouldUpdateSectionsOrdering:YES];
                 setSmartSectionMembership(sctx, reminder, newOID);
             } else {
                 id store = rkTheStore();

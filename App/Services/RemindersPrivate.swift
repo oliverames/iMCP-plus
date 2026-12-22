@@ -501,17 +501,17 @@ enum RemindersPrivate {
         )
         let action = try oneOf(args, "action", ["list", "create", "rename", "delete", "assign", "unassign"])
         var out: [String: Any] = ["mode": action]
-        // A smart list target (list action only for now): sections of a custom smart list.
+        // A smart list target (list and create only): sections of a custom smart list.
         let smartName = try string(args, "smart_list")
         let smartID = try identifier(args, "smart_list_id", required: false)
         if smartName != nil || smartID != nil {
             if smartName != nil && smartID != nil {
                 throw fail("conflicting_smart_list", "Pass smart_list or smart_list_id, not both.")
             }
-            guard action == "list" else {
+            guard action == "list" || action == "create" else {
                 throw fail(
                     "invalid_arguments",
-                    "Smart list sections can be listed here; create one with new_section on reminders_create or reminders_update."
+                    "In a smart list, sections can be listed and created. Rename or delete one in Reminders."
                 )
             }
             guard args["list"] == nil, args["list_id"] == nil else {
@@ -520,7 +520,9 @@ enum RemindersPrivate {
             var smartArgs: [String: Any] = [:]
             if let smartName { smartArgs["smart_list"] = smartName }
             if let smartID { smartArgs["smart_list_id"] = smartID }
-            return Request(action: "smart_sections.list", args: smartArgs)
+            guard action == "create" else { return Request(action: "smart_sections.list", args: smartArgs) }
+            smartArgs["name"] = try string(args, "name", required: true)!
+            return Request(action: "smart_sections.create", args: smartArgs)
         }
         func sectionSelector() throws {
             let name = try string(args, "section")
@@ -1918,7 +1920,7 @@ struct ReminderListGate {
         }
         let namesSmartList = args["smart_list"] != nil || args["smart_list_id"] != nil
         if namesSmartList,
-            ["list.pin", "smart_sections.list", "reminder.move_order"].contains(request.action)
+            ["list.pin", "smart_sections.list", "smart_sections.create", "reminder.move_order"].contains(request.action)
                 || (request.action == "smart_lists" && (mode == "get" || mode == "edit" || mode == "delete"))
         {
             let reply = try await performer(RemindersPrivate.Request(action: "smart_lists", args: ["mode": "list"]))

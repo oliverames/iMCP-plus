@@ -88,7 +88,9 @@ static NSArray *smartSectionsFromObjects(id secs) {
     if (![secs isKindOfClass:[NSArray class]]) return out;
     for (id sec in secs) {
         NSDictionary *d = smartSectionSummary(sec);
-        if (d) [out addObject:d];
+        // A new section is written with the whole order, so one that can't be named must not go unnoticed.
+        if (!d) return nil;
+        [out addObject:d];
     }
     return out;
 }

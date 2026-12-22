@@ -201,6 +201,7 @@ NSDictionary *rkActionSubtasksCreateMany(NSDictionary *args);
 NSDictionary *rkActionRestore(NSDictionary *args);
 NSDictionary *rkActionSections(NSDictionary *args);
 NSDictionary *rkActionSmartLists(NSDictionary *args);
+NSDictionary *rkActionSmartSectionCreate(NSDictionary *args);
 NSDictionary *rkActionSmartSectionsList(NSDictionary *args);
 NSDictionary *rkActionStatus(NSDictionary *args);
 NSDictionary *rkActionSubtasks(NSDictionary *args);

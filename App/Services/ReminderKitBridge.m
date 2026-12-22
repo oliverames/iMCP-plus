@@ -93,6 +93,7 @@
     if ([action isEqualToString:@"groups"]) return rkActionGroups(args);
     if ([action isEqualToString:@"smart_lists"]) return rkActionSmartLists(args);
     if ([action isEqualToString:@"smart_sections.list"]) return rkActionSmartSectionsList(args);
+    if ([action isEqualToString:@"smart_sections.create"]) return rkActionSmartSectionCreate(args);
     if ([action isEqualToString:@"templates"]) return rkActionTemplates(args);
     if ([action isEqualToString:@"deleted"]) return rkActionRecentlyDeleted(args);
     if ([action isEqualToString:@"restore"]) return rkActionRestore(args);

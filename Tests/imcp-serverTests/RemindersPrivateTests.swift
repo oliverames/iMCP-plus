@@ -1486,6 +1486,30 @@ final class RemindersPrivateTests: XCTestCase {
         )
     }
 
+    func testASmartListTakesANewSectionOnlyWhileItsListsAreShared() async throws {
+        let made = try await runGated(
+            "reminders_sections",
+            ["action": "create", "smart_list": "Tagged", "name": "Later"],
+            gate: gate(),
+            replies: ["smart_lists": smartListsReply, "smart_sections.create": ["verified": true]]
+        )
+        XCTAssertEqual(made.bridgeCalls, ["smart_lists", "smart_sections.create"])
+        XCTAssertEqual(made.result["verified"] as? Bool, true)
+        await assertRefused(
+            "reminders_sections",
+            ["action": "create", "smart_list": "Hidden work", "name": "Later"],
+            gate: gate(),
+            reply: smartListsReply,
+            code: "list_not_shared"
+        )
+        assertFails("reminders_sections", ["action": "create", "smart_list": "Tagged"], code: "missing_name")
+        assertFails(
+            "reminders_sections",
+            ["action": "delete", "smart_list": "Tagged", "section": "Later"],
+            code: "invalid_arguments"
+        )
+    }
+
     private var templatesReply: [String: Any] {
         [
             "templates": [
