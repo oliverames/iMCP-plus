@@ -1480,7 +1480,6 @@ actor RemoteAccessServer {
         return ""
     }
 
-    /// Answers a public request, and says whether its caller presented a good token.
     /// The answer to a request that crossed the internet unencrypted.
     /// Only a plain page visit is sent on to HTTPS. For anything else, a redirect would hide the mistake.
     private static func plainHTTPResponse(to message: HTTPRequestMessage, host: String) -> ServedResponse {
@@ -1501,6 +1500,7 @@ actor RemoteAccessServer {
         )
     }
 
+    /// Answers a public request, and says whether its caller presented a good token.
     private func servePublic(
         _ message: HTTPRequestMessage,
         on connection: UUID? = nil
