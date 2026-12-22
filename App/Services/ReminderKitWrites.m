@@ -603,6 +603,16 @@ static NSArray *listOrderedIDs(id list) {
     return [ids isKindOfClass:[NSArray class]] ? ids : @[];
 }
 
+/// The ids of a list's reminders in the order the person arranged them.
+NSDictionary *rkActionListOrder(NSDictionary *args) {
+    NSMutableArray *out = [NSMutableArray array];
+    for (id oid in listOrderedIDs(rkFindList(args))) {
+        NSString *reminderID = uuidStringOfOID(oid);
+        if (reminderID.length) [out addObject:reminderID];
+    }
+    return @{ @"order" : out };
+}
+
 /// The sibling ids of a list in display order, read back from a fresh list fetch.
 static NSArray *siblingOrderIDs(id list, NSString *parentID, NSString *listID, NSString *sectionID) {
     id store = rkTheStore();

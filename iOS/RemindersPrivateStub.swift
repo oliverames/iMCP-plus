@@ -137,6 +137,8 @@ enum RemindersPrivate {
         performer: (Request) async throws -> [String: Any] = { try await RemindersPrivate.perform($0) }
     ) async throws -> [String] { [] }
 
+    static func listOrder(_ listID: String) async throws -> [String] { throw disabled }
+
     static func linkMatches(
         query: String,
         listIDs: [String],

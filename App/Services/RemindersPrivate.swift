@@ -191,6 +191,9 @@ enum RemindersPrivate {
         case "reminders_flagged", "reminders_urgent":
             try reject(args, allowed: [])
             return Request(action: flaggedAction, args: ["kind": tool == "reminders_urgent" ? "urgent" : "flagged"])
+        case listOrderTool:
+            try reject(args, allowed: ["list_id"])
+            return Request(action: "list.order", args: ["list_id": try identifier(args, "list_id")!])
         case recordsTool:
             try reject(args, allowed: ["ids", "fields"])
             return Request(action: recordsAction, args: args)
@@ -1497,6 +1500,7 @@ enum RemindersPrivate {
     static let readOnlyTools: Set<String> = [
         "reminders_get_private", "reminders_sharees", "reminders_lists", "reminders_lists_get",
         "reminders_recently_deleted", "reminders_flagged", "reminders_urgent", "reminders_records", "reminders_links",
+        "reminders_list_order",
         "reminders_attachments", "reminders_smart_list_items", "reminders_smart_filter_preview",
         "reminders_export", "reminders_stats",
     ]
@@ -2165,6 +2169,24 @@ extension RemindersPrivate {
     /// They are never listed.
     static let recordsTool = "reminders_records"
     static let linksTool = "reminders_links"
+    static let listOrderTool = "reminders_list_order"
+
+    /// The identifiers of a list's reminders in the order the person arranged them. Never listed as a tool.
+    static func listOrder(
+        _ listID: String,
+        defaults: UserDefaults = .standard,
+        performer: (Request) async throws -> [String: Any] = { try await RemindersPrivate.perform($0) },
+        listGate: ReminderListGate? = nil
+    ) async throws -> [String] {
+        let reply = try await run(
+            tool: listOrderTool,
+            arguments: ["list_id": listID],
+            defaults: defaults,
+            performer: performer,
+            listGate: listGate
+        )
+        return (reply["order"] as? [String]) ?? []
+    }
     /// Internal tools the create and update writes go through, never listed.
     static let fieldsTool = "reminders_fields"
     static let subtaskCreateTool = "reminders_subtask_create"

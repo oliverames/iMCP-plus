@@ -85,6 +85,7 @@
     if ([action isEqualToString:@"appearance"]) return rkActionAppearance(args);
     if ([action isEqualToString:@"lists.info"]) return rkActionListInfo(args);
     if ([action isEqualToString:@"list.configure"]) return rkActionListConfigure(args);
+    if ([action isEqualToString:@"list.order"]) return rkActionListOrder(args);
     if ([action isEqualToString:@"list.pin"]) return rkActionListPin(args);
     if ([action isEqualToString:@"sharees"]) return rkActionSharees(args);
     if ([action isEqualToString:@"sharing.preview"]) return rkActionSharing(args, NO);

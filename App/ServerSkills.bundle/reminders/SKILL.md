@@ -36,7 +36,7 @@ These tools read and change the user's Apple Reminders on their Mac. Each tool's
 ## Find things
 
 - `reminders_search` finds text in titles, notes, URLs, and saved links, in pages: while `hasMore` is true, call again with `offset` set to `nextOffset`.
-- `reminders_fetch` with a list shows that list's reminders. `listsNotFound` in the result names any lists that don't exist, so say those were not checked. `reminders_lists_get` gives a list's sections. `reminders_get` gives one reminder in full, with its subtasks and their own fields.
+- `reminders_fetch` with a list shows that list's reminders. `listsNotFound` in the result names any lists that don't exist, so say those were not checked. Name lists by `list_ids` when two share a name, set `order` to manual for one list in the person's own order, and use `limit` and `offset` for a long list. `reminders_search` with an empty `query` also gives a whole list in pages, newest first. `reminders_lists_get` gives a list's sections. `reminders_get` gives one reminder in full, with its subtasks and their own fields.
 - `reminders_recently_deleted` also comes in pages the same way.
 
 ## Private Reminders features

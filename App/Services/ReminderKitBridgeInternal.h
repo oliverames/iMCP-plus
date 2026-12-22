@@ -173,6 +173,7 @@ extern NSString *const rkFailName;
 NSDictionary *rkActionAppearance(NSDictionary *args);
 NSDictionary *rkActionListConfigure(NSDictionary *args);
 NSDictionary *rkActionListInfo(NSDictionary *args);
+NSDictionary *rkActionListOrder(NSDictionary *args);
 NSDictionary *rkActionListPin(NSDictionary *args);
 NSDictionary *rkActionSharees(NSDictionary *args);
 NSDictionary *rkActionSharing(NSDictionary *args, BOOL apply);

@@ -1453,6 +1453,17 @@ final class RemindersPrivateTests: XCTestCase {
         }
     }
 
+    func testAListsOwnOrderIsReadOnlyFromASharedList() async throws {
+        let read = try await runGated(
+            RemindersPrivate.listOrderTool,
+            ["list_id": lShared],
+            gate: gate(),
+            reply: ["order": [rShared]]
+        )
+        XCTAssertEqual(read.result["order"] as? [String], [rShared])
+        await assertRefused(RemindersPrivate.listOrderTool, ["list_id": lHidden], gate: gate())
+    }
+
     func testASmartListCanChangeItsIconAlone() throws {
         let edit = try request("reminders_smart_lists", ["action": "edit", "smart_list": "S", "emoji": "🎯"])
         XCTAssertNil(edit.args["filter"])

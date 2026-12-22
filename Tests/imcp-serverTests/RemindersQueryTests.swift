@@ -407,6 +407,7 @@ final class RemindersQueryTests: XCTestCase {
         XCTAssertTrue(RemindersQuery.matches(query: "macstories.net", fields: [nil, nil, "https://MacStories.net/x"]))
         XCTAssertTrue(RemindersQuery.matches(query: "invoice", fields: ["title", "see the Invoice notes"]))
         XCTAssertFalse(RemindersQuery.matches(query: "milk", fields: ["eggs", nil]))
+        XCTAssertTrue(RemindersQuery.matches(query: " ", fields: [nil]))
     }
 
     func testSearchTreatsWildcardCharactersAsText() {

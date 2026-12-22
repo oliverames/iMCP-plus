@@ -573,9 +573,25 @@ final class RemindersService: Service {
                             "Names of reminder lists to fetch from, as reminders_lists gives them; if empty, fetches from all lists. The call fails when none of them exists, and listsNotFound names the missing ones when only some do.",
                         items: .string()
                     ),
+                    "list_ids": .array(
+                        description: "Identifiers of reminder lists to fetch from, besides any in lists",
+                        items: .string()
+                    ),
                     "query": .string(
                         description: "Text to search for in reminder titles"
                     ),
+                    "order": .string(
+                        description:
+                            "manual: one list in the order the person arranged it in Reminders. Needs Private Reminders features.",
+                        enum: [.string("manual")]
+                    ),
+                    "limit": .integer(
+                        description:
+                            "Page size, 1 to 500. With limit or offset the result adds total, hasMore, and nextOffset, and is by due date unless order is manual.",
+                        minimum: 1,
+                        maximum: 500
+                    ),
+                    "offset": .integer(description: "Reminders to skip", minimum: 0),
                 ],
                 additionalProperties: false
             ),
@@ -600,12 +616,16 @@ final class RemindersService: Service {
             // A name that matches only lists that aren't shared is an error.
             var reminderLists = self.sharedLists()
             var notes: [String: Value] = [:]
+            var seen = Set<String>()
+            let identified = try filters.listIDs.map { try self.list(["identifier": .string($0)]) }
+                .filter { seen.insert($0.calendarIdentifier).inserted }
+            if !identified.isEmpty { reminderLists = identified }
             if !filters.lists.isEmpty {
-                var seen = Set<String>()
-                reminderLists = try self.listSelectionStore.selection.resolve(
+                let named = try self.listSelectionStore.selection.resolve(
                     names: filters.lists,
                     in: self.eventStore.calendars(for: .reminder)
                 ).filter { seen.insert($0.calendarIdentifier).inserted }
+                reminderLists = identified + named
                 let unmatched = Self.unmatchedNames(filters.lists, titles: reminderLists.map(\.title))
                 if reminderLists.isEmpty {
                     let names = unmatched.map { "\"\($0)\"" }.joined(separator: " or ")
@@ -618,6 +638,12 @@ final class RemindersService: Service {
             }
             // With no list to look in, EventKit would search every list.
             guard !reminderLists.isEmpty else { return JSONLDGraph([Value]()) }
+            if filters.isManualOrder, reminderLists.count != 1 {
+                throw RemindersInputError(
+                    code: "one_list_needed",
+                    message: "order manual needs exactly one list, in list_ids or lists."
+                )
+            }
 
             let calendar = Calendar.current
             let startDate = filters.start.map {
@@ -664,9 +690,30 @@ final class RemindersService: Service {
                 }
             }
 
+            if filters.isManualOrder || filters.paging != nil {
+                var manualOrder: [String] = []
+                if filters.isManualOrder {
+                    manualOrder = try await RemindersPrivate.listOrder(reminderLists[0].calendarIdentifier)
+                }
+                filteredReminders = RemindersRecord.smartListOrder(
+                    filteredReminders,
+                    manualOrder: manualOrder,
+                    id: { $0.calendarItemIdentifier },
+                    due: { $0.dueDateComponents },
+                    calendar: calendar
+                )
+            }
+            if let paging = filters.paging {
+                let page = RemindersQuery.page(filteredReminders, limit: paging.limit, offset: paging.offset)
+                filteredReminders = page.items
+                notes["total"] = .int(page.total)
+                notes["hasMore"] = .bool(page.hasMore)
+                notes["nextOffset"] = page.nextOffset.map { .int($0) } ?? .null
+            }
+
             let records = try await self.completeRecords(
                 filteredReminders,
-                limit: Self.fetchEnrichLimit,
+                limit: filters.paging == nil ? Self.fetchEnrichLimit : Self.enrichLimit,
                 base: { try self.payload(for: $0, isListItem: true) }
             )
             return JSONLDGraph(records.items, properties: notes)
@@ -1606,7 +1653,10 @@ final class RemindersService: Service {
                 "Search reminder titles, notes, URLs, and (with Private Reminders features on) saved links. Ignores case and accents (cafe finds Café); % _ and \\ are ordinary characters. Newest first, with paging: pass nextOffset as offset until hasMore is false.",
             inputSchema: .object(
                 properties: [
-                    "query": .string(description: "Text to find in titles, notes, URLs, or saved links"),
+                    "query": .string(
+                        description:
+                            "Text to find in titles, notes, URLs, or saved links. Empty text gives every reminder in the list, or in all lists."
+                    ),
                     "include_completed": .boolean(
                         description: "Also search completed reminders (default false)",
                         default: .bool(false)
@@ -2380,14 +2430,29 @@ final class RemindersService: Service {
         let end: (date: Date, isDateOnly: Bool)?
         /// The names of the lists to fetch from, or an empty array for every list.
         let lists: [String]
+        let listIDs: [String]
         let query: String?
+        let isManualOrder: Bool
+        /// Set when the call asks for a page.
+        let paging: (limit: Int, offset: Int)?
 
         init(_ arguments: [String: Value]) throws {
             completed = try arguments.bool("completed")
             start = try arguments.date("start")
             end = try arguments.date("end")
             lists = try arguments.strings("lists") ?? []
+            listIDs = try arguments.strings("list_ids") ?? []
             query = try arguments.string("query")
+            let order = try arguments.string("order")
+            guard order == nil || order == "manual" else {
+                throw RemindersInputError(code: "invalid_order", message: "order must be manual, or left out.")
+            }
+            isManualOrder = order == "manual"
+            let limit = try arguments.integer("limit")
+            let offset = try arguments.integer("offset")
+            paging =
+                limit == nil && offset == nil
+                ? nil : try RemindersQuery.validatedPaging(limit: limit, offset: offset)
         }
     }
 
