@@ -46,4 +46,5 @@ Use `overwrite: true` only when the user wants the file replaced whatever it hol
 - `files_set_tags` refuses a file that has another hard link, and one whose tags can't be read. A batch that stops early says why in `stopped` and lists the paths it didn't get to in `notAttempted`. A file can have up to 100 tags. `partial: true` means that the new tags were saved but the color label wasn't; `error` says why, and the same call again updates it.
 - Nothing is deleted for good. Items from iCloud Drive go to iCloud Drive's own Trash.
 - A folder that needs to be added again is for the user to fix in Files settings.
+- If the tools that change files aren't listed, "Allow tools that make changes" for Files or this client's access is off. The `access` skill says which one it is.
 - Before you move, rename or trash many files, show the list and wait for a yes.
