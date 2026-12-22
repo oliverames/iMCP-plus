@@ -1,5 +1,6 @@
 import CryptoKit
 import XCTest
+import os
 
 final class MobileCacheTests: XCTestCase {
     private var directory: URL!
@@ -400,7 +401,8 @@ final class MobileServiceOfflineTests: XCTestCase {
 
     private func makeRoutedService(
         defaults: UserDefaults,
-        statusJSON: String = #"{"services":{"contacts":{"enabled":true},"location":{"enabled":true}}}"#
+        statusJSON: String = #"{"services":{"contacts":{"enabled":true},"location":{"enabled":true}}}"#,
+        canReadReminders: @escaping @Sendable () -> Bool = { true }
     ) throws -> (MobileService, URL, RoutedFakeLink) {
         let directory = FileManager.default.temporaryDirectory
             .appendingPathComponent(UUID().uuidString, isDirectory: true)
@@ -418,7 +420,8 @@ final class MobileServiceOfflineTests: XCTestCase {
             defaults: defaults,
             reconnectGrace: .milliseconds(50),
             advertise: false,
-            pollInterval: .seconds(60)
+            pollInterval: .seconds(60),
+            canReadReminders: canReadReminders
         )
         return (service, directory, RoutedFakeLink(device: device, statusJSON: statusJSON))
     }
@@ -512,9 +515,11 @@ final class MobileServiceOfflineTests: XCTestCase {
         let suiteName = "tests-\(UUID().uuidString)"
         let defaults = TestDefaults.suite(named: suiteName)!
         defer { defaults.removePersistentDomain(forName: suiteName) }
+        let canReadReminders = OSAllocatedUnfairLock(initialState: false)
         let (service, directory, link) = try makeRoutedService(
             defaults: defaults,
-            statusJSON: #"{"services":{"calendar":{"enabled":true},"reminders":{"enabled":true}}}"#
+            statusJSON: #"{"services":{"calendar":{"enabled":true},"reminders":{"enabled":true}}}"#,
+            canReadReminders: { canReadReminders.withLock { $0 } }
         )
         defer { try? FileManager.default.removeItem(at: directory) }
         let attached = await service.attach(link)
@@ -538,6 +543,13 @@ final class MobileServiceOfflineTests: XCTestCase {
         routed = await routes("events_create")
         XCTAssertFalse(routed, "A read-only calendar must not be changed through the phone.")
 
+        routed = await routes("reminders_create")
+        XCTAssertTrue(routed, "Without access to Reminders here, only the phone can answer.")
+        var domains = await service.liveDomains()
+        XCTAssertEqual(domains, ["reminders"])
+        canReadReminders.withLock { $0 = true }
+        domains = await service.liveDomains()
+        XCTAssertEqual(domains, [], "The hub must not prefer this Mac for a phone it won't ask.")
         routed = await routes("reminders_create")
         XCTAssertFalse(routed, "The phone refuses tags and links, which this Mac's tool offers.")
         defaults.set(false, forKey: RemindersPrivate.settingKey)

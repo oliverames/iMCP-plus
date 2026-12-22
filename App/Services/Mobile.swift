@@ -1,4 +1,5 @@
 import CryptoKit
+import EventKit
 import Foundation
 import MCP
 import Network
@@ -211,6 +212,8 @@ actor MobileService: MobileBackend {
     private let advertise: Bool
     private let pollInterval: Duration
     private let codeLifetime: TimeInterval
+    /// Whether macOS lets iMCP+ use Reminders on this Mac.
+    private let canReadReminders: @Sendable () -> Bool
     private let isEnabled: @Sendable () -> Bool
     private var listener: NWListener?
     private var webSocketListener: NWListener?
@@ -254,6 +257,9 @@ actor MobileService: MobileBackend {
         advertise: Bool = true,
         pollInterval: Duration = .seconds(15),
         codeLifetime: TimeInterval = MobileService.pairingLifetime,
+        canReadReminders: @escaping @Sendable () -> Bool = {
+            EKEventStore.authorizationStatus(for: .reminder) == .fullAccess
+        },
         isEnabled: @escaping @Sendable () -> Bool = { true }
     ) {
         self.cache = cache
@@ -267,6 +273,7 @@ actor MobileService: MobileBackend {
         self.advertise = advertise
         self.pollInterval = pollInterval
         self.codeLifetime = codeLifetime
+        self.canReadReminders = canReadReminders
         self.isEnabled = isEnabled
         if pairings is MobileKeychainPairings, !MobileKeychain.isTesting {
             DevBootstrap.seedMacPairingIfNeeded(
@@ -1958,7 +1965,8 @@ actor MobileService: MobileBackend {
 
     /// Whether the phone can't stand in for this Mac in `domain`, whatever the server order says.
     /// The phone doesn't know which calendars and lists are hidden or limited here,
-    /// and it can't use the private Reminders fields that this Mac's tools offer.
+    /// and it can't use the private Reminders fields that this Mac's tools offer. Without macOS access to
+    /// Reminders those tools answer nothing here, so then the phone still can.
     private func mustRunOnThisMac(_ domain: MobileDomain) -> Bool {
         switch domain {
         case .calendar:
@@ -1966,7 +1974,8 @@ actor MobileService: MobileBackend {
         case .reminders:
             var store = CalendarSelectionStore.reminderLists
             store.defaults = defaults
-            return store.selection.limitsAccess || RemindersPrivate.isEnabled(defaults: defaults)
+            return store.selection.limitsAccess
+                || (RemindersPrivate.isEnabled(defaults: defaults) && canReadReminders())
         default:
             return false
         }
@@ -2058,13 +2067,14 @@ actor MobileService: MobileBackend {
         )
     }
 
-    /// The mobile domains the connected phone reports on, for the hub's routing.
+    /// The mobile domains the connected phone reports on and this Mac would send it, for the hub's routing.
     /// Reads the cached status rather than performing a live phone RPC so a slow
     /// or offline phone can never stall the 10-second hub heartbeat.
     func liveDomains() async -> [String] {
         guard link != nil, let status = await cachedPhoneStatus() else { return [] }
         return MobileDomain.allCases.filter {
             status.objectValue?["services"]?.objectValue?[$0.rawValue]?.objectValue?["enabled"] == .bool(true)
+                && !mustRunOnThisMac($0)
         }
         .map(\.rawValue)
     }
