@@ -570,7 +570,8 @@ final class RemoteAccessBindingTests: XCTestCase {
 
     private func rpc(_ method: String, secret: String, sessionID: String) -> HTTPRequestMessage {
         var message = request(secret: secret, sessionID: sessionID)
-        message.body = Data(#"{"jsonrpc":"2.0","id":7,"method":"\#(method)"}"#.utf8)
+        // A reply goes to its ID, and an earlier call may still be open.
+        message.body = Data(#"{"jsonrpc":"2.0","id":"\#(UUID())","method":"\#(method)"}"#.utf8)
         return message
     }
 
