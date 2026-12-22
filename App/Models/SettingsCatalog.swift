@@ -115,6 +115,18 @@ enum SettingsItem: CaseIterable, Sendable {
     }
 }
 
+/// Narrows a list of tools as the person types. It decides only what is listed, never what is turned on.
+enum ToolFilter {
+    /// Lists longer than this have a filter field.
+    static let threshold = 15
+
+    /// Whether the tool's title or name contains every word of the filter, ignoring case, as Terminal's filter does.
+    static func matches(title: String, name: String, filter: String) -> Bool {
+        let text = "\(title) \(name)".lowercased()
+        return filter.lowercased().split(whereSeparator: \.isWhitespace).allSatisfy { text.contains($0) }
+    }
+}
+
 /// An AI app that iMCP shows with its own logo and steps.
 struct KnownClient: Identifiable, Equatable, Sendable {
     enum Kind: Sendable {

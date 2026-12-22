@@ -55,4 +55,14 @@ final class SettingsCatalogTests: XCTestCase {
         XCTAssertEqual(KnownClient.gemini.logoAsset, "ConnectorGemini")
         XCTAssertEqual(KnownClient.claudeCode.logoAsset, "ConnectorClaudeCode")
     }
+
+    func testAToolFilterNeedsEveryWordInTheTitleOrName() {
+        func matches(_ filter: String) -> Bool {
+            ToolFilter.matches(title: "Create Folder", name: "notes_create_folder", filter: filter)
+        }
+        XCTAssertTrue(matches("  "))
+        XCTAssertTrue(matches("folder CREATE"))
+        XCTAssertTrue(matches("notes folder"))
+        XCTAssertFalse(matches("folder delete"))
+    }
 }
