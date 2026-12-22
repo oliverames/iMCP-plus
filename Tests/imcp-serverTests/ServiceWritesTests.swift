@@ -1163,10 +1163,8 @@ final class ListedToolsShapeTests: XCTestCase {
     /// and its guide has the rest. The workspace page's own tool stays out of the model's sight.
     func testDescriptionsStayShortAndTheWorkspaceToolIsForItsPage() async throws {
         let tools = await offered(writesDefaults: writesOn, isToolAllowed: nil)
-        // notes_edit describes each of its edits.
-        let longer = ["notes_edit": 7400]
         for tool in tools {
-            XCTAssertLessThanOrEqual(tool.description.utf8.count, longer[tool.name] ?? 2600, tool.name)
+            XCTAssertLessThanOrEqual(tool.description.utf8.count, 2600, tool.name)
         }
         let mutate = try XCTUnwrap(tools.first { $0.name == NotesWorkspaceMutateTools.toolName })
         let listing = try AppWidget.listing(of: mutate, mode: .changes)
