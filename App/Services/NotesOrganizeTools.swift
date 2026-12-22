@@ -20,6 +20,10 @@ typealias NotesAttachmentLocator = @Sendable (String) async throws -> NotesLocat
 /// the guard must name them (`requireNamed`), and the folders a note goes to (`destinations`).
 typealias NotesScopeCheck = @Sendable (_ args: [String: Any]) async throws -> Void
 
+/// Saves the new name of a folder (its scripting id and the name) that Notes' scripting just renamed, and says
+/// whether it read back. Notes keeps a scripted rename in memory and may not save it.
+typealias NotesFolderRenameSave = @Sendable (_ folderID: String, _ name: String) async throws -> Bool
+
 /// The tools that find, edit, organize, export, and attach files to notes through the Notes app.
 ///
 /// A note is named by either of its two ids: the database UUID that the tools reading the database call `@id`
@@ -95,6 +99,7 @@ enum NotesOrganizeTools {
         rich: NotesRichRewrite? = nil,
         folderTree: any NotesFolderTreeReading = NoNotesFolderTree(),
         scopeCheck: @escaping NotesScopeCheck = NotesOrganizeTools.liveScopeCheck,
+        saveFolderName: @escaping NotesFolderRenameSave = NotesOrganizeTools.liveSaveFolderName,
         guardLookup: NotesGuardLookup? = nil
     ) -> [Tool] {
         let savedSearches = NotesSavedSearchStore(file: savedSearchFile)
@@ -125,6 +130,7 @@ enum NotesOrganizeTools {
                 rich: rich,
                 folderTree: folderTree,
                 scopeCheck: scopeCheck,
+                saveFolderName: saveFolderName,
                 guardLookup: guardLookup
             )
     }
@@ -1039,6 +1045,7 @@ enum NotesOrganizeTools {
         rich: NotesRichRewrite? = nil,
         folderTree: any NotesFolderTreeReading = NoNotesFolderTree(),
         scopeCheck: @escaping NotesScopeCheck = NotesOrganizeTools.liveScopeCheck,
+        saveFolderName: @escaping NotesFolderRenameSave = NotesOrganizeTools.liveSaveFolderName,
         guardLookup: NotesGuardLookup? = nil
     ) -> [Tool] {
         let formatValue: JSONSchema =
@@ -1641,6 +1648,20 @@ enum NotesOrganizeTools {
                 )
                 var object: [String: Value] = ["name": .string(fields.dropFirst().first ?? "")]
                 object.merge(await identifiers(fields.first ?? "", mapper: mapper)) { $1 }
+                // Notes shows the new name now, but may keep it in memory only.
+                var reason = "it did not read back"
+                var saved = false
+                do {
+                    saved = try await saveFolderName(fields.first ?? "", newName)
+                } catch {
+                    reason = error.localizedDescription
+                }
+                object["verified"] = .bool(saved)
+                if !saved {
+                    object["warning"] = .string(
+                        "Notes shows the new name but may not have saved it (\(reason)). Until Notes saves, other devices and the tools that read its database show the old one."
+                    )
+                }
                 return Value.object(object)
             },
 
@@ -2709,6 +2730,17 @@ enum NotesOrganizeTools {
         } catch let failure as NotesPrivate.Failure {
             throw NotesWriteError.invalid(failure.message)
         }
+    }
+
+    /// Saves the name through the bridge, which needs Private Notes features.
+    static let liveSaveFolderName: NotesFolderRenameSave = { folderID, name in
+        guard NotesPrivate.isEnabled(defaults: .standard) else {
+            throw NotesWriteError.invalid("saving it needs \"Private Notes features\" in iMCP+'s Notes settings")
+        }
+        let result = try await NotesPrivate.perform(
+            NotesPrivate.Request(action: "folder.rename", args: ["id": folderID, "title": name])
+        )
+        return result["verified"] as? Bool ?? false
     }
 
     /// Runs `check` for `scope`, when there is one: `notes` are the notes being changed (which a single-note tool's

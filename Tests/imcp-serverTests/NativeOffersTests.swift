@@ -12,6 +12,13 @@ final class NativeOffersTests: XCTestCase {
         XCTAssertEqual(NotesOffers.promptNeeds("compose-note"), ["notes_create_markdown"])
         XCTAssertNil(NotesOffers.promptNeeds("unknown-prompt"))
 
+        func triageText(_ limit: String) -> String {
+            let result = NotesOffers.promptResult(name: "triage-recent", arguments: ["limit": limit])
+            return result.map { "\($0.messages)" } ?? ""
+        }
+        XCTAssertTrue(triageText("10").contains("only the 10 most recently changed"))
+        XCTAssertFalse(triageText("many").contains("most recently changed"))
+
         let triage = NotesOffers.promptResult(name: "triage-recent", arguments: ["days": "14", "folder": "Work"])
         XCTAssertNotNil(triage)
         XCTAssertEqual(triage?.messages.count, 1)

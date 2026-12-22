@@ -23,6 +23,11 @@ enum NotesOffers {
                         description: "Optional folder name or identifier to focus on.",
                         isRequired: false
                     ),
+                    Prompt.Argument(
+                        name: "limit",
+                        description: "Optional number of the most recent notes to consider (1 to 100).",
+                        isRequired: false
+                    ),
                 ]
             ),
             ["notes_recent_changes", "notes_read"]
@@ -139,8 +144,12 @@ enum NotesOffers {
                 arguments["folder"].flatMap { promptText($0) }.flatMap {
                     $0.isEmpty ? nil : " Focus on folder \"\($0)\"."
                 } ?? ""
+            let limitClause =
+                arguments["limit"].flatMap { Int($0) }.flatMap {
+                    (1 ... 100).contains($0) ? " Consider only the \($0) most recently changed." : nil
+                } ?? ""
             text =
-                "Call notes_recent_changes for the last \(days()) days.\(folderClause) Read the most relevant notes with notes_read. Group them into actionable follow-ups, reference updates, and cleanup candidates. Propose moves, tags, or checklist updates, and do not modify any note until I confirm."
+                "Call notes_recent_changes for the last \(days()) days.\(folderClause)\(limitClause) Read the most relevant notes with notes_read. Group them into actionable follow-ups, reference updates, and cleanup candidates. Propose moves, tags, or checklist updates, and do not modify any note until I confirm."
         case "summarize-note":
             description = "Read a note in full and summarize its key points, checklists, and links."
             let target = arguments["note"].map(promptText) ?? ""

@@ -3,7 +3,7 @@
 ## Folders
 
 - `notes_folders` lists every folder with its path, such as `Work/Projects`. When two folders have the same name, use the path, the account, or the folder's `identifier`.
-- `notes_create_folder` and `notes_rename_folder` do what they say. Smart folders have `notes_smart_folders`, `notes_create_smart_folder` and `notes_delete_smart_folder`.
+- `notes_create_folder` and `notes_rename_folder` do what they say. A rename with `verified: false` shows in Notes but may not be saved yet. Smart folders have `notes_smart_folders`, `notes_create_smart_folder` and `notes_delete_smart_folder`.
 - `notes_delete_folder` deletes one empty, ordinary folder, in two steps: a dry run, then the same call with `ifRevision` set to the `revisionBefore` it returned. Move the notes out first. It refuses a folder that holds anything.
 
 ## Move

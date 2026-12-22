@@ -2343,6 +2343,7 @@ final class NotesOrganizeTests: XCTestCase {
         scopeCheck: @escaping NotesScopeCheck = { _ in
             throw NotesWriteError.invalid("no scope check in this test")
         },
+        saveFolderName: @escaping NotesFolderRenameSave = { _, _ in true },
         guardLookup: NotesGuardLookup? = nil
     ) -> [String: Tool] {
         Dictionary(
@@ -2368,6 +2369,7 @@ final class NotesOrganizeTests: XCTestCase {
                 rich: rich,
                 folderTree: folderTree,
                 scopeCheck: scopeCheck,
+                saveFolderName: saveFolderName,
                 guardLookup: guardLookup
             ).map { ($0.name, $0) }
         )
@@ -3320,6 +3322,27 @@ final class NotesOrganizeTests: XCTestCase {
         let call = try XCTUnwrap(runner.recorded.last)
         XCTAssertEqual(call.name, "renameFolderByID")
         XCTAssertEqual(call.parameters, [.string(folderScriptID), .string("Projects")])
+    }
+
+    func testARenamedFolderIsSavedAndSaysWhenItIsNot() async throws {
+        let saved = OSAllocatedUnfairLock<[String]>(initialState: [])
+        let runner = FakeRunner()
+        func rename(_ save: @escaping NotesFolderRenameSave) async throws -> [String: Value] {
+            let rename = try XCTUnwrap(tools(runner: runner, saveFolderName: save)["notes_rename_folder"])
+            return try await rename(["folder": .string(folderUUID), "newName": "Projects"]).objectValue ?? [:]
+        }
+        let done = try await rename { _, name in
+            saved.withLock { $0.append(name) }
+            return true
+        }
+        XCTAssertEqual(saved.withLock { $0 }, ["Projects"])
+        XCTAssertEqual(done["verified"], true)
+        XCTAssertNil(done["warning"])
+
+        // Notes has renamed it by then, so a save that fails is a warning, not an error.
+        let unsaved = try await rename { _, _ in throw NotesWriteError.invalid("no private features") }
+        XCTAssertEqual(unsaved["verified"], false)
+        XCTAssertTrue(unsaved["warning"]?.stringValue?.contains("no private features") == true)
     }
 
     func testAScopeGuardIsCheckedBeforeAnythingChanges() async throws {

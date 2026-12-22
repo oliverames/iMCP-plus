@@ -4017,6 +4017,36 @@ static NSDictionary *actionFolderDelete(NSDictionary *args) {
     });
 }
 
+/// Saves the name that Notes' scripting gave a folder. A running Notes keeps a scripted rename in memory and can leave it
+/// unsaved for good, so the same title is written here, with the timestamp that lets it win a sync, and marked for upload.
+static NSDictionary *actionFolderRename(NSDictionary *args) {
+    NSString *title = args[@"title"];
+    if (![title isKindOfClass:[NSString class]] || !title.length) fail(@"invalid_request", @"title must be a non-empty string");
+    NSManagedObjectContext *m = store();
+    NSManagedObjectID *oid = onContext(m, ^id {
+        id folder = findFolderByID(m, args[@"id"]);
+        smartRefreshFolder(folder);
+        if (smartIsMarkedForDeletion(folder)) fail(@"folder_not_found", @"The folder is deleted.");
+        if (![strVal(folder, @"title") isEqualToString:title]) {
+            if (![folder respondsToSelector:SEL_(setTitle:)]) fail(@"notes_private_changed", @"ICFolder does not take a title.");
+            sendV1(folder, SEL_(setTitle:), title);
+            if (!smartStampTitleModification(folder)) {
+                [m rollback];
+                fail(@"notes_private_changed", @"ICFolder does not take a title date, so the name could be lost in a sync.");
+            }
+            smartBumpChangeCount(folder, @"imcp rename_folder");
+            saveContext(m);
+        }
+        return [folder objectID];
+    });
+    NSManagedObjectContext *f = freshContext();
+    return onContext(f, ^id {
+        f.stalenessInterval = 0;
+        BOOL saved = [strVal([f existingObjectWithID:oid error:nil], @"title") isEqualToString:title];
+        return writeResult(@{ @"title" : title }, saved, @"The folder's new name did not read back.");
+    });
+}
+
 /// Every attachment row of a note, marked for deletion or not, inline ones included.
 static NSArray *allAttachmentsOf(id note, NSManagedObjectContext *m) {
     // ICBaseAttachment is a class, not an entity in the store's model; ICAttachment is the entity.
@@ -7814,6 +7844,7 @@ static NSDictionary *actionDebug(NSString *action, NSDictionary *args) {
     if ([action isEqualToString:@"smartfolder.create"]) return actionSmartFolderCreate(args);
     if ([action isEqualToString:@"smartfolder.delete"]) return actionSmartFolderDelete(args);
     if ([action isEqualToString:@"folder.delete"]) return actionFolderDelete(args);
+    if ([action isEqualToString:@"folder.rename"]) return actionFolderRename(args);
 #if DEBUG
     if ([action hasPrefix:@"debug."]) return actionDebug(action, args);
 #endif
