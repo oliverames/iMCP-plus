@@ -92,4 +92,4 @@ Retry only when the read shows the write did not land. For something you were cr
 
 ## Everything else
 
-Groups, section management, smart lists and their contents, templates, tags, statistics, export, and import have their own tools (`reminders_groups`, `reminders_sections`, `reminders_smart_lists`, `reminders_smart_list_items`, `reminders_templates`, `reminders_tags`, `reminders_stats`, `reminders_export`, `reminders_import`). Deleting a list deletes its reminders and can't be undone, so confirm the scope with the user first.
+Groups, section management, smart lists and their contents, templates, tags, statistics, export, and import have their own tools (`reminders_groups`, `reminders_sections`, `reminders_smart_lists`, `reminders_smart_list_items`, `reminders_templates`, `reminders_tags`, `reminders_stats`, `reminders_export`, `reminders_import`). Deleting a list deletes its reminders and can't be undone, so confirm the scope with the user first. `reminders_lists` with `counts` gives how many it holds before, and the result gives `deletedReminders` and how many of them were `openReminders`.

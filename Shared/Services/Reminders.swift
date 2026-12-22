@@ -1514,10 +1514,14 @@ final class RemindersService: Service {
 
             let title = list.title
             let colorHex = Self.hex(of: list)
+            let reminders = try await self.fetch(self.eventStore.predicateForReminders(in: [list]))
+            let open = reminders.filter { !$0.isCompleted }.count
             try self.eventStore.removeCalendar(list, commit: true)
 
             return Value.object([
                 "deleted": .bool(true),
+                "deletedReminders": .int(reminders.count),
+                "openReminders": .int(open),
                 "title": .string(title),
                 "colorHex": colorHex.map { .string($0) } ?? .null,
                 "identifier": .string(list.calendarIdentifier),
