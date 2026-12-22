@@ -601,6 +601,7 @@ final class MessageService: NSObject, Service, NSOpenSavePanelDelegate {
     /// Sends `request` once `confirmer` approves it. `shown` is what a draft's card named, when there is one.
     private func sendApproved(
         _ request: SendRequest,
+        tool: String,
         shown: SendTarget? = nil,
         serviceReason: String? = nil,
         confirmer: any OutboundConfirming
@@ -622,7 +623,9 @@ final class MessageService: NSObject, Service, NSOpenSavePanelDelegate {
                 ),
                 serviceReason: serviceReason
             ),
+            tool: tool,
             confirmer: confirmer,
+            areWritesEnabled: { self.areWritesEnabled(defaults: self.defaults) },
             deliver: { request in
                 try await self.deliver(request, approvedChat: approvedChat)
             },
@@ -712,6 +715,7 @@ final class MessageService: NSObject, Service, NSOpenSavePanelDelegate {
             let (arguments, serviceReason) = self.resolvingAutomaticService(arguments)
             return try await self.sendApproved(
                 try SendRequest(arguments: arguments),
+                tool: "messages_send",
                 serviceReason: serviceReason,
                 confirmer: self.confirmer
             )
@@ -751,6 +755,7 @@ final class MessageService: NSObject, Service, NSOpenSavePanelDelegate {
             do {
                 let result = try await self.sendApproved(
                     draft.request,
+                    tool: "messages_send_draft",
                     shown: draft.target,
                     confirmer: preapproved ? ApprovedOnCard() : self.confirmer
                 )
@@ -758,7 +763,7 @@ final class MessageService: NSObject, Service, NSOpenSavePanelDelegate {
                 return result
             } catch {
                 let unsent =
-                    error is OutboundConfirmationError || error is DraftChanged
+                    error is OutboundConfirmationError || error is WritesDisabledError || error is DraftChanged
                     || (error as? SendError)?.isCertainlyUnsent == true
                 await self.drafts.finish(id, mayHaveSent: !unsent)
                 throw error
@@ -825,7 +830,10 @@ final class MessageService: NSObject, Service, NSOpenSavePanelDelegate {
                     serviceReason: serviceReason
                 )
             ) {
-                try await self.deliverAttachment(request, approvedChat: approvedChat)
+                guard self.areWritesEnabled(defaults: self.defaults) else {
+                    throw WritesDisabledError(tool: "messages_send_attachment")
+                }
+                return try await self.deliverAttachment(request, approvedChat: approvedChat)
             }
             Self.addServiceReason(serviceReason, to: &result)
             Self.addConversationName(of: request.destinationRequest, chat: approvedChat, to: &result)
@@ -2202,6 +2210,8 @@ extension MessageService {
 
     /// Sends a message only after the person approves `confirmation`.
     /// A decline, a timeout, or another open confirmation throws, and `deliver` is never called.
+    /// The person can turn off "Allow tools that make changes" while the window is open,
+    /// so it is checked again after approval.
     /// `deliver` returns the newest message row in chat.db,
     /// read immediately before the Apple event, or `nil` when it can't be read;
     /// after delivery, `locate` looks for the sent message among newer rows.
@@ -2210,13 +2220,16 @@ extension MessageService {
         _ request: SendRequest,
         identity: SendIdentity,
         confirmation: OutboundConfirmationRequest,
+        tool: String = "messages_send",
         confirmer: any OutboundConfirming,
+        areWritesEnabled: () -> Bool,
         deliver: (SendRequest) async throws -> Int64?,
         locate: (SendRequest, Int64) async -> OutgoingMessage?,
         inFlight: InFlightSends = .shared
     ) async throws -> [String: Value] {
         return try await confirmer.approve(confirmation) {
-            try await deliverAndLocate(
+            guard areWritesEnabled() else { throw WritesDisabledError(tool: tool) }
+            return try await deliverAndLocate(
                 request,
                 identity: identity,
                 deliver: deliver,

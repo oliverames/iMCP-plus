@@ -240,10 +240,12 @@ final class TerminalServiceTests: XCTestCase {
 
     private final class Confirmer: OutboundConfirming, @unchecked Sendable {
         var answer = OutboundConfirmationAnswer.declined
+        var whileOpen: () -> Void = {}
         private(set) var requests: [OutboundConfirmationRequest] = []
 
         func confirm(_ request: OutboundConfirmationRequest) async -> OutboundConfirmationAnswer {
             requests.append(request)
+            whileOpen()
             return answer
         }
     }
@@ -339,6 +341,24 @@ final class TerminalServiceTests: XCTestCase {
         XCTAssertEqual(run?.arguments, ["x"])
         XCTAssertEqual(run?.workingDirectory, "/Users/someone/work")
         XCTAssertEqual(run?.inheritsPermissions, false)
+    }
+
+    func testAnApprovedRunStopsWhenWritesAreTurnedOffWhileTheWindowIsOpen() async throws {
+        for arguments: [String: Value] in [["file": "x"], ["file": "x", "run_in_background": true]] {
+            let (service, helper, confirmer, defaults) = try makeService([writer])
+            ServiceWrites.setEnabled(true, serviceID: service.serviceID, defaults: defaults)
+            confirmer.answer = .approved
+            confirmer.whileOpen = {
+                ServiceWrites.setEnabled(false, serviceID: service.serviceID, defaults: defaults)
+            }
+            let tool = try XCTUnwrap(service.tools.first { $0.name == "terminal_write" })
+            do {
+                _ = try await tool.callAsFunction(arguments)
+                XCTFail("The run went ahead after writes were turned off")
+            } catch is WritesDisabledError {}
+            let runs = await helper.runs
+            XCTAssertTrue(runs.isEmpty)
+        }
     }
 
     /// A background run is approved like any other, answers with a job at once, and keeps its result

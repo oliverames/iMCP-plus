@@ -227,6 +227,7 @@ final class MessagesTests: XCTestCase {
                 identity: identity(request),
                 confirmation: sampleConfirmation,
                 confirmer: confirmer,
+                areWritesEnabled: { true },
                 deliver: { _ in
                     XCTFail("delivered without approval")
                     return nil
@@ -280,6 +281,7 @@ final class MessagesTests: XCTestCase {
             identity: identity(request, service: "iMessage"),
             confirmation: sampleConfirmation,
             confirmer: Answering(.approved),
+            areWritesEnabled: { true },
             deliver: {
                 XCTAssertEqual($0, request)
                 events.append("deliver")
@@ -418,6 +420,7 @@ final class MessagesTests: XCTestCase {
                 identity: identity(request),
                 confirmation: sampleConfirmation,
                 confirmer: Answering(.approved),
+                areWritesEnabled: { true },
                 deliver: { _ in baseline },
                 locate: { _, _ in
                     looked = true
@@ -448,6 +451,7 @@ final class MessagesTests: XCTestCase {
                 identity: send.1,
                 confirmation: sampleConfirmation,
                 confirmer: Answering(.approved),
+                areWritesEnabled: { true },
                 deliver: { _ in
                     try await during()
                     return 100

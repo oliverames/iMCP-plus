@@ -524,6 +524,12 @@ final class TerminalService: Service {
         }
 
         let send = { [transport, request] in try await transport(request) }
+        // The person can turn the setting off while the approval window is open.
+        let checkWrites = { [self] in
+            guard areWritesEnabled(defaults: store.defaults) else {
+                throw WritesDisabledError(tool: definition.toolName)
+            }
+        }
         if inBackground {
             let (toolName, limit) = (definition.toolName, request.timeoutSeconds)
             let start: @Sendable () async -> String = {
@@ -539,9 +545,11 @@ final class TerminalService: Service {
                 reads
                 ? await start()
                 : try await confirmer.approve(
-                    Self.confirmation(for: definition, request: request, clientName: ToolCallContext.clientName),
-                    then: start
-                )
+                    Self.confirmation(for: definition, request: request, clientName: ToolCallContext.clientName)
+                ) {
+                    try checkWrites()
+                    return await start()
+                }
             return [
                 "job_id": .string(id),
                 "status": "running",
@@ -553,9 +561,11 @@ final class TerminalService: Service {
             response = try await send()
         } else {
             response = try await confirmer.approve(
-                Self.confirmation(for: definition, request: request, clientName: ToolCallContext.clientName),
-                then: send
-            )
+                Self.confirmation(for: definition, request: request, clientName: ToolCallContext.clientName)
+            ) {
+                try checkWrites()
+                return try await send()
+            }
         }
         if let message = response.error { throw TerminalError(message) }
         guard let result = response.result else { throw TerminalError("iMCP+ Helper returned no result.") }

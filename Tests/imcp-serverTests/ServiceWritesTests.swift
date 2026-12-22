@@ -489,6 +489,75 @@ final class ServiceWritesTests: XCTestCase {
         XCTAssertEqual(sent.value, 0)
     }
 
+    func testAMessageStopsWhenWritesAreTurnedOffWhileTheWindowIsOpen() async throws {
+        let writes = WritesSwitch()
+        do {
+            _ = try await MessageService.send(
+                .init(destination: .recipient("+15551234567", .iMessage), text: "Hi"),
+                identity: .init(conversation: "handle:+15551234567", service: "iMessage", text: "Hi"),
+                confirmation: OutboundConfirmationRequest(action: "Send Message", clientName: nil, details: []),
+                confirmer: ApproveAfter { writes.isOn = false },
+                areWritesEnabled: { writes.isOn },
+                deliver: { _ in
+                    XCTFail("An approved message was sent after writes were turned off")
+                    return nil
+                },
+                locate: { _, _ in nil }
+            )
+            XCTFail("An approved message went ahead after writes were turned off")
+        } catch {
+            XCTAssertEqual(error as? WritesDisabledError, WritesDisabledError(tool: "messages_send"))
+        }
+    }
+
+    func testAnAttachmentStopsWhenWritesAreTurnedOffWhileTheWindowIsOpen() async throws {
+        let name = "ServiceWritesTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(TestDefaults.suite(named: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        ServiceWrites.setEnabled(true, serviceID: "MessageService", defaults: defaults)
+        let service = MessageService(
+            confirmer: ApproveAfter {
+                ServiceWrites.setEnabled(false, serviceID: "MessageService", defaults: defaults)
+            },
+            defaults: defaults,
+            automationCheck: {},
+            // Sending needs the staged file, so this error keeps a failing test from sending anything.
+            stager: .init(stage: { _, _ in throw MessageService.SendError.stagingFailed("staged") }, remove: { _ in })
+        )
+        do {
+            _ = try await service.call(
+                tool: "messages_send_attachment",
+                with: ["recipient": "+15551234567", "name": "a.txt", "base64": "YQ=="],
+                defaults: defaults
+            )
+            XCTFail("An approved attachment went ahead after writes were turned off")
+        } catch {
+            XCTAssertEqual(error as? WritesDisabledError, WritesDisabledError(tool: "messages_send_attachment"))
+        }
+    }
+
+    func testAListInvitationStopsWhenWritesAreTurnedOffWhileTheWindowIsOpen() async throws {
+        let writes = WritesSwitch()
+        do {
+            _ = try await RemindersPrivate.shareWithApproval(
+                .init(
+                    action: RemindersPrivate.sharingAction,
+                    args: ["mode": "invite", "list": "Trip", "address": "a@example.com"]
+                ),
+                performer: { request in
+                    XCTAssertEqual(request.action, RemindersPrivate.sharingPreviewAction)
+                    return [:]
+                },
+                confirmer: ApproveAfter { writes.isOn = false },
+                areWritesEnabled: { writes.isOn },
+                clientName: nil
+            )
+            XCTFail("An approved invitation went ahead after writes were turned off")
+        } catch {
+            XCTAssertEqual(error as? WritesDisabledError, WritesDisabledError(tool: "reminders_list_sharing"))
+        }
+    }
+
     /// The setting is read after the connection is back, immediately before the change is sent.
     func testAHomeChangeStopsWhenWritesAreTurnedOffWhileReconnecting() async throws {
         let writes = WritesSwitch()
