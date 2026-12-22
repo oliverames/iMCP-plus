@@ -118,8 +118,12 @@ struct MacConnectionSection: View {
             error = problem
             return
         }
-        // The saved token is never shown, so an empty field keeps it.
-        guard let token = token.isEmpty ? endpoint?.token : token else { return }
+        // The saved token is never shown, so an empty field keeps it, but only for the server it was given to.
+        let savedToken = endpoint.flatMap { Self.isSameServer($0.url, parsed) ? $0.token : nil }
+        guard let token = token.isEmpty ? savedToken : token else {
+            error = "Enter the access token for this address."
+            return
+        }
         let value = MacEndpoint(url: parsed, token: token)
         do {
             try value.save()
@@ -129,6 +133,15 @@ struct MacConnectionSection: View {
         } catch {
             self.error = error.localizedDescription
         }
+    }
+
+    private static func isSameServer(_ one: URL, _ other: URL) -> Bool {
+        func server(_ url: URL) -> [String] {
+            let scheme = url.scheme?.lowercased() ?? ""
+            let port = url.port ?? (scheme == "https" ? 443 : 80)
+            return [scheme, url.host()?.lowercased() ?? "", String(port)]
+        }
+        return server(one) == server(other)
     }
 
     /// The saved address stays in use until Save.
