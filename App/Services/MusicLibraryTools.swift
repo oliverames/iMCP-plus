@@ -443,6 +443,21 @@ extension MusicService {
         return result
     }
 
+    /// How long the steps after a change wait for the scripts before them: longer than the longest script may run.
+    static let followUpWait: TimeInterval = 1000
+
+    /// Runs the steps that follow a change already made in the same call. Giving up on them would leave it half done,
+    /// so they wait long for their turn, and one that still gets none doesn't tell the caller that nothing changed.
+    func afterChange<T: Sendable>(_ made: String, _ steps: @Sendable () async throws -> T) async throws -> T {
+        do {
+            return try await NSAppleScript.$queueWaitLimit.withValue(Self.followUpWait) { try await steps() }
+        } catch is NSAppleScript.QueueBusyError {
+            throw MusicPlaylistWriteError.failed(
+                "\(made), but Music was busy with other requests for too long, so iMCP+ couldn't finish or check it. Don't repeat the call before you read the playlist with music_playlist_tracks."
+            )
+        }
+    }
+
     /// Runs a script that changes which tracks a playlist holds, and notes when, so that catalog songs sent to the
     /// playlist through Apple Music wait for the change to reach iCloud. Music syncs script edits up and Apple Music
     /// adds down; when one of each reaches the same playlist within the sync window, one of them is lost (#84).
@@ -462,7 +477,9 @@ extension MusicService {
         let result = try await runPlaylistScript(call)
         if changesTracks {
             await MusicCatalogAdd.PlaylistEdits.shared.edited(playlistID)
-            if await MusicCloudLibrary.isShared(playlistID) { try await requireKept(playlistID) }
+            if await MusicCloudLibrary.isShared(playlistID) {
+                try await afterChange("The playlist was changed") { try await requireKept(playlistID) }
+            }
         }
         return result
     }
@@ -1307,7 +1324,7 @@ extension MusicService {
             throw MusicPlaylistWriteError.invalid("give trackIDs or sortBy")
         }
         let result = try await applyOrder(id, positions: positions, expected: current.ids)
-        let after = try await playlistOrder(id)
+        let after = try await afterChange("The playlist was put in the new order") { try await playlistOrder(id) }
         let expected = positions.map { current.ids[$0 - 1] }
         var object: [String: Value] = [
             "id": .string(id), "name": .string(result.name), "trackCount": .int(after.ids.count),
@@ -1436,9 +1453,26 @@ extension MusicService {
             }
             added = song
         }
-        let withNew = try await playlistOrder(id)
         let expectedNew = added["trackID"]?.stringValue
-        guard Self.newEntryArrived(before: current.ids, after: withNew.ids),
+        let (name, confirmed, trackCount) = try await afterChange("The new track was added to the playlist") {
+            try await putNewTrackInPlace(id, position: position, before: current.ids, expectedNew: expectedNew)
+        }
+        return [
+            "id": .string(id), "name": .string(name), "position": .int(position),
+            "removedTrackID": .string(replaced), "added": .object(added),
+            "trackCount": .int(trackCount), "confirmed": .bool(confirmed),
+        ] as Value
+    }
+
+    /// The steps of a replacement after the new track was added at the end.
+    private func putNewTrackInPlace(
+        _ id: String,
+        position: Int,
+        before: [String],
+        expectedNew: String?
+    ) async throws -> (name: String, confirmed: Bool, trackCount: Int) {
+        let withNew = try await playlistOrder(id)
+        guard Self.newEntryArrived(before: before, after: withNew.ids),
             expectedNew == nil || withNew.ids.last == expectedNew
         else {
             throw MusicPlaylistWriteError.scriptFailed(
@@ -1453,15 +1487,10 @@ extension MusicService {
         let (name, confirmed) = try await moveNewEntry(
             id,
             position: position,
-            before: current.ids,
+            before: before,
             withNew: withNew.ids
         )
-        let after = try await playlistOrder(id)
-        return [
-            "id": .string(id), "name": .string(name), "position": .int(position),
-            "removedTrackID": .string(replaced), "added": .object(added),
-            "trackCount": .int(after.ids.count), "confirmed": .bool(confirmed),
-        ] as Value
+        return (name, confirmed, try await playlistOrder(id).ids.count)
     }
 
     /// Whether `after` is `before` with one entry added at the end.
@@ -1545,7 +1574,9 @@ extension MusicService {
             do {
                 // The song is here, so it no longer holds back edits to the playlist, this one included.
                 await MusicCatalogAdd.InFlightSongs.shared.arrived([catalogID], playlistID: id)
-                let (_, confirmed) = try await moveNewEntry(id, position: position, before: before, withNew: now)
+                let (_, confirmed) = try await afterChange("The new track was added to the playlist") {
+                    try await moveNewEntry(id, position: position, before: before, withNew: now)
+                }
                 log.notice(
                     "Finished a pending replacement in \(id, privacy: .public): \(confirmed ? "confirmed" : "unconfirmed")"
                 )
@@ -1649,44 +1680,87 @@ extension MusicService {
         guard let newID = created.objectValue?["id"]?.stringValue else {
             throw MusicPlaylistWriteError.failed("Music didn't return the new playlist's ID.")
         }
-        if !order.ids.isEmpty {
-            _ = try await runPlaylistScript(
-                MusicPlaylistScripts.addTracks(
-                    playlistID: newID,
-                    trackIDs: order.ids,
-                    sourceIDs: order.ids.map { _ in playlist.id }
-                )
-            )
-        }
-        let copied = try await playlistOrder(newID)
-        guard copied.ids == order.ids else {
-            _ = try? await runPlaylistScript(MusicPlaylistScripts.deletePlaylist(playlistID: newID))
-            throw MusicPlaylistWriteError.failed(
-                "Music copied \(copied.ids.count) of \(order.ids.count) tracks, so the copy was deleted and the playlist was left in its folder."
-            )
-        }
-        let isUnchanged = (try? await playlistOrder(playlist.id).ids) == order.ids
-        let waiting = await MusicCatalogAdd.InFlightSongs.shared.pendingCount(playlistID: playlist.id)
-        guard isUnchanged, waiting == 0 else {
-            _ = try? await runPlaylistScript(MusicPlaylistScripts.deletePlaylist(playlistID: newID))
-            throw MusicPlaylistWriteError.failed(
-                "The playlist changed while it was being copied, so the copy was deleted and the playlist was left in its folder. Try again."
-            )
-        }
-        do {
-            _ = try await runPlaylistScript(
-                MusicPlaylistScripts.deletePlaylist(playlistID: playlist.id, copied: order.ids)
-            )
-        } catch let refusal as MusicPlaylistWriteError {
-            // Only a refusal says for certain that the original is still there, so only then does the copy go.
-            guard case .notEditable = refusal else { throw refusal }
-            _ = try? await runPlaylistScript(MusicPlaylistScripts.deletePlaylist(playlistID: newID))
-            throw MusicPlaylistWriteError.failed(
-                "The playlist couldn't be taken out of its folder, so the copy was deleted and it was left there: \(refusal.localizedDescription)"
-            )
+        try await afterChange("A top-level copy with ID \(newID) was made") {
+            try await replace(playlist, holding: order.ids, withCopy: newID)
         }
         await MusicCreations.shared.forget(playlist.id)
         return newID
+    }
+
+    /// Fills the new top-level playlist with the original's tracks, then deletes the original. When a step fails, the
+    /// error says which of the two playlists are left.
+    private func replace(
+        _ playlist: MusicLibrarySnapshot.Playlist,
+        holding order: [String],
+        withCopy newID: String
+    ) async throws {
+        func stop(_ problem: String) async -> MusicPlaylistWriteError {
+            .failed("\(problem) \(await discardCopy(newID, of: order))")
+        }
+        let copied: [String]
+        do {
+            if !order.isEmpty {
+                _ = try await runPlaylistScript(
+                    MusicPlaylistScripts.addTracks(
+                        playlistID: newID,
+                        trackIDs: order,
+                        sourceIDs: order.map { _ in playlist.id }
+                    )
+                )
+            }
+            copied = try await playlistOrder(newID).ids
+        } catch is NSAppleScript.QueueBusyError {
+            throw await stop("Music was busy with other requests, so the songs couldn't be copied.")
+        } catch {
+            throw await stop("The songs couldn't be copied: \(error.localizedDescription)")
+        }
+        guard copied == order else {
+            throw await stop("The copy has \(copied.count) tracks and the original \(order.count).")
+        }
+        let isUnchanged = (try? await playlistOrder(playlist.id).ids) == order
+        let waiting = await MusicCatalogAdd.InFlightSongs.shared.pendingCount(playlistID: playlist.id)
+        guard isUnchanged, waiting == 0 else {
+            throw await stop("The playlist changed while it was being copied.")
+        }
+        do {
+            _ = try await runPlaylistScript(
+                MusicPlaylistScripts.deletePlaylist(playlistID: playlist.id, copied: order)
+            )
+        } catch is NSAppleScript.QueueBusyError {
+            throw await stop("Music was busy with other requests, so the original couldn't be deleted.")
+        } catch let refusal as MusicPlaylistWriteError {
+            switch refusal {
+            case .notEditable, .writesTurnedOff:
+                // These say for certain that the original is still there, so only then can the copy go.
+                throw await stop("The original couldn't be deleted: \(refusal.localizedDescription)")
+            default:
+                throw MusicPlaylistWriteError.failed(
+                    "The top-level copy with ID \(newID) has every song, but Music didn't confirm that it deleted the original: \(refusal.localizedDescription) Check with music_playlists_list whether both are there."
+                )
+            }
+        }
+    }
+
+    /// Deletes a copy that isn't needed after all, and says which playlists are left. A copy that holds anything else
+    /// than what was copied into it, such as a song the person added, stays.
+    private func discardCopy(_ id: String, of order: [String]) async -> String {
+        if let held = try? await playlistOrder(id).ids, Self.isPart(held, of: order),
+            (try? await runPlaylistScript(MusicPlaylistScripts.deletePlaylist(playlistID: id, copied: held))) != nil
+        {
+            return "The copy was deleted, and the playlist was left in its folder. Try again."
+        }
+        return
+            "The playlist was left in its folder, and the top-level copy with ID \(id) couldn't be deleted safely, so both are there. Look at the copy, and ask the user before you delete it."
+    }
+
+    /// Whether `held` is what is left of `order` when Music drops some of the tracks: the same ones, in order.
+    static func isPart(_ held: [String], of order: [String]) -> Bool {
+        var rest = order[...]
+        for id in held {
+            guard let index = rest.firstIndex(of: id) else { return false }
+            rest = rest[(index + 1)...]
+        }
+        return true
     }
 
     func deletePlaylist(_ id: String) async throws -> Value {

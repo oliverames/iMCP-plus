@@ -930,6 +930,35 @@ final class MusicPlaylistWritesTests: XCTestCase {
         XCTAssertEqual(try positions(["NEW", "A", "B", "C", "B", "A"], copied: ["C", "B", "A"]), [])
     }
 
+    /// Giving up on a step that follows a change would leave the playlist half changed.
+    func testStepsAfterAChangeWaitForTheirTurn() async throws {
+        let release = DispatchSemaphore(value: 0)
+        NSAppleScript.executionQueue.async { release.wait() }
+        DispatchQueue.global().asyncAfter(deadline: .now() + 0.5) { release.signal() }
+        let answer = try await NSAppleScript.$queueWaitLimit.withValue(0.05) {
+            try await MusicService.shared.afterChange("The playlist was changed") {
+                try await NSAppleScript.execute("return 2").int32Value
+            }
+        }
+        XCTAssertEqual(answer, 2)
+        do {
+            try await MusicService.shared.afterChange("The playlist was changed") {
+                throw NSAppleScript.QueueBusyError()
+            }
+            XCTFail("the error was lost")
+        } catch {
+            XCTAssertTrue(error.localizedDescription.hasPrefix("The playlist was changed"), "\(error)")
+        }
+    }
+
+    /// A copy that holds a song the person added isn't deleted.
+    func testOnlyACopyWithNothingAddedCanBeDeleted() {
+        XCTAssertTrue(MusicService.isPart([], of: ["A", "B"]))
+        XCTAssertTrue(MusicService.isPart(["A", "C"], of: ["A", "B", "C"]))
+        XCTAssertFalse(MusicService.isPart(["A", "B", "NEW"], of: ["A", "B"]))
+        XCTAssertFalse(MusicService.isPart(["A", "B", "A"], of: ["A", "B"]))
+    }
+
     /// Waking iCloud puts the old text back only if nobody changed it meanwhile, in capitals too.
     func testAnEditMadeWhileICloudWakesIsKept() throws {
         func isSame(_ text: String, _ other: String) throws -> Bool {

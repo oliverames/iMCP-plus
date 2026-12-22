@@ -277,7 +277,8 @@ extension Calendar {
 
         /// How long a script waits for the ones before it. Several requests at once take turns,
         /// so this is long, but it ends before clients usually give up on a call.
-        static let queueWaitLimit: TimeInterval = 60
+        /// The steps that follow a change already made in the same call wait longer, so they don't leave it half done.
+        @TaskLocal static var queueWaitLimit: TimeInterval = 60
 
         /// Creates and runs each script in one block, off the main thread.
         /// Script objects are not shared between queue blocks.

@@ -446,8 +446,10 @@ enum MusicPlaylistScripts {
                     try
                         repeat with onePosition in positions
                             set p to (contents of onePosition) as integer
+                            set countNow to count of tracks of thePlaylist
                             duplicate (track id (item p of entryIDs) of thePlaylist) to thePlaylist
-                            set end of copiedIDs to (item p of expectedIDs) as text
+                            -- Music can drop a copy without an error, and then a song added by someone else isn't one.
+                            if (count of tracks of thePlaylist) > countNow then set end of copiedIDs to (item p of expectedIDs) as text
                         end repeat
                     end try
                     set isCopied to true
