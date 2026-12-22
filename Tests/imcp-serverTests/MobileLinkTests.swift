@@ -267,12 +267,6 @@ final class MobileLinkTests: XCTestCase {
         store.key(for: "built-in")?.withUnsafeBytes { $0.first }
     }
 
-    private func scanned(_ key: UInt8, at date: Date) -> HubPairings {
-        HubPairings(devices: [
-            .init(id: "built-in", name: "Phone", pairedAt: date, key: Data(repeating: key, count: 32))
-        ])
-    }
-
     func testUnpairingTheBuiltInPhoneReachesTheOtherMac() async throws {
         let (storeA, storeB) = (MobileMemoryPairings(), MobileMemoryPairings())
         let macA = builtInMac(key: 1, store: storeA)
