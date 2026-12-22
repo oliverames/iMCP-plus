@@ -1431,7 +1431,8 @@ enum MailRuleToggle {
         runner: any MailScriptRunning,
         writesEnabled: Bool,
         name: String,
-        enabled: Bool
+        enabled: Bool,
+        storedRules: () throws -> [Value] = { [] }
     ) async throws -> Value {
         guard writesEnabled else { throw WritesDisabledError(tool: "mail write") }
         guard !name.isEmpty else {
@@ -1449,6 +1450,14 @@ enum MailRuleToggle {
             if text == "false" { return false }
             return nil
         }
+        // Mail has already made the change, so a failure to read its files leaves the actions out.
+        func rule() -> Value {
+            let named = ((try? storedRules()) ?? []).filter { $0.objectValue?["name"]?.stringValue == name }
+            guard named.count == 1, let actions = named[0].objectValue?["actions"] else {
+                return ["name": .string(name)]
+            }
+            return ["name": .string(name), "actions": actions]
+        }
         switch fields[0] {
         case "notfound":
             throw MailWriteError.ruleNotFound("Apple Mail has no rule called \(name). Nothing was changed.")
@@ -1463,7 +1472,7 @@ enum MailRuleToggle {
                 "status": .string("ok"),
                 "changed": .bool(false),
                 "code": .string("already_there"),
-                "rule": ["name": .string(name)],
+                "rule": rule(),
                 "enabled": .bool(enabled),
                 "before": .bool(state),
                 "after": .bool(state),
@@ -1476,7 +1485,7 @@ enum MailRuleToggle {
             return [
                 "status": .string(verified ? "ok" : "partial"),
                 "changed": .bool(true),
-                "rule": ["name": .string(name)],
+                "rule": rule(),
                 "enabled": .bool(enabled),
                 "before": before.map(Value.bool) ?? .null,
                 "after": after.map(Value.bool) ?? .null,

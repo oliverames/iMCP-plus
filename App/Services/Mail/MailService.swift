@@ -308,13 +308,7 @@ final class MailService: NSObject, Service, NSOpenSavePanelDelegate, Sendable {
                 openWorldHint: false
             )
         ) { _ -> Value in
-            let rules = try self.withMailData { mailData in
-                MailPlists.rules(
-                    synced: self.readPlist(at: mailData.appendingPathComponent(MailPlists.syncedRulesName)),
-                    unsynced: self.readPlist(at: mailData.appendingPathComponent(MailPlists.unsyncedRulesName)),
-                    active: self.readPlist(at: mailData.appendingPathComponent(MailPlists.rulesActiveStateName))
-                )
-            }
+            let rules = try self.storedRules()
             log.debug("Successfully listed \(rules.count) mail rules")
             return [
                 "@context": "https://schema.org",
@@ -2101,7 +2095,7 @@ final class MailService: NSObject, Service, NSOpenSavePanelDelegate, Sendable {
         Tool(
             name: "mail_rule_set_enabled",
             description:
-                "Turn one Mail rule on or off by its exact name, as mail_rules_list prints it, and read the state back through Apple Mail scripting. Refused when no rule or two rules share the name, or when Mail is not running; nothing is changed by a refusal.",
+                "Turn one Mail rule on or off by its exact name, as mail_rules_list prints it, and read the state back through Apple Mail scripting. Refused when no rule or two rules share the name, or when Mail is not running; nothing is changed by a refusal. A rule can delete, forward or redirect new mail, or run a script: read its actions in mail_rules_list first, and tell the user what it does. The result repeats the rule's stored actions when the Mail folder can be read.",
             inputSchema: .object(
                 properties: [
                     "name": .string(
@@ -2116,9 +2110,10 @@ final class MailService: NSObject, Service, NSOpenSavePanelDelegate, Sendable {
             annotations: .init(
                 title: "Set Mail Rule Enabled",
                 readOnlyHint: false,
-                destructiveHint: false,
+                // The rule itself can delete or forward mail.
+                destructiveHint: true,
                 idempotentHint: true,
-                openWorldHint: false
+                openWorldHint: true
             )
         ) { arguments in
             try self.requireWritesEnabled()
@@ -5564,8 +5559,20 @@ final class MailService: NSObject, Service, NSOpenSavePanelDelegate, Sendable {
             runner: scriptRunner,
             writesEnabled: areMailWritesEnabled,
             name: name,
-            enabled: enabled
+            enabled: enabled,
+            storedRules: storedRules
         )
+    }
+
+    /// Mail's rules as its files store them.
+    private func storedRules() throws -> [Value] {
+        try withMailData { mailData in
+            MailPlists.rules(
+                synced: readPlist(at: mailData.appendingPathComponent(MailPlists.syncedRulesName)),
+                unsynced: readPlist(at: mailData.appendingPathComponent(MailPlists.unsyncedRulesName)),
+                active: readPlist(at: mailData.appendingPathComponent(MailPlists.rulesActiveStateName))
+            )
+        }
     }
 
     /// Shows one message in Apple Mail (`mail_messages_open`), end to end.

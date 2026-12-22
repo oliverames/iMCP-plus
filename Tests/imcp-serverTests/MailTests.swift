@@ -2584,6 +2584,39 @@ final class MailTierDTests: XCTestCase {
         }
     }
 
+    func testRuleToggleReturnsTheActionsWhenTheyCanBeRead() async throws {
+        let stored = MailPlists.rules(
+            synced: [["RuleName": "Out", "RuleId": "r1", "Actions": ["ForwardTo": "a@example.com"]]],
+            unsynced: nil,
+            active: nil
+        )
+        struct Unreadable: Error {}
+        let reads: [(rules: () throws -> [Value], actions: Value?)] = [
+            ({ stored }, ["ForwardTo": "a@example.com"]),
+            ({ throw Unreadable() }, nil),
+            ({ stored + stored }, nil),
+        ]
+        for read in reads {
+            let runner = FakeMailRunner()
+            runner.responses["setRuleEnabled"] = [["ok", "false", "true"]]
+            let result = try await MailRuleToggle.setEnabled(
+                runner: runner,
+                writesEnabled: true,
+                name: "Out",
+                enabled: true,
+                storedRules: read.rules
+            )
+            XCTAssertEqual(result.objectValue?["changed"], true)
+            XCTAssertEqual(result.objectValue?["rule"]?.objectValue?["actions"], read.actions)
+        }
+
+        let tool = try XCTUnwrap(
+            MailService(mailDirectoryURL: tempDirectory()).tools.first { $0.name == "mail_rule_set_enabled" }
+        )
+        XCTAssertEqual(tool.annotations.destructiveHint, true)
+        XCTAssertEqual(tool.annotations.openWorldHint, true)
+    }
+
     // MARK: tool surface and gating
 
     func testWriteToolsListedAndGated() async throws {
