@@ -510,7 +510,15 @@ enum MusicPlaylistScripts {
             end tell
         end updateplaylist
 
+        on sametext(someText, otherText)
+            if someText is missing value then return false
+            considering case
+                return (someText as text) is (otherText as text)
+            end considering
+        end sametext
+
         -- Makes a change that iCloud gets and takes it back, so that it is the one lost if the connection died.
+        -- A name or description that someone changed in between stays as they left it.
         on wakecloud(playlistID)
             tell application id "com.apple.Music"
                 set thePlaylist to my findplaylist(playlistID)
@@ -518,13 +526,13 @@ enum MusicPlaylistScripts {
                     set theName to (name of thePlaylist) as text
                     set name of thePlaylist to theName & " "
                     delay 2
-                    set name of thePlaylist to theName
+                    if my sametext(name of thePlaylist, theName & " ") then set name of thePlaylist to theName
                 else if (class of thePlaylist) is user playlist and (special kind of thePlaylist) is none and not (smart of thePlaylist) then
                     set theText to description of thePlaylist
                     if theText is missing value then set theText to ""
                     set description of thePlaylist to theText & " "
                     delay 2
-                    set description of thePlaylist to theText
+                    if my sametext(description of thePlaylist, theText & " ") then set description of thePlaylist to theText
                 end if
             end tell
         end wakecloud
@@ -667,6 +675,8 @@ enum MusicPlaylistScripts {
             "deleteplaylist",
         ]
         guard changes.contains(call.name), case .string(let id)? = call.parameters.first else { return nil }
+        // An add without library tracks only checks the playlist before Apple Music gets the catalog songs.
+        if call.name == "addtracks", call.parameters.dropFirst().first == .strings([]) { return nil }
         return id
     }
 

@@ -698,6 +698,14 @@ final class MusicPlaylistWritesTests: XCTestCase {
             "A"
         )
         XCTAssertNil(MusicPlaylistScripts.wakeTarget(of: MusicPlaylistScripts.trackIDs(playlistID: "A")))
+        // Waking iCloud edits the playlist's description, which an add of only catalog songs has no need for.
+        XCTAssertEqual(
+            MusicPlaylistScripts.wakeTarget(of: MusicPlaylistScripts.addTracks(playlistID: "A", trackIDs: ["T"])),
+            "A"
+        )
+        XCTAssertNil(
+            MusicPlaylistScripts.wakeTarget(of: MusicPlaylistScripts.addTracks(playlistID: "A", trackIDs: []))
+        )
         XCTAssertNil(
             MusicPlaylistScripts.wakeTarget(of: MusicPlaylistScripts.createPlaylist(name: "A", description: ""))
         )
@@ -810,6 +818,16 @@ final class MusicPlaylistWritesTests: XCTestCase {
         XCTAssertEqual(try positions(["A", "B", "C"], copied: ["C", "B"]), [])
         // A song that synced in at the front moved the original C to where a copy of it would be.
         XCTAssertEqual(try positions(["NEW", "A", "B", "C", "B", "A"], copied: ["C", "B", "A"]), [])
+    }
+
+    /// Waking iCloud puts the old text back only if nobody changed it meanwhile, in capitals too.
+    func testAnEditMadeWhileICloudWakesIsKept() throws {
+        func isSame(_ text: String, _ other: String) throws -> Bool {
+            try runHandler("sametext", [.string(text), .string(other)]).booleanValue
+        }
+        XCTAssertTrue(try isSame("Road trip ", "Road trip "))
+        XCTAssertFalse(try isSame("Road trip", "Road trip "))
+        XCTAssertFalse(try isSame("Road Trip ", "Road trip "))
     }
 
     /// Runs one of the script's handlers that ask Music nothing.
