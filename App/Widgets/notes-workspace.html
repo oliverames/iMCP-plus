@@ -763,7 +763,8 @@ function leaveDraft(next, { adding = true } = {}) {
   if (!edited && !added) return next();
   const back = holdFocus();
   markRows();
-  // Keep Writing goes back to the text.
+  // Keep Writing goes back to the text, which a narrow window hides behind the list.
+  S.reading = true; layout();
   root.querySelector(edited ? ".editor textarea" : ".compose textarea")?.focus();
   openSheet(({ close }) => ({
     heading: "Discard What You Wrote?", cancel: "Keep Writing", focus: "cancel", body: [el("p", {}, `What you typed in “${n?.title || "this note"}” isn't in the note yet.`)],
@@ -1274,7 +1275,7 @@ function searchField() {
     if (open && (event.key === "ArrowDown" || event.key === "ArrowUp")) { event.preventDefault(); active = (active + (event.key === "ArrowDown" ? 1 : -1) + found.items.length) % found.items.length; suggest(); }
     else if (open && event.key === "Tab") { event.preventDefault(); accept(found.items[active]); }
     else if (event.key === "Enter") { event.preventDefault(); submit(); }
-    else if (event.key === "Escape") { if (open) hide(); else { clear(); input.blur(); } }
+    else if (event.key === "Escape") { if (open) hide(); else { input.blur(); clear(); } }
     else if (event.metaKey || event.ctrlKey) shortcut(event);
   });
   paint();
@@ -1298,7 +1299,7 @@ function heatmap() {
       if (week < weeks - 2) months.push({ week, label: d.toLocaleDateString(locale, { month: "short" }) });
     }
     box.replaceChildren(el("div", { class: "actions", style: { "justify-content": "space-between", "margin-bottom": "10px" } }, el("h2", {}, heatField === "created" ? `${plural(total, "new note")} in the past year` : `${plural(total, "note")} last edited in the past year`),
-      segments([["New Notes", "created"], ["Last Edits", "modified"]], () => heatField, (value) => { heatField = value; draw(); }, "What to count")),
+      segments([["New Notes", "created"], ["Last Edits", "modified"]], () => heatField, (value) => { heatField = value; keepFocus(box, draw); }, "What to count")),
       el("div", { class: "heat", style: { "grid-template-columns": `repeat(${weeks}, minmax(7px, 13px))` } }, months.map((m) => el("span", { class: "month", style: { "grid-column": m.week + 1 } }, m.label)),
         values.map((n, index) => {
           const d = new Date(start.getFullYear(), start.getMonth(), start.getDate() + index), day = Dates.iso(d), label = `${d.toLocaleDateString(locale, { dateStyle: "long" })}: ${plural(n, "note")}`;
