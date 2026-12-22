@@ -72,6 +72,10 @@ final class OAuthEndpoints: @unchecked Sendable {
     private var approve: ApprovalHandler?
     private var cancel: CancelHandler?
     private var peerSync: PeerSyncHandler?
+    /// The newest poll for each pending request that waits for the owner.
+    private var polls: [String: UUID] = [:]
+    /// How many polls wait at once. Each one holds a connection that callers without a token share.
+    static let maximumPolls = 4
 
     /// Trades sign-ins with the owner's other Macs, and returns once that is done or failed.
     typealias PeerSyncHandler = @Sendable () async -> Void
@@ -407,7 +411,12 @@ final class OAuthEndpoints: @unchecked Sendable {
     private func continuePending(_ id: String, cookie: String?, host: String) async -> ServedResponse {
         let secret = Self.cookieValue(Self.pollCookieName(pendingID: id), in: cookie)
         let deadline = ContinuousClock.now + pollWindow
+        let poll = UUID()
+        var isWaiting = false
+        defer { lock.withLock { if polls[id] == poll { polls[id] = nil } } }
         while true {
+            // A newer poll for the same request took over, such as from a second tab. Only that one may get the code.
+            if isWaiting, lock.withLock({ polls[id] != poll }) { return stillWaiting(id, secret: secret) }
             switch authority.outcome(ofPending: id, pollSecret: secret) {
             case .unknown:
                 return Self.errorPage("This request expired. Start again from the app.")
@@ -426,12 +435,15 @@ final class OAuthEndpoints: @unchecked Sendable {
             case .approved(let uri, let state, let code):
                 return Self.redirect(to: uri, parameters: ["code": code, "state": state, "iss": "https://\(host)"])
             case .waiting:
-                guard ContinuousClock.now < deadline else {
-                    guard let request = authority.approvalRequest(forPending: id, pollSecret: secret) else {
-                        return Self.errorPage("This request expired. Start again from the app.")
+                if !isWaiting {
+                    // The page asks again by itself, so one past the limit doesn't have to wait here.
+                    isWaiting = lock.withLock {
+                        guard polls[id] != nil || polls.count < Self.maximumPolls else { return false }
+                        polls[id] = poll
+                        return true
                     }
-                    return waitingPage(request)
                 }
+                guard isWaiting, ContinuousClock.now < deadline else { return stillWaiting(id, secret: secret) }
                 do {
                     try await Task.sleep(for: .milliseconds(200))
                 } catch {
@@ -439,6 +451,13 @@ final class OAuthEndpoints: @unchecked Sendable {
                 }
             }
         }
+    }
+
+    private func stillWaiting(_ id: String, secret: String?) -> ServedResponse {
+        guard let request = authority.approvalRequest(forPending: id, pollSecret: secret) else {
+            return Self.errorPage("This request expired. Start again from the app.")
+        }
+        return waitingPage(request)
     }
 
     private func waitingPage(_ request: OAuthApprovalRequest) -> ServedResponse {

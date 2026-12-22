@@ -799,6 +799,56 @@ final class OAuthTests: XCTestCase {
         XCTAssertEqual(refreshed.statusCode, 200)
     }
 
+    func testWaitingPagesHoldFewConnectionsAndTheNewestGetsTheCode() async throws {
+        let authority = makeAuthority()
+        let endpoints = OAuthEndpoints(authority: authority, pollWindow: .seconds(20))
+        let isApproved = LockedBox(false)
+        endpoints.setApprovalHandler { request in
+            while !isApproved.value { try? await Task.sleep(for: .milliseconds(10)) }
+            return .approved(readOnly: true, code: request.verificationCode)
+        }
+        /// Starts a sign-in and returns the request that its waiting page repeats.
+        func signIn(_ index: Int) async throws -> HTTPRequestMessage {
+            let redirect = "https://claude.ai/cb\(index)"
+            let client = try authority.register(name: "App \(index)", redirectURIs: [redirect])
+            let query =
+                "response_type=code&client_id=\(client.id)&redirect_uri=\(OAuthEndpoints.formEncode(redirect))"
+                + "&code_challenge=\(challenge)&code_challenge_method=S256"
+            let waiting = await endpoints.handle(get("/authorize", query: query), host: host)
+            let page = String(decoding: try rawBody(waiting), as: UTF8.self)
+            let id = try XCTUnwrap(page.components(separatedBy: "pending=").dropFirst().first?.prefix { $0 != "\"" })
+            let cookie = String(try XCTUnwrap(header(waiting, "Set-Cookie")?.split(separator: ";").first))
+            return get("/authorize", query: "pending=\(id)", cookie: cookie)
+        }
+        let host = self.host
+        func poll(_ request: HTTPRequestMessage) async throws -> Task<ServedResponse, Never> {
+            let poll = Task { await endpoints.handle(request, host: host) }
+            try await Task.sleep(for: .milliseconds(100))
+            return poll
+        }
+
+        // A stranger repeats one request, and starts others.
+        let started = ContinuousClock.now
+        let first = try await signIn(0)
+        let older = [try await poll(first), try await poll(first)]
+        let newest = try await poll(first)
+        var others: [Task<ServedResponse, Never>] = []
+        for index in 1 ..< OAuthEndpoints.maximumPolls { others.append(try await poll(try await signIn(index))) }
+        let pastTheLimit = try await poll(try await signIn(OAuthEndpoints.maximumPolls))
+        for poll in older + [pastTheLimit] {
+            let response = await poll.value
+            XCTAssertEqual(response.statusCode, 200)
+            XCTAssertTrue(String(decoding: try rawBody(response), as: UTF8.self).contains("http-equiv=\"refresh\""))
+        }
+        XCTAssertLessThan(ContinuousClock.now - started, .seconds(15))
+
+        isApproved.value = true
+        for poll in [newest] + others {
+            let response = await poll.value
+            XCTAssertNotNil(header(response, "Location"))
+        }
+    }
+
     func testDenialRedirectsWithAnErrorOnlyForAnApprovedApp() async throws {
         let authority = makeAuthority()
         let endpoints = OAuthEndpoints(authority: authority, pollWindow: .milliseconds(500))
