@@ -756,11 +756,19 @@ final class RemoteAccessBindingTests: XCTestCase {
         addTeardownBlock { defaults.removePersistentDomain(forName: suite) }
         let digest = LockedList<String>()
         digest.append("build-49")
+        let listFails = LockedBox(true)
         let server = RemoteAccessServer.forTesting(
             tokenStore: store,
             toolListDigest: { _ in digest.last },
             toolListDefaults: defaults
-        ) { _ in MCP.Server(name: "test", version: "1") }
+        ) { _ in
+            let server = MCP.Server(name: "test", version: "1", capabilities: .init(tools: .init(listChanged: true)))
+            await server.setHandler(for: ListTools.self) { _, _ in
+                if listFails.value { throw MCPError.internalError("The list failed.") }
+                return ListTools.Result(tools: [])
+            }
+            return server
+        }
         let notice = "notifications/tools/list_changed"
 
         func start() async throws -> String {
@@ -778,9 +786,24 @@ final class RemoteAccessBindingTests: XCTestCase {
         )
         XCTAssertFalse(again.contains(notice))
 
-        // A new session is told again, until the client fetches the list.
+        /// Asks for the list, and reads the whole reply or none of it.
+        func fetchList(in session: String, reading: Bool) async throws {
+            let response = await server.respond(to: rpc("tools/list", secret: secret, sessionID: session), from: first)
+            guard reading, case .stream(let stream) = response.body else { return }
+            for try await _ in stream {}
+        }
+        // A list that failed or was cut off doesn't count, so a new session is told again.
+        try await fetchList(in: session, reading: true)
+        listFails.value = false
+        try await fetchList(in: session, reading: false)
         let second = try await start()
-        _ = await server.respond(to: rpc("tools/list", secret: secret, sessionID: second), from: first)
+        let toldAgain = try await firstChunk(
+            of: await server.respond(to: rpc("ping", secret: secret, sessionID: second), from: first)
+        )
+        XCTAssertTrue(toldAgain.contains(notice), toldAgain)
+
+        // Once the client has the list, neither its session nor a new one is told.
+        try await fetchList(in: second, reading: true)
         let quiet = try await firstChunk(
             of: await server.respond(to: rpc("ping", secret: secret, sessionID: second), from: first)
         )

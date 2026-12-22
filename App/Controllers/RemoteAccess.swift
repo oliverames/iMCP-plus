@@ -1680,6 +1680,7 @@ actor RemoteAccessServer {
             sessions[sessionID] = session
             let rpcMethod = message.method == "POST" ? Self.rpcMethod(of: message.body) : nil
             if rpcMethod != nil { sessions[sessionID]?.pendingCalls += 1 }
+            let listDigest = rpcMethod == "tools/list" ? await toolListDigest?(caller.id) : nil
             var response = await session.transport.handleRequest(request)
             var reopensNotices = false
             if response.statusCode == 400, session.isRestored, message.method == "GET",
@@ -1703,8 +1704,8 @@ actor RemoteAccessServer {
             } else if rpcMethod != nil {
                 callAnswered(sessionID: sessionID)
             }
-            if rpcMethod == "tools/list", response.statusCode == 200 {
-                await toolListWasFetched(by: caller.id)
+            if rpcMethod == "tools/list" {
+                response = await notingToolList(response, digest: listDigest, by: caller.id)
             } else if rpcMethod != nil || reopensNotices, sessions[sessionID]?.announcesToolList == true,
                 case .stream(let stream) = response.body
             {
@@ -1759,14 +1760,13 @@ actor RemoteAccessServer {
         }
         guard let running = statelessServers[key] else { return Self.unavailableResponse }
         statelessServers[key]?.lastActivity = Date()
+        let listsTools = message.method == "POST" && Self.rpcMethod(of: message.body) == "tools/list"
+        let listDigest = listsTools ? await toolListDigest?(caller.id) : nil
         let response = await Self.answering(request, before: lateAnswerDelay) {
             await running.transport.handleRequest(request)
         }
         statelessServers[key]?.lastActivity = Date()
-        if response.statusCode == 200, message.method == "POST", Self.rpcMethod(of: message.body) == "tools/list" {
-            await toolListWasFetched(by: caller.id)
-        }
-        return response
+        return listsTools ? await notingToolList(response, digest: listDigest, by: caller.id) : response
     }
 
     /// The answer to `request`, or, if it takes longer than `delay`, a stream that ends with that answer.
@@ -2269,13 +2269,50 @@ actor RemoteAccessServer {
         toolListDefaults.dictionary(forKey: Self.fetchedToolListsKey) as? [String: String] ?? [:]
     }
 
-    /// Records that a token or grant has the current tool list, so its sessions are not told again.
-    private func toolListWasFetched(by id: UUID) async {
-        guard let digest = await toolListDigest?(id) else { return }
+    /// The reply to `tools/list`, which notes that the client has the list with `digest` once it was sent.
+    /// The connection asks a stream for more only after it has written what it got.
+    private func notingToolList(_ response: MCP.HTTPResponse, digest: String?, by id: UUID) async -> MCP.HTTPResponse {
+        guard let digest, response.statusCode == 200 else { return response }
+        guard case .stream(let stream) = response.body else {
+            // A plain body is written in one go right after this.
+            if let body = response.bodyData, Self.holdsResult(body) { await toolListWasFetched(digest, by: id) }
+            return response
+        }
+        let sent = OSAllocatedUnfairLock(initialState: false)
+        let noting = AsyncThrowingStream<Data, any Swift.Error> {
+            if sent.withLock({ $0 }), !Task.isCancelled {
+                sent.withLock { $0 = false }
+                await self.toolListWasFetched(digest, by: id)
+            }
+            for try await event in stream {
+                if Self.holdsResult(event) { sent.withLock { $0 = true } }
+                return event
+            }
+            return nil
+        }
+        return .stream(noting, headers: response.headers)
+    }
+
+    /// Whether a JSON-RPC message, or a server-sent event with one, is a reply that isn't an error.
+    private static func holdsResult(_ message: Data) -> Bool {
+        var json = message
+        if message.first != UInt8(ascii: "{") {
+            json = Data()
+            for line in message.split(separator: 0x0A) where line.starts(with: "data:".utf8) {
+                json.append(line.dropFirst(5))
+            }
+        }
+        return (try? JSONSerialization.jsonObject(with: json) as? [String: Any])?["result"] != nil
+    }
+
+    /// Records the tool list that a token or grant has, so its sessions are not told again.
+    private func toolListWasFetched(_ digest: String, by id: UUID) async {
         var fetched = fetchedToolLists
         fetched[id.uuidString] = digest
         toolListDefaults.set(fetched, forKey: Self.fetchedToolListsKey)
-        log.notice("A remote client fetched the current tool list")
+        log.notice("A remote client fetched the tool list")
+        // The list can change again while the client gets this one.
+        guard await toolListDigest?(id) == digest else { return }
         for (sessionID, session) in sessions where session.tokenID == id {
             sessions[sessionID]?.announcesToolList = false
         }
