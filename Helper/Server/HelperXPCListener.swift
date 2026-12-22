@@ -211,16 +211,19 @@ final class HelperXPCService: NSObject, HomeHelperXPC, @unchecked Sendable {
     }
 
     func signShortcut(_ request: Data, reply: @escaping @Sendable (Data) -> Void) {
-        let response: ShortcutSignResponse
-        if let decoded = try? JSONDecoder().decode(ShortcutSignRequest.self, from: request) {
-            response = ShortcutSigning.perform(decoded)
-        } else {
-            response = .failure("iMCP+ Helper couldn't read the request.")
+        // Signing waits for Apple's servers, so it stays off the connection's queue, which the other calls share.
+        DispatchQueue.global(qos: .userInitiated).async {
+            let response: ShortcutSignResponse
+            if let decoded = try? JSONDecoder().decode(ShortcutSignRequest.self, from: request) {
+                response = ShortcutSigning.perform(decoded)
+            } else {
+                response = .failure("iMCP+ Helper couldn't read the request.")
+            }
+            reply(
+                (try? JSONEncoder().encode(response))
+                    ?? Data(#"{"error":"iMCP Helper couldn't encode its response."}"#.utf8)
+            )
         }
-        reply(
-            (try? JSONEncoder().encode(response))
-                ?? Data(#"{"error":"iMCP Helper couldn't encode its response."}"#.utf8)
-        )
     }
 
     func tagColors(_ request: Data, reply: @escaping @Sendable (Data) -> Void) {

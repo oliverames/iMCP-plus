@@ -413,6 +413,28 @@ final class ClientCredentialsTests: XCTestCase {
         // The script's path isn't in the key, only its hash.
         XCTAssertFalse(first?.contains("first") ?? true)
 
+        // So does one on an interpreter that a team signed.
+        let signed = ["a", "b"].map {
+            PairingClientKey.key(identifier: "python3", team: "BMM5U3QVKW", commandLine: ["python3", "/Users/me/\($0).py"])
+        }
+        XCTAssertNotEqual(signed[0], signed[1])
+        XCTAssertNil(PairingClientKey.key(identifier: "python3", team: "BMM5U3QVKW", commandLine: nil))
+        // A relative path names a script in the client's working folder.
+        let file = URL(fileURLWithPath: #filePath)
+        XCTAssertEqual(
+            PairingClientKey.key(
+                identifier: "node",
+                team: nil,
+                commandLine: ["node", file.lastPathComponent],
+                directory: file.deletingLastPathComponent().path
+            ),
+            PairingClientKey.key(identifier: "node", team: nil, commandLine: ["node", file.path])
+        )
+        XCTAssertEqual(
+            ProcessCommandLine.directory(of: getpid()).flatMap { realpath($0, nil) }.map { String(cString: $0) },
+            realpath(FileManager.default.currentDirectoryPath, nil).map { String(cString: $0) }
+        )
+
         // Without a signing identifier, the command's name without its version stands in.
         XCTAssertEqual(
             PairingClientKey.key(identifier: nil, team: nil, commandLine: ["/opt/homebrew/bin/node22", "server.js"])?

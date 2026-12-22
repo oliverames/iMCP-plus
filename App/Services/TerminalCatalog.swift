@@ -103,10 +103,11 @@ enum TerminalCatalog {
     /// What git's read-only runs get in their environment: no system-wide config, and no prompts.
     static let gitEnvironment = ["GIT_CONFIG_NOSYSTEM": "1", "GIT_TERMINAL_PROMPT": "0", "GIT_NO_LAZY_FETCH": "1"]
 
-    /// Folders and files that hold credentials, as globs that a folder search skips at any depth.
+    /// Folders and files that hold credentials, and Photos libraries, which iMCP never opens, as globs that a folder
+    /// search skips at any depth.
     static let credentialGlobs = [
         ".ssh", ".aws", ".gnupg", "keychains", ".netrc", ".git-credentials", "**/.config/gh",
-        "**/Library/Application Support/imcp-server",
+        "**/Library/Application Support/imcp-server", "*.photoslibrary",
     ]
 
     /// rg's exclusions of `credentialGlobs`, case-insensitive. They come after the caller's own `--glob`,

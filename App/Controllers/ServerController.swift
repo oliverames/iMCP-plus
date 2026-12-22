@@ -1339,6 +1339,10 @@ final class ServerController: ObservableObject {
                     }
 
                     Task { @MainActor in
+                        // A client that closed at once was already gone when its window would have been withdrawn.
+                        guard await self.networkManager.isConnected(connectionID) else {
+                            return await resumeOnce(nil)
+                        }
                         self.showConnectionApprovalAlert(
                             connectionID: connectionID,
                             clientName: clientInfo.name,
@@ -2314,13 +2318,16 @@ actor ServerNetworkManager {
         scheduleSetupTimeout(for: connectionID, after: Self.setupTimeout)
     }
 
+    /// Whether a client's connection is still open.
+    func isConnected(_ id: UUID) -> Bool { connections[id] != nil }
+
     /// Runs the approval handler for a connection under the approval timeout.
     /// Returns how iMCP admitted the connection, or `nil` if it's denied.
     private func awaitApproval(
         for connectionID: UUID,
         _ handler: () async -> ClientAdmission?
     ) async -> ClientAdmission? {
-        guard !removedConnections.contains(connectionID) else { return nil }
+        guard isConnected(connectionID) else { return nil }
         guard isEnabledState else {
             log.notice("Denied connection \(connectionID): iMCP is disabled")
             return nil
@@ -2332,7 +2339,7 @@ actor ServerNetworkManager {
         let admission = await handler()
         awaitingApproval.remove(connectionID)
 
-        guard let admission, !removedConnections.contains(connectionID) else { return nil }
+        guard let admission, isConnected(connectionID) else { return nil }
         cancelSetupTimeout(for: connectionID)
         unapprovedConnections.remove(connectionID)
         log.notice("Connection \(connectionID) approved")

@@ -653,8 +653,25 @@ final class TerminalService: Service {
             if !trimmed.isEmpty {
                 let commonURL = URL(fileURLWithPath: trimmed, relativeTo: gitDir).resolvingSymlinksInPath()
                 if FileManager.default.fileExists(atPath: commonURL.path) {
+                    // Git reads the history and the refs of that repository in place of this one's.
+                    guard isInside(commonURL.path) else { return false }
                     objects = commonURL.appendingPathComponent("objects")
                 }
+            }
+        }
+        return objectsStayInside(objects, depth: 0, isInside: isInside)
+    }
+
+    /// Whether an object store, its links, and the stores it names as alternates are inside. Git follows alternates
+    /// of alternates, five deep.
+    private static func objectsStayInside(_ objects: URL, depth: Int, isInside: (String) -> Bool) -> Bool {
+        guard depth <= 5 else { return false }
+        for folder in [objects, objects.appendingPathComponent("pack"), objects.appendingPathComponent("info")] {
+            let children = (try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []
+            for child in children {
+                let path = folder.appendingPathComponent(child).path
+                var info = stat()
+                if lstat(path, &info) == 0, info.st_mode & S_IFMT == S_IFLNK, !isInside(path) { return false }
             }
         }
         guard let text = try? String(contentsOf: objects.appendingPathComponent("info/alternates"), encoding: .utf8)
@@ -662,8 +679,10 @@ final class TerminalService: Service {
         for rawLine in text.components(separatedBy: "\n") {
             let line = rawLine.trimmingCharacters(in: .whitespaces)
             if line.isEmpty || line.hasPrefix("#") { continue }
-            let resolved = URL(fileURLWithPath: line, relativeTo: objects).resolvingSymlinksInPath().path
-            if !isInside(resolved) { return false }
+            let resolved = URL(fileURLWithPath: line, relativeTo: objects).resolvingSymlinksInPath()
+            guard isInside(resolved.path), objectsStayInside(resolved, depth: depth + 1, isInside: isInside) else {
+                return false
+            }
         }
         return true
     }

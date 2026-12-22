@@ -16,6 +16,8 @@ struct ShortcutSigningError: LocalizedError, Equatable {
 enum ShortcutSigning {
     static let toolPath = "/usr/bin/shortcuts"
     static let maximumBytes = 5_000_000
+    /// How long Apple's signing service gets to answer.
+    static let timeout: TimeInterval = 60
 
     /// A fixed environment, as TerminalRunner uses,
     /// so that nothing from the helper's own environment reaches the tool.
@@ -32,7 +34,7 @@ enum ShortcutSigning {
 
     /// Signs the file at `input` so that anyone can import it, and writes the result to `output`.
     /// `shortcuts sign` accepts only an input whose name ends in `.shortcut`.
-    static func sign(input: URL, output: URL, toolPath: String = toolPath) throws {
+    static func sign(input: URL, output: URL, toolPath: String = toolPath, timeout: TimeInterval = timeout) throws {
         let child = try SpawnedProcess(
             executable: toolPath,
             arguments: ["sign", "--mode", "anyone", "--input", input.path, "--output", output.path],
@@ -41,9 +43,16 @@ enum ShortcutSigning {
         Darwin.close(child.input)
         // The tool writes little, so one thread drains its output while this one reads its errors.
         Thread.detachNewThread { SpawnedProcess.drain(child.output) { _ in } }
+        // The process stays a zombie until wait(), so its ID can't be another's when this runs.
+        let limit = DispatchWorkItem { kill(child.processIdentifier, SIGKILL) }
+        DispatchQueue.global().asyncAfter(deadline: .now() + timeout, execute: limit)
         var errorData = Data()
         SpawnedProcess.drain(child.error) { errorData.append($0) }
+        limit.cancel()
         let status = child.wait()
+        guard status != 128 + SIGKILL else {
+            throw ShortcutSigningError(message: "Apple's signing service didn't answer in \(Int(timeout)) seconds.")
+        }
         guard status == 0, FileManager.default.fileExists(atPath: output.path) else {
             let message = String(data: errorData, encoding: .utf8)?
                 .trimmingCharacters(in: .whitespacesAndNewlines)

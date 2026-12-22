@@ -301,6 +301,7 @@ enum PairingEncoding {
 /// and an ad hoc identifier can end in the code hash, which changes with every update.
 /// For those, the key is the identifier without that hash, plus a hash of the script the interpreter runs,
 /// so two scripts don't share one credential and an interpreter update keeps the pairing.
+/// An interpreter that a team signed, such as python.org's Python, is keyed the same way.
 enum PairingClientKey {
     /// Returns the key, or `nil` if nothing identifies the client well enough to keep a credential for it.
     ///
@@ -309,15 +310,22 @@ enum PairingClientKey {
     ///   - team: The client's team identifier, or `nil` for ad hoc and Apple platform code.
     ///   - commandLine: The client's arguments, starting with the command it was run as,
     ///     or `nil` if they can't be read.
-    static func key(identifier: String?, team: String?, commandLine: [String]?) -> String? {
-        if let identifier, !identifier.isEmpty, team != nil {
+    ///   - directory: The client's working folder, which a script named by a relative path is in.
+    static func key(identifier: String?, team: String?, commandLine: [String]?, directory: String? = nil) -> String? {
+        if let identifier, !identifier.isEmpty, team != nil, !ClientSignaturePolicy.isDenied(identifier: identifier) {
             return identifier
         }
         // Fail closed: without its command line, an unsigned client could share another's credential.
         guard let commandLine, let command = commandLine.first else { return nil }
         guard let stem = stem(identifier: identifier, command: command) else { return nil }
-        guard let script = commandLine.dropFirst().first(where: { !$0.hasPrefix("-") && !$0.isEmpty }) else {
+        guard var script = commandLine.dropFirst().first(where: { !$0.hasPrefix("-") && !$0.isEmpty }) else {
             return stem
+        }
+        // `node server.js` can be another script in another folder.
+        if let directory, !script.hasPrefix("/") {
+            let path = URL(fileURLWithPath: script, relativeTo: URL(fileURLWithPath: directory, isDirectory: true))
+                .standardizedFileURL.path
+            if FileManager.default.fileExists(atPath: path) { script = path }
         }
         let digest = SHA256.hash(data: Data(script.utf8)).prefix(8).map { String(format: "%02x", $0) }.joined()
         return "\(stem).\(digest)"
@@ -341,6 +349,15 @@ enum PairingClientKey {
 
 /// Reads another process's command line, which `imcp-server` can do for the person's own processes.
 enum ProcessCommandLine {
+    /// Returns the working folder of `pid`, or `nil` if it can't be read.
+    static func directory(of pid: pid_t) -> String? {
+        var info = proc_vnodepathinfo()
+        let size = Int32(MemoryLayout<proc_vnodepathinfo>.size)
+        guard proc_pidinfo(pid, PROC_PIDVNODEPATHINFO, 0, &info, size) == size else { return nil }
+        let path = withUnsafeBytes(of: &info.pvi_cdir.vip_path) { String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self) }
+        return path.isEmpty ? nil : path
+    }
+
     /// Returns the arguments of `pid`, starting with the command it was run as, or `nil`.
     ///
     /// The arguments can hold anything, so callers only hash them and never log them.

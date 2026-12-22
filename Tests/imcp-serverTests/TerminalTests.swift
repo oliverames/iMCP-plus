@@ -1329,4 +1329,45 @@ final class TerminalPathScopeTests: XCTestCase {
         )
         XCTAssertFalse(allowed, "Relative -C repo must resolve against workingDirectory, not process CWD.")
     }
+
+    func testGitRunsThatReadAnotherRepositoryAreNotReadOnly() throws {
+        let manager = FileManager.default
+        let base = manager.temporaryDirectory.appendingPathComponent("TerminalGitCommon-\(UUID().uuidString)")
+        try manager.createDirectory(at: base, withIntermediateDirectories: true)
+        addTeardownBlock { try? manager.removeItem(at: base) }
+        let top = try XCTUnwrap(FilesAccess.realPath(base.path))
+        let shared = top + "/shared"
+        let git = shared + "/repo/.git"
+        for path in [git + "/objects/info", shared + "/store/info", top + "/private/.git/objects"] {
+            try manager.createDirectory(atPath: path, withIntermediateDirectories: true)
+        }
+        func isAllowed() -> Bool {
+            TerminalService.gitAlternatesStayInside(
+                program: "/usr/bin/git",
+                workingDirectory: shared + "/repo",
+                arguments: ["log"],
+                isInside: { path in
+                    let real = FilesAccess.realPath(path) ?? path
+                    return real == shared || real.hasPrefix(shared + "/")
+                }
+            )
+        }
+        XCTAssertTrue(isAllowed())
+
+        try "\(top)/private/.git\n".write(toFile: git + "/commondir", atomically: true, encoding: .utf8)
+        XCTAssertFalse(isAllowed(), "commondir takes the history from another repository.")
+        try manager.removeItem(atPath: git + "/commondir")
+
+        // An alternate inside that names one outside.
+        try "\(shared)/store\n".write(toFile: git + "/objects/info/alternates", atomically: true, encoding: .utf8)
+        XCTAssertTrue(isAllowed())
+        let next = shared + "/store/info/alternates"
+        try "\(top)/private/.git/objects\n".write(toFile: next, atomically: true, encoding: .utf8)
+        XCTAssertFalse(isAllowed())
+        try manager.removeItem(atPath: next)
+
+        let pack = git + "/objects/pack"
+        try manager.createSymbolicLink(atPath: pack, withDestinationPath: top + "/private/.git/objects")
+        XCTAssertFalse(isAllowed())
+    }
 }

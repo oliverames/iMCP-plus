@@ -103,6 +103,7 @@ struct MCPConnectionLoop<Hello, Connection> {
                 case .terminate:
                     return
                 case .reconnect(let seconds):
+                    if isShuttingDown() { return }
                     try await sleep(seconds)
                 }
             } catch let error as CodeRequirement.UntrustedPeer {
@@ -207,10 +208,13 @@ actor ClientSession {
 
     /// Takes what iMCP sent, and returns the complete lines for the client and what to send iMCP in return.
     func linesFromApp(_ data: Data) -> (forClient: Data, forApp: Data?) {
-        partialLine.append(data)
-        guard let end = partialLine.lastIndex(of: 0x0A) else { return (Data(), nil) }
-        let complete = Data(partialLine[...end])
-        partialLine = Data(partialLine[(end + 1)...])
+        // Only the new bytes are searched, since a large answer comes in hundreds of parts.
+        guard let end = data.lastIndex(of: 0x0A) else {
+            partialLine.append(data)
+            return (Data(), nil)
+        }
+        let complete = partialLine + data[...end]
+        partialLine = Data(data[(end + 1)...])
         guard isReplaying || !open.isEmpty || !hasAnswered else { return (complete, nil) }
 
         var forClient = Data()

@@ -9,6 +9,14 @@ actor MCPService: Service {
     private let clientSession = ClientSession()
     /// Fork-only: how long a client's calls wait for iMCP to come back before `imcp-server` exits.
     private static let reconnectLimit: Duration = .seconds(90)
+    /// How long to wait for iMCP after the client closed stdin.
+    private static let closedInputLimit: Duration = .seconds(30)
+
+    /// Whether the client closed its end of stdin. It can still have left messages there.
+    private static func isInputClosed() -> Bool {
+        var descriptor = pollfd(fd: STDIN_FILENO, events: 0, revents: 0)
+        return poll(&descriptor, 1, 0) > 0 && descriptor.revents & Int16(POLLHUP | POLLNVAL) != 0
+    }
 
     func run() async throws {
         let lostConnection = LostConnection()
@@ -39,8 +47,19 @@ actor MCPService: Service {
                     await log.info("Will retry connection in 5 seconds...")
                 }
             },
-            sleep: { seconds in try await Task.sleep(for: .seconds(seconds)) },
-            shouldGiveUp: { lostConnection.since.map { ContinuousClock.now - $0 > Self.reconnectLimit } ?? false }
+            sleep: { seconds in
+                do {
+                    try await cancelWhenGracefulShutdown { try await Task.sleep(for: .seconds(seconds)) }
+                } catch where Task.isShuttingDownGracefully {}
+            },
+            shouldGiveUp: {
+                if let since = lostConnection.since { return ContinuousClock.now - since > Self.reconnectLimit }
+                // The client is gone, so nobody is left to answer. A moment is left for iMCP to open.
+                guard Self.isInputClosed() else { return false }
+                let closed = lostConnection.inputClosed ?? .now
+                lostConnection.inputClosed = closed
+                return ContinuousClock.now - closed > Self.closedInputLimit
+            }
         )
         try await loop.run()
     }
@@ -75,7 +94,12 @@ actor MCPService: Service {
         let sessionError: (any Swift.Error)?
         do {
             // Send the client's credential and evidence only to an app that passed the check.
-            try await proxy.start(hello: wire)
+            // SIGTERM has to end the session too, since nothing else would while the client stays connected.
+            try await withGracefulShutdownHandler {
+                try await proxy.start(hello: wire)
+            } onGracefulShutdown: {
+                Task { await proxy.stop() }
+            }
             sessionError = nil
         } catch {
             sessionError = error
@@ -148,7 +172,8 @@ actor MCPService: Service {
             let key = PairingClientKey.key(
                 identifier: client?.identifier,
                 team: client?.team,
-                commandLine: client.flatMap { ProcessCommandLine.arguments(of: $0.token.processID) }
+                commandLine: client.flatMap { ProcessCommandLine.arguments(of: $0.token.processID) },
+                directory: client.flatMap { ProcessCommandLine.directory(of: $0.token.processID) }
             )
             guard let key else {
                 await log.notice(
@@ -173,4 +198,6 @@ actor MCPService: Service {
 /// When the connection to iMCP was lost, for one connection loop, which uses it from one task.
 private final class LostConnection: @unchecked Sendable {
     var since: ContinuousClock.Instant?
+    /// When stdin was first seen closed while no iMCP was there.
+    var inputClosed: ContinuousClock.Instant?
 }

@@ -80,6 +80,14 @@ final class SocketTransportTests: XCTestCase {
         await server.stop()
     }
 
+    func testFramerJoinsAMessageThatComesInParts() throws {
+        let framer = LineFramer(maximumLength: 100)
+        XCTAssertEqual(try framer.append(Data("ab".utf8)), [])
+        XCTAssertEqual(try framer.append(Data("cd".utf8)), [])
+        XCTAssertEqual(try framer.append(Data("e\nfg\nh".utf8)), [Data("abcde".utf8), Data("fg".utf8)])
+        XCTAssertEqual(try framer.append(Data("i\n".utf8)), [Data("hi".utf8)])
+    }
+
     func testFramerRejectsLongMessages() {
         let framer = LineFramer(maximumLength: 4)
         XCTAssertEqual(try framer.append(Data("abcd\n".utf8)), [Data("abcd".utf8)])
