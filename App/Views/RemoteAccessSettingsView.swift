@@ -532,7 +532,7 @@ private struct HubSettingsSection: View {
             } footer: {
                 Text(
                     "The first server that is available answers AI apps. Drag to change the order. "
-                        + "A paused server answers only if no other can."
+                        + "A paused server answers only if every Mac is paused."
                 )
             }
             .task(id: draggingSource) {

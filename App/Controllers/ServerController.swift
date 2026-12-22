@@ -443,7 +443,7 @@ final class ServerController: ObservableObject {
     /// The apps that the owner approved through OAuth, for Settings.
     let oauthConnections = OAuthConnectionsModel()
     /// Manages Cloudflare Tunnel login, API provisioning, and `cloudflared` process lifecycle.
-    let cloudflareTunnel = CloudflareTunnelController(defaults: connectionDefaults)
+    let cloudflareTunnel = makeCloudflareTunnel()
     /// The hub Worker at the shared address: this Mac's heartbeats, shared settings and shared OAuth grants.
     private(set) lazy var hub = HubController(tunnel: cloudflareTunnel, defaults: Self.connectionDefaults)
     private var cloudflareCancellables: Set<AnyCancellable> = []
@@ -873,6 +873,21 @@ final class ServerController: ObservableObject {
             if isPreview, let defaults = UserDefaults(suiteName: "previews") { return defaults }
         #endif
         return .standard
+    }
+
+    /// A preview has its own defaults, so it can't see that the person logged out of Cloudflare.
+    /// It therefore gets no saved account and no `cert.pem` to sign in with either.
+    private static func makeCloudflareTunnel() -> CloudflareTunnelController {
+        #if DEBUG
+            if isPreview {
+                return CloudflareTunnelController(
+                    secretStorage: InMemoryCloudflareSecretStorage(),
+                    defaults: connectionDefaults,
+                    certSearchURLs: []
+                )
+            }
+        #endif
+        return CloudflareTunnelController(defaults: connectionDefaults)
     }
 
     /// Debug captures of Settings draw the views only, so nothing connects to the network.
