@@ -946,6 +946,19 @@ final class RemindersPrivateTests: XCTestCase {
         XCTAssertTrue(ada.phones.isEmpty)
         let bob = try RemindersPrivate.resolveMessaging(names: ["Bob"], lookup: lookup)
         XCTAssertEqual(bob.phones, ["+1 555 0102"])
+        // Two people with the same name aren't told apart by guessing.
+        let twins: RemindersPrivate.MessagingLookup = { _ in
+            [
+                .init(identifier: "c1", name: "Ada Lovelace", phones: ["+1 555 0101"], emails: []),
+                .init(identifier: "c2", name: "ada lovelace", phones: ["+1 555 0102"], emails: []),
+                .init(identifier: "c3", name: "Ada Lovelace-King", phones: ["+1 555 0103"], emails: []),
+            ]
+        }
+        XCTAssertThrowsError(try RemindersPrivate.resolveMessaging(names: ["Ada Lovelace"], lookup: twins)) { error in
+            let failure = error as? RemindersInputError
+            XCTAssertEqual(failure?.code, "contact_ambiguous")
+            XCTAssertTrue(failure?.message.contains("(c1)") == true && failure?.message.contains("(c2)") == true)
+        }
         for name in ["Sam", "Nobody", "No Handles"] {
             XCTAssertThrowsError(try RemindersPrivate.resolveMessaging(names: [name], lookup: lookup)) { error in
                 let code = (error as? RemindersInputError)?.code

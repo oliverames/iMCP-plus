@@ -403,7 +403,7 @@ private let reminderProperties: OrderedDictionary<String, JSONSchema> = [
     ),
     "messaging_contact": .array(
         description:
-            "Who Reminders suggests when messaging a person about this reminder (its When Messaging a Person trigger): up to 10 names, phone numbers, or email addresses. A name is looked up in Contacts. Needs Private Reminders features.",
+            "Who Reminders suggests when messaging a person about this reminder (its When Messaging a Person trigger): up to 10 names, phone numbers, or email addresses. A name, or a contact identifier from contacts_search, is looked up in Contacts; a name that several contacts share is refused. Needs Private Reminders features.",
         items: .string(description: "A name, phone number, or email address")
     ),
     "grocery": .boolean(

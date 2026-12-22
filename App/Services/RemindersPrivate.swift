@@ -797,7 +797,8 @@ enum RemindersPrivate {
         return (phones, emails, names)
     }
 
-    /// The handles for each name: the contact whose name matches exactly, or the only contact found.
+    /// The handles for each name: the one contact whose name matches exactly, or the only contact found.
+    /// Two people can share a name, so more than one exact match is refused rather than guessed at.
     /// A contact with no phone number or email address can't be used. Pure apart from the lookup.
     static func resolveMessaging(names: [String], lookup: MessagingLookup) throws -> (
         phones: [String], emails: [String]
@@ -814,20 +815,19 @@ enum RemindersPrivate {
                 throw fail("contacts_lookup_failed", "Contacts could not be looked up for \"\(name)\".")
             }
             let usable = found.filter { !$0.phones.isEmpty || !$0.emails.isEmpty }
-            let chosen =
-                usable.first { $0.name.caseInsensitiveCompare(name) == .orderedSame }
-                ?? (usable.count == 1 ? usable.first : nil)
-            guard let chosen else {
+            let exact = usable.filter { $0.name.caseInsensitiveCompare(name) == .orderedSame }
+            let candidates = exact.isEmpty ? usable : exact
+            guard candidates.count == 1, let chosen = candidates.first else {
                 if usable.isEmpty {
                     throw fail(
                         "contact_not_found",
                         "No contact named \"\(name)\" with a phone number or email address."
                     )
                 }
-                let candidates = usable.prefix(10).map(\.name).joined(separator: ", ")
+                let named = candidates.prefix(10).map { "\($0.name) (\($0.identifier))" }.joined(separator: ", ")
                 throw fail(
                     "contact_ambiguous",
-                    "\"\(name)\" matches several contacts: \(candidates). Pass a phone number or email address instead."
+                    "\"\(name)\" matches several contacts: \(named). Pass the identifier of the right one, or a phone number or email address."
                 )
             }
             for phone in chosen.phones where !phones.contains(phone) { phones.append(phone) }

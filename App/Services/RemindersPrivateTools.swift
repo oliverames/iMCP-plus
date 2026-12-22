@@ -567,7 +567,7 @@ enum RemindersPrivateTools {
             name: "reminders_messaging_contact",
             title: "When Messaging a Person",
             description:
-                "Set who Reminders suggests when you message someone about this reminder (its When Messaging a Person trigger), or clear it. Actions: set (id, and messaging_contact: up to 10 names, phone numbers, or email addresses; a name is looked up in Contacts and all of its phone numbers and email addresses are used, which needs Contacts access in System Settings > Privacy & Security > Contacts) and clear (id only). Verified by reading it back. The complete record carries it as messagingContact.",
+                "Set who Reminders suggests when you message someone about this reminder (its When Messaging a Person trigger), or clear it. Actions: set (id, and messaging_contact: up to 10 names, phone numbers, or email addresses; a name, or a contact identifier from contacts_search, is looked up in Contacts and all of its phone numbers and email addresses are used, which needs Contacts access in System Settings > Privacy & Security > Contacts; a name that several contacts share is refused) and clear (id only). Verified by reading it back. The complete record carries it as messagingContact.",
             properties: [
                 "action": actions(["set", "clear"]),
                 "id": .string(description: idHelp),
