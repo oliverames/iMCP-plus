@@ -126,6 +126,7 @@ extension MusicService {
             guard result.numberOfItems >= 3 else {
                 throw MusicPlaylistWriteError.scriptFailed("Music returned an unexpected answer")
             }
+            if name != nil { await MusicCreations.shared.forget(id) }
             return [
                 "id": .string(id),
                 "name": .string(result.atIndex(1)?.stringValue ?? ""),
@@ -622,11 +623,19 @@ extension MusicService {
         }
         var results: [Value] = []
         var last: Value = .null
+        var failure: String?
         let removeIDs = listed.trackIDs
         for start in stride(from: 0, to: removeIDs.count, by: MusicPlaylistWrites.maximumTracks) {
-            last = try await removeFromLibrary(
-                Array(removeIDs[start ..< min(start + MusicPlaylistWrites.maximumTracks, removeIDs.count)])
-            )
+            do {
+                last = try await removeFromLibrary(
+                    Array(removeIDs[start ..< min(start + MusicPlaylistWrites.maximumTracks, removeIDs.count)])
+                )
+            } catch  where !results.isEmpty {
+                // The songs before these are gone, which the caller has to hear.
+                failure =
+                    "Music stopped after the songs in results (\(error.localizedDescription)). Check the other \(removeIDs.count - results.count) with music_library_tracks, then run a new dry run for the ones still there."
+                break
+            }
             results += last.objectValue?["results"]?.arrayValue ?? []
         }
         let lost = results.flatMap { result in
@@ -634,12 +643,14 @@ extension MusicService {
                 $0.objectValue?["stillInPlaylist"] == false
             }
         }
-        return [
+        var object: [String: Value] = [
             "removed": .int(results.filter { $0.objectValue?["status"] == "removed" }.count),
             "playlistEntriesLost": .int(lost.count),
             "libraryTrackCount": last.objectValue?["libraryTrackCount"] ?? .null,
             "results": .array(results),
-        ] as Value
+        ]
+        if let failure { object["error"] = .string(failure) }
+        return .object(object)
     }
 
     func removeFromLibrary(_ ids: [String]) async throws -> Value {
@@ -733,6 +744,32 @@ extension MusicService {
             changed = .object(object)
         }
         guard !catalogIDs.isEmpty else { return changed }
+        do {
+            return try await addCatalogSongs(
+                catalogIDs,
+                to: id,
+                after: changed,
+                addedTracks: !trackIDs.isEmpty,
+                background: background
+            )
+        } catch  where !(changed.objectValue?["added"]?.arrayValue ?? []).isEmpty {
+            // The library tracks are in the playlist, so a plain failure would have them added twice.
+            var object = changed.objectValue ?? [:]
+            object["error"] = .string(
+                "The tracks in added are in the playlist, but the catalog songs weren't confirmed: \(error.localizedDescription) Check music_playlist_tracks, then send only the missing catalogIDs."
+            )
+            return .object(object)
+        }
+    }
+
+    /// Adds catalog songs to a playlist. `changed` is the result of the library tracks added just before.
+    private func addCatalogSongs(
+        _ catalogIDs: [String],
+        to id: String,
+        after changed: Value,
+        addedTracks: Bool,
+        background: Bool?
+    ) async throws -> Value {
         try await authorizeCatalogAccess()
 
         // A song sent moments ago that Music hasn't shown yet isn't sent again.
@@ -768,7 +805,7 @@ extension MusicService {
             var object = job.value().objectValue ?? [:]
             object["name"] = changed.objectValue?["name"]
             object["trackCount"] = changed.objectValue?["trackCount"]
-            if !trackIDs.isEmpty {
+            if addedTracks {
                 object["added"] = changed.objectValue?["added"]
                 object["notFound"] = changed.objectValue?["notFound"]
                 object["alreadyInPlaylist"] = changed.objectValue?["alreadyInPlaylist"]
@@ -1061,6 +1098,7 @@ extension MusicService {
         ]
         // Music resets a folder that the cloud library doesn't have, so it is made there, as playlists are.
         let cloudID: String
+        var isAsked = false
         do {
             try await authorizeCatalogAccess()
             var parent: String?
@@ -1071,7 +1109,13 @@ extension MusicService {
                 }
             }
             try requireWritesAllowed()
+            isAsked = true
             cloudID = try await MusicCloudLibrary.createFolder(name: name, parent: parent)
+        } catch  where isAsked {
+            // The answer can be lost after the folder was made.
+            throw MusicPlaylistWriteError.failed(
+                "Apple Music didn't confirm the new folder (\(error.localizedDescription)). Look for \"\(name)\" with music_folders_list in a minute, and create it again only if it isn't there."
+            )
         } catch {
             throw MusicPlaylistWriteError.failed(
                 "Apple Music couldn't make the folder (\(error.localizedDescription)). Nothing was created. A folder made only on this Mac can disappear when the library syncs, so iMCP+ doesn't make one."
@@ -1535,6 +1579,7 @@ extension MusicService {
                 do {
                     if let folderID {
                         try await moveByScript(id, to: folderID)
+                        await MusicCreations.shared.forget(id)
                         object["status"] = "moved"
                         if !isCloudKnown {
                             object["note"] =
@@ -1566,6 +1611,12 @@ extension MusicService {
         guard playlist.kind == "user" else {
             throw MusicPlaylistWriteError.notEditable("Only your own playlists can be taken out of a folder.")
         }
+        // Songs on their way to the original would be lost with it.
+        guard await MusicCatalogAdd.InFlightSongs.shared.pendingCount(playlistID: playlist.id) == 0 else {
+            throw MusicPlaylistWriteError.failed(
+                "Songs added a moment ago haven't arrived in this playlist yet, so it was left in its folder. Try again when music_playlist_tracks shows them."
+            )
+        }
         let details = try await runPlaylistScript(
             MusicPlaylistScripts.update(playlistID: playlist.id, name: "", description: nil)
         )
@@ -1595,7 +1646,16 @@ extension MusicService {
                 "Music copied \(copied.ids.count) of \(order.ids.count) tracks, so the copy was deleted and the playlist was left in its folder."
             )
         }
+        let isUnchanged = (try? await playlistOrder(playlist.id).ids) == order.ids
+        let waiting = await MusicCatalogAdd.InFlightSongs.shared.pendingCount(playlistID: playlist.id)
+        guard isUnchanged, waiting == 0 else {
+            _ = try? await runPlaylistScript(MusicPlaylistScripts.deletePlaylist(playlistID: newID))
+            throw MusicPlaylistWriteError.failed(
+                "The playlist changed while it was being copied, so the copy was deleted and the playlist was left in its folder. Try again."
+            )
+        }
         _ = try await runPlaylistScript(MusicPlaylistScripts.deletePlaylist(playlistID: playlist.id))
+        await MusicCreations.shared.forget(playlist.id)
         return newID
     }
 

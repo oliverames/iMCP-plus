@@ -223,6 +223,21 @@ final class MusicPlaylistWritesTests: XCTestCase {
         XCTAssertEqual(later.objectValue?["id"], "ID2")
     }
 
+    /// The person deleted the first one in Music, which iMCP isn't told about.
+    func testACreateAfterTheFirstOneIsGoneMakesAnother() async throws {
+        let creations = MusicCreations(
+            patience: .seconds(5),
+            defaults: defaults,
+            find: { _, _ in nil },
+            exists: { _, id in id != "ID1" }
+        )
+        let request = MusicCreations.Request(kind: "playlist", name: "Mix", folderID: nil)
+        _ = try await creations.create(request) { ["id": "ID1"] }
+        try await Task.sleep(for: .milliseconds(50))
+        let second = try await creations.create(request) { ["id": "ID2"] }
+        XCTAssertEqual(second.objectValue?["id"], "ID2")
+    }
+
     func testAFailedCreateCanBeTriedAgain() async throws {
         let creations = MusicCreations(patience: .seconds(5), defaults: defaults) { _, _ in nil }
         let request = MusicCreations.Request(kind: "folder", name: "Mix", folderID: nil)
@@ -498,6 +513,13 @@ final class MusicPlaylistWritesTests: XCTestCase {
         )
         XCTAssertNil(MusicCloudLibrary.match(local("Mix"), in: page.playlists))
         XCTAssertNil(MusicCloudLibrary.match(local("Mix", added: "2026-06-01T00:00:00Z"), in: page.playlists))
+
+        // Another local playlist has the name, and Apple Music lists only that one so far.
+        let other = Array(page.playlists.prefix(1))
+        let new = local("Mix", global: "pl.u-new", added: "2026-12-01T10:01:00Z")
+        XCTAssertNil(MusicCloudLibrary.match(new, in: other, sharesName: true))
+        XCTAssertNil(MusicCloudLibrary.match(local("Mix"), in: other, sharesName: true))
+        XCTAssertEqual(MusicCloudLibrary.match(new, in: other)?.id, "p.1")
     }
 
     /// #84: a script edit waits for songs still on their way, and songs sent after an edit wait for iCloud.

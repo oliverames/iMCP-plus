@@ -501,6 +501,16 @@ enum MusicPlaylistScripts {
                     if (class of thePlaylist) is not user playlist or (special kind of thePlaylist) is not none then
                         error "Only your own playlists and folders can be deleted." number \(MusicPlaylistWrites.notEditableNumber)
                     end if
+                else
+                    -- Deleting a folder deletes what is in it, and iMCP's own view of the library can be behind Music's.
+                    set hasContents to false
+                    repeat with onePlaylist in (every playlist)
+                        try
+                            if (persistent ID of parent of onePlaylist) is playlistID then set hasContents to true
+                        end try
+                        if hasContents then exit repeat
+                    end repeat
+                    if hasContents then error "That folder has playlists in it. Move or delete them first, then delete the folder." number \(MusicPlaylistWrites.notEditableNumber)
                 end if
                 set theName to (name of thePlaylist) as text
                 delete thePlaylist

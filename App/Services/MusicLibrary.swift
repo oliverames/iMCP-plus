@@ -56,6 +56,11 @@ struct MusicLibrarySnapshot: Sendable {
         }
         return result
     }
+
+    /// Whether another playlist, not a folder, has the same name.
+    func sharesName(_ playlist: Playlist) -> Bool {
+        playlists.contains { $0.id != playlist.id && $0.kind != "folder" && $0.name == playlist.name }
+    }
 }
 
 /// Why a library read failed.
@@ -157,7 +162,11 @@ actor MusicCreations {
         var folderID: String?
     }
 
-    static let shared = MusicCreations()
+    static let shared = MusicCreations(exists: { request, id in
+        // When the library can't be read, what was made is taken to be there, so that no second one is made.
+        guard let snapshot = try? await MusicLibraryIndex.read() else { return true }
+        return snapshot.playlist(id)?.name == request.name
+    })
     static let lifetime: TimeInterval = 600
     static let toolNote =
         "If Music takes more than about 20 seconds to show it, the status is pending and it arrives by itself; the same call again returns it. Within 10 minutes, the same name in the same place returns the one already made (alreadyCreated) unless allowDuplicate is true."
@@ -180,6 +189,7 @@ actor MusicCreations {
     private let patience: Duration
     private let defaults: UserDefaults
     private let find: @Sendable (Request, Date) async throws -> String?
+    private let exists: @Sendable (Request, String) async -> Bool
     private var entries: [Request: Entry] = [:]
 
     init(
@@ -187,8 +197,10 @@ actor MusicCreations {
         defaults: UserDefaults = .standard,
         find: @escaping @Sendable (Request, Date) async throws -> String? = {
             try await MusicCreations.findInLibrary($0, since: $1)
-        }
+        },
+        exists: @escaping @Sendable (Request, String) async -> Bool = { _, _ in true }
     ) {
+        self.exists = exists
         self.patience = patience
         self.defaults = defaults
         self.find = find
@@ -236,6 +248,12 @@ actor MusicCreations {
         make: @escaping @Sendable () async throws -> Value
     ) async throws -> Value {
         entries = entries.filter { now.timeIntervalSince($0.value.started) < Self.lifetime }
+        // The person can have deleted or renamed it in Music since.
+        if !again, let entry = entries[request], let id = entry.id, await !exists(request, id),
+            entries[request]?.work == entry.work
+        {
+            forget(id)
+        }
         let earlier = again ? nil : entries[request]
         // Made before iMCP restarted: the work is gone, but what it made may be there.
         if earlier == nil, !again, let record = records(now: now).first(where: { $0.request == request }) {
@@ -278,7 +296,7 @@ actor MusicCreations {
         return .object(object)
     }
 
-    /// Forgets a playlist or folder that was deleted, so the same name can be made again.
+    /// Forgets a playlist or folder that was deleted, renamed or moved, so the same name can be made again.
     func forget(_ id: String) {
         entries = entries.filter { $0.value.id != id }
         save(records(now: Date()).filter { $0.id != id })
@@ -436,14 +454,22 @@ enum MusicCloudLibrary {
     /// Picks the cloud playlist that is the local playlist: by its global ID, then by a name that only one
     /// has, then by the closest date added within ten minutes. Apple Music can list a shared copy that can't be
     /// edited beside the user's own, so one that can be edited comes first.
-    static func match(_ playlist: MusicLibrarySnapshot.Playlist, in candidates: [CloudPlaylist]) -> CloudPlaylist? {
+    /// `sharesName` says that another local playlist has the same name, so the name alone settles nothing.
+    static func match(
+        _ playlist: MusicLibrarySnapshot.Playlist,
+        in candidates: [CloudPlaylist],
+        sharesName: Bool = false
+    ) -> CloudPlaylist? {
         if let globalID = playlist.globalID {
             let same = candidates.filter { $0.globalID == globalID }
             if let found = same.first(where: \.canEdit) ?? same.first { return found }
         }
         var named = candidates.filter { $0.name == playlist.name }
+        if sharesName, let globalID = playlist.globalID {
+            named = named.filter { $0.globalID == nil || $0.globalID == globalID }
+        }
         if named.contains(where: \.canEdit) { named = named.filter(\.canEdit) }
-        if named.count == 1 { return named[0] }
+        if named.count == 1, !sharesName { return named[0] }
         guard let added = playlist.dateAdded else { return nil }
         return
             named
@@ -627,8 +653,9 @@ enum MusicCloudLibrary {
     /// False when Apple Music can't be asked.
     static func isShared(_ id: String) async -> Bool {
         if let known = shared.withLock({ $0[id] }), known.at.duration(to: .now) < .seconds(300) { return known.shared }
-        guard let playlist = try? await MusicLibraryIndex.read().playlist(id),
-            let candidates = try? await allPlaylists(), let found = match(playlist, in: candidates)
+        guard let snapshot = try? await MusicLibraryIndex.read(), let playlist = snapshot.playlist(id),
+            let candidates = try? await allPlaylists(),
+            let found = match(playlist, in: candidates, sharesName: snapshot.sharesName(playlist))
         else { return false }
         shared.withLock { $0[id] = (.now, !found.canEdit) }
         return !found.canEdit
@@ -651,9 +678,10 @@ enum MusicCloudLibrary {
     ) async throws -> (id: String, canEdit: Bool) {
         if let id = await IDs.shared.id(for: playlist.id) { return (id, true) }
         let deadline = ContinuousClock.now + wait
+        let sharesName = try await MusicLibraryIndex.read().sharesName(playlist)
         while true {
             let candidates = try await allPlaylists()
-            if let found = match(playlist, in: candidates) {
+            if let found = match(playlist, in: candidates, sharesName: sharesName) {
                 if found.canEdit { await IDs.shared.set(found.id, for: playlist.id) }
                 return (found.id, found.canEdit)
             }
