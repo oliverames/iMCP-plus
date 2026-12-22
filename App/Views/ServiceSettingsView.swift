@@ -61,6 +61,7 @@ struct ServiceSettingsView: View {
                     .disabled(!isOn)
                 NotesDownloadsSection()
                     .disabled(!isOn)
+                NotesTemplatesSection()
             }
 
             if config.service is MailService {
@@ -438,6 +439,20 @@ private struct NotesDownloadsSection: View {
             errorMessage = error.localizedDescription
         }
         reload()
+    }
+}
+
+/// Opens the window that edits the Markdown export templates. It touches the templates only, never a note,
+/// so it works while the service or its changes are off.
+private struct NotesTemplatesSection: View {
+    var body: some View {
+        Section {
+            Button("Edit Export Templates…") { NotesTemplateWindowController.shared.show() }
+        } header: {
+            Text("Export Templates")
+        } footer: {
+            Text("A template decides how notes are written when an AI app exports them as Markdown.")
+        }
     }
 }
 

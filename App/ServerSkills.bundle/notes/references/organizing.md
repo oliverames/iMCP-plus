@@ -52,6 +52,8 @@ Send a file as `base64` with its name. A path works inside iMCP+'s own attachmen
 
 `notes_export` returns up to 50 notes as Markdown, HTML or JSON. `notes_export_to_downloads` writes a new file and replaces nothing. Its HTML holds the pictures and files inside the page, or beside it with `embedAssets: false`. An export is a copy for reading, not a backup to restore from.
 
+A template changes how a Markdown export is written. The user can make one in iMCP+ under Settings > Notes > Edit Export Templates, or you can with `notes_save_template` after `notes_validate_template`.
+
 ## Show something in Notes
 
 `notes_show`, `notes_show_folder` and `notes_show_attachment` open it on the Mac. Use them when the user wants to see it. `notes_deep_link` gives a link to a note.

@@ -1005,7 +1005,7 @@ final class ListedToolsShapeTests: XCTestCase {
         "notes_folder_tree", "notes_folders", "notes_get", "notes_link", "notes_list_attachments",
         "notes_list_drawings", "notes_list_links", "notes_list_recent", "notes_list_saved_searches",
         "notes_list_tables", "notes_list_templates", "notes_markdown", "notes_move",
-        "notes_mutate_workspace", "notes_native_tags", "notes_paragraph_link",
+        "notes_mutate_workspace", "notes_native_tags", "notes_open_workspace", "notes_paragraph_link",
         "notes_paragraph_link_status", "notes_paragraph_links", "notes_pin",
         "notes_query_workspace", "notes_read", "notes_recent_changes", "notes_recover",
         "notes_rename_folder", "notes_save_attachment", "notes_save_saved_search",
@@ -1013,7 +1013,7 @@ final class ListedToolsShapeTests: XCTestCase {
         "notes_show_attachment", "notes_show_folder", "notes_smart_folders", "notes_stats",
         "notes_status", "notes_stored_transcript", "notes_structure", "notes_sync_nudge",
         "notes_sync_push", "notes_table", "notes_tags", "notes_template", "notes_transcribe_audio",
-        "notes_update", "notes_validate_template", "phone_call", "phone_calls_fetch",
+        "notes_update", "notes_validate_template", "notes_workspace_settings", "phone_call", "phone_calls_fetch",
         "photo_image_fetch", "photos_albums_list", "photos_contact_sheet", "photos_fetch",
         "photos_pick", "photos_save", "reminders_add_link", "reminders_assign", "reminders_attachment_add",
         "reminders_attachments", "reminders_complete", "reminders_create", "reminders_delete",
@@ -1066,7 +1066,8 @@ final class ListedToolsShapeTests: XCTestCase {
         "notes_list_attachments", "notes_list_drawings", "notes_list_links", "notes_list_recent",
         "notes_list_saved_searches", "notes_list_tables", "notes_list_templates", "notes_markdown",
         "notes_move",
-        "notes_native_tags", "notes_paragraph_link_status", "notes_paragraph_links", "notes_pin",
+        "notes_native_tags", "notes_open_workspace", "notes_paragraph_link_status", "notes_paragraph_links",
+        "notes_pin",
         "notes_query_workspace",
         "notes_read", "notes_recent_changes", "notes_selected", "notes_smart_folders",
         "notes_stats", "notes_status", "notes_stored_transcript", "notes_structure", "notes_table",
@@ -1120,6 +1121,18 @@ final class ListedToolsShapeTests: XCTestCase {
             XCTAssertEqual(tool.meta?.fields["openai/outputTemplate"], .string(AppWidget.view.uri), tool.name)
         }
         XCTAssertEqual(AppWidget.view.toolMeta(kind: "note"), AppWidget.view.toolMeta(kind: "note"))
+    }
+
+    /// The Notes workspace opens its own page, not the result card, and a client with cards off isn't told of it.
+    func testTheNotesWorkspaceHasItsOwnPage() async throws {
+        let offered = await offered(writesDefaults: writesOn, isToolAllowed: nil)
+        let tool = try XCTUnwrap(offered.first { $0.name == "notes_open_workspace" })
+        let page = AppWidget.notesWorkspace.uri
+        let meta = try AppWidget.listing(of: tool, mode: .changes).meta?.fields
+        XCTAssertEqual(meta?["ui/resourceUri"], .string(page))
+        XCTAssertEqual(meta?["openai/outputTemplate"], .string(page))
+        XCTAssertEqual(AppWidget(uri: page), .notesWorkspace)
+        XCTAssertNil(try AppWidget.listing(of: tool, mode: .none).meta?.fields["ui/resourceUri"])
     }
 }
 

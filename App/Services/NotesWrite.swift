@@ -84,6 +84,7 @@ extension NotesService {
         )
         return ownTools.map { NoteCard.readingBack($0, read: read) }
             + [workspaceQueryTool, mutateTool, clipboardAttachment]
+            + NotesWorkspaceViewTools.tools()
     }
 
     var writesEnabledByDefault: Bool { false }

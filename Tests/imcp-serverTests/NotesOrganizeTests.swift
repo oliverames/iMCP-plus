@@ -773,6 +773,82 @@ final class NotesOrganizeTests: XCTestCase {
         }
     }
 
+    /// The Export Templates window offers every rule a template can have, once.
+    func testTemplateEditorListsEveryRule() {
+        XCTAssertEqual(NotesTemplateElement.all.map(\.id).sorted(), NotesTemplates.ruleIDs.sorted())
+        for id in NotesTemplates.ruleIDs { XCTAssertEqual(NotesTemplateElement.element(id)?.id, id) }
+    }
+
+    /// The window saves only what differs from the standard template, and opens it again unchanged.
+    func testTemplateDraftSavesItsChangesAndOpensThemAgain() throws {
+        var draft = NotesTemplateDraft.untitled()
+        XCTAssertEqual(draft.changedIDs, [])
+        draft.rules["block.heading"]?.before = "### "
+        XCTAssertEqual(draft.changedIDs, ["block.heading"])
+
+        let saved = try NotesTemplates.validated(draft.template())
+        XCTAssertEqual((draft.template()["rules"] as? [String: Any])?.keys.sorted(), ["block.heading"])
+        let opened = try NotesTemplateDraft(template: saved)
+        XCTAssertEqual(opened.rule("block.heading").before, "### ")
+        XCTAssertEqual(opened.changedIDs, ["block.heading"])
+        XCTAssertEqual(try NotesTemplateDraft(json: draft.json(full: false)).rules, draft.rules)
+
+        draft.reset("block.heading")
+        XCTAssertEqual(draft.changedIDs, [])
+        XCTAssertThrowsError(try NotesTemplateDraft(json: "{"))
+    }
+
+    func testTemplateDraftMovesInlineFormats() {
+        var draft = NotesTemplateDraft.untitled()
+        let first = draft.inlineOrder[0], second = draft.inlineOrder[1]
+        draft.moveInlineFormat(first, by: -1)
+        XCTAssertFalse(draft.isOrderChanged)
+        draft.moveInlineFormat(first, by: 1)
+        XCTAssertEqual(Array(draft.inlineOrder.prefix(2)), [second, first])
+        XCTAssertTrue(draft.isOrderChanged)
+        draft.resetOrder()
+        XCTAssertFalse(draft.isOrderChanged)
+    }
+
+    // MARK: The workspace page
+
+    func testWorkspaceOpensToOneThing() throws {
+        let id = noteUUID
+        XCTAssertEqual(try NotesWorkspaceViewTools.target([:]), [:])
+        XCTAssertEqual(try NotesWorkspaceViewTools.target(["identifier": .string(id)]), ["identifier": .string(id)])
+        XCTAssertEqual(try NotesWorkspaceViewTools.target(["tag": "#work"]), ["view": "tag", "tag": "work"])
+        XCTAssertEqual(
+            try NotesWorkspaceViewTools.target(["query": "has:pdf"]),
+            ["view": "search", "query": "has:pdf"]
+        )
+        for bad: [String: Value] in [
+            ["view": "folder"], ["identifier": "42"], ["tag": "#"], ["view": "all", "tag": "work"],
+        ] {
+            XCTAssertThrowsError(try NotesWorkspaceViewTools.target(bad), "\(bad)")
+        }
+    }
+
+    func testWorkspaceSettingsKeepOnlyAllowedValues() throws {
+        let defaults = try XCTUnwrap(TestDefaults.suite(named: "notes-workspace-\(UUID().uuidString)"))
+        XCTAssertEqual(NotesWorkspaceSettings.load(from: defaults), .standard)
+
+        let changed = try NotesWorkspaceSettings.standard.setting(["theme": "dark", "refreshSeconds": 15])
+        try changed.save(to: defaults)
+        XCTAssertEqual(NotesWorkspaceSettings.load(from: defaults), changed)
+        for bad: [String: Value] in [
+            ["theme": "blue"], ["refreshSeconds": 5], ["showThumbnails": "yes"], ["colour": "red"],
+        ] {
+            XCTAssertThrowsError(try changed.setting(bad), "\(bad)")
+        }
+
+        // A value from another version goes back to its default, and the rest stays.
+        let saved: [String: Value] = ["theme": "sepia", "density": "compact"]
+        defaults.set(try JSONEncoder().encode(saved), forKey: NotesWorkspaceSettings.key)
+        let loaded = NotesWorkspaceSettings.load(from: defaults)
+        XCTAssertEqual(loaded.values["theme"], "system")
+        XCTAssertEqual(loaded.values["density"], "compact")
+    }
+
     func testTemplateStoreRefusesASymlinkedFolder() throws {
         let root = FileManager.default.temporaryDirectory
             .appendingPathComponent("imcp-templates-link-\(UUID().uuidString)")

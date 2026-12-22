@@ -26,6 +26,7 @@ These tools change real notes, and a careless rewrite can cost the user an attac
 | Pictures, files, and the picture of a Paper drawing | `notes_attachments`, then `notes_attachment_image` or `notes_attachment_bytes` |
 | Tags, folders, accounts | `notes_tags`, `notes_folders`, `notes_accounts` |
 | A recording's transcript | `notes_stored_transcript`, or `notes_transcribe_audio` if there is none |
+| Let the user browse and edit their notes in the conversation | `notes_open_workspace`, in an app that shows pages; it returns no notes to you |
 | Which features work here | `notes_status` |
 
 - One `notes_fetch` call goes through a limited number of notes. While it returns `nextCursor`, it hasn't finished, so don't say that a note doesn't exist. `coverage: true` gives the numbers: how many notes there are to search, how many it examined, and how many it couldn't read.

@@ -1,3 +1,19 @@
+## 2026-12-22 - Notes workspace and template editor
+
+**What changed**
+
+The two NotesCTL screens that iMCP+ didn't have, built natively.
+
+- `notes_open_workspace` opens a page in the conversation (`App/Widgets/notes-workspace.html`): folders, tags, search, a library view, reading, reviewed edits, moves and deletes, attachments, and attaching or asking about a note. It works only through `notes_query_workspace`, `notes_mutate_workspace` and the other Notes tools, so the client's permissions and "Allow tools that make changes" still decide.
+- `notes_workspace_settings` keeps how the page looks. Only the page calls it, and with changes turned off the choice lasts until the page closes.
+- Settings > Notes > Edit Export Templates opens a window with every export rule, a live sample, the JSON, and import, export, save and delete.
+
+**Checks**
+
+The page was tried in a browser against made-up notes, in light and dark and at 400, 760 and 1280 points wide. That covered checking an item, an edit, an edit conflict, adding text, tags, a selection of several notes, search completion, Find Anything, attaching and asking.
+
+254 tests passed in the Notes, tool-list, card and server-skill classes, and the Mac app builds. The template window was rendered in light and dark with `--settings-tab=templates`. Snapshots leave out the sidebar of any split view, the Settings window's too, so its element list hasn't been seen yet. Neither screen has been installed, and the page hasn't been opened in an AI app or against real notes.
+
 ## 2026-12-21 - Audit for vulnerabilities, bugs and slow paths
 
 **What changed**
@@ -75,7 +91,7 @@ A second comparison found these gaps. Some had been left open because a code com
 - `notes_status` reports Paper pictures as readable.
 - `scopeGuard` was missing from `notes_create_folder`, `notes_rename_folder`, `notes_create_smart_folder`, `notes_create_markdown`, `notes_add_attachment`, `notes_attach_clipboard`, `notes_update` and `notes_append`.
 
-Not in iMCP+: NotesCTL's visual template editor and its ChatGPT workspace page. An attach with `revision_before` stays refused; NotesCTL's attach has no such guard either.
+The visual template editor and the workspace page came after build 120 (see above). An attach with `revision_before` stays refused; NotesCTL's attach has no such guard either.
 
 **Added in build 120**
 

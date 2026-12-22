@@ -6,7 +6,7 @@
     /// Renders each Settings tab to a PNG at several window sizes, in light and dark, then exits.
     ///
     /// Run the app with `--snapshot-settings=<existing directory>`. Add `--settings-tab=<tab>` for one tab
-    /// (a `SettingsPane` raw value, or `service-<id>` for one service's options) and `--settings-size=<width>x<height>`
+    /// (a `SettingsPane` raw value, `service-<id>` for one service's options, or `templates` for the Export Templates window) and `--settings-size=<width>x<height>`
     /// for one size. Without them it renders every tab at the default, minimum and a large size.
     /// It draws the real views in this process, so it needs neither Screen Recording nor Accessibility permission.
     /// It doesn't start the server, tunnels, or the phone listener. The sandboxed app can only write into its own
@@ -140,6 +140,13 @@
                     defer: false
                 )
                 window.contentView = NSHostingView(rootView: root)
+            } else if tab == "templates" {
+                // A changed rule, from a store that holds nothing of the person's.
+                let empty = FileManager.default.temporaryDirectory.appending(path: "imcp-snapshot-templates")
+                let model = NotesTemplateEditorModel(store: NotesTemplateStore(directory: empty))
+                model.selection = "block.heading"
+                model.draft.rules["block.heading"]?.before = "### "
+                window = NotesTemplateWindowController.makeWindow(model: model)
             } else {
                 // The real Settings window, as the app builds it.
                 var pane = tab.hasPrefix("service-") ? String(tab.dropFirst("service-".count)) : tab

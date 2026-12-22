@@ -11,6 +11,9 @@ enum AppWidget: String, CaseIterable, Sendable {
     /// Results drawn like the Apple apps: a note, calendar events, contacts, or weather.
     /// The result's `_meta[viewKey]` names the kind; the view reads the same JSON text that the model gets.
     case view = "imcp-view"
+    /// The page where a person browses and changes their notes, which `notes_open_workspace` opens.
+    /// It gets its notes by calling the other Notes tools.
+    case notesWorkspace = "notes-workspace"
 
     static let mimeType = "text/html;profile=mcp-app"
     /// The `_meta` key that names the kind of result, such as `note` or `events`.
@@ -341,7 +344,7 @@ enum AppWidget: String, CaseIterable, Sendable {
     ]
 
     /// Tools whose card is the way to act on the result, so they get one whenever cards are on at all.
-    static let actedOn: Set<String> = ["messages_draft"]
+    static let actedOn: Set<String> = ["messages_draft", "notes_open_workspace"]
 
     /// The `_meta` of a tool that only a card calls. Clients that support MCP Apps keep it from the model.
     static let cardOnlyMeta: [String: Value] = ["ui": ["visibility": ["app"]]]
@@ -455,9 +458,9 @@ enum AppWidget: String, CaseIterable, Sendable {
         Resource(
             name: "imcp-" + rawValue,
             uri: uri,
-            title: "iMCP",
+            title: self == .view ? "iMCP" : "iMCP+ Notes",
             mimeType: Self.mimeType,
-            meta: Metadata(fields: ["ui": Self.policy])
+            meta: Metadata(fields: resourceMeta)
         )
     }
 
@@ -465,8 +468,25 @@ enum AppWidget: String, CaseIterable, Sendable {
     func contents(for requested: String) -> ReadResource.Result? {
         guard let html else { return nil }
         return ReadResource.Result(contents: [
-            .text(html, uri: requested, mimeType: Self.mimeType, meta: Metadata(fields: ["ui": Self.policy]))
+            .text(html, uri: requested, mimeType: Self.mimeType, meta: Metadata(fields: resourceMeta))
         ])
+    }
+
+    private var resourceMeta: [String: Value] {
+        switch self {
+        case .view: return ["ui": Self.policy]
+        case .notesWorkspace:
+            return [
+                "ui": [
+                    "prefersBorder": true,
+                    "csp": ["connectDomains": [], "resourceDomains": []],
+                    "permissions": ["clipboardWrite": [:]],
+                ],
+                "openai/ui": [
+                    "preferredDisplayMode": "fullscreen", "availableDisplayModes": ["inline", "fullscreen"],
+                ],
+            ]
+        }
     }
 
     /// No network access, and no outside files but Apple Music artwork. The card draws its own border.

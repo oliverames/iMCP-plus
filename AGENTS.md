@@ -47,6 +47,7 @@ A client allocates a card frame from the tool list before a call runs and cannot
 
 - **Card:** a change made, a failed change (`<Tool title> Failed` + reason), or a user choice. Unchanged/dry-run calls render under `AppWidget.unchangedPrefix` ("Preview", no check mark).
 - **No card:** read/list/search/status tools and routine side-effect actions with nothing to inspect (opening apps, playback/device control, starting sync).
+- **Its own page:** `notes_open_workspace` opens `App/Widgets/notes-workspace.html`, where the user works in their notes. The page calls the Notes tools with the client's own permissions, so it can't do more than that client can. It has no network access, and note text goes in as text, never as HTML.
 - **One call, one card at most:** Batch tools emit one summary card; bulk work uses guarded batch tools in one call.
 - Every new tool must take a side in `ListedToolsShapeTests.testReadsGetNoCardAndChangesGetOneUnlessRoutine`.
 
