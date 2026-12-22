@@ -1652,12 +1652,16 @@ final class RemindersService: Service {
         Tool(
             name: "reminders_search",
             description:
-                "Search reminder titles, notes, URLs, and (with Private Reminders features on) saved links. Ignores case and accents (cafe finds Café); % _ and \\ are ordinary characters. Newest first, with paging: pass nextOffset as offset until hasMore is false.",
+                "Search reminder titles, notes, URLs, and (with Private Reminders features on) saved links. Ignores case and accents (cafe finds Café); % _ and \\ are ordinary characters. Newest first, with paging: pass nextOffset as offset until hasMore is false. query or modified_since is required. Deleted reminders are in reminders_recently_deleted.",
             inputSchema: .object(
                 properties: [
                     "query": .string(
                         description:
                             "Text to find in titles, notes, URLs, or saved links. Empty text gives every reminder in the list, or in all lists."
+                    ),
+                    "modified_since": .string(
+                        description:
+                            "Only reminders added or changed at or after this time, last changed first: a date or date and time as due takes, such as today"
                     ),
                     "include_completed": .boolean(
                         description: "Also search completed reminders (default false)",
@@ -1675,7 +1679,6 @@ final class RemindersService: Service {
                     ),
                     "offset": .integer(description: "Items to skip (default 0)", minimum: 0),
                 ],
-                required: ["query"],
                 additionalProperties: false
             ),
             annotations: .init(
@@ -1687,10 +1690,15 @@ final class RemindersService: Service {
             try await self.requireAccess()
             try Self.rejectUnknownKeys(
                 arguments,
-                allowed: ["query", "include_completed", "list", "list_id", "limit", "offset"]
+                allowed: ["query", "modified_since", "include_completed", "list", "list_id", "limit", "offset"]
             )
-            guard case .string(let query) = arguments["query"] else {
-                throw RemindersInputError(code: "invalid_query", message: "query is required.")
+            let modifiedSince = try arguments.string("modified_since").flatMap {
+                Self.localCalendar.date(
+                    from: try RemindersQuery.parseDue($0, calendar: Self.localCalendar).components
+                )
+            }
+            guard let query = try arguments.string("query") ?? (modifiedSince == nil ? nil : "") else {
+                throw RemindersInputError(code: "invalid_query", message: "Pass query or modified_since.")
             }
             let includeCompleted = try Self.boolArgument(
                 arguments["include_completed"],
@@ -1719,9 +1727,13 @@ final class RemindersService: Service {
                 query: query,
                 listIDs: calendars.map(\.calendarIdentifier)
             )
+            func age(_ reminder: EKReminder) -> Date {
+                (modifiedSince == nil ? reminder.creationDate : reminder.lastModifiedDate) ?? .distantPast
+            }
             let matches =
                 reminders
                 .filter { includeCompleted || !$0.isCompleted }
+                .filter { reminder in modifiedSince.map { age(reminder) >= $0 } ?? true }
                 .filter {
                     RemindersQuery.matches(
                         query: query,
@@ -1729,8 +1741,8 @@ final class RemindersService: Service {
                     ) || linked.contains($0.calendarItemIdentifier.lowercased())
                 }
                 .sorted {
-                    let lhs = $0.creationDate ?? .distantPast
-                    let rhs = $1.creationDate ?? .distantPast
+                    let lhs = age($0)
+                    let rhs = age($1)
                     return lhs == rhs
                         ? $0.calendarItemIdentifier < $1.calendarItemIdentifier : lhs > rhs
                 }
