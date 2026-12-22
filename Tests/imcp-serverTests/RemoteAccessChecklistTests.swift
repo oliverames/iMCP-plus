@@ -105,6 +105,19 @@ final class TailscaleChecklistTests: XCTestCase {
         XCTAssertEqual(items.last?.detail, "https://mac.ts.net/mcp")
     }
 
+    func testAnAddressThatThePolicyForbidsIsNotDone() {
+        let items = TailscaleChecklist.items(
+            .init(
+                node: .running(dnsName: "mac.ts.net"),
+                funnelAllowed: false,
+                publicAddress: .active(URL(string: "https://mac.ts.net/mcp")!),
+                wantsPublicAddress: true
+            )
+        )
+        XCTAssertEqual(status(.funnelAllowed, items), .needsAction(link: nil))
+        XCTAssertEqual(status(.publicAddress, items), .pending)
+    }
+
     func testAllowedButNotYetOnIsWaiting() {
         let items = TailscaleChecklist.items(
             .init(

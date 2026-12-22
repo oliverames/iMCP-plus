@@ -123,6 +123,16 @@ struct RemoteAccessSettingsView: View {
                         SettingsIcon(symbol: "globe", color: .blue)
                     }
                 }
+                // The guidance above covers a missing permission.
+                if remote.remoteSelection == .funnel, endpoint.funnelCapabilityGranted != false,
+                    case .failed(let reason) = endpoint.funnel
+                {
+                    Label(reason, systemImage: "exclamationmark.triangle")
+                        .foregroundStyle(.secondary)
+                    if let url = TailscaleEnablementLink.url(in: reason) {
+                        Link("Open Tailscale", destination: url)
+                    }
+                }
                 logOutOfTailscaleButton
             case .needsApproval:
                 RowLabel(title: "Waiting for approval", subtitle: "An admin of your tailnet needs to approve iMCP+") {

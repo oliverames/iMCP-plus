@@ -1531,6 +1531,42 @@ final class RemoteAccessAuthorizationTests: XCTestCase {
         await server.stop()
     }
 
+    func testFunnelIsOnOnlyWhileTheTailnetPolicyAllowsIt() async throws {
+        let node = FakeTailnetNode(state: .running(me), peers: [:])
+        // Tailscale accepts the setting all the same, so only the status tells.
+        node.funnelCapabilityGranted = false
+        let (store, _) = try makeStore()
+        let local = FakeLocalListener()
+        let states = StateLog()
+        let server = makeFunnelServer(store: store, node: node, local: local)
+        await server.setHandlers(state: { states.append($0) }, tokenUsage: {})
+        @Sendable func funnel() -> RemoteAccessServer.Funnel? {
+            guard case .running(let endpoint) = states.last else { return nil }
+            return endpoint.funnel
+        }
+        @Sendable func isRefused() -> Bool {
+            if case .failed = funnel() { return true }
+            return false
+        }
+        await server.configure(.init(isEnabled: true, port: 4627, hostname: "mac-imcp", funnelEnabled: true))
+        try await waitUntil { isRefused() }
+        XCTAssertEqual(node.funnelPorts, [])
+
+        node.funnelCapabilityGranted = true
+        await server.refreshStatusNow()
+        XCTAssertEqual(funnel(), .active(url: "https://mac-imcp.example.ts.net/mcp"))
+
+        let disabled = node.disableFunnelCount
+        node.funnelCapabilityGranted = false
+        await server.refreshStatusNow()
+        XCTAssertTrue(isRefused())
+        XCTAssertEqual(node.disableFunnelCount, disabled + 1)
+        let hasFunnelHost = await server.hasFunnelHost
+        XCTAssertFalse(hasFunnelHost)
+        XCTAssertEqual(local.shutdownCount, 1)
+        await server.stop()
+    }
+
     func testFunnelBlocksRepeatedBadTokensButNotGoodOnes() async throws {
         let node = FakeTailnetNode(state: .running(me), peers: [:])
         let (store, secret) = try makeStore(publicAccess: true)
@@ -3732,6 +3768,12 @@ private final class FakeTailnetNode: TailnetNode, @unchecked Sendable {
     private var _disableFunnelCount = 0
     /// The error that `enableFunnel` throws, such as when the tailnet's policy doesn't allow Funnel.
     var funnelError: Error?
+    private var _funnelCapabilityGranted: Bool?
+    /// Whether the tailnet's policy allows Funnel, as the node's status says.
+    var funnelCapabilityGranted: Bool? {
+        get { lock.withLock { _funnelCapabilityGranted } }
+        set { lock.withLock { _funnelCapabilityGranted = newValue } }
+    }
 
     init(state: TailnetStatus.State, peers: [String: TailnetPeer]) {
         _state = state
@@ -3790,7 +3832,7 @@ private final class FakeTailnetNode: TailnetNode, @unchecked Sendable {
     }
 
     func status() async throws -> TailnetStatus {
-        TailnetStatus(state: state)
+        TailnetStatus(state: state, funnelCapabilityGranted: funnelCapabilityGranted)
     }
 
     func whois(_ address: String) async throws -> TailnetPeer {

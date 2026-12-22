@@ -142,7 +142,7 @@ enum TailscaleChecklist {
             return nil
         }()
         switch (inputs.funnelAllowed, inputs.publicAddress) {
-        case (_, .active(let url)):
+        case (_, .active(let url)) where inputs.funnelAllowed != false:
             items.append(.init(kind: .funnelAllowed, status: .done, detail: nil))
             items.append(.init(kind: .publicAddress, status: .done, detail: url.absoluteString))
         case (.some(true), .off):
@@ -162,7 +162,7 @@ enum TailscaleChecklist {
                 )
             )
             items.append(.init(kind: .publicAddress, status: .pending, detail: nil))
-        case (_, .off):
+        case (_, .active), (_, .off):
             items.append(
                 .init(
                     kind: .funnelAllowed,

@@ -776,7 +776,21 @@ actor RemoteAccessServer {
         let needsFunnelRetry =
             configuration.funnelEnabled && tailscaleFunnelHost == nil && funnelEnableTask == nil
             && status.funnelCapabilityGranted == true
-        if !funnelConfigured || needsFunnelRetry {
+        // Tailscale accepts the setting without this permission, but then nobody can reach the address.
+        // `nil` means that the status didn't say, so try.
+        if configuration.funnelEnabled, status.funnelCapabilityGranted == false, funnelEnableTask == nil {
+            funnelConfigured = false
+            funnelState = .failed(
+                "Your Tailscale policy doesn't let this Mac use Funnel. Allow it in Tailscale, and iMCP+ tries again."
+            )
+            if tailscaleFunnelHost != nil {
+                tailscaleFunnelHost = nil
+                await clearFunnel(node)
+                guard current == generation else { return }
+                await syncPublicLoopbackListener()
+                guard current == generation else { return }
+            }
+        } else if !funnelConfigured || needsFunnelRetry {
             funnelConfigured = true
             if configuration.funnelEnabled {
                 await startFunnel(node, generation: current)
