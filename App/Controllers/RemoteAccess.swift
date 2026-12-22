@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import MCP
 import OSLog
@@ -929,7 +930,8 @@ actor RemoteAccessServer {
             },
             idleTimeout: FunnelPolicy.idleTimeout,
             firstRequestTimeout: reserved ? FunnelPolicy.reservedFirstRequestTimeout : FunnelPolicy.firstRequestTimeout,
-            requestDeadline: FunnelPolicy.requestDeadline
+            requestDeadline: FunnelPolicy.requestDeadline,
+            noticesClosedPeer: true
         )
         funnelConnections[id] = Task {
             await http.serve(
@@ -1254,16 +1256,15 @@ actor RemoteAccessServer {
         response: MCP.HTTPResponse,
         from peer: TailnetPeer
     ) {
-        let method = (try? JSONSerialization.jsonObject(with: request.body) as? [String: Any])?["method"] as? String
         log.info(
-            "Remote request from \(peer.deviceName, privacy: .public): \(request.method, privacy: .public) \(request.path, privacy: .public) \(method ?? "-", privacy: .public), session \(request.header(HTTPHeaderName.sessionID) == nil ? "none" : "set", privacy: .public), token \(request.header(HTTPHeaderName.authorization) == nil ? "none" : "set", privacy: .public), accept \(request.header("Accept") ?? "-", privacy: .public) -> \(response.statusCode)"
+            "Remote request from \(peer.deviceName, privacy: .public): \(request.logName, privacy: .public), token \(request.header(HTTPHeaderName.authorization) == nil ? "none" : "set", privacy: .public), accept \(request.header("Accept") ?? "-", privacy: .public) -> \(response.statusCode)"
         )
     }
 
     /// Logs a request that came through Funnel, without its body, credentials, or address.
     private static func logPublicRequest(_ request: HTTPRequestMessage, statusCode: Int) {
         log.info(
-            "Public request: \(request.method, privacy: .public) \(request.path, privacy: .public), token \(request.header(HTTPHeaderName.authorization) == nil ? "none" : "set", privacy: .public) -> \(statusCode)"
+            "Public request: \(request.logName, privacy: .public), token \(request.header(HTTPHeaderName.authorization) == nil ? "none" : "set", privacy: .public) -> \(statusCode)"
         )
     }
 
@@ -2220,6 +2221,20 @@ actor RemoteAccessServer {
 
 // MARK: - HTTP connection
 
+extension HTTPRequestMessage {
+    /// The request in a log line: its method, path, JSON-RPC method and a short hash of its session,
+    /// which matches the lines of one session without giving the session's ID away.
+    var logName: String {
+        var name = "\(method) \(path)"
+        if let rpc = (try? JSONSerialization.jsonObject(with: body) as? [String: Any])?["method"] as? String {
+            name += " \(rpc.prefix(64))"
+        }
+        guard let session = header(HTTPHeaderName.sessionID) else { return "\(name), no session" }
+        let hash = SHA256.hash(data: Data(session.utf8)).prefix(4).map { String(format: "%02x", $0) }.joined()
+        return "\(name), session \(hash)"
+    }
+}
+
 /// One client connection to the remote access server.
 /// It reads a request, writes the response, and repeats while the client keeps the connection open.
 final class HTTPServerConnection: @unchecked Sendable {
@@ -2243,6 +2258,10 @@ final class HTTPServerConnection: @unchecked Sendable {
     /// How long a request can take to arrive in full, from its first byte.
     /// Without it, a client that sends one byte at a time keeps the connection for as long as it likes.
     private let requestDeadline: Duration?
+    /// Whether to read while a listening stream is open, so that one its client closed ends at once
+    /// rather than at the next keep-alive. The connection must be able to read and write at the same time,
+    /// and end a read when its task is cancelled.
+    private let noticesClosedPeer: Bool
     // Only `serve(_:streamEnded:)` reads and writes the buffer, one request at a time.
     private var buffer = Data()
 
@@ -2252,7 +2271,8 @@ final class HTTPServerConnection: @unchecked Sendable {
         allowsLargerBody: @escaping @Sendable (HTTPRequestMessage) -> Bool = { _ in false },
         idleTimeout: Duration = HTTPServerConnection.idleTimeout,
         firstRequestTimeout: Duration? = nil,
-        requestDeadline: Duration? = nil
+        requestDeadline: Duration? = nil,
+        noticesClosedPeer: Bool = false
     ) {
         self.connection = connection
         self.limits = limits
@@ -2260,6 +2280,7 @@ final class HTTPServerConnection: @unchecked Sendable {
         self.idleTimeout = idleTimeout
         self.firstRequestTimeout = firstRequestTimeout
         self.requestDeadline = requestDeadline
+        self.noticesClosedPeer = noticesClosedPeer
     }
 
     typealias UpgradeHandler = @Sendable (HTTPRequestMessage, any TailnetConnection, Data) async -> Bool
@@ -2291,13 +2312,27 @@ final class HTTPServerConnection: @unchecked Sendable {
                     return true
                 }
                 servedRequests += 1
+                let received = ContinuousClock.now
                 let (response, keepAlive) = await handler(message)
                 let shouldKeepAlive = keepAlive && message.keepAlive
-                let sent = await write(response, keepAlive: shouldKeepAlive, streamEnded: streamEnded)
-                guard sent, shouldKeepAlive else { return false }
+                let written = await write(
+                    response,
+                    to: message,
+                    keepAlive: shouldKeepAlive,
+                    streamEnded: streamEnded
+                )
+                if let notice = Self.cutReplyNotice(
+                    for: message,
+                    delivered: written.delivered,
+                    after: .now - received
+                ) {
+                    log.notice("\(notice, privacy: .public)")
+                }
+                guard written.isReusable, shouldKeepAlive else { return false }
             case .failure(let status, let reason):
                 _ = await write(
                     .mcp(.error(statusCode: status, .invalidRequest(reason))),
+                    to: nil,
                     keepAlive: false,
                     streamEnded: streamEnded
                 )
@@ -2356,16 +2391,32 @@ final class HTTPServerConnection: @unchecked Sendable {
             try await connection.send(data, timeout: Self.sendTimeout)
             return true
         } catch {
-            log.error("Couldn't send to a remote client: \(error.localizedDescription, privacy: .private)")
+            log.debug("Couldn't send to a remote client: \(error.localizedDescription, privacy: .private)")
             return false
         }
     }
 
+    /// What to log about a reply that the client didn't get in full, or `nil` if it missed nothing.
+    /// A client closes its listening stream (`GET /mcp`) when it's done with it, which loses no reply.
+    static func cutReplyNotice(for request: HTTPRequestMessage, delivered: Bool, after elapsed: Duration) -> String? {
+        guard !delivered, request.method != "GET" || request.path != "/mcp" else { return nil }
+        let seconds = elapsed.formatted(.units(allowed: [.seconds], fractionalPart: .show(length: 1)))
+        return "The reply to \(request.logName) was cut off after \(seconds)"
+    }
+
+    private struct Written {
+        /// Whether the whole reply was written.
+        var delivered: Bool
+        /// Whether the connection can take another request.
+        var isReusable: Bool
+    }
+
     private func write(
         _ served: ServedResponse,
+        to request: HTTPRequestMessage?,
         keepAlive: Bool,
         streamEnded: @Sendable (String?) async -> Void
-    ) async -> Bool {
+    ) async -> Written {
         let response: MCP.HTTPResponse
         switch served {
         case .mcp(let mcp):
@@ -2378,7 +2429,8 @@ final class HTTPServerConnection: @unchecked Sendable {
                 keepAlive: keepAlive
             )
             data.append(body)
-            return await send(data)
+            let sent = await send(data)
+            return Written(delivered: sent, isReusable: sent)
         }
         guard case .stream(let stream) = response.body else {
             let body = response.bodyData ?? Data()
@@ -2389,65 +2441,91 @@ final class HTTPServerConnection: @unchecked Sendable {
                 keepAlive: keepAlive
             )
             data.append(body)
-            return await send(data)
+            let sent = await send(data)
+            return Written(delivered: sent, isReusable: sent)
         }
 
         var headers = response.headers
         let sessionID = headers[HTTPHeaderName.sessionID]
         headers["X-Accel-Buffering"] = "no"
-        let head = HTTPResponseEncoder.head(status: 200, headers: headers, contentLength: nil, keepAlive: keepAlive)
-        var sent = await send(head)
-        if sent {
-            sent = await pipe(stream)
+        // Only a listening stream ends when its client closes. A call goes on without its client,
+        // which can still fetch the reply with `Last-Event-ID`.
+        let watchesPeer = noticesClosedPeer && request?.method == "GET"
+        let head = HTTPResponseEncoder.head(
+            status: 200,
+            headers: headers,
+            contentLength: nil,
+            keepAlive: keepAlive && !watchesPeer
+        )
+        var written = Written(delivered: false, isReusable: false)
+        if await send(head) {
+            written = await pipe(stream, watchesPeer: watchesPeer)
         }
-        if sent {
-            sent = await send(HTTPResponseEncoder.lastChunk)
-        }
-        if !sent { log.notice("A reply stream ended before the client received all of it") }
+        if !written.delivered { log.debug("A client closed its event stream") }
         await streamEnded(sessionID)
-        return sent
+        return written
     }
 
     private actor SerialChunkWriter {
         private let send: @Sendable (Data) async -> Bool
+        private var isFinished = false
 
         init(_ send: @escaping @Sendable (Data) async -> Bool) {
             self.send = send
         }
 
         func write(_ data: Data) async -> Bool {
-            await send(data)
+            guard !isFinished else { return true }
+            return await send(data)
+        }
+
+        /// Ends the body. Nothing can follow it.
+        func finish() async -> Bool {
+            isFinished = true
+            return await send(HTTPResponseEncoder.lastChunk)
         }
     }
 
-    /// Sends a stream's events as chunks, with a comment while the stream is quiet.
-    private func pipe(_ stream: AsyncThrowingStream<Data, Swift.Error>) async -> Bool {
+    /// Sends a stream's events as chunks, with a comment while the stream is quiet, then ends the body.
+    private func pipe(_ stream: AsyncThrowingStream<Data, Swift.Error>, watchesPeer: Bool) async -> Written {
         let writer = SerialChunkWriter { [self] data in
             await self.send(data)
         }
-        return await withTaskGroup(of: Bool?.self) { group in
+        let ended = Written(delivered: false, isReusable: false)
+        return await withTaskGroup(of: Written?.self) { group in
             group.addTask {
                 do {
                     for try await event in stream {
-                        guard await writer.write(HTTPResponseEncoder.chunk(event)) else { return false }
+                        guard await writer.write(HTTPResponseEncoder.chunk(event)) else { return ended }
                     }
                 } catch {
                     log.debug("Remote event stream ended with an error: \(error)")
                 }
-                return true
+                // A stream also ends when the server stops, before its reply.
+                let delivered = !Task.isCancelled
+                return Written(delivered: delivered, isReusable: await writer.finish() && !watchesPeer)
             }
             group.addTask {
                 while true {
                     try? await Task.sleep(for: Self.keepAliveInterval)
                     if Task.isCancelled { return nil }
                     guard await writer.write(HTTPResponseEncoder.chunk(Data(": keep-alive\n\n".utf8))) else {
-                        return false
+                        return ended
                     }
                 }
             }
-            let result = await group.next() ?? nil
-            group.cancelAll()
-            return result ?? false
+            if watchesPeer {
+                group.addTask { [connection] in
+                    // A read that times out can still take the next bytes, so wait longer than any stream lasts.
+                    let data = try? await connection.receive(timeout: .seconds(24 * 60 * 60))
+                    // A client that sends more is still there. The connection closes after this stream either way.
+                    return data?.isEmpty == false ? nil : ended
+                }
+            }
+            // The group ends the read and waits for it, so none is in progress when the connection closes.
+            defer { group.cancelAll() }
+            for await case let result? in group { return result }
+            return ended
         }
     }
 }

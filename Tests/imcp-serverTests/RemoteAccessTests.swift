@@ -2102,6 +2102,53 @@ final class RemoteAccessAuthorizationTests: XCTestCase {
         XCTAssertEqual(FunnelPolicy.firstRequestTimeout, .seconds(10))
     }
 
+    func testAListeningStreamEndsWithItsClientButACallGetsItsReply() async throws {
+        // The peer closes its side right after the request.
+        func serve(_ method: String, _ stream: AsyncThrowingStream<Data, any Swift.Error>) async -> String {
+            let connection = FakeTailnetConnection(
+                remoteAddress: nil,
+                request: rawRequest(method, "/mcp", host: "mac")
+            )
+            await HTTPServerConnection(connection, noticesClosedPeer: true).serve(
+                { _ in (.mcp(.stream(stream, headers: [:])), keepAlive: false) },
+                streamEnded: { _ in }
+            )
+            return String(decoding: await connection.output(), as: UTF8.self)
+        }
+        let started = ContinuousClock.now
+        let (silent, _) = AsyncThrowingStream<Data, any Swift.Error>.makeStream()
+        _ = await serve("GET", silent)
+        XCTAssertLessThan(ContinuousClock.now - started, .seconds(10))
+
+        let call = AsyncThrowingStream<Data, any Swift.Error> { continuation in
+            Task {
+                try? await Task.sleep(for: .milliseconds(200))
+                continuation.yield(Data("data: reply\n\n".utf8))
+                continuation.finish()
+            }
+        }
+        let output = await serve("POST", call)
+        XCTAssertTrue(output.hasSuffix("data: reply\n\n\r\n0\r\n\r\n"), output)
+    }
+
+    func testOnlyACutReplyIsLoggedWithItsMethodAndNotItsSessionID() {
+        func message(_ method: String, _ body: String = "") -> HTTPRequestMessage {
+            HTTPRequestMessage(
+                method: method,
+                path: "/mcp",
+                headers: [HTTPHeaderName.sessionID: "session-1"],
+                body: Data(body.utf8),
+                keepAlive: true
+            )
+        }
+        let call = message("POST", #"{"jsonrpc":"2.0","id":1,"method":"tools/call"}"#)
+        XCTAssertNil(HTTPServerConnection.cutReplyNotice(for: message("GET"), delivered: false, after: .seconds(300)))
+        XCTAssertNil(HTTPServerConnection.cutReplyNotice(for: call, delivered: true, after: .seconds(1)))
+        let notice = HTTPServerConnection.cutReplyNotice(for: call, delivered: false, after: .seconds(1)) ?? ""
+        XCTAssertTrue(notice.contains("tools/call"), notice)
+        XCTAssertFalse(notice.contains("session-1"), notice)
+    }
+
     func testFunnelConnectionClosesWhenTheRequestTakesTooLong() async throws {
         // A client that sends a byte at a time never goes idle, so only the deadline ends it.
         let connection = TrickleConnection()
