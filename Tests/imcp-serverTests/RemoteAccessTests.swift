@@ -2254,6 +2254,30 @@ final class RemoteAccessAuthorizationTests: XCTestCase {
         await server.stop()
     }
 
+    func testAGoodTokenOnAConnectionDoesNotVouchForItsNextRequest() async throws {
+        let (store, secret) = try makeStore(publicAccess: true)
+        let local = FakeLocalListener()
+        let server = makeFunnelServer(
+            store: store,
+            node: FakeTailnetNode(state: .running(me), peers: [:]),
+            local: local
+        )
+        await server.configure(.init(isEnabled: true, port: 4627, hostname: "mac-imcp", funnelEnabled: true))
+        try await waitUntil { await server.hasFunnelHost }
+        let host = "mac-imcp.example.ts.net"
+
+        // Cloudflare sends the requests of several senders over one connection.
+        let shared = open(initializeRequest(secret: secret, host: host), on: local)
+        try await waitUntil { shared.output.hasSuffix("0\r\n\r\n") }
+        let unreserved = FunnelPolicy.maximumConnections - FunnelPolicy.reservedConnections
+        for _ in 0 ..< unreserved { local.yield(TrickleConnection(trickles: false)) }
+        try await waitUntil { await server.openPublicConnectionCount == unreserved + 1 }
+        shared.write(rawRequest("GET", "/.well-known/oauth-protected-resource", host: host))
+        try await waitUntil { shared.isClosed }
+        XCTAssertTrue(shared.output.contains("HTTP/1.1 503 "), shared.output)
+        await server.stop()
+    }
+
     func testPhonesThatNeverFinishTheirHandshakeDoNotKeepOthersOut() async throws {
         let (store, _) = try makeStore(publicAccess: true)
         let local = FakeLocalListener()

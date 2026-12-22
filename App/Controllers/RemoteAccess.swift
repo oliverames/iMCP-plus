@@ -1027,9 +1027,9 @@ actor RemoteAccessServer {
     /// Takes back what an earlier request on the connection proved.
     private func requestArrived(on id: UUID) {
         guard funnelConnections[id]?.standing == .proven else { return }
-        funnelConnections[id]?.isReserved = FunnelPolicy.usesReservedSlot(
-            openConnections: publicConnectionCount(.unproven)
-        )
+        // Counted before the write: reading the connections during it is an exclusivity violation, which ends the app.
+        let open = publicConnectionCount(.unproven)
+        funnelConnections[id]?.isReserved = FunnelPolicy.usesReservedSlot(openConnections: open)
         funnelConnections[id]?.standing = .unproven
     }
 
