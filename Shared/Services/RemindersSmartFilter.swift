@@ -62,6 +62,115 @@ enum RemindersSmartFilter {
         var proximity: String?  // "arriving"/"leaving" as stored; "enter"/"leave" spellings also read
     }
 
+    // MARK: - Building
+
+    private static let ruleKeys: Set<String> = [
+        "flagged", "priorities", "tags", "tag_match", "exclude_tags", "date", "on", "before", "after", "from", "to",
+        "time", "list", "list_id", "match",
+    ]
+
+    /// The filter for the plain rules that the smart list tools take, in the stored format and validated.
+    /// A list is named by `list_id`; callers look a `list` name up first.
+    static func build(_ rules: [String: Any], calendar: Calendar) throws -> [String: Any] {
+        if let unknown = rules.keys.filter({ !ruleKeys.contains($0) }).sorted().first {
+            throw ruleFailure("Unknown rule \"\(unknown)\".")
+        }
+        let rules = rules.filter { !($0.value is NSNull) }
+        func text(_ key: String) throws -> String? {
+            guard let value = rules[key] else { return nil }
+            guard let text = value as? String, !text.trimmingCharacters(in: .whitespaces).isEmpty else {
+                throw ruleFailure("\(key) must be a non-empty string.")
+            }
+            return text.trimmingCharacters(in: .whitespaces)
+        }
+        func operation(_ key: String) throws -> String? {
+            guard let match = try text(key) else { return nil }
+            guard ["any", "all"].contains(match) else { throw ruleFailure("\(key) must be any or all.") }
+            return match == "any" ? "or" : "and"
+        }
+        func tags(_ key: String) throws -> [String] {
+            guard let value = rules[key] else { return [] }
+            guard let names = stringList(value), !names.isEmpty else {
+                throw ruleFailure("\(key) must be a non-empty list of tag names.")
+            }
+            return try names.map { name in
+                let tag = String(name.trimmingCharacters(in: .whitespaces).drop { $0 == "#" })
+                guard !tag.isEmpty, !tag.contains(where: \.isWhitespace) else {
+                    throw ruleFailure("\"\(name)\" in \(key) isn't a tag. Reminders tags are single words.")
+                }
+                return tag
+            }
+        }
+        func day(_ key: String) throws -> String {
+            guard let raw = try text(key) else { throw ruleFailure("Pass from and to together.") }
+            if let day = parseDay(raw) { return storedText(day) }
+            let parts = try RemindersQuery.parseDue(raw, calendar: calendar).components
+            guard let year = parts.year, let month = parts.month, let date = parts.day else {
+                throw ruleFailure("\(key) must be a date such as 2026-05-15.")
+            }
+            return storedText(Day(year: year, month: month, day: date))
+        }
+
+        var out: [String: Any] = [:]
+        if let flagged = rules["flagged"] { out["flagged"] = flagged }
+        if let priorities = rules["priorities"] { out["priorities"] = priorities }
+
+        let include = try tags("tags")
+        let exclude = try tags("exclude_tags")
+        let tagMatch = try operation("tag_match")
+        if !include.isEmpty || !exclude.isEmpty {
+            out["hashtags"] = [
+                "hashtags": ["operation": tagMatch ?? "or", "include": include, "exclude": exclude] as [String: Any]
+            ]
+        }
+        if tagMatch != nil, include.isEmpty { throw ruleFailure("tag_match needs tags.") }
+
+        let isRange = rules["from"] != nil || rules["to"] != nil
+        let dates = ["date", "on", "before", "after"].filter { rules[$0] != nil }
+        guard dates.count + (isRange ? 1 : 0) <= 1 else {
+            throw ruleFailure("Pass one date rule: date, on, before, after, or from with to.")
+        }
+        if isRange {
+            let range = [try day("from"), try day("to")]
+            if let first = parseDay(range[0]), let last = parseDay(range[1]), last < first {
+                throw ruleFailure("to must not be before from.")
+            }
+            out["date"] = ["dateRange": range]
+        } else if let key = dates.first {
+            switch (key, try text(key)) {
+            case ("date", "any"): out["date"] = ["any": ""]
+            case ("date", "today"): out["date"] = ["today": false]
+            case ("date", "today_or_overdue"): out["date"] = ["today": true]
+            case ("date", _): throw ruleFailure("date must be any, today, or today_or_overdue.")
+            default: out["date"] = ["\(key)Date": try day(key)]
+            }
+        }
+        if let time = try text("time") {
+            guard ["morning", "afternoon", "evening", "night"].contains(time) else {
+                throw ruleFailure("time must be morning, afternoon, evening, or night.")
+            }
+            out["time"] = [time: ""]
+        }
+
+        if rules["list"] != nil { throw ruleFailure("Pass the list's identifier as list_id.") }
+        if let listID = try text("list_id") {
+            guard let id = UUID(uuidString: listID) else {
+                throw ruleFailure("list_id must be a list's identifier from reminders_lists.")
+            }
+            out["lists"] = ["include": [id.uuidString], "exclude": [String]()]
+        }
+
+        guard !out.isEmpty else { throw ruleFailure("Pass at least one rule besides match.") }
+        let match = try operation("match") ?? "and"
+        if out.count > 1 || match == "or" { out["operation"] = match }
+        try validate(out)
+        return out
+    }
+
+    private static func ruleFailure(_ message: String) -> RemindersInputError {
+        RemindersInputError(code: "invalid_rules", message: message)
+    }
+
     // MARK: - Validation
 
     /// Throws `RemindersInputError` (code "invalid_filter") naming the first problem found.

@@ -4106,21 +4106,36 @@ final class RemindersService: Service {
 
     /// How many visible reminders a filter matches, with the first few complete records.
     private func smartFilterPreview(_ arguments: [String: Value]) async throws -> Value {
-        try Self.rejectUnknownKeys(arguments, allowed: ["filter", "tags", "limit"])
+        try Self.rejectUnknownKeys(arguments, allowed: ["rules", "filter", "tags", "limit"])
         let limit = try arguments.integer("limit") ?? 20
         guard (1 ... 100).contains(limit) else {
             throw RemindersInputError(code: "invalid_limit", message: "limit must be from 1 to 100.")
         }
-        let hasFilter = arguments["filter"] != nil && arguments["filter"] != .null
-        let hasTags = arguments["tags"] != nil && arguments["tags"] != .null
-        guard hasFilter != hasTags else {
+        let given = ["rules", "filter", "tags"].filter { arguments[$0] != nil && arguments[$0] != .null }
+        guard given.count == 1 else {
             throw RemindersInputError(
                 code: "invalid_arguments",
-                message: "Pass exactly one of filter or tags."
+                message: "Pass exactly one of rules, filter, or tags."
             )
         }
         let filter: [String: Any]
-        if hasTags {
+        if given == ["rules"] {
+            guard case .object(var rules) = arguments["rules"] else {
+                throw RemindersInputError(code: "invalid_rules", message: "rules must be an object.")
+            }
+            if let name = try rules.string("list") {
+                guard rules["list_id"] == nil else {
+                    throw RemindersInputError(code: "conflicting_list", message: "Pass list or list_id, not both.")
+                }
+                try await requireAccess()
+                rules["list"] = nil
+                rules["list_id"] = .string(try self.list(named: name).calendarIdentifier)
+            }
+            filter = try RemindersSmartFilter.build(
+                try RemindersPrivateTools.plainArguments(rules),
+                calendar: Self.localCalendar
+            )
+        } else if given == ["tags"] {
             guard case .array(let items) = arguments["tags"] else {
                 throw RemindersInputError(code: "invalid_tags", message: "tags must be an array of strings.")
             }

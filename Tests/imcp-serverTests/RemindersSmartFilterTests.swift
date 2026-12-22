@@ -199,6 +199,44 @@ final class RemindersSmartFilterTests: XCTestCase {
         }
     }
 
+    func testRulesBuildTheFilterThatRemindersStores() throws {
+        let list = "6F9619FF-8B86-D011-B42D-00CF4FC964FF"
+        let cases: [([String: Any], [String: Any])] = [
+            (["flagged": true], ["flagged": true]),
+            (["flagged": true, "match": "any"], ["flagged": true, "operation": "or"]),
+            (
+                ["priorities": ["High"], "list_id": list.lowercased()],
+                [
+                    "priorities": ["high"], "lists": ["include": [list], "exclude": [String]()], "operation": "and",
+                ]
+            ),
+            (
+                ["tags": ["#work", "deep"], "tag_match": "all", "exclude_tags": ["later"]],
+                ["hashtags": ["hashtags": ["operation": "and", "include": ["work", "deep"], "exclude": ["later"]]]]
+            ),
+            (["date": "today_or_overdue"], ["date": ["today": true]]),
+            (["before": "2026-05-15"], ["date": ["beforeDate": "15-05-2026"]]),
+            (["from": "2026-05-01", "to": "2026-05-15"], ["date": ["dateRange": ["01-05-2026", "15-05-2026"]]]),
+            (["time": "morning"], ["time": ["morning": ""]]),
+        ]
+        for (rules, stored) in cases {
+            let built = try RemindersSmartFilter.build(rules, calendar: calendar)
+            XCTAssertEqual(
+                try RemindersSmartFilter.normalizedForSaving(built) as NSDictionary,
+                stored as NSDictionary,
+                "\(rules)"
+            )
+        }
+        for refused: [String: Any] in [
+            [:], ["match": "any"], ["tag_match": "all"], ["flagged": false], ["priorities": ["urgent"]],
+            ["on": "2026-05-15", "before": "2026-06-01"], ["from": "2026-05-15"],
+            ["from": "2026-05-15", "to": "2026-05-01"], ["date": "someday"], ["time": "noTime"],
+            ["tags": ["two words"]], ["list": "Errands"], ["list_id": "Errands"], ["colour": "red"],
+        ] {
+            XCTAssertThrowsError(try RemindersSmartFilter.build(refused, calendar: calendar), "\(refused)")
+        }
+    }
+
     func testSpellingVariantsAreSavedTheWayRemindersReadsThem() throws {
         func saved(_ filter: [String: Any]) throws -> NSDictionary {
             try RemindersSmartFilter.normalizedForSaving(filter) as NSDictionary

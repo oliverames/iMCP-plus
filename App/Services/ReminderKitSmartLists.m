@@ -1,5 +1,9 @@
 // Custom smart lists and templates.
 // Part of the ReminderKit bridge (see ReminderKitBridge.m).
+//
+// Portions ported from viticci/remctl 2.10.4 (MIT), Copyright (c) 2026 RemCTL contributors.
+// See THIRD-PARTY-NOTICES.md. They are the calls that set a smart list's badge
+// (remctl-private.m, "applyListAppearance").
 #import "ReminderKitBridgeInternal.h"
 
 #pragma mark - Smart lists
@@ -158,6 +162,33 @@ static id resolveCustomSmartList(NSDictionary *args) {
     return target;
 }
 
+/// Sets a smart list's badge, as an emblem name or an emoji. A list's appearance context isn't there for it.
+static void applySmartListBadge(id change, NSString *icon, NSString *emoji) {
+    if (!icon && !emoji) return;
+    NEED(change, customContext);
+    id ctx = [change customContext];
+    NEED(ctx, setBadge:);
+    id badge = [rkCls(@"REMListBadge") alloc];
+    if (icon) {
+        NEED(badge, initWithEmblem:);
+        badge = [badge initWithEmblem:icon];
+    } else {
+        NEED(badge, initWithEmoji:);
+        badge = [badge initWithEmoji:emoji];
+    }
+    if (!badge) rkFail(@"invalid_arguments", @"Reminders did not accept that icon.");
+    [ctx setBadge:badge];
+}
+
+/// Whether a saved smart list reads back with the filter and badge that were asked for.
+static BOOL smartListMatches(id smartList, NSDictionary *args) {
+    if (!smartList) return NO;
+    if (args[@"filter"] && ![rkDecodeJSONData(rkSafeValue(smartList, @"filterData")) isEqual:args[@"filter"]]) return NO;
+    NSDictionary *badge = rkBadgeInfo(smartList);
+    if (args[@"icon"]) return [badge[@"icon"] isEqual:args[@"icon"]];
+    return !args[@"emoji"] || [badge[@"emoji"] isEqual:args[@"emoji"]];
+}
+
 NSDictionary *rkActionSmartLists(NSDictionary *args) {
     NSString *mode = args[@"mode"];
     if ([mode isEqualToString:@"list"]) {
@@ -199,12 +230,13 @@ NSDictionary *rkActionSmartLists(NSDictionary *args) {
         NEED(sl, setFilterData:);
         [sl setSmartListType:@"com.apple.reminders.smartlist.custom"];
         [sl setFilterData:filter];
+        applySmartListBadge(sl, args[@"icon"], args[@"emoji"]);
         NSString *sid = rkUuidString([sl remObjectID]);
         rkCommit(save);
         BOOL found = NO;
         id got = nil;
         for (id s in rkCustomSmartLists()) if ([rkIdOf(s) isEqual:sid]) { found = YES; got = s; }
-        BOOL verified = found && [rkDecodeJSONData(rkSafeValue(got, @"filterData")) isEqual:args[@"filter"]];
+        BOOL verified = smartListMatches(got, args);
         return @{ @"smartList" : found ? smartSummaryWithKind(got, @"custom") : [NSNull null], @"verified" : @(verified) };
     }
     if ([mode isEqualToString:@"get"]) {
@@ -221,21 +253,24 @@ NSDictionary *rkActionSmartLists(NSDictionary *args) {
     if ([mode isEqualToString:@"edit"]) {
         id target = resolveCustomSmartList(args);
         if (!target) rkFail(@"not_found", @"No custom smart list matches.");
-        NSData *filter = [NSJSONSerialization dataWithJSONObject:args[@"filter"] options:0 error:nil];
-        if (!filter) rkFail(@"invalid_arguments", @"filter is not valid JSON.");
+        NSData *filter = args[@"filter"] ? [NSJSONSerialization dataWithJSONObject:args[@"filter"] options:0 error:nil] : nil;
+        if (args[@"filter"] && !filter) rkFail(@"invalid_arguments", @"filter is not valid JSON.");
         NSString *sid = rkIdOf(target);
         id save = rkNewSave();
         id sc = [save updateSmartList:target];
         if (!sc) rkFail(@"reminderkit_changed", @"Could not create a ReminderKit smart-list change item.");
-        NEED(sc, setSmartListType:);
-        NEED(sc, setFilterData:);
-        id existingType = rkSafeValue(target, @"smartListType");
-        if ([existingType isKindOfClass:[NSString class]] && [existingType length]) [sc setSmartListType:existingType];
-        [sc setFilterData:filter];
+        if (filter) {
+            NEED(sc, setSmartListType:);
+            NEED(sc, setFilterData:);
+            id existingType = rkSafeValue(target, @"smartListType");
+            if ([existingType isKindOfClass:[NSString class]] && [existingType length]) [sc setSmartListType:existingType];
+            [sc setFilterData:filter];
+        }
+        applySmartListBadge(sc, args[@"icon"], args[@"emoji"]);
         rkCommit(save);
         id got = nil;
         for (id s in rkCustomSmartLists()) if ([rkIdOf(s) caseInsensitiveCompare:sid] == NSOrderedSame) got = s;
-        BOOL verified = got && [rkDecodeJSONData(rkSafeValue(got, @"filterData")) isEqual:args[@"filter"]];
+        BOOL verified = smartListMatches(got, args);
         return @{ @"smartList" : got ? smartSummaryWithKind(got, @"custom") : [NSNull null], @"verified" : @(verified) };
     }
     if ([mode isEqualToString:@"delete"]) {

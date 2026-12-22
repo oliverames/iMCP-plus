@@ -237,6 +237,41 @@ enum RemindersPrivateTools {
         )
     }
 
+    private static let filterHelp =
+        "A filter in Reminders' own format, for example {\"operation\": \"and\", \"flagged\": true, \"location\": {\"location\": {\"title\": \"Home\", \"latitude\": 44.4, \"longitude\": -73.2, \"radius\": 100, \"proximity\": \"enter\"}}}"
+
+    private static let filterRules: JSONSchema = .object(
+        description: "The rules in plain words. Pass one date rule at most.",
+        properties: [
+            "flagged": .boolean(description: "true for flagged reminders"),
+            "priorities": .array(
+                items: .string(enum: [.string("high"), .string("medium"), .string("low"), .string("none")])
+            ),
+            "tags": .array(description: "Tag names", items: .string()),
+            "tag_match": .string(
+                description: "Whether any (default) or all of tags must be there",
+                enum: [.string("any"), .string("all")]
+            ),
+            "exclude_tags": .array(description: "Tags that must not be there", items: .string()),
+            "date": .string(enum: [.string("any"), .string("today"), .string("today_or_overdue")]),
+            "on": .string(description: "Due on this date (YYYY-MM-DD)"),
+            "before": .string(description: "Due before this date"),
+            "after": .string(description: "Due after this date"),
+            "from": .string(description: "First date of a range, with to"),
+            "to": .string(description: "Last date of a range"),
+            "time": .string(
+                enum: [.string("morning"), .string("afternoon"), .string("evening"), .string("night")]
+            ),
+            "list": .string(description: "Only this list, by name"),
+            "list_id": .string(description: "Only this list, by identifier"),
+            "match": .string(
+                description: "Whether all rules (default) or any must match",
+                enum: [.string("all"), .string("any")]
+            ),
+        ],
+        additionalProperties: false
+    )
+
     static var smartLists: Tool { smartListsTool(defaults: .standard) }
 
     static func smartListsTool(defaults: UserDefaults) -> Tool {
@@ -244,12 +279,15 @@ enum RemindersPrivateTools {
             name: "reminders_smart_lists",
             title: "Custom Smart Lists",
             description:
-                "Manage custom smart lists. Actions: list (custom lists with their filters, and built-in ones when Reminders exposes them), get (smart_list or smart_list_id; one list with its filter and sections), create (name, then tags for a list of reminders carrying any of those tags, or filter), edit (smart_list or smart_list_id, then filter: the new filter replaces the old one), and delete (smart_list or smart_list_id). Built-in smart lists are never changed. Needs an iCloud Reminders account. Created and edited lists are read back, including the filter. filter is in Reminders' own smart-list format, such as {\"flagged\": true, \"priorities\": [\"high\"]}, with operation \"and\" or \"or\". A list can be saved with flagged, priorities, hashtags (any or selected tags), date (any, today, onDate, beforeDate, afterDate, or dateRange), time (morning, afternoon, evening, or night), lists with one included list, and location (a place, or vehicle connected). Reminders shows no rule for anything else, so it is refused; reminders_smart_filter_preview can still match it.",
+                "Manage custom smart lists. Actions: list (custom lists with their filters, and built-in ones when Reminders exposes them), get (smart_list or smart_list_id; one list with its filter and sections), create (name, then one of rules, filter, or tags), edit (smart_list or smart_list_id, then new rules, filter, or tags in place of the old ones, a symbol or emoji, or both), and delete (smart_list or smart_list_id). Built-in smart lists are never changed. Needs an iCloud Reminders account. Changes are read back. rules covers most needs. filter is Reminders' own format, for a place or a car too. What Reminders shows no rule for is refused; reminders_smart_filter_preview can still match it.",
             properties: [
                 "action": actions(["list", "get", "create", "edit", "delete"]),
                 "name": .string(description: "Name of the new smart list"),
+                "rules": filterRules,
+                "filter": .object(description: filterHelp, properties: [:]),
                 "tags": .array(description: "Match reminders with any of these tags", items: .string()),
-                "filter": .object(description: "Smart-list filter to save, for create and edit", properties: [:]),
+                "symbol": .string(description: "Icon name from reminders_list_icons, for create and edit"),
+                "emoji": .string(description: "A single emoji instead of symbol"),
                 "smart_list": .string(description: "Smart list name"),
                 "smart_list_id": .string(description: "Smart list identifier"),
             ],
@@ -428,9 +466,10 @@ enum RemindersPrivateTools {
             name: "reminders_smart_filter_preview",
             title: "Preview Smart List Filter",
             description:
-                "Preview a smart-list filter without saving anything: pass filter in Reminders' own smart-list format, or tags for a tags filter, and get how many visible reminders it matches plus the first few complete records. An invalid filter, or one with a car rule, is refused with the reason. With Private Reminders features off only EventKit fields are matched and the reply says so in privateNote.",
+                "Preview a smart-list filter without saving anything: pass one of rules, filter, or tags, as reminders_smart_lists takes them, and get how many visible reminders it matches plus the first few complete records. An invalid filter, or one with a car rule, is refused with the reason. With Private Reminders features off only EventKit fields are matched and the reply says so in privateNote.",
             properties: [
-                "filter": .object(description: "Raw smart-list filter payload", properties: [:]),
+                "rules": filterRules,
+                "filter": .object(description: filterHelp, properties: [:]),
                 "tags": .array(description: "Match reminders with any of these tags", items: .string()),
                 "limit": .integer(description: "How many sample records to return, 1 to 100 (20 by default)"),
             ],

@@ -117,6 +117,8 @@
 - (instancetype)initWithMemberIdentifier:(NSUUID *)m groupIdentifier:(NSUUID *)g isObsolete:(BOOL)o modifiedOn:(NSDate *)d;
 - (instancetype)initWithMemberships:(NSArray *)m;
 - (instancetype)initWithEmoji:(NSString *)e;
+- (instancetype)initWithEmblem:(NSString *)e;
+- (id)customContext;
 - (instancetype)initWithSourceListID:(id)i shouldSaveCompleted:(BOOL)s;
 - (void)removeFromParentWithAccountChangeItem:(id)a;
 - (void)removeFromParent;

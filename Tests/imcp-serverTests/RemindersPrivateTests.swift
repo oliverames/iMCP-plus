@@ -1426,6 +1426,55 @@ final class RemindersPrivateTests: XCTestCase {
         XCTAssertEqual(deleted.bridgeCalls, ["smart_lists", "smart_lists"])
     }
 
+    func testARuleThatNamesAListIsSavedWithItsIdentifier() async throws {
+        let lists: [String: [String: Any]] = [
+            "lists.info": [
+                "lists": [
+                    ["id": lShared, "name": "Errands"], ["id": lHidden, "name": "Secret"],
+                    ["id": g1, "name": "Twice"], ["id": g2, "name": "Twice"],
+                ]
+            ]
+        ]
+        func create(_ rules: [String: Any]) -> [String: Any] { ["action": "create", "name": "S", "rules": rules] }
+        let made = try await runGated(
+            "reminders_smart_lists",
+            create(["list": "errands", "flagged": true]),
+            gate: gate(),
+            replies: lists
+        )
+        XCTAssertEqual(made.bridgeCalls, ["lists.info", "smart_lists"])
+        // A hidden list is answered like one that doesn't exist, and its identifier is refused.
+        for (rules, code): ([String: Any], String) in [
+            (["list": "Secret"], "list_not_found"), (["list": "Nowhere"], "list_not_found"),
+            (["list": "Twice"], "ambiguous_list"), (["list_id": lHidden], "list_not_shared"),
+            (["list": "Errands", "list_id": lShared], "conflicting_list"),
+        ] {
+            await assertRefused("reminders_smart_lists", create(rules), gate: gate(), replies: lists, code: code)
+        }
+    }
+
+    func testASmartListCanChangeItsIconAlone() throws {
+        let edit = try request("reminders_smart_lists", ["action": "edit", "smart_list": "S", "emoji": "🎯"])
+        XCTAssertNil(edit.args["filter"])
+        XCTAssertEqual(edit.args["emoji"] as? String, "🎯")
+        let create = try request(
+            "reminders_smart_lists",
+            ["action": "create", "name": "S", "rules": ["flagged": true], "symbol": "education3"]
+        )
+        XCTAssertEqual(create.args["icon"] as? String, "education3")
+        assertFails("reminders_smart_lists", ["action": "edit", "smart_list": "S"], code: "nothing_to_change")
+        assertFails(
+            "reminders_smart_lists",
+            ["action": "edit", "smart_list": "S", "rules": ["flagged": true], "tags": ["a"]],
+            code: "invalid_arguments"
+        )
+        assertFails(
+            "reminders_smart_lists",
+            ["action": "edit", "smart_list": "S", "symbol": "star.fill"],
+            code: "invalid_symbol"
+        )
+    }
+
     private var templatesReply: [String: Any] {
         [
             "templates": [
