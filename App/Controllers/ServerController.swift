@@ -95,6 +95,23 @@ enum ServiceRegistry {
         return services
     }()
 
+    // Some clients, such as ChatGPT,
+    // describe the server to the model with only the first line of the instructions,
+    // so keep them on one line.
+    static let instructions: String = {
+        let names =
+            services
+            .filter { !($0 is CaptureService || $0 is UtilitiesService) }
+            .map(displayName(for:))
+            .sorted()
+            .joined(separator: ", ")
+        return """
+            Use iMCP for apps and data on the user's Mac and paired iPhone or iPad: \
+            \(names), and the camera, microphone, and screen. \
+            Only the services that the user turns on in iMCP have tools.
+            """
+    }()
+
     static func configureServices(
         alarmsEnabled: Binding<Bool>,
         calendarEnabled: Binding<Bool>,
@@ -1730,21 +1747,13 @@ extension MCP.Server {
         gate: ConnectionApprovalGate? = nil,
         protocolVersions: [String] = MCP.Version.stateless + MCP.Version.handshake
     ) -> MCP.Server {
-        // Some clients, such as ChatGPT,
-        // describe the server to the model with only the first line of the instructions,
-        // so keep them on one line.
         MCP.Server(
             info: .init(
                 name: Bundle.main.name ?? "iMCP",
                 version: Bundle.main.serverVersion,
                 title: ServerIdentity.title
             ),
-            instructions: """
-                Use iMCP for apps and data on the user's Mac: \
-                Calendar, Contacts, Location, Mail, Maps, Messages, Music, Notes, Phone, Photos, Reminders, Shortcuts, Voice Memos, Voicemail, Weather, \
-                and the camera, microphone, and screen. \
-                Only the services that the user turns on in iMCP have tools.
-                """,
+            instructions: ServiceRegistry.instructions,
             capabilities: MCP.Server.Capabilities(
                 completions: .init(),
                 prompts: .init(listChanged: true),
