@@ -951,6 +951,15 @@ final class MusicPlaylistWritesTests: XCTestCase {
         }
     }
 
+    /// Without an answer Music may be playing, so it must not be quit.
+    func testMusicStaysOpenWhenAnotherScriptHoldsTheQueue() async {
+        let release = DispatchSemaphore(value: 0)
+        NSAppleScript.executionQueue.async { release.wait() }
+        let isPlaying = await NSAppleScript.$queueWaitLimit.withValue(0.05) { await MusicService.isPlaying() }
+        release.signal()
+        XCTAssertTrue(isPlaying)
+    }
+
     /// A copy that holds a song the person added isn't deleted.
     func testOnlyACopyWithNothingAddedCanBeDeleted() {
         XCTAssertTrue(MusicService.isPart([], of: ["A", "B"]))
