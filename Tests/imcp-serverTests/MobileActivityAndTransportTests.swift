@@ -127,6 +127,28 @@ final class MobileActivityAndTransportTests: XCTestCase {
         XCTAssertEqual(next.sequence, 6)
     }
 
+    func testClearedActivityStaysClearedAndKeepsCounting() async throws {
+        let url = directory.appendingPathComponent("activity.json")
+        let store = try MobileActivityStore(url: url)
+        let event = MobileActivityEvent(
+            clientName: "Claude",
+            serviceName: "Notes",
+            toolName: "notes_read",
+            isWrite: false,
+            outcome: .succeeded
+        )
+        await store.record(event)
+        let service = MobileService(activityStore: store)
+        try await service.clearActivity()
+
+        let reopened = try MobileActivityStore(url: url)
+        let events = await reopened.allEvents()
+        XCTAssertEqual(events, [])
+        // A phone asks for what came after the last number it saw, so the numbers must not start over.
+        let next = await reopened.record(event)
+        XCTAssertEqual(next.sequence, 2)
+    }
+
     func testActivityStorePerDeviceAcknowledgementAndReset() async throws {
         let url = directory.appendingPathComponent("activity.json")
         let store = try MobileActivityStore(url: url, maxEvents: 10)

@@ -78,7 +78,7 @@ enum SettingsItem: CaseIterable, Sendable {
     case claudeDesktopSetup, claudeCodeSetup, connectorAddress, cloudClients, clientInstructions
     case trustedApps, approveAgainList, connectedCloudApps
     // iPhone & iPad
-    case pairedDevices, pairDevice, unpairDevice, routeList, connectVia, approveOnIPhone, activityHistory
+    case pairedDevices, pairDevice, unpairDevice, routeList, connectVia, approveOnIPhone, activityHistory, clearActivity
     // iMCP Helper
     case helperStatus, helperRestart, helperServices, helperRefreshTools, helperPermissions, helperRegistration
     // Remote Access
@@ -96,7 +96,7 @@ enum SettingsItem: CaseIterable, Sendable {
             .trustedApps, .approveAgainList, .connectedCloudApps:
             .clients
         case .pairedDevices, .pairDevice, .unpairDevice, .routeList, .connectVia, .approveOnIPhone,
-            .activityHistory:
+            .activityHistory, .clearActivity:
             .mobile
         case .helperStatus, .helperRestart, .helperServices, .helperRefreshTools, .helperPermissions,
             .helperRegistration:
@@ -112,6 +112,18 @@ enum SettingsItem: CaseIterable, Sendable {
 
     static func items(in tab: SettingsPane) -> [SettingsItem] {
         allCases.filter { $0.tab == tab }
+    }
+}
+
+/// Narrows a list of tools as the person types. It decides only what is listed, never what is turned on.
+enum ToolFilter {
+    /// Lists longer than this have a filter field.
+    static let threshold = 15
+
+    /// Whether the tool's title or name contains every word of the filter, ignoring case, as Terminal's filter does.
+    static func matches(title: String, name: String, filter: String) -> Bool {
+        let text = "\(title) \(name)".lowercased()
+        return filter.lowercased().split(whereSeparator: \.isWhitespace).allSatisfy { text.contains($0) }
     }
 }
 

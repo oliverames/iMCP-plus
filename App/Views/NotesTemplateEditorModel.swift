@@ -26,7 +26,8 @@ final class NotesTemplateEditorModel {
         didSet {
             guard draft != oldValue else { return }
             render()
-            refreshJSON()
+            // What was typed in the JSON tab stays until it is applied or discarded.
+            if !isEditingJSON { refreshJSON() }
         }
     }
     var selection: String? = "block.title"
@@ -34,7 +35,7 @@ final class NotesTemplateEditorModel {
     var filter = Filter.all
     var output = Output.markdown
     var showsFullJSON = false {
-        didSet { refreshJSON() }
+        didSet { if !isEditingJSON { refreshJSON() } }
     }
     /// The JSON tab's text, which can hold edits that aren't applied yet.
     var jsonText = ""
@@ -47,7 +48,9 @@ final class NotesTemplateEditorModel {
     private(set) var openName: String?
     /// A short message under the preview, such as "Copied".
     var notice: String?
+    /// Why something didn't work, with a title that names what it was.
     var errorMessage: String?
+    private(set) var errorTitle = ""
 
     @ObservationIgnored let insertion = TemplateTextInsertion()
     @ObservationIgnored private let store: NotesTemplateStore
@@ -63,7 +66,7 @@ final class NotesTemplateEditorModel {
         reloadNames()
     }
 
-    var isDirty: Bool { draft != savedDraft }
+    var isDirty: Bool { isEditingJSON || draft != savedDraft }
     var selectedID: String { selection ?? "block.title" }
 
     var visibleGroups: [NotesTemplateElement.Group] {
@@ -115,7 +118,7 @@ final class NotesTemplateEditorModel {
         do {
             replaceDraft(try NotesTemplateDraft(template: store.load(name)), name: name)
         } catch {
-            errorMessage = Self.message(error)
+            fail("“\(name)” didn't open", error)
         }
     }
 
@@ -131,17 +134,20 @@ final class NotesTemplateEditorModel {
             refreshJSON()
             show("Imported “\(url.lastPathComponent)”. It isn't saved yet.")
         } catch {
-            errorMessage = Self.message(error)
+            fail("“\(url.lastPathComponent)” wasn't imported", error)
         }
     }
 
-    func applyJSON() {
+    @discardableResult
+    func applyJSON() -> Bool {
         do {
             draft = try NotesTemplateDraft(json: jsonText)
             refreshJSON()
             show("JSON applied")
+            return true
         } catch {
-            errorMessage = Self.message(error)
+            fail("Your JSON wasn't applied", error)
+            return false
         }
     }
 
@@ -159,8 +165,9 @@ final class NotesTemplateEditorModel {
 
     func isTaken(_ name: String) -> Bool { savedNames.contains(name) }
 
-    /// Saves under `name`. Returns false, with the reason in `errorMessage`, when it can't.
+    /// Saves under `name`, with any JSON edits applied first. Returns false, with the reason in `errorMessage`, when it can't.
     func save(as name: String, replacing: Bool) -> Bool {
+        if isEditingJSON, !applyJSON() { return false }
         do {
             _ = try store.save(name: name, template: draft.template(), force: replacing)
             openName = name
@@ -170,7 +177,7 @@ final class NotesTemplateEditorModel {
             show("Saved as “\(name)”")
             return true
         } catch {
-            errorMessage = Self.message(error)
+            fail("The template wasn't saved", error)
             reloadNames()
             return false
         }
@@ -185,7 +192,7 @@ final class NotesTemplateEditorModel {
             savedDraft = .untitled()
             show("Deleted “\(name)”")
         } catch {
-            errorMessage = Self.message(error)
+            fail("“\(name)” wasn't deleted", error)
         }
         reloadNames()
     }
@@ -202,6 +209,11 @@ final class NotesTemplateEditorModel {
             try? await Task.sleep(for: .seconds(4))
             if self?.notice == text { self?.notice = nil }
         }
+    }
+
+    func fail(_ title: String, _ error: Error) {
+        errorTitle = title
+        errorMessage = Self.message(error)
     }
 
     private static func message(_ error: Error) -> String {

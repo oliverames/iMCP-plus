@@ -93,6 +93,16 @@ struct NotesTemplateEditor: View {
         } detail: {
             HSplitView {
                 TemplateRuleEditor(model: model)
+                    .disabled(model.isEditingJSON)
+                    .safeAreaInset(edge: .top, spacing: 0) {
+                        if model.isEditingJSON {
+                            Label("Apply or discard your JSON edits to change rules here.", systemImage: "curlybraces")
+                                .font(.callout)
+                                .foregroundStyle(.secondary)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .padding(12)
+                        }
+                    }
                     .frame(minWidth: 320, idealWidth: 420, maxWidth: .infinity, maxHeight: .infinity)
                 TemplatePreview(model: model)
                     .frame(minWidth: 300, idealWidth: 480, maxWidth: .infinity, maxHeight: .infinity)
@@ -124,7 +134,7 @@ struct NotesTemplateEditor: View {
             Text("AI apps can no longer export with this template. It stays open here until you close it.")
         }
         .alert(
-            "That didn't work",
+            model.errorTitle,
             // The save sheet shows its own errors.
             isPresented: Binding(
                 get: { model.errorMessage != nil && !isSaving },
@@ -225,7 +235,7 @@ struct NotesTemplateEditor: View {
         }
         ToolbarItem {
             Button("Save…") { startSaving() }
-                .disabled(model.problem != nil)
+                .disabled(model.problem != nil && !model.isEditingJSON)
                 .help("Save this template (⌘S)")
         }
     }
@@ -235,7 +245,7 @@ struct NotesTemplateEditor: View {
         Group {
             Button("Find Element") { isFinding = true }.keyboardShortcut("k")
             Button("Search Elements") { isSearchFocused = true }.keyboardShortcut("f")
-            Button("Save") { if model.problem == nil { startSaving() } }.keyboardShortcut("s")
+            Button("Save") { if model.problem == nil || model.isEditingJSON { startSaving() } }.keyboardShortcut("s")
             ForEach(Array(NotesTemplateEditorModel.Output.allCases.enumerated()), id: \.element) { index, output in
                 Button(output.rawValue) { model.output = output }
                     .keyboardShortcut(KeyEquivalent(Character(String(index + 1))))
@@ -247,6 +257,8 @@ struct NotesTemplateEditor: View {
 
     private func startSaving() {
         model.errorMessage = nil
+        // The JSON's own alert says what is wrong with it.
+        if model.isEditingJSON, !model.applyJSON() { return }
         model.reloadNames()
         isSaving = true
     }
@@ -524,7 +536,7 @@ private struct TemplatePreview: View {
                 label: "Template JSON"
             )
         case .changes:
-            changes
+            changes.disabled(model.isEditingJSON)
         }
     }
 
@@ -597,9 +609,14 @@ private struct TemplatePreview: View {
             case .json:
                 Toggle("All Rules", isOn: $model.showsFullJSON)
                     .toggleStyle(.checkbox)
+                    .disabled(model.isEditingJSON)
                     .help("Show all \(NotesTemplates.ruleIDs.count) rules, not only the ones you changed")
                 Button("Copy") { model.copy(model.jsonText, notice: "JSON copied") }
                 Button("Export…", action: exportJSON)
+                if model.isEditingJSON {
+                    Button("Discard") { model.refreshJSON() }
+                        .help("Go back to the JSON of the rules as they are")
+                }
                 Button("Apply") { model.applyJSON() }.disabled(!model.isEditingJSON)
             case .changes:
                 EmptyView()
@@ -619,7 +636,7 @@ private struct TemplatePreview: View {
             try Data(model.jsonText.utf8).write(to: url, options: .atomic)
             model.show("Exported “\(url.lastPathComponent)”")
         } catch {
-            model.errorMessage = error.localizedDescription
+            model.fail("“\(url.lastPathComponent)” wasn't exported", error)
         }
     }
 }

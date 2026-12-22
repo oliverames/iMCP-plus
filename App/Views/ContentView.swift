@@ -69,10 +69,14 @@ struct ContentView: View {
     }
 
     /// Informational lines under the server switch.
-    private var statusLines: [String] {
-        let providers = serverController.activePublicURLs.map(\.provider)
-        guard !providers.isEmpty else { return [] }
-        return ["Remote access: \(providers.joined(separator: ", "))"]
+    private var statusLines: [MenuStatusLine] {
+        let hub = serverController.hub
+        let otherMac = hub.serving.flatMap { $0 == hub.identity?.node ? nil : hub.macs.name(for: $0) }
+        return MenuStatusLine.remoteAccess(
+            up: serverController.activePublicURLs.map(\.provider),
+            down: serverController.remoteAccessProblem?.provider,
+            otherMacServing: hub.identity == nil ? nil : otherMac
+        )
     }
 
     var body: some View {
@@ -112,10 +116,18 @@ struct ContentView: View {
             .frame(minHeight: MenuMetrics.rowHeight)
             .padding(.horizontal, MenuMetrics.rowInset + MenuMetrics.edge)
             ForEach(status, id: \.self) { line in
-                Text(line)
-                    .foregroundStyle(.secondary)
-                    .padding(.horizontal, MenuMetrics.rowInset + MenuMetrics.edge)
-                    .frame(minHeight: MenuMetrics.rowHeight, alignment: .leading)
+                if line.isProblem {
+                    MenuRow(title: line.text, symbol: "exclamationmark.triangle.fill") {
+                        UserDefaults.standard.set(SettingsPane.remoteAccess.rawValue, forKey: "settingsPane")
+                        SettingsWindowController.shared.show()
+                        MenuBarController.shared.close()
+                    }
+                } else {
+                    Text(line.text)
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, MenuMetrics.rowInset + MenuMetrics.edge)
+                        .frame(minHeight: MenuMetrics.rowHeight, alignment: .leading)
+                }
             }
         case .services(let items):
             Text("Services")
@@ -300,15 +312,24 @@ private struct MenuSeparator: View {
 /// and it highlights under the pointer like a menu item.
 private struct MenuRow: View {
     let title: String
+    /// A symbol before the title, for something that needs attention.
+    var symbol: String?
     var isDisabled = false
     let action: () -> Void
 
     var body: some View {
         Button(action: action) {
-            Text(title)
-                .frame(maxWidth: .infinity, minHeight: MenuMetrics.rowHeight, alignment: .leading)
-                .padding(.horizontal, MenuMetrics.rowInset)
-                .contentShape(Rectangle())
+            HStack(spacing: 6) {
+                if let symbol {
+                    Image(systemName: symbol)
+                        .symbolRenderingMode(.multicolor)
+                        .accessibilityHidden(true)
+                }
+                Text(title)
+            }
+            .frame(maxWidth: .infinity, minHeight: MenuMetrics.rowHeight, alignment: .leading)
+            .padding(.horizontal, MenuMetrics.rowInset)
+            .contentShape(Rectangle())
         }
         .buttonStyle(MenuRowButtonStyle())
         .disabled(isDisabled)
@@ -322,6 +343,7 @@ private struct ServiceRow: View {
     let item: MenuServiceItem
     let config: ServiceConfig?
     @ObservedObject var serverController: ServerController
+    @Environment(\.accessibilityDifferentiateWithoutColor) private var differentiateWithoutColor
 
     var body: some View {
         Button {
@@ -334,6 +356,9 @@ private struct ServiceRow: View {
                 }
                 Text(item.name)
                 Spacer(minLength: 0)
+                if differentiateWithoutColor, item.isOn {
+                    Image(systemName: "checkmark").fontWeight(.semibold)
+                }
             }
             .frame(minHeight: MenuMetrics.serviceRowHeight)
             .padding(.horizontal, MenuMetrics.rowInset)
@@ -378,7 +403,7 @@ private struct MenuRowButtonStyle: ButtonStyle {
 // MARK: - Activity flyout
 
 /// The "Activity" row. Its recent tool calls open in a flyout beside the panel while the pointer is over the row,
-/// as a submenu does, because the panel stays open and a native submenu would not.
+/// as a submenu does, because the panel stays open and a native submenu would not. Pressing the row keeps them open.
 private struct ActivityMenuRow: View {
     @ObservedObject var serverController: ServerController
     let panel: MenuPanelController
@@ -387,22 +412,26 @@ private struct ActivityMenuRow: View {
     @State private var isHovering = false
 
     var body: some View {
-        HStack(spacing: 8) {
-            Text("Activity")
-            Spacer(minLength: 0)
-            Image(systemName: "chevron.right")
-                .fontWeight(.semibold)
-                .foregroundStyle(isHovering ? Color(nsColor: .selectedMenuItemTextColor) : .secondary)
+        Button {
+            ActivityFlyout.shared.toggle(
+                rowFrame: rowFrame,
+                menuWindow: panel.window,
+                services: serverController.computedServiceConfigs
+            )
+        } label: {
+            HStack(spacing: 8) {
+                Text("Activity")
+                Spacer(minLength: 0)
+                Image(systemName: "chevron.right")
+                    .fontWeight(.semibold)
+                    .foregroundStyle(isHovering ? Color(nsColor: .selectedMenuItemTextColor) : .secondary)
+            }
+            .frame(maxWidth: .infinity, minHeight: MenuMetrics.rowHeight, alignment: .leading)
+            .padding(.horizontal, MenuMetrics.rowInset)
+            .contentShape(Rectangle())
         }
-        .frame(maxWidth: .infinity, minHeight: MenuMetrics.rowHeight, alignment: .leading)
-        .padding(.horizontal, MenuMetrics.rowInset)
-        .foregroundStyle(isHovering ? Color(nsColor: .selectedMenuItemTextColor) : Color.primary)
-        .background(
-            RoundedRectangle(cornerRadius: MenuMetrics.highlightRadius, style: .continuous)
-                .fill(isHovering ? Color(nsColor: .controlAccentColor) : .clear)
-        )
+        .buttonStyle(MenuRowButtonStyle())
         .padding(.horizontal, MenuMetrics.edge)
-        .contentShape(Rectangle())
         .onGeometryChange(for: CGRect.self) {
             $0.frame(in: .global)
         } action: {
@@ -417,10 +446,8 @@ private struct ActivityMenuRow: View {
                 services: serverController.computedServiceConfigs
             )
         }
-        .accessibilityElement(children: .ignore)
         .accessibilityLabel("Activity")
         .accessibilityHint("Shows recent tool calls")
-        .accessibilityAddTraits(.isButton)
     }
 }
 
@@ -439,7 +466,7 @@ final class ActivityFlyoutModel: ObservableObject {
 
 /// A borderless panel that sits beside the menu panel and lists recent activity.
 /// It shows shortly after the pointer rests on the Activity row, and goes when the pointer leaves
-/// both the row and the flyout, or when the menu panel closes.
+/// both the row and the flyout, or when the menu panel closes. Pressing the row pins it, as `ActivityFlyoutState` says.
 @MainActor
 final class ActivityFlyout {
     static let shared = ActivityFlyout()
@@ -451,20 +478,28 @@ final class ActivityFlyout {
     private var showTask: Task<Void, Never>?
     private var hideTask: Task<Void, Never>?
     private var refreshTask: Task<Void, Never>?
-    private var isOverRow = false
-    private var isOverFlyout = false
+    private var state = ActivityFlyoutState()
 
     private static let width: CGFloat = 320
 
+    func toggle(rowFrame: CGRect, menuWindow: NSWindow?, services: [ServiceConfig]) {
+        state.togglePin()
+        guard state.isPinned else { return hide() }
+        showTask?.cancel()
+        hideTask?.cancel()
+        model.services = services
+        show(rowFrame: rowFrame, menuWindow: menuWindow)
+    }
+
     func rowHovered(_ hovering: Bool, rowFrame: CGRect, menuWindow: NSWindow?, services: [ServiceConfig]) {
-        isOverRow = hovering
+        state.isOverRow = hovering
         if hovering {
             hideTask?.cancel()
             model.services = services
             showTask?.cancel()
             showTask = Task { @MainActor [weak self] in
                 try? await Task.sleep(for: .milliseconds(120))
-                guard !Task.isCancelled, let self, self.isOverRow else { return }
+                guard !Task.isCancelled, let self, self.state.isOverRow else { return }
                 self.show(rowFrame: rowFrame, menuWindow: menuWindow)
             }
         } else {
@@ -474,7 +509,7 @@ final class ActivityFlyout {
     }
 
     fileprivate func flyoutHovered(_ hovering: Bool) {
-        isOverFlyout = hovering
+        state.isOverFlyout = hovering
         if hovering { hideTask?.cancel() } else { scheduleHide() }
     }
 
@@ -482,8 +517,7 @@ final class ActivityFlyout {
         showTask?.cancel()
         hideTask?.cancel()
         refreshTask?.cancel()
-        isOverRow = false
-        isOverFlyout = false
+        state.reset()
         panel?.orderOut(nil)
     }
 
@@ -491,7 +525,7 @@ final class ActivityFlyout {
         hideTask?.cancel()
         hideTask = Task { @MainActor [weak self] in
             try? await Task.sleep(for: .milliseconds(250))
-            guard !Task.isCancelled, let self, !self.isOverRow, !self.isOverFlyout else { return }
+            guard !Task.isCancelled, let self, self.state.shouldHide else { return }
             self.hide()
         }
     }
@@ -627,11 +661,14 @@ private struct ActivityEventRow: View {
             }
             Spacer(minLength: 4)
             if event.isWrite {
-                Image(systemName: "pencil").foregroundStyle(.secondary)
+                Image(systemName: "pencil")
+                    .foregroundStyle(.secondary)
+                    .accessibilityLabel("Changed")
             }
             if event.outcome != .succeeded {
                 Image(systemName: event.outcome == .denied ? "hand.raised.fill" : "exclamationmark.circle.fill")
                     .foregroundStyle(.red)
+                    .accessibilityLabel(event.outcome == .denied ? "Denied" : "Failed")
             }
             Text(event.timestamp, format: .relative(presentation: .numeric, unitsStyle: .abbreviated))
                 .foregroundStyle(.secondary)

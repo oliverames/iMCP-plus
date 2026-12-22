@@ -847,13 +847,32 @@ final class NotesOrganizeTests: XCTestCase {
         XCTAssertNotNil(model.errorMessage)
         XCTAssertEqual(model.draft, before)
 
+        // Typed JSON counts as a change, and nothing but Apply, Discard or Save replaces it.
+        model.open("mine")
+        let typed = model.jsonText.replacingOccurrences(of: "Mine", with: "Typed")
+        XCTAssertNotEqual(typed, model.jsonText)
+        model.jsonText = typed
+        model.isEditingJSON = true
+        XCTAssertTrue(model.isDirty)
+        model.showsFullJSON.toggle()
+        model.draft.description = "Changed elsewhere"
+        XCTAssertEqual(model.jsonText, typed)
+        model.jsonText = "not json"
+        XCTAssertFalse(model.save(as: "mine", replacing: true))
+        XCTAssertEqual(model.jsonText, "not json")
+        model.jsonText = typed
+        XCTAssertTrue(model.save(as: "mine", replacing: true))
+        XCTAssertFalse(model.isDirty)
+        model.open("mine")
+        XCTAssertEqual(model.draft.name, "Typed")
+
         // After a delete, what was open stays in the window and counts as unsaved.
         model.open("mine")
         XCTAssertEqual(model.openName, "mine")
         model.deleteOpen()
         XCTAssertEqual(model.savedNames, [])
         XCTAssertNil(model.openName)
-        XCTAssertEqual(model.draft.name, "Mine")
+        XCTAssertEqual(model.draft.name, "Typed")
         XCTAssertTrue(model.isDirty)
     }
 

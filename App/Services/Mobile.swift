@@ -1649,6 +1649,11 @@ actor MobileService: MobileBackend {
         }
     }
 
+    /// Forgets the calls this Mac recorded. Phones keep what they already have.
+    func clearActivity() async throws {
+        try await openActivityStore().clear()
+    }
+
     func activityEvents() async -> [MobileActivityEvent] {
         let store: MobileActivityStore
         do {

@@ -1606,7 +1606,7 @@ final class MessageService: NSObject, Service, NSOpenSavePanelDelegate {
         }
     }
 
-    private enum DatabaseAccessError: LocalizedError {
+    private enum DatabaseAccessError: LocalizedError, DeclinableError {
         case noBookmarkFound
         case securityScopeAccessFailed
         case invalidParticipants
@@ -1616,6 +1616,10 @@ final class MessageService: NSObject, Service, NSOpenSavePanelDelegate {
         case invalidFileSelected
         case fileNotReadable
         case queryFailed(String)
+
+        var isDeclined: Bool {
+            if case .userDeclinedAccess = self { true } else { false }
+        }
 
         var errorDescription: String? {
             switch self {
@@ -2607,6 +2611,10 @@ extension MessageService {
         let recipient: String
         let conversationID: String?
         let service: String
+        var participantCount = 1
+
+        /// Says how many people a group has, since a long list scrolls.
+        var recipientLabel: String { participantCount > 1 ? "To (\(participantCount) people)" : "To" }
     }
 
     /// A conversation's details from chat.db.
@@ -2639,7 +2647,12 @@ extension MessageService {
             if !name.isEmpty {
                 recipient = "\(name) (\(participants))"
             }
-            return SendTarget(recipient: recipient, conversationID: id, service: service)
+            return SendTarget(
+                recipient: recipient,
+                conversationID: id,
+                service: service,
+                participantCount: chat.participants.count
+            )
         }
     }
 
@@ -2689,7 +2702,7 @@ extension MessageService {
     ) -> OutboundConfirmationRequest {
         let to = recipientLine(for: request.destination, target: target, chat: chat, contactName: contactName)
         var details: [OutboundConfirmationRequest.Detail] = [
-            .init(label: "To", value: to, maxLength: recipientLineLength)
+            .init(label: target.recipientLabel, value: to, maxLength: recipientLineLength)
         ]
         if let conversationID = target.conversationID {
             details.append(.init(label: "Conversation", value: conversationID, isIdentifier: true, maxLength: 200))
@@ -2961,7 +2974,7 @@ extension MessageService {
     ) -> OutboundConfirmationRequest {
         let to = recipientLine(for: request.destination, target: target, chat: chat, contactName: contactName)
         var details: [OutboundConfirmationRequest.Detail] = [
-            .init(label: "To", value: to, maxLength: recipientLineLength)
+            .init(label: target.recipientLabel, value: to, maxLength: recipientLineLength)
         ]
         if let conversationID = target.conversationID {
             details.append(.init(label: "Conversation", value: conversationID, isIdentifier: true, maxLength: 200))

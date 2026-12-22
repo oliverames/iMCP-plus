@@ -1,4 +1,4 @@
-import Foundation
+import SwiftUI
 import XCTest
 
 final class OutboundConfirmationTests: XCTestCase {
@@ -52,6 +52,24 @@ final class OutboundConfirmationTests: XCTestCase {
         XCTAssertEqual(empty.details.map(\.value), ["Morning", "Empty text"])
         XCTAssertNil(none.body)
         XCTAssertNil(empty.body)
+    }
+
+    /// The window has to fit on screen, or its buttons can't be reached.
+    @MainActor
+    func testALongRecipientListDoesNotMakeTheWindowTallerThanTheScreen() {
+        let people = (0 ..< 300).map { "+1555000\(1000 + $0)" }.joined(separator: ", ")
+        let view = OutboundConfirmationView(
+            request: OutboundConfirmationRequest(
+                action: "Send Message",
+                clientName: "Claude",
+                details: [.init(label: "To", value: people, maxLength: 4000)],
+                body: String(repeating: "A long message. ", count: 200)
+            ),
+            onApprove: {},
+            onDecline: {}
+        )
+        let size = NSHostingController(rootView: view).sizeThatFits(in: NSSize(width: 440, height: 10_000))
+        XCTAssertLessThan(size.height, 800)
     }
 
     /// Approves after running `whileOpen`, as if the person did something while the window was open.

@@ -481,7 +481,7 @@ final class VoiceMemosService: NSObject, Service, NSOpenSavePanelDelegate {
 
     // The server reports a tool's error by interpolating it,
     // so each error type describes itself with its readable message.
-    private enum RecordingsAccessError: LocalizedError, CustomStringConvertible {
+    private enum RecordingsAccessError: LocalizedError, CustomStringConvertible, DeclinableError {
         case noBookmarkFound
         case securityScopeAccessFailed
         case userDeclinedAccess
@@ -489,6 +489,10 @@ final class VoiceMemosService: NSObject, Service, NSOpenSavePanelDelegate {
         case accessNotGranted
         case invalidFolderSelected
         case fileNotReadable
+
+        var isDeclined: Bool {
+            if case .userDeclinedAccess = self { true } else { false }
+        }
 
         var description: String { localizedDescription }
 

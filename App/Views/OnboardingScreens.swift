@@ -170,6 +170,14 @@ struct ServicesScreen: View {
             .padding(.horizontal, OnboardingSpacing.medium)
             .frame(maxWidth: .infinity)
 
+            let failures = configs.compactMap { serverController.enableFailures[$0.id] }
+            if !failures.isEmpty {
+                VStack(spacing: OnboardingSpacing.small) {
+                    ForEach(failures) { ServiceEnableFailureRow(failure: $0) }
+                }
+                .padding(.horizontal, OnboardingSpacing.medium)
+            }
+
             VStack(spacing: OnboardingSpacing.small) {
                 FullDiskAccessRow(
                     hint: "Recommended for Messages, Notes, Safari, Mail, and Voice Memos."
@@ -234,7 +242,7 @@ struct ConnectAppsScreen: View {
             ScreenTitle(
                 title: "Connect your AI agent",
                 subtitle:
-                    "Add iMCP+ to Claude on this Mac, or copy your connector URL for Claude Web, Claude Duet, Muse and Gemini."
+                    "Add iMCP+ to Claude on this Mac, or copy your connector address for Claude Web, Claude Duet, Muse and Gemini."
             )
 
             VStack(spacing: 0) {
@@ -265,11 +273,14 @@ struct ConnectAppsScreen: View {
                         name: agent.name,
                         detail: publicURL != nil
                             ? agent.steps
-                            : "Needs a public address. Choose one in the previous step.",
+                            : model.navigator.usesHub
+                                ? "Your address isn't ready yet. Check Remote Access in Settings."
+                                : "Needs a public address. Choose one in the previous step.",
                         isSetUp: nil,
                         id: agent.id,
-                        buttonTitle: "Copy URL",
-                        action: { if let publicURL { copyToSettingsPasteboard(publicURL) } },
+                        buttonTitle: "Copy Address",
+                        action: {},
+                        copies: publicURL,
                         isEnabled: publicURL != nil
                     )
                 }
@@ -290,6 +301,7 @@ struct ConnectAppsScreen: View {
         id: String,
         buttonTitle: String,
         action: @escaping () -> Void,
+        copies text: String? = nil,
         isEnabled: Bool = true
     ) -> some View {
         HStack(spacing: OnboardingSpacing.medium) {
@@ -329,10 +341,16 @@ struct ConnectAppsScreen: View {
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            Button(buttonTitle, action: action)
-                .onboardingSecondary()
-                .disabled(!isEnabled)
-                .accessibilityIdentifier("onboarding.setUp.\(id)")
+            Group {
+                if let text {
+                    CopyButton(title: buttonTitle, accessibilityName: "\(buttonTitle) for \(name)", text: text)
+                } else {
+                    Button(buttonTitle, action: action)
+                }
+            }
+            .onboardingSecondary()
+            .disabled(!isEnabled)
+            .accessibilityIdentifier("onboarding.setUp.\(id)")
         }
         .padding(OnboardingSpacing.medium)
     }
@@ -520,7 +538,7 @@ struct IPhoneScreen: View {
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
-                    Button("Copy Pairing Link") { copyToSettingsPasteboard(code.url.absoluteString) }
+                    CopyButton(title: "Copy Pairing Link", text: code.url.absoluteString)
                         .onboardingSecondary()
                 } else {
                     ForEach(model.pairedDevices) { device in
@@ -530,7 +548,15 @@ struct IPhoneScreen: View {
                         )
                         .font(.headline)
                     }
-                    Button(model.pairedDevices.isEmpty ? "Show Pairing Code" : "Pair Another Device") {
+                    if model.pairingCodeExpired {
+                        Label("This code expired", systemImage: "clock.badge.xmark")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                    }
+                    Button(
+                        model.pairingCodeExpired
+                            ? "New Code" : model.pairedDevices.isEmpty ? "Show Pairing Code" : "Pair Another Device"
+                    ) {
                         model.beginPairing()
                     }
                     .onboardingSecondary()
@@ -575,13 +601,16 @@ struct DoneScreen: View {
 
     var body: some View {
         let progress = model.progress
+        let summary = DoneSummary(progress)
         VStack(spacing: OnboardingSpacing.large) {
-            DrawnStatusMark(kind: .success)
-            ScreenTitle(
-                title: "iMCP+ is ready",
-                subtitle: "Your AI apps can use what you turned on. iMCP+ lives in the menu bar.",
-                large: true
-            )
+            DrawnStatusMark(kind: summary.isReady ? .success : .attention)
+            ScreenTitle(title: summary.title, subtitle: summary.subtitle, large: true)
+            if !summary.isReady {
+                // Goes back to the first step that isn't done.
+                Button("Continue Setup") { model.reset(mode: .finishSetup) }
+                    .onboardingSecondary()
+                    .accessibilityIdentifier("onboarding.continueSetup")
+            }
 
             VStack(alignment: .leading, spacing: OnboardingSpacing.small) {
                 summaryRow(

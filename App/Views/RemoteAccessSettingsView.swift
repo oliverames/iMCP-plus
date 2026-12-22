@@ -14,7 +14,12 @@ struct RemoteAccessSettingsView: View {
     @State private var isConfirmingCloudflareLogOut = false
     @State private var isChangingCloudflareAddress = false
     @State private var isShowingTailscaleSignIn = false
+    @State private var domainRefresh = DomainRefresh.idle
     @StateObject private var tailscaleAccess = TailscaleAccessController()
+
+    private enum DomainRefresh {
+        case idle, running, done, failed
+    }
 
     init(serverController: ServerController) {
         self.serverController = serverController
@@ -123,13 +128,42 @@ struct RemoteAccessSettingsView: View {
                         SettingsIcon(symbol: "globe", color: .blue)
                     }
                 }
+                // Without the permission, the guidance above already says what to do.
+                if remote.remoteSelection == .funnel, endpoint.funnelCapabilityGranted != false,
+                    case .failed(let reason) = endpoint.funnel
+                {
+                    LabeledContent {
+                        if let url = TailscaleEnablementLink.url(in: reason) {
+                            Button("Open Tailscale") { remote.openTailscalePage(url) }
+                        } else {
+                            Button("Try Again") { serverController.restartRemoteAccessNode() }
+                        }
+                    } label: {
+                        RowLabel(title: "The public address didn't turn on", subtitle: reason, subtitleLines: 6) {
+                            SettingsIcon(symbol: "exclamationmark.triangle.fill", color: .red)
+                        }
+                    }
+                }
                 logOutOfTailscaleButton
             case .needsApproval:
                 RowLabel(title: "Waiting for approval", subtitle: "An admin of your tailnet needs to approve iMCP+") {
                     SettingsIcon(symbol: "hourglass", color: .orange)
                 }
                 logOutOfTailscaleButton
-            default:
+            case .starting:
+                tailscaleProgress("Connecting to Tailscale…")
+            case .loggingOut:
+                tailscaleProgress("Signing out…")
+            case .failed(let reason):
+                LabeledContent {
+                    Button("Try Again") { serverController.restartRemoteAccessNode() }
+                } label: {
+                    RowLabel(title: "Tailscale couldn't connect", subtitle: reason, subtitleLines: 6) {
+                        SettingsIcon(symbol: "exclamationmark.triangle.fill", color: .red)
+                    }
+                }
+                logOutOfTailscaleButton
+            case .off, .needsLogin:
                 LabeledContent {
                     Button("Sign In…") { isShowingTailscaleSignIn = true }
                         .buttonStyle(.borderedProminent)
@@ -149,6 +183,16 @@ struct RemoteAccessSettingsView: View {
         }
     }
 
+    private func tailscaleProgress(_ title: String) -> some View {
+        LabeledContent {
+            ProgressView().controlSize(.small)
+        } label: {
+            RowLabel(title: title) {
+                SettingsIcon(symbol: "lock.shield", color: .gray)
+            }
+        }
+    }
+
     private var logOutOfTailscaleButton: some View {
         Button {
             isConfirmingTailscaleLogOut = true
@@ -164,14 +208,14 @@ struct RemoteAccessSettingsView: View {
         if let url = serverController.activePublicURLs.first?.url {
             Section {
                 LabeledContent {
-                    Button("Copy") { copyToSettingsPasteboard(url) }
+                    CopyButton(accessibilityName: "Copy connector address", text: url)
                 } label: {
                     RowLabel(title: "Connector address", subtitle: url) {
                         SettingsIcon(symbol: "link", color: .teal)
                     }
                 }
             } header: {
-                Text("Public address")
+                Text("Public Address")
             }
         }
     }
@@ -180,8 +224,10 @@ struct RemoteAccessSettingsView: View {
         Section {
             ForEach(RemoteSetupInstructions.allCases, id: \.self) { instructions in
                 LabeledContent {
-                    Button("Copy") { copyToSettingsPasteboard(instructions.text) }
-                        .accessibilityLabel("Copy \(instructions.title) instructions")
+                    CopyButton(
+                        accessibilityName: "Copy \(instructions.title) instructions",
+                        text: instructions.text
+                    )
                 } label: {
                     RowLabel(title: "\(instructions.title) instructions") {
                         SettingsIcon(symbol: "terminal", color: .gray)
@@ -189,7 +235,7 @@ struct RemoteAccessSettingsView: View {
                 }
             }
         } header: {
-            Text("Set up with a coding agent")
+            Text("Set Up with a Coding Agent")
         } footer: {
             Text("Paste these into the coding agent you use, and it walks you through the setup.")
         }
@@ -265,7 +311,8 @@ struct RemoteAccessSettingsView: View {
                             if case .connected = cloudflare.state {
                                 Button("Change Address…") { isChangingCloudflareAddress = true }
                             }
-                            Button("Refresh Domains") { Task { await cloudflare.refreshZones() } }
+                            Button("Refresh Domains") { Task { await refreshDomains() } }
+                                .disabled(domainRefresh == .running)
                             Divider()
                             Button("Log Out of Cloudflare…", role: .destructive) {
                                 isConfirmingCloudflareLogOut = true
@@ -279,7 +326,7 @@ struct RemoteAccessSettingsView: View {
                         .accessibilityLabel("Cloudflare account actions")
                     }
                 } label: {
-                    RowLabel(title: "Cloudflare account", subtitle: "Signed in") {
+                    RowLabel(title: "Cloudflare account", subtitle: accountStatus) {
                         SettingsIcon(symbol: "person.crop.circle.fill", color: .orange)
                     }
                 }
@@ -293,6 +340,20 @@ struct RemoteAccessSettingsView: View {
         }
     }
 
+    private var accountStatus: String {
+        switch domainRefresh {
+        case .idle: "Signed in"
+        case .running: "Refreshing domains…"
+        case .done: "Signed in, domains updated"
+        case .failed: "Couldn't refresh the domains. Try again."
+        }
+    }
+
+    private func refreshDomains() async {
+        domainRefresh = .running
+        domainRefresh = await cloudflare.refreshZones() ? .done : .failed
+    }
+
     private var isHostnameDirty: Bool {
         guard let zone = cloudflare.selectedZone,
             let resolved = CloudflareTunnelController.resolvedHostname(
@@ -301,6 +362,19 @@ struct RemoteAccessSettingsView: View {
             )
         else { return false }
         return resolved != cloudflare.configuredHostname
+    }
+}
+
+extension ServerController {
+    /// The way into this Mac that is turned on and failed, if one did.
+    var remoteAccessProblem: RemoteAccessProblem? {
+        RemoteAccessProblem.find(
+            isTunnelOn: cloudflareTunnel.isEnabled,
+            tunnel: cloudflareTunnel.state,
+            isTailscaleOn: isRemoteAccessEnabled,
+            isFunnelOn: isRemoteAccessFunnelEnabled,
+            tailscale: remoteAccessState
+        )
     }
 }
 
@@ -325,9 +399,7 @@ private struct FunnelACLGuidanceView: View {
                 .font(.subheadline.weight(.medium))
                 .foregroundStyle(.orange)
             HStack {
-                Button("Copy Policy Snippet") {
-                    copyToSettingsPasteboard(snippet)
-                }
+                CopyButton(title: "Copy Policy Snippet", text: snippet)
                 Button("Open Tailscale Policy…") {
                     if let url = URL(string: "https://login.tailscale.com/admin/acls/file") {
                         openURL(url)
@@ -363,7 +435,7 @@ private struct HubSettingsSection: View {
             if let identity = hub.identity {
                 let address = FunnelPolicy.publicURL(host: identity.hubHost)
                 LabeledContent {
-                    Button("Copy") { copyToSettingsPasteboard(address) }
+                    CopyButton(accessibilityName: "Copy connector address", text: address)
                 } label: {
                     RowLabel(title: "Connector address", subtitle: address) {
                         SettingsIcon(symbol: "link", color: .teal)
@@ -373,14 +445,13 @@ private struct HubSettingsSection: View {
                     SettingsIcon(symbol: "arrow.triangle.branch", color: .blue)
                 }
                 if let code = hub.joinCode {
-                    Button {
-                        copyToSettingsPasteboard(code)
+                    LabeledContent {
+                        CopyButton(accessibilityName: "Copy join details", text: code)
                     } label: {
-                        RowLabel(title: "Copy Join Details") {
-                            SettingsIcon(symbol: "link", color: .teal)
+                        RowLabel(title: "Join details", subtitle: "Add another of your Macs to this hub with them") {
+                            SettingsIcon(symbol: "plus.circle.fill", color: .teal)
                         }
                     }
-                    .buttonStyle(.plain)
                 }
                 if isManuallyJoined(identity) {
                     Button {
@@ -449,10 +520,8 @@ private struct HubSettingsSection: View {
                 Text("Servers")
             } footer: {
                 Text(
-                    "The first server that answers serves AI apps, in this order. Drag a server to reorder it. "
-                        + "A paused server keeps sharing settings but serves nothing while another can. The iOS app's "
-                        + "tools are answered by your paired iPhone or iPad through the Mac it is connected to, ahead "
-                        + "of a Mac only while iOS ranks above it. Names show on every Mac."
+                    "The first server that is available answers AI apps. Drag to change the order. "
+                        + "A paused server answers only if no other can."
                 )
             }
             .task(id: draggingSource) {
@@ -572,12 +641,33 @@ private struct HubSettingsSection: View {
                 }
             }
         } label: {
-            RowLabel(title: hub.macs.name(for: node), subtitle: macSubtitle(node, identity: identity, paused: paused)) {
-                SettingsIcon(
-                    symbol: isThisMac ? "laptopcomputer" : "desktopcomputer",
-                    color: paused
-                        ? .gray : (macHealthy(node, identity: identity) && !needsTrust(node) ? .green : .orange)
-                )
+            VStack(alignment: .leading, spacing: 4) {
+                RowLabel(title: hub.macs.name(for: node), subtitle: macStatus(node, identity: identity, paused: paused))
+                {
+                    SettingsIcon(
+                        symbol: isThisMac ? "laptopcomputer" : "desktopcomputer",
+                        color: paused
+                            ? .gray : (macHealthy(node, identity: identity) && !needsTrust(node) ? .green : .orange)
+                    )
+                }
+                Group {
+                    if isThisMac, case .failed(let reason) = cloudflare.state {
+                        Text("The tunnel failed. \(reason)")
+                            .foregroundStyle(.red)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    if let key = macKey(node, identity: identity) {
+                        HStack(spacing: 6) {
+                            Text("Key").foregroundStyle(.secondary)
+                            Text(key).monospaced().textSelection(.enabled)
+                            CopyButton(accessibilityName: "Copy the key of \(hub.macs.name(for: node))", text: key)
+                                .buttonStyle(.link)
+                        }
+                    }
+                }
+                .font(.caption)
+                // Under the title, past the row's icon.
+                .padding(.leading, 42)
             }
         }
     }
@@ -613,7 +703,7 @@ private struct HubSettingsSection: View {
             RowLabel(
                 title: "iOS App",
                 subtitle: paused
-                    ? "Paused — this Mac answers instead"
+                    ? hub.serving.map { "Paused. \(hub.macs.name(for: $0)) answers instead" } ?? "Paused"
                     : "Paired iPhone or iPad tools, through the Mac it is connected to"
             ) {
                 SettingsIcon(symbol: "iphone", color: paused ? .gray : .green)
@@ -666,16 +756,23 @@ private struct HubSettingsSection: View {
         return "Its key is \(fingerprint). \(check) iMCP+ then shares settings and app approvals with it."
     }
 
-    /// How this Mac came to trust `node`'s key, and the key, to compare with that Mac's own line.
+    /// How this Mac came to trust `node`'s key.
     private func trustedText(_ node: String) -> String? {
-        guard let pinned = hub.trustStore.pins[node] else { return nil }
-        let how =
-            switch hub.trustStore.origins[node] {
-            case .automatic: "trusted automatically on first use"
-            case .owner: "trusted by you"
-            case nil: "trusted"
-            }
-        return "\(how), key \(HubSigning.fingerprint(pinned))"
+        guard hub.trustStore.pins[node] != nil else { return nil }
+        return switch hub.trustStore.origins[node] {
+        case .automatic: "trusted automatically on first use"
+        case .owner: "trusted by you"
+        case nil: "trusted"
+        }
+    }
+
+    /// The fingerprint of a Mac's key, to compare with what that Mac shows for itself.
+    private func macKey(_ node: String, identity: HubIdentity) -> String? {
+        if node == identity.node { return hub.signingPublicKey.map(HubSigning.fingerprint) }
+        switch trust(of: node) {
+        case .notTrusted(let fingerprint), .keyChanged(let fingerprint): return fingerprint
+        default: return hub.trustStore.pins[node].map(HubSigning.fingerprint)
+        }
     }
 
     private func macHealthy(_ node: String, identity: HubIdentity) -> Bool {
@@ -683,25 +780,34 @@ private struct HubSettingsSection: View {
         return isRecent(hub.peers.first { $0.node == node }?.lastSeen)
     }
 
-    /// The Mac's node name when a nickname hides it, then this Mac's tunnel and sync, or when another Mac was seen.
-    private func macSubtitle(_ node: String, identity: HubIdentity, paused: Bool) -> String {
+    /// This Mac's tunnel and sync, or when another Mac was seen and whether it is trusted.
+    /// The address comes last, since it is the part to lose when the line is too long.
+    private func macStatus(_ node: String, identity: HubIdentity, paused: Bool) -> String {
         var parts: [String] = []
-        if hub.macs.name(for: node) != node { parts.append(node) }
+        if paused { parts.append("Paused") }
         if node == identity.node {
             parts.append("This Mac")
-            parts.append(thisMacText(identity))
-            if let key = hub.signingPublicKey { parts.append("key \(HubSigning.fingerprint(key))") }
+            switch cloudflare.state {
+            case .connected: parts.append("tunnel up")
+            case .failed: parts.append("tunnel down")
+            case .off: parts.append("tunnel off")
+            default: parts.append("tunnel starting")
+            }
+            if let synced = hub.lastSync {
+                parts.append("synced \(synced.formatted(.relative(presentation: .named)))")
+            }
+            parts.append(identity.nodeHost)
         } else {
             parts.append(seenText(hub.peers.first { $0.node == node }?.lastSeen))
             switch trust(of: node) {
-            case .notTrusted(let fingerprint): parts.append("not trusted, key \(fingerprint)")
-            case .keyChanged(let fingerprint): parts.append("key changed to \(fingerprint), not trusted")
+            case .notTrusted: parts.append("not trusted")
+            case .keyChanged: parts.append("its key changed, not trusted")
             case .noKey: parts.append("not trusted until iMCP+ is updated on it")
             case .trusted: if let text = trustedText(node) { parts.append(text) }
             case nil: break
             }
+            if hub.macs.name(for: node) != node { parts.append(node) }
         }
-        if paused { parts.append("paused") }
         return parts.joined(separator: ", ")
     }
 
@@ -723,18 +829,6 @@ private struct HubSettingsSection: View {
         guard let serving = hub.serving else { return "Not known yet" }
         let name = hub.macs.name(for: serving)
         return serving == identity.node ? "This Mac (\(name))" : name
-    }
-
-    private func thisMacText(_ identity: HubIdentity) -> String {
-        let tunnel: String =
-            switch cloudflare.state {
-            case .connected: "tunnel up"
-            case .failed(let reason): "tunnel failed: \(reason)"
-            case .off: "tunnel off"
-            default: "tunnel starting"
-            }
-        guard let synced = hub.lastSync else { return "\(identity.nodeHost), \(tunnel)" }
-        return "\(identity.nodeHost), \(tunnel), synced \(synced.formatted(.relative(presentation: .named)))"
     }
 
     private func isRecent(_ date: Date?) -> Bool {
@@ -868,7 +962,7 @@ private struct TailscaleSignInSheet: View {
                     Label("Public address ready", systemImage: "checkmark.circle.fill")
                         .foregroundStyle(.green)
                     Spacer()
-                    Button("Copy Address") { copyToSettingsPasteboard(url) }
+                    CopyButton(title: "Copy Address", text: url)
                 }
             } else {
                 Text("No Tailscale account? Signing in creates one on the free Personal plan.")

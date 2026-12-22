@@ -2144,6 +2144,17 @@ actor RemoteAccessServer {
         toolListDefaults.dictionary(forKey: Self.fetchedToolListsKey) as? [String: String] ?? [:]
     }
 
+    /// The tokens and grants whose last fetched tool list isn't the current one.
+    /// The others may still use an older copy, which iMCP can't see.
+    func outdatedToolLists() async -> Set<UUID> {
+        var outdated: Set<UUID> = []
+        for (key, fetched) in fetchedToolLists {
+            guard let id = UUID(uuidString: key), let digest = await toolListDigest?(id) else { continue }
+            if digest != fetched { outdated.insert(id) }
+        }
+        return outdated
+    }
+
     /// Records that a token or grant has the current tool list, so its sessions are not told again.
     private func toolListWasFetched(by id: UUID) async {
         guard let digest = await toolListDigest?(id) else { return }

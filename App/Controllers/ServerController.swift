@@ -443,9 +443,9 @@ final class ServerController: ObservableObject {
     /// The apps that the owner approved through OAuth, for Settings.
     let oauthConnections = OAuthConnectionsModel()
     /// Manages Cloudflare Tunnel login, API provisioning, and `cloudflared` process lifecycle.
-    let cloudflareTunnel = CloudflareTunnelController()
+    let cloudflareTunnel = CloudflareTunnelController(defaults: connectionDefaults)
     /// The hub Worker at the shared address: this Mac's heartbeats, shared settings and shared OAuth grants.
-    private(set) lazy var hub = HubController(tunnel: cloudflareTunnel)
+    private(set) lazy var hub = HubController(tunnel: cloudflareTunnel, defaults: Self.connectionDefaults)
     private var cloudflareCancellables: Set<AnyCancellable> = []
     /// Applies remote access settings in the order that they change.
     private var remoteAccessConfigurationTask: Task<Void, Never>?
@@ -455,6 +455,9 @@ final class ServerController: ObservableObject {
     private(set) lazy var permissionCheck = PermissionCheckModel { [weak self] in
         PermissionRequirement.all(for: self?.computedServiceConfigs ?? [])
     }
+
+    /// Why each service that the person last tried to turn on is still off.
+    @Published private(set) var enableFailures: [String: ServiceEnableFailure] = [:]
 
     var computedServiceConfigs: [ServiceConfig] {
         ServiceRegistry.configureServices(
@@ -605,34 +608,47 @@ final class ServerController: ObservableObject {
         Task { await networkManager.updateServiceBindings(self.currentServiceBindings) }
     }
 
-    /// Turns a service on or off. Home access is only asked for with Allow,
-    /// so turning Home on without it opens the Home settings, unless the caller shows Allow itself.
-    func setService(_ config: ServiceConfig, enabled: Bool, showsHomeSettings: Bool = true) {
+    /// Turns a service on or off. A service that can't turn on opens its settings, which say why,
+    /// unless the caller shows `enableFailures` itself.
+    func setService(_ config: ServiceConfig, enabled: Bool, opensSettingsOnFailure: Bool = true) {
         Task {
-            await setServiceAndWait(config, enabled: enabled, showsHomeSettings: showsHomeSettings)
+            await setServiceAndWait(config, enabled: enabled, opensSettingsOnFailure: opensSettingsOnFailure)
         }
     }
 
     /// Turns a service on or off and waits for activation and binding updates to finish.
     /// Onboarding uses this to activate multiple services sequentially so macOS permission prompts don't collide.
-    func setServiceAndWait(_ config: ServiceConfig, enabled: Bool, showsHomeSettings: Bool = true) async {
+    func setServiceAndWait(_ config: ServiceConfig, enabled: Bool, opensSettingsOnFailure: Bool = true) async {
         objectWillChange.send()
         config.binding.wrappedValue = enabled
+        enableFailures[config.id] = nil
 
         if enabled, await !config.isActivated {
-            do {
-                if config.service is HomeService {
-                    if try await !HomeService.shared.activateAskingUser() {
-                        self.objectWillChange.send()
-                        config.binding.wrappedValue = false
+            var isWaitingForLoginItems = false
+            let result = await ServiceEnableFailure.activating(
+                serviceID: config.id,
+                name: config.name,
+                refusal: { ServiceEnableFailure.refusal(for: config.service, after: $0) },
+                activate: {
+                    if config.service is HomeService {
+                        if try await !HomeService.shared.activateAskingUser() {
+                            isWaitingForLoginItems = true
+                            throw HomeService.SetupError.needsApproval
+                        }
+                    } else {
+                        try await config.service.activate()
                     }
-                } else {
-                    try await config.service.activate()
                 }
-            } catch {
+            )
+            if !result.isOn {
                 self.objectWillChange.send()
                 config.binding.wrappedValue = false
-                if showsHomeSettings, (error as? HomeService.SetupError)?.needsHomeAccess == true {
+            }
+            if let failure = result.failure {
+                enableFailures[config.id] = failure
+                AccessibilityNotification.Announcement(failure.message).post()
+                // Home already opened Login Items, which this must not cover.
+                if opensSettingsOnFailure, !isWaitingForLoginItems {
                     UserDefaults.standard.set(
                         SettingsPane.service(config.id).rawValue,
                         forKey: "settingsPane"
@@ -746,6 +762,11 @@ final class ServerController: ObservableObject {
         ServiceRegistry.services.flatMap(\.tools)
     }
 
+    /// The tokens and grants whose last fetched tool list isn't the current one.
+    func outdatedToolLists() async -> Set<UUID> {
+        await networkManager.outdatedToolLists()
+    }
+
     /// Each service's tools, in Settings order, with Utilities last.
     var toolGroups: [ToolGroup] {
         var groups = computedServiceConfigs.map { ToolGroup(name: $0.name, tools: $0.service.tools) }
@@ -841,12 +862,24 @@ final class ServerController: ObservableObject {
         }
     }
 
+    /// An Xcode preview runs beside the installed app and shares its defaults and keychain,
+    /// so it never joins the hub or changes the tunnel's sign-in.
+    static let isPreview = ProcessInfo.processInfo.environment["XCODE_RUNNING_FOR_PREVIEWS"] == "1"
+
+    private static var connectionDefaults: UserDefaults {
+        #if DEBUG
+            if isPreview, let defaults = UserDefaults(suiteName: "previews") { return defaults }
+        #endif
+        return .standard
+    }
+
     /// Debug captures of Settings draw the views only, so nothing connects to the network.
     static var isCapturingSettings: Bool {
         #if DEBUG
-            ProcessInfo.processInfo.arguments.contains {
-                $0.hasPrefix("--snapshot-settings=") || $0.hasPrefix("--snapshot-onboarding")
-            }
+            isPreview
+                || ProcessInfo.processInfo.arguments.contains {
+                    $0.hasPrefix("--snapshot-settings=") || $0.hasPrefix("--snapshot-onboarding")
+                }
         #else
             false
         #endif
@@ -1302,7 +1335,8 @@ final class ServerController: ObservableObject {
         Task { await HomeService.shared.carryOverHomeAccess(isHomeOn: isHomeOn) }
 
         // No client can still read the image files that an earlier launch wrote.
-        PhotosService.removeAllReferenceFiles()
+        // A capture runs beside the app, whose clients can.
+        if !Self.isCapturingSettings { PhotosService.removeAllReferenceFiles() }
 
         // A tool that a client adds shows in Settings and in clients' lists at once.
         TerminalService.shared.onToolsChanged = { [weak self] in
@@ -2009,6 +2043,11 @@ actor ServerNetworkManager {
     func preferredPublicHost() async -> String? {
         await remoteAccessIfStarted?.preferredPublicHost
     }
+
+    func outdatedToolLists() async -> Set<UUID> {
+        await remoteAccessIfStarted?.outdatedToolLists() ?? []
+    }
+
     /// The HTTP server for clients on other devices, created when first needed.
     var remoteAccess: RemoteAccessServer {
         if let remoteAccessIfStarted { return remoteAccessIfStarted }
@@ -3192,18 +3231,31 @@ actor ServerNetworkManager {
     extension ServerController {
         /// Screenshots only: shows a Tailscale state without starting the node or joining any network.
         func debugShowTailscale(_ scenario: String) {
+            var endpoint = RemoteAccessServer.Endpoint(
+                url: "http://imcp-mac.example.ts.net:4627/mcp",
+                dnsName: "imcp-mac.example.ts.net",
+                ipv4Address: "100.64.0.2"
+            )
             switch scenario {
             case "connected":
-                remoteAccessState = .running(
-                    RemoteAccessServer.Endpoint(
-                        url: "http://imcp-mac.example.ts.net:4627/mcp",
-                        dnsName: "imcp-mac.example.ts.net",
-                        ipv4Address: "100.64.0.2"
-                    )
+                remoteAccessState = .running(endpoint)
+            case "funnelfailed":
+                endpoint.funnel = .failed(
+                    "Funnel isn't turned on for your tailnet. To turn it on, visit https://login.tailscale.com/f/funnel?node=example"
                 )
+                remoteAccessState = .running(endpoint)
+            case "failed":
+                remoteAccessState = .failed("The node couldn't reach the control server at controlplane.tailscale.com.")
+            case "starting":
+                remoteAccessState = .starting
             default:
                 remoteAccessState = .needsLogin(URL(string: "https://login.tailscale.com/a/example"))
             }
+        }
+
+        /// Previews only: shows a service that macOS refused.
+        func debugShowEnableFailure(_ failure: ServiceEnableFailure) {
+            enableFailures[failure.serviceID] = failure
         }
     }
 #endif

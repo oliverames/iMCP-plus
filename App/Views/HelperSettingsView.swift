@@ -55,7 +55,10 @@ struct HelperSettingsView: View {
             Button("Cancel", role: .cancel) {}
         } message: {
             Text(
-                "iMCP+ Helper stops. Home, Terminal, and Voice Memos rename tools stop working until you turn it on again."
+                HelperOverview.turnOffMessage(
+                    names: uses(in: serverController.computedServiceConfigs)
+                        .filter { !$0.use.isOptional }.map(\.config.name)
+                )
             )
         }
     }
@@ -92,10 +95,7 @@ struct HelperSettingsView: View {
                     // macOS can refuse to register the helper on a Mac that never had it.
                     if case .notRegistered = status, let command = manualAgentCommand {
                         Text("If Turn On keeps failing, run this command in Terminal, then choose Turn On again.")
-                        Button("Copy Setup Command") {
-                            NSPasteboard.general.clearContents()
-                            NSPasteboard.general.setString(command, forType: .string)
-                        }
+                        CopyButton(title: "Copy Setup Command", text: command)
                     }
                 }
             } else {
@@ -218,7 +218,7 @@ struct HelperSettingsView: View {
 
     private func advancedSection(state: HomeHelperLocator.State, isBusy: Bool) -> some View {
         Section {
-            ExpandableRow(isExpanded: $showsAdvanced) {
+            ExpandableRow(name: "Advanced", isExpanded: $showsAdvanced) {
                 RowLabel(title: "Advanced") {
                     SettingsIcon(symbol: "wrench.and.screwdriver", color: .gray)
                 }
@@ -308,8 +308,7 @@ struct HelperSettingsView: View {
     /// The services in this build that use the helper, with their settings.
     private func uses(in configs: [ServiceConfig]) -> [UseRow] {
         HelperUse.all.compactMap { use in
-            if use.engine != nil { return nil }
-            guard let config = configs.first(where: { $0.id == use.serviceID }) else { return nil }
+            guard use.engine == nil, let config = configs.first(where: { $0.id == use.serviceID }) else { return nil }
             return UseRow(use: use, config: config)
         }
     }
