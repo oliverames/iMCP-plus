@@ -50,6 +50,7 @@ A song in a playlist is not a song in the library. Don't call `music_library_add
 - Reordering, replacing and removing duplicates stop when they find that the playlist changed, such as when a song syncs in. No song is lost, but the error says if some are now in the playlist twice. Read it, and ask the user before you take any out.
 - Moving a playlist out of its folder stops, and keeps the original, if the playlist changed while it was copied.
 - `music_playlist_replace_track` keeps the old song when it can't tell that the new entry is the one asked for (`matchedByPlace`). Both are then in the playlist: read it, and ask the user which one goes.
+- If the tools that change playlists or the library aren't listed, "Allow tools that make changes" for Music or this client's access is off. The `access` skill says which one it is.
 - Turning off "Allow tools that make changes" stops a change that is still under way. Songs that were already sent stay.
 - Catalog songs need an Apple Music subscription with Sync Library on.
 - If the result and a later read disagree, trust the later read.
