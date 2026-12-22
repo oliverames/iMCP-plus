@@ -1571,6 +1571,10 @@ actor RemoteAccessServer {
                 // Signing in again replaced the grant, so nothing can use its sessions any more.
                 await closeSessions(forToken: owner)
             }
+            // The client is starting over, so give it a new session: a restored one is already initialized.
+            if sessions[sessionID] == nil, message.method == "POST", Self.isInitializeRequest(message.body) {
+                return await startSession(with: request, caller: caller, peer: peer, validator: validator)
+            }
             if sessions[sessionID] == nil {
                 await restoreSession(sessionID, for: message, request, caller: caller, peer: peer, validator: validator)
             }

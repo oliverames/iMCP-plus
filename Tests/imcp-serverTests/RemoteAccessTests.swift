@@ -1679,7 +1679,7 @@ final class RemoteAccessAuthorizationTests: XCTestCase {
             ).accessToken
         }
         /// Pings in a session, or starts one when there is no ID.
-        func send(secret: String, sessionID: String? = nil) async -> MCP.HTTPResponse? {
+        func send(secret: String, sessionID: String? = nil, initialize: Bool = false) async -> MCP.HTTPResponse? {
             var headers = [
                 "Host": host,
                 "Authorization": "Bearer \(secret)",
@@ -1689,7 +1689,7 @@ final class RemoteAccessAuthorizationTests: XCTestCase {
             ]
             if let sessionID { headers[HTTPHeaderName.sessionID] = sessionID }
             let body =
-                sessionID == nil
+                sessionID == nil || initialize
                 ? #"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"test","version":"1"}}}"#
                 : #"{"jsonrpc":"2.0","id":2,"method":"ping"}"#
             let message = HTTPRequestMessage(
@@ -1723,6 +1723,12 @@ final class RemoteAccessAuthorizationTests: XCTestCase {
         let removed = await send(secret: third, sessionID: sessionID)
         XCTAssertEqual(removed?.statusCode, 200)
         XCTAssertEqual(removed?.headers[HTTPHeaderName.sessionID], sessionID)
+
+        // An initialize request starts a new session, even with the ID of one that is gone.
+        let oldSession = UUID().uuidString
+        let restarted = await send(secret: third, sessionID: oldSession, initialize: true)
+        XCTAssertEqual(restarted?.statusCode, 200)
+        XCTAssertNotEqual(restarted?.headers[HTTPHeaderName.sessionID], oldSession)
 
         // Another app is told to start a new session, and nobody can take over a session in use.
         let claude = try authority.register(name: "Claude", redirectURIs: ["https://claude.ai/cb"])
