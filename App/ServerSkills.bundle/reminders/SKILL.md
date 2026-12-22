@@ -47,7 +47,7 @@ Tags, rich links, flag and urgent state, sections, assignment, early reminders, 
 - `url` writes the URL field and, with private features on, also adds a rich link. Changing or clearing `url` on an update replaces or removes the rich link of the old one. `links` adds rich links beside existing ones; `set_links` replaces them all.
 - `assign` takes a sharee_id from `reminders_sharees`, an address, a name, or `me`. `me` works on a list the user owns; if it is refused on someone else's list, ask which person they are and pass that sharee_id. `messaging_contact` takes a phone number, an email, a name from Contacts, or a contact's identifier from `contacts_search`. When several contacts share a name the call is refused with their identifiers: ask the user which one.
 - `section`, `section_id`, or `new_section` puts the reminder in a section of its list. With `smart_list` or `smart_list_id` beside it, the section is one of that custom smart list's; the smart list alone is refused, since it only says where the section is.
-- On an update, `alarm` changes only the time alarms and `location_alarm` only the location alarms; `alarms` replaces every alarm.
+- On an update, `alarm` changes only the time alarms, the location alarm argument only the location alarms, and `alarms` replaces every alarm.
 - For a location alarm, check the address with `reminders_resolve_location` first. "Home" is a label, not an address: ask the user for the address.
 - Share only with the list's owner inviting: `reminders_list_sharing` asks the person on the Mac every time.
 
