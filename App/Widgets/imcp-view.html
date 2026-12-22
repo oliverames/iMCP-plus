@@ -18,18 +18,30 @@ body {
   --cell: light-dark(#ffffff, #1c1c1e);
   --label: light-dark(#000000, #ffffff);
   --ink: light-dark(#3a3a3c, #e5e5ea);
-  --text2: light-dark(rgba(60,60,67,.6), rgba(235,235,245,.6));
+  --text2: light-dark(rgba(60,60,67,.76), rgba(235,235,245,.6));
   --text3: light-dark(rgba(60,60,67,.3), rgba(235,235,245,.3));
   --line: light-dark(rgba(60,60,67,.18), rgba(84,84,88,.6));
   --sep: light-dark(rgba(60,60,67,.12), rgba(84,84,88,.45));
   --code-bg: light-dark(rgba(0,0,0,.045), rgba(255,255,255,.07));
   --mono: ui-monospace, "SF Mono", Menlo, monospace;
-  --blue: light-dark(#007aff, #0a84ff);
-  --red: light-dark(#ff3b30, #ff453a);
+  --blue: light-dark(#0068d6, #0a84ff);
+  --red: light-dark(#d70015, #ff453a);
+  --orange: light-dark(#a04400, #ff9f0a);
   --yellow: #ffd60a;
   --yellow-deep: #ffbf00;
   color: var(--label);
 }
+@media (prefers-contrast: more) {
+  body {
+    --text2: var(--label);
+    --text3: light-dark(rgba(60,60,67,.76), rgba(235,235,245,.6));
+    --line: light-dark(rgb(60,60,67), rgb(235,235,245));
+    --sep: var(--line);
+    --red: light-dark(#d70015, #ff6961);
+  }
+}
+/* Read aloud, not drawn. */
+.vh { position: absolute; width: 1px; height: 1px; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .card { position: relative; overflow: hidden; background: var(--bg); border: 1px solid var(--line); border-radius: 18px; }
 .slim { padding: 6px 2px; font-size: 12.5px; color: var(--text2); }
 .empty { padding: 18px; font-size: 13px; color: var(--text2); text-align: center; }
@@ -173,7 +185,7 @@ body {
 .mac .row { display: flex; gap: 10px; padding: 8px 16px 9px 10px; position: relative; }
 .mac .row + .row::before { content: ""; position: absolute; top: 0; left: var(--inset, 30px); right: 0; border-top: .5px solid var(--sep); }
 .mac .dotcol { flex: 0 0 10px; padding-top: 5px; }
-.mac .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--blue); }
+.mac .dot { display: block; width: 9px; height: 9px; border-radius: 50%; background: var(--blue); }
 .mac .main { flex: 1; min-width: 0; }
 .mac .line { display: flex; align-items: baseline; gap: 8px; min-width: 0; }
 .mac .who { font-weight: 700; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -203,6 +215,7 @@ body {
 .thread .to.convo { margin-top: 10px; padding-top: 10px; border-top: 0.5px solid var(--sep); }
 .thread .sendrow { display: flex; justify-content: flex-end; margin-top: 8px; }
 .thread button.send { font: inherit; font-size: 13px; font-weight: 600; color: #fff; background: #0a84ff; border: 0; border-radius: 14px; padding: 6px 18px; cursor: pointer; }
+.thread button.send[aria-disabled="true"] { opacity: .5; cursor: progress; }
 .thread button.send:focus-visible { outline: 2px solid #0a84ff; outline-offset: 2px; }
 .thread .stamp { text-align: center; font-size: 11px; color: var(--text2); margin: 10px 0 6px; }
 .thread .stamp b { font-weight: 600; }
@@ -249,7 +262,7 @@ body {
 .reminders button.rcircle { padding: 0; background: none; cursor: pointer; font: inherit; color: inherit; }
 .reminders button.rcircle:focus-visible { outline: 2px solid #007aff; outline-offset: 2px; }
 .reminders button.rcircle.busy { opacity: 0.5; cursor: progress; }
-.reminders .rerror { color: #ff3b30; font-size: 12px; margin-top: 2px; }
+.reminders .rerror { color: var(--red); font-size: 12px; margin-top: 2px; }
 .reminders .rmain { min-width: 0; flex: 1; }
 .reminders .rtitle { font-size: 14px; line-height: 1.3; overflow-wrap: anywhere; }
 .reminders .rtitle.done { color: var(--text2); }
@@ -345,7 +358,7 @@ body {
 .mchange .mcname { font-size: 18px; font-weight: 700; line-height: 1.2; margin-top: 1px; overflow-wrap: anywhere; }
 .mchange .mcstatus { display: flex; align-items: center; gap: 5px; font-size: 12.5px; color: var(--text2); margin-top: 3px; }
 .mchange .mcstatus svg { flex: none; }
-.mchange .mcstatus.mcwarn { color: #ff9500; }
+.mchange .mcstatus.mcwarn { color: var(--orange); }
 .mchange .mcstatus.mcbad { color: var(--red); }
 .mchange .mcdelta { flex: none; align-self: flex-start; font-size: 13px; font-weight: 700; padding: 3px 10px; border-radius: 999px;
   background: var(--label); color: var(--bg); font-variant-numeric: tabular-nums; }
@@ -362,7 +375,7 @@ body {
 .mchange .mctitle { font-size: 14px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .mchange .mcartist { font-size: 12.5px; color: var(--text2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin-top: 1px; }
 .mchange .mctag { flex: none; font-size: 12px; color: var(--text2); }
-.mchange .mctag.pending { color: #ff9500; }
+.mchange .mctag.pending { color: var(--orange); }
 .mchange .mctag.failed { color: var(--red); }
 .mchange .mcfoot { padding: 10px 16px 12px; font-size: 12px; color: var(--text2); border-top: .5px solid var(--sep); }
 .mchange[data-long]:not([data-expanded]) .mcrow.extra { display: none; }
@@ -396,13 +409,14 @@ body {
 </head>
 <body>
 <div id="root"></div>
+<div id="spoken" class="vh" role="status"></div>
 <script>
 (() => {
   "use strict";
   // Draws iMCP results like the Apple apps. The result's _meta[VIEW_KEY] names the kind,
   // and the data is the same JSON text the model reads. Nothing here reaches the network.
   const VIEW_KEY = "imcp/view";
-  const root = document.getElementById("root");
+  const root = document.getElementById("root"), spoken = document.getElementById("spoken");
   let locale = navigator.language || "en-US";
 
   const el = (tag, cls, ...kids) => {
@@ -410,6 +424,12 @@ body {
     if (cls) node.className = cls;
     for (const kid of kids) if (kid != null && kid !== "") node.append(kid);
     return node;
+  };
+  // A sign that stands for a word, with the word for a screen reader.
+  const mark = (cls, word, sign) => {
+    const drawn = el("span", null, sign);
+    drawn.setAttribute("aria-hidden", "true");
+    return el("span", cls, drawn, el("span", "vh", word));
   };
   const svg = (markup) => {
     const t = document.createElement("template");
@@ -429,9 +449,11 @@ body {
   function moreButton(card, label) {
     const button = el("button", "more", label || "Show more");
     button.type = "button";
+    button.setAttribute("aria-expanded", String(card.hasAttribute("data-expanded")));
     button.addEventListener("click", () => {
       const expanded = card.hasAttribute("data-expanded");
       card.toggleAttribute("data-expanded", !expanded);
+      button.setAttribute("aria-expanded", String(!expanded));
       button.textContent = expanded ? (label || "Show more") : "Show less";
     });
     return button;
@@ -597,9 +619,11 @@ body {
     const clip = el("div", "clip", el("h1", "title", title), noteBody(note.markdown.slice(0, 40000), title));
     const more = el("button", "notemore", "Show more");
     more.type = "button";
+    more.setAttribute("aria-expanded", "false");
     more.addEventListener("click", () => {
       const expanded = card.hasAttribute("data-expanded");
       card.toggleAttribute("data-expanded", !expanded);
+      more.setAttribute("aria-expanded", String(!expanded));
       more.textContent = expanded ? "Show more" : "Show less";
     });
     card.append(el("div", "sheet", clip, more));
@@ -951,9 +975,9 @@ body {
     for (const m of messages) {
       const unread = m.unread === true || m.isRead === false || m.read === false;
       const row = el("div", "row",
-        el("div", "dotcol", unread ? el("div", "dot") : null),
+        el("div", "dotcol", unread ? mark("dot", "Unread") : null),
         el("div", "main",
-          el("div", "line", el("span", "who", mailSender(m)), m.flagged === true ? el("span", "flag", "⚑") : null,
+          el("div", "line", el("span", "who", mailSender(m)), m.flagged === true ? mark("flag", "Flagged", "⚑") : null,
             el("span", "when", shortDate(m.dateReceived || m.dateSent || m.date || m.displayDate))),
           el("div", "subject", oneLine(m.subject, 300) || "No Subject"),
           m.preview || m.snippet || m.summary ? el("div", "preview", oneLine(m.preview || m.snippet || m.summary, 400)) : null));
@@ -1074,7 +1098,7 @@ body {
       const last = c.lastMessage || {};
       const preview = last.text ? oneLine(last.text, 300) : (last.hasAttachment ? "Attachment" : "");
       const row = el("div", "row",
-        el("div", "dotcol", Number(c.unreadCount) > 0 ? el("div", "dot") : null),
+        el("div", "dotcol", Number(c.unreadCount) > 0 ? mark("dot", "Unread") : null),
         el("div", "ava", c.isGroup ? "👥" : initialsOf(name)),
         el("div", "main",
           el("div", "line", el("span", "who", name), el("span", "when", shortDate(last.createdAt))),
@@ -1228,32 +1252,42 @@ body {
     const row = el("div", "sendrow", button);
     button.type = "button";
     button.setAttribute("aria-label", "Send to " + (name || "recipient"));
+    const tell = (text, failed) => {
+      status.className = "status" + (failed ? " missed" : "");
+      status.textContent = spoken.textContent = text;
+    };
+    // The button stays while the message goes out, so the focus stays with it. pressedDraft stops a second press.
+    const busy = (on) => { for (const name of ["aria-disabled", "aria-busy"]) on ? button.setAttribute(name, "true") : button.removeAttribute(name); };
+    const moveFocus = (node) => { node.tabIndex = -1; node.focus({ preventScroll: true }); };
     button.addEventListener("click", async () => {
       if (pressedDraft === draft.id) return;
       pressedDraft = draft.id;
-      row.remove();
-      status.className = "status";
-      status.textContent = "Sending…";
+      busy(true);
+      tell("Sending…");
       reportSize();
       let result = null;
       try {
         result = await callTool("messages_send_draft", typeof draft.key === "string" ? { draft: draft.id, key: draft.key } : { draft: draft.id });
       } catch (error) {
-        status.className = "status missed";
-        status.textContent = "No answer from iMCP+. Check Messages before sending this again.";
+        const focused = document.activeElement === button;
+        row.remove();
+        tell("No answer from iMCP+. Check Messages before sending this again.", true);
+        if (focused) moveFocus(status);
         reportSize();
         return;
       }
       const sent = result && !result.isError ? dataFrom(result) : null;
       if (sent) {
-        card.replaceWith(renderMessageSent(sent));
+        const focused = document.activeElement === button, after = renderMessageSent(sent);
+        card.replaceWith(after);
+        spoken.textContent = after.querySelector(".status").textContent;
+        if (focused) moveFocus(after);
         tellModel("The user pressed Send on the draft card, and the message to " + (name || "the recipient") + " was sent. Don't send it again.");
       } else {
         const reason = ((result && result.content || []).find((c) => c && c.type === "text") || {}).text;
-        status.className = "status missed";
-        status.textContent = oneLine(str(reason, 300).replace(/^Error: /, ""), 300) || "Not sent.";
+        tell(oneLine(str(reason, 300).replace(/^Error: /, ""), 300) || "Not sent.", true);
         pressedDraft = null;
-        card.append(row);
+        busy(false);
       }
       reportSize();
     });
@@ -1609,7 +1643,7 @@ body {
     const rows = el("div", "rows"); const nodes = [];
     for (const v of items) {
       const type = v.type === "faceTimeVideo" ? "FaceTime Video" : v.type === "faceTimeAudio" ? "FaceTime Audio" : "";
-      const row = el("div", "row", el("div", "dotcol", v.isRead === false ? el("div", "dot") : null),
+      const row = el("div", "row", el("div", "dotcol", v.isRead === false ? mark("dot", "Unread") : null),
         el("div", "main", el("div", "line", el("span", "who", oneLine(v.name || v.senderName, 120) || phoneText(v.sender) || "Unknown"),
           el("span", "when", shortDate(v.date))),
           el("div", "preview", [type, clock(v.durationSeconds)].filter(Boolean).join(" · "),
@@ -1669,7 +1703,7 @@ body {
     fav.style.background = hashColor(site);
     const when = page.lastVisited || page.dateAdded || page.date;
     const row = el("div", "row" + (opts && opts.current ? " current" : ""),
-      opts && opts.dots ? el("div", "dotcol", page.unread ? el("div", "dot") : null) : null, fav,
+      opts && opts.dots ? el("div", "dotcol", page.unread ? mark("dot", "Unread") : null) : null, fav,
       el("div", "main", el("div", "line", el("span", "subject", oneLine(page.title, 200) || site || "Untitled"),
         when ? el("span", "when", shortDate(when)) : (page.visitCount ? el("span", "when", count(page.visitCount, "visit", "visits")) : null)),
         el("div", "host", site)));
@@ -1804,7 +1838,11 @@ body {
         paintCircle(button, done, tint);
         title.classList.toggle("done", done);
         const main = row && row.querySelector(".rmain");
-        if (main) main.append(el("div", "rerror", failure));
+        if (main) {
+          const error = el("div", "rerror", failure);
+          error.setAttribute("role", "alert");
+          main.append(error);
+        }
       } else {
         done = wanted;
       }
@@ -1823,11 +1861,11 @@ body {
     const due = dueText(r.dueDate, r.allDay);
     const bang = r.priority === "high" ? "!!! " : r.priority === "medium" ? "!! " : r.priority === "low" ? "! " : "";
     const title = el("div", "rtitle" + (done ? " done" : ""), bang ? tinted("rbang", bang, tint) : null, str(r.title, 300) || "New Reminder");
-    if (r.flagged === true) title.append(el("span", "rflag", " ⚑"));
+    if (r.flagged === true) title.append(" ", mark("rflag", "Flagged", "⚑"));
     const notes = str(r.notes, 400).split("\n")[0];
     const meta = [];
     if (due.text) meta.push(el("span", due.overdue && !done ? "missed" : null, due.text));
-    if (r.recurrence) meta.push(el("span", null, "↻"));
+    if (r.recurrence) meta.push(mark(null, "Repeats", "↻"));
     if (listName) meta.push(tinted(null, str(listName, 80), tint));
     const metaLine = meta.length ? el("div", "rmeta") : null;
     meta.forEach((m, i) => { if (i) metaLine.append(" · "); metaLine.append(m); });
@@ -3095,7 +3133,9 @@ body {
   function applyContext(context) {
     if (!context || typeof context !== "object") return;
     if (typeof context.locale === "string" && context.locale) locale = context.locale;
+    // A message may carry only what changed. Any other theme means to follow the system.
     if (context.theme === "light" || context.theme === "dark") document.documentElement.dataset.theme = context.theme;
+    else if ("theme" in context) delete document.documentElement.dataset.theme;
   }
 
   function reportSize() {
