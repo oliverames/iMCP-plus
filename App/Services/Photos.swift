@@ -782,9 +782,7 @@ final class PhotosService: Service {
             case .panorama: .photoPanorama
             case .hdr: .photoHDR
             case .depthEffect: .photoDepthEffect
-            // The Xcode 26 SDK does not declare `.photoAnimation`, although macOS 10.15 has it,
-            // so this uses its value, which the Xcode 27 SDK declares as `1 << 6`.
-            case .animation: PHAssetMediaSubtype(rawValue: 1 << 6)
+            case .animation: .photoAnimation
             case .spatial: .spatialMedia
             case .slomo: .videoHighFrameRate
             case .timelapse: .videoTimelapse
@@ -1261,41 +1259,31 @@ final class PhotosService: Service {
         var rating: Int?
     }
 
-    // The macOS 27 symbols are not in the Xcode 26 SDK, so each use needs
-    // `#if compiler(>=6.4)` as well as `#available`.
-    // Every Xcode 26 release has Swift 6.3 or earlier, and every Xcode 27 release has Swift 6.4 or later.
-
     /// Whether `photos_fetch` can match `query`, which needs the extended metadata of macOS 27.
     static var canMatchQuery: Bool {
-        #if compiler(>=6.4)
-            if #available(macOS 27, *) {
-                return true
-            }
-        #endif
+        if #available(macOS 27, *) {
+            return true
+        }
         return false
     }
 
     /// Fetches the extended metadata with the assets, on macOS 27 or later.
     private static func prefetchExtendedMetadata(_ options: PHFetchOptions) {
-        #if compiler(>=6.4)
-            if #available(macOS 27, *) {
-                options.prefetchAssetExtendedMetadata = true
-            }
-        #endif
+        if #available(macOS 27, *) {
+            options.prefetchAssetExtendedMetadata = true
+        }
     }
 
     /// The caption, keywords, and file name that `query` matches, or nil before macOS 27.
     private static func searchableMetadata(of asset: PHAsset) -> AssetMetadata? {
-        #if compiler(>=6.4)
-            if #available(macOS 27, *) {
-                let extended = asset.extendedMetadata
-                return AssetMetadata(
-                    filename: extended.originalFilename,
-                    caption: extended.caption,
-                    keywords: extended.keywords
-                )
-            }
-        #endif
+        if #available(macOS 27, *) {
+            let extended = asset.extendedMetadata
+            return AssetMetadata(
+                filename: extended.originalFilename,
+                caption: extended.caption,
+                keywords: extended.keywords
+            )
+        }
         return nil
     }
 
@@ -1304,19 +1292,17 @@ final class PhotosService: Service {
         if #available(macOS 26, *) {
             metadata.encodingFormat = asset.contentType.preferredMIMEType ?? asset.contentType.identifier
         }
-        #if compiler(>=6.4)
-            if #available(macOS 27, *) {
-                let extended = asset.extendedMetadata
-                metadata.filename = extended.originalFilename
-                metadata.caption = extended.caption
-                metadata.keywords = extended.keywords
-                metadata.contentSize = resource?.dataSize
-                if asset.rating != .unset {
-                    metadata.rating = asset.rating.rawValue
-                }
-                return metadata
+        if #available(macOS 27, *) {
+            let extended = asset.extendedMetadata
+            metadata.filename = extended.originalFilename
+            metadata.caption = extended.caption
+            metadata.keywords = extended.keywords
+            metadata.contentSize = resource?.dataSize
+            if asset.rating != .unset {
+                metadata.rating = asset.rating.rawValue
             }
-        #endif
+            return metadata
+        }
         metadata.filename = resource?.originalFilename
         return metadata
     }
@@ -1669,11 +1655,9 @@ final class PhotosService: Service {
         case .video: configuration.filter = PHPickerFilter.videos
         case nil: configuration.filter = nil
         }
-        #if compiler(>=6.4)
-            if #available(macOS 27, *), let query = request.query {
-                configuration.searchText = PHPickerSearchText(query)
-            }
-        #endif
+        if #available(macOS 27, *), let query = request.query {
+            configuration.searchText = PHPickerSearchText(query)
+        }
 
         let outcome = try await Picker.pick(
             configuration: configuration,
