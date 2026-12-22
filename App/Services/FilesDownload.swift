@@ -22,6 +22,8 @@ enum FilesDownload {
         var expectedSize: Int64?
         var overwrite = false
         var background = false
+        /// Whether the call came from another device, which can't reach this Mac's networks through it.
+        var publicHostsOnly = false
     }
 
     /// The arguments of a call that starts a download, checked.
@@ -45,7 +47,8 @@ enum FilesDownload {
                 expectedSHA256: sha,
                 expectedSize: try FilesDownloadRules.validatedExpectedSize(size),
                 overwrite: try FilesTools.bool("overwrite", in: arguments) ?? false,
-                background: try FilesTools.bool("background", in: arguments) ?? false
+                background: try FilesTools.bool("background", in: arguments) ?? false,
+                publicHostsOnly: ToolCallContext.isRemoteClient
             )
         } catch let error as FilesDownloadArgumentError {
             throw FilesError.invalidArgument(error.message)
@@ -250,7 +253,8 @@ enum FilesDownload {
                     offset: offset,
                     validator: validator,
                     expectedSize: arguments.expectedSize,
-                    allowLoopbackHTTP: allowLoopbackHTTP
+                    allowLoopbackHTTP: allowLoopbackHTTP,
+                    publicHostsOnly: arguments.publicHostsOnly
                 )
                 return try await FilesDownloadTransfer(
                     request,
@@ -293,6 +297,7 @@ enum FilesDownload {
                     // What arrived is kept, so the next call resumes it.
                     if isEmpty { discardPart() }
                 case FilesDownloadError.httpStatus, FilesDownloadError.insecureRedirect,
+                    FilesDownloadError.privateHost,
                     FilesDownloadError.notEnoughSpace, FilesDownloadError.unexpectedRange:
                     // Nothing of this answer was written; keep earlier bytes for a later resume.
                     if isEmpty { discardPart() }

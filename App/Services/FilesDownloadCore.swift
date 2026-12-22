@@ -5,6 +5,7 @@ import Foundation
 enum FilesDownloadError: Error, LocalizedError, Equatable {
     case invalidURL(String)
     case insecureRedirect(String)
+    case privateHost(String)
     case httpStatus(Int)
     case tooLarge(Int64)
     case sizeMismatch(expected: Int64, actual: Int64)
@@ -22,6 +23,9 @@ enum FilesDownloadError: Error, LocalizedError, Equatable {
             return "Invalid url: \(reason)"
         case .insecureRedirect(let url):
             return "The server redirected to \(url), which isn't https, so iMCP+ stopped. Nothing was saved."
+        case .privateHost(let host):
+            return
+                "\(host) is on this Mac or a private network, which a client on another device can't download from. Nothing was saved."
         case .httpStatus(let code):
             return
                 "The server answered HTTP \(code) (\(HTTPURLResponse.localizedString(forStatusCode: code))). Nothing was saved."
@@ -80,6 +84,35 @@ enum FilesDownloadRules {
         guard let url, let scheme = url.scheme?.lowercased(), let host = url.host, !host.isEmpty else { return false }
         if scheme == "https" { return true }
         return allowLoopbackHTTP && scheme == "http" && ["127.0.0.1", "localhost", "::1"].contains(host.lowercased())
+    }
+
+    /// Throws unless a URL's host is a public name whose every address is public.
+    ///
+    /// A client on another device could otherwise use this Mac to read what only its networks can reach.
+    /// An address that changes after this check gains little, because the certificate must still be valid for the name.
+    static func requirePublicHost(
+        _ url: URL,
+        resolve: ClientMetadataFetcher.Resolver = { try await ClientMetadataFetcher.resolveAddresses($0) }
+    ) async throws {
+        guard let host = url.host(), ClientMetadataFetcher.isPublicName(host) else {
+            throw FilesDownloadError.privateHost(url.host() ?? "")
+        }
+        let addresses: [[UInt8]]
+        do { addresses = try await resolve(host) } catch {
+            throw FilesDownloadError.network("\(host) couldn't be found")
+        }
+        guard !addresses.isEmpty, addresses.allSatisfy(ClientMetadataFetcher.isPublic(bytes:)) else {
+            throw FilesDownloadError.privateHost(host)
+        }
+    }
+
+    /// How many bytes a file has when the server sends the rest of it from `start`, or nil if it doesn't say.
+    static func total(rangeTotal: Int64?, start: Int64, length: Int64?) throws -> Int64? {
+        if let rangeTotal { return rangeTotal }
+        guard let length else { return nil }
+        let (sum, overflow) = start.addingReportingOverflow(length)
+        guard !overflow else { throw FilesDownloadError.tooLarge(.max) }
+        return sum
     }
 
     /// A SHA-256 as 64 hex digits, lowercased, or nil if none was given.
@@ -201,6 +234,8 @@ final class FilesDownloadTransfer: NSObject, URLSessionDataDelegate, @unchecked 
         var expectedSize: Int64?
         var maximumBytes: Int64 = FilesDownloadRules.maximumBytes
         var allowLoopbackHTTP = false
+        /// Refuses hosts on this Mac and private networks, for a client on another device.
+        var publicHostsOnly = false
         var idleTimeout: TimeInterval = 60
     }
 
@@ -227,6 +262,8 @@ final class FilesDownloadTransfer: NSObject, URLSessionDataDelegate, @unchecked 
     private var resumedFrom: Int64
     private var received: Int64 = 0
     private var validator: String?
+    /// The size of the whole file, when a server that sends only the rest of it says so.
+    private var resumedTotal: Int64?
     private var failure: Error?
     private var continuation: CheckedContinuation<Outcome, Error>?
 
@@ -248,6 +285,7 @@ final class FilesDownloadTransfer: NSObject, URLSessionDataDelegate, @unchecked 
     }
 
     func run() async throws -> Outcome {
+        if request.publicHostsOnly { try await FilesDownloadRules.requirePublicHost(request.url) }
         let queue = OperationQueue()
         queue.maxConcurrentOperationCount = 1
         queue.name = "iMCP files_download"
@@ -309,7 +347,20 @@ final class FilesDownloadTransfer: NSObject, URLSessionDataDelegate, @unchecked 
         }
         var next = newRequest
         applyHeaders(to: &next)
-        completionHandler(next)
+        guard request.publicHostsOnly, let url = next.url else { return completionHandler(next) }
+        let allowed = next
+        Task {
+            do {
+                try await FilesDownloadRules.requirePublicHost(url)
+                completionHandler(allowed)
+            } catch {
+                // The transfer's state is only touched on its queue.
+                session.delegateQueue.addOperation {
+                    self.fail(error, task)
+                    completionHandler(nil)
+                }
+            }
+        }
     }
 
     func urlSession(
@@ -332,7 +383,8 @@ final class FilesDownloadTransfer: NSObject, URLSessionDataDelegate, @unchecked 
                 guard start == request.offset else {
                     throw FilesDownloadError.unexpectedRange("it starts at byte \(start), not \(request.offset)")
                 }
-                total = range.total ?? length.map { $0 + start }
+                total = try FilesDownloadRules.total(rangeTotal: range.total, start: start, length: length)
+                resumedTotal = total
             case 200:
                 if position > 0 {
                     // The server sent the whole file: start it over.
@@ -436,6 +488,13 @@ final class FilesDownloadTransfer: NSObject, URLSessionDataDelegate, @unchecked 
             } else {
                 continuation.resume(throwing: FilesDownloadError.network(error.localizedDescription))
             }
+            return
+        }
+        // A server can send less of the file than was asked for, and say so only in Content-Range.
+        if let resumedTotal, position != resumedTotal {
+            continuation.resume(
+                throwing: FilesDownloadError.network("the server sent \(position) of \(resumedTotal) bytes")
+            )
             return
         }
         fsync(descriptor)

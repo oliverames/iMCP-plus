@@ -651,8 +651,11 @@ private struct FilesFoldersSection: View {
         .task { reload() }
     }
 
+    /// Reads the folders off the main thread, since checking one on a slow disk or a share takes as long as the disk does.
     private func reload() {
-        folders = FilesRootStore.shared.summaries()
+        Task {
+            folders = await Task.detached { FilesRootStore.shared.summaries() }.value
+        }
     }
 
     private func addFolder() {

@@ -300,6 +300,8 @@ enum FilesOperations {
         var timedOut = false
         var scanned = 0
         var skipped = 0
+        /// Files whose contents are only in the cloud. Reading one would download it.
+        var notDownloaded = 0
         let limit: Int
         let deadline: Date
     }
@@ -345,12 +347,14 @@ enum FilesOperations {
                 "Search skipped \(state.skipped, privacy: .public) item(s) that vanished or couldn't be opened"
             )
         }
-        return [
+        var result: [String: Value] = [
             "matches": .array(state.matches),
             "truncated": .bool(state.truncated),
             "timedOut": .bool(state.timedOut),
             "scanned": .int(state.scanned),
         ]
+        if state.notDownloaded > 0 { result["notDownloaded"] = .int(state.notDownloaded) }
+        return .object(result)
     }
 
     private static func walk(
@@ -482,6 +486,11 @@ enum FilesOperations {
         }
         // `openFile` already refused anything that isn't a regular file, so this is only a backstop.
         guard info.isRegularFile else { return ([], true) }
+        // Reading a file that iCloud Drive or another provider evicted downloads all of it, past any deadline.
+        guard info.st_flags & UInt32(SF_DATALESS) == 0 else {
+            state.notDownloaded += 1
+            return ([], true)
+        }
         let sample: Data
         do {
             // Nil at the end of an empty file is not a failure: it is a sample of no bytes.
@@ -969,6 +978,7 @@ enum FilesOperations {
         if info.isDirectory, destination.url.pathComponents.starts(with: source.url.pathComponents) {
             throw FilesError.invalidPath("\"\(source.displayPath)\" can't be moved into itself")
         }
+        if info.isDirectory { try refusePhotosLibrary(inside: onDisk, displayPath: source.displayPath) }
         // RENAME_EXCL fails, atomically, if the destination exists.
         guard
             renameatx_np(
@@ -1613,6 +1623,18 @@ enum FilesOperations {
         try trashEntry(name, in: parent, displayPath: displayPath, expected: expected, beforeMove: {}, afterCheck: {})
     }
 
+    /// Throws if a folder holds a Photos library at any depth, since moving the folder would take the library along.
+    /// Links aren't followed. A subfolder that can't be read is passed over.
+    private static func refusePhotosLibrary(inside folder: String, displayPath: String) throws {
+        guard let items = FileManager.default.enumerator(atPath: folder) else { return }
+        while let item = items.nextObject() as? String {
+            if Task.isCancelled { throw CancellationError() }
+            if FilesAccess.isPhotosLibraryName((item as NSString).lastPathComponent) {
+                throw FilesError.photosLibrary(displayPath + "/" + item)
+            }
+        }
+    }
+
     /// The work of ``trash(_:beforeMove:afterCheck:)`` on an entry of an open folder.
     /// - Parameter expected: If given, the entry must be this item (device and inode).
     /// - Returns: Where the item is in the Trash.
@@ -1644,6 +1666,7 @@ enum FilesOperations {
         guard !FilesAccess.isInsidePhotosLibrary(URL(fileURLWithPath: String(cString: pinnedPath))) else {
             throw FilesError.photosLibrary(displayPath)
         }
+        if found.isDirectory { try refusePhotosLibrary(inside: String(cString: pinnedPath), displayPath: displayPath) }
 
         beforeMove()
         guard let current = try parent.status(of: name, displayPath: displayPath), isPinned(current) else {

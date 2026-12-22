@@ -171,7 +171,7 @@ enum ClientMetadataFetcher {
         return Data(body)
     }
 
-    private static func resolveAddresses(_ host: String) async throws -> [[UInt8]] {
+    static func resolveAddresses(_ host: String) async throws -> [[UInt8]] {
         try await withCheckedThrowingContinuation { continuation in
             DispatchQueue.global().async {
                 var hints = addrinfo()

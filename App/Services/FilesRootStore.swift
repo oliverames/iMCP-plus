@@ -234,7 +234,9 @@ final class FilesRootStore: FilesRootProviding, @unchecked Sendable {
         do {
             url = try URL(
                 resolvingBookmarkData: grant.bookmark,
-                options: .withSecurityScope,
+                // Without the last two, a share whose server is away holds up every Files tool while macOS tries to
+                // mount it.
+                options: [.withSecurityScope, .withoutUI, .withoutMounting],
                 relativeTo: nil,
                 bookmarkDataIsStale: &isStale
             )

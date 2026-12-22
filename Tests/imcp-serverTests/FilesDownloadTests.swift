@@ -96,6 +96,36 @@ final class FilesDownloadTests: XCTestCase {
         }
     }
 
+    func testARemoteClientReachesOnlyPublicHosts() async throws {
+        let url = try XCTUnwrap(URL(string: "https://example.com/a.zip"))
+        try await FilesDownloadRules.requirePublicHost(url) { _ in [[93, 184, 215, 14]] }
+        // One private address among public ones is enough to refuse.
+        for addresses: [[UInt8]] in [[[192, 168, 1, 1]], [[93, 184, 215, 14], [127, 0, 0, 1]], []] {
+            do {
+                try await FilesDownloadRules.requirePublicHost(url) { _ in addresses }
+                XCTFail("allowed \(addresses)")
+            } catch {
+                XCTAssertEqual(error as? FilesDownloadError, .privateHost("example.com"))
+            }
+        }
+        for address in ["https://localhost/a", "https://192.168.1.1/a", "https://nas.local/a"] {
+            let url = try XCTUnwrap(URL(string: address))
+            do {
+                try await FilesDownloadRules.requirePublicHost(url) { _ in [[93, 184, 215, 14]] }
+                XCTFail("allowed \(address)")
+            } catch {
+                XCTAssertEqual(error as? FilesDownloadError, .privateHost(url.host() ?? ""))
+            }
+        }
+    }
+
+    func testAResumedTotalComesFromTheRangeAndCannotOverflow() throws {
+        XCTAssertEqual(try FilesDownloadRules.total(rangeTotal: 1000, start: 100, length: 50), 1000)
+        XCTAssertEqual(try FilesDownloadRules.total(rangeTotal: nil, start: 100, length: 50), 150)
+        XCTAssertNil(try FilesDownloadRules.total(rangeTotal: nil, start: 100, length: nil))
+        XCTAssertThrowsError(try FilesDownloadRules.total(rangeTotal: nil, start: 100, length: .max))
+    }
+
     func testPartNameIsStablePerURLAndPath() throws {
         let url = try FilesDownloadRules.validatedURL("https://example.com/a.zip")
         let name = FilesDownloadRules.partName(url: url, destination: "Shared/a.zip")

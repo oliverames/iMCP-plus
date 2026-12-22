@@ -1838,6 +1838,19 @@ final class FilesTests: XCTestCase {
         XCTAssertFalse(FilesAccess.lexists(shared.appendingPathComponent("Elsewhere").path))
     }
 
+    func testTrashAndMoveRefuseAFolderThatHoldsALibrary() throws {
+        let library = shared.appendingPathComponent("Pictures/2024/Old.photoslibrary")
+        try FileManager.default.createDirectory(at: library, withIntermediateDirectories: true)
+        let folder = try access.resolve("Shared/Pictures")
+        XCTAssertThrowsError(try FilesOperations.trash(folder)) {
+            guard case .photosLibrary = $0 as? FilesError else { return XCTFail("\($0)") }
+        }
+        XCTAssertThrowsError(try FilesOperations.move(folder, to: resolvedWithoutNameChecks("Elsewhere"))) {
+            guard case .photosLibrary = $0 as? FilesError else { return XCTFail("\($0)") }
+        }
+        XCTAssertTrue(FilesAccess.lexists(library.path))
+    }
+
     func testWriteKeepsExtendedAttributesAndTheNameOnDisk() throws {
         let url = try write("old", to: "Mixed Case.txt")
         let tags = Data("tag-data".utf8)

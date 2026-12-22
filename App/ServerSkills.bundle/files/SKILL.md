@@ -36,7 +36,8 @@ Use `overwrite: true` only when the user wants the file replaced whatever it hol
 - Reading: pass `format: "base64"` and a large `maxBytes`, then each `nextOffset` until `truncated` is false.
 - Writing: send the first piece with `files_write` and each next one with `files_append` and `expectedSize`, the file's size before that piece. A piece that already arrived is refused, so nothing is written twice.
 - Don't read a file only to copy it. `files_copy` and `files_download` move the bytes without them passing through you.
-- A long `files_download` answers with a `jobID`. Call it again with only that to see how it went. To resume one that stopped, repeat the call with the same address and path.
+- A long `files_download` answers with a `jobID`. Call it again with only that to see how it went. To resume one that stopped, repeat the call with the same address and path. A client on another device can't download from this Mac's own network.
+- A content search passes over files whose contents are only in the cloud, and counts them in `notDownloaded`.
 
 ## Good to know
 
