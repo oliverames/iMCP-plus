@@ -7,6 +7,7 @@
 - Get the paragraphs from `notes_structure` with `paragraphs: true`. They are numbered from 0.
 - Name a paragraph by `index`, or by text it contains. The text must match exactly one paragraph. If it matches more, the call is refused as `ambiguous_paragraph`: use the index.
 - In one call, each number counts the note as the edits before it leave it. To delete several paragraphs, go from the last to the first.
+- `set_style` and `format_text` run after the text edits of the same call, so their numbers count the edited note. A dry run shows them.
 
 ## The edits
 
@@ -28,7 +29,19 @@ These work on one object, and each goes alone in its call:
 | Add, move or delete an attachment | `insert_attachment`, `move_attachment`, `delete_attachment` |
 | Add a drawing | `insert_drawing` |
 
-An attachment's id is `objects[].identifier` in `notes_structure`.
+An attachment's id is `objects[].identifier` in `notes_structure`. Their dry run shows the table's cells, the attachment, and where it lands, and needs "Allow tools that make changes" too.
+
+- `delete_row` takes `row`, or `key` and `value`, the exact text of both cells. That form needs a table with two columns that is the note's only attachment.
+- `insert_drawing` puts the drawing at the end of the note. Before macOS 27 it is Notes' older kind of drawing. To apply an SVG, pass `svg_analysis_digest` from its dry run, and `allow_svg_loss` for each loss in `requiredLosses`.
+- `prune_table` removes a table that the note still holds but no longer shows. Pass the ids of both tables, and the `revisionBefore` of its dry run, which also holds the text and both tables as they were. If any of them changed, it is refused.
+- Notes makes the preview of a new attachment when it shows the note.
+
+## What text and styles can do
+
+- `insert_paragraphs` takes body, heading, subheading, monospaced, bulleted, dashed, numbered, checklist and quote. The title style is only for the first paragraph.
+- Web and mail addresses in new text become links, and `linksAdded` counts them. Pass `linkify: false` to leave them as text.
+- `set_style` and `format_text` work in every paragraph, also an empty one or one with a picture, a tag or a link to a note. The empty last paragraph of a note can't take a style.
+- `link` takes any address but `about`, `blob`, `data`, `file`, `filesystem` and `javascript`.
 
 ## Common jobs
 
@@ -55,12 +68,19 @@ An attachment's id is `objects[].identifier` in `notes_structure`.
 - Trust `paragraphs` in the result over the before and after pairs, which can be off by one next to an insert.
 - To clear bold from part of a paragraph, use one `format_text` with `find` set to those words, alone in its call.
 - Bytes or backups of what an edit removed are named in the result, as `attachmentBackup`, `tableBackup` or `fileBackup`. Tell the user where they are if something went wrong.
+- With `verified: false`, `verifyDetail` lists up to 5 paragraphs that differ, with their styles, links and attachments.
+- `attachmentsVerified` says that the attachments were read again after the write, and `marksCleared` how many deletion marks iMCP+ took off ones the note kept. If one is missing or still marked, tell the user not to quit Notes.
+- `planner: native` means that iMCP+ planned the text itself, as it does next to pictures. It needs nothing from you.
+- `replicasBefore` and `replicasAfter` count the note's sync identities. Tell the user if the number keeps growing from edit to edit.
+- `cloudSync` is the upload state right after the save. "unknown" means that it couldn't be read, and nothing forces a sync.
 - An edit reaches the user's other devices when `notes_structure` shows `uploadPending: false`. That can take a minute, and it needs Notes to be open.
 
 ## What is refused
 
 With `operations`, plain replacement text for words in more than one formatting is refused as `mixed_formatting`. Give `runs` instead.
 
-A dry run with an old `expectedContentHash` is refused too, so leave the hash out of a dry run. So is a text edit in a paragraph that starts with a picture, when it would move the picture: change the text after it in smaller pieces.
+A dry run with an old `expectedContentHash` isn't refused: it shows the note as it is now, with `expectedContentHashMatches: false`.
+
+A text edit in a paragraph that starts with a picture is refused when it would move the picture: change the text after it in smaller pieces.
 
 Locked and deleted notes, shared notes that the user can only view, and notes that haven't finished downloading from iCloud. An edit that would touch an attachment is also refused when the attachment isn't on this Mac. Tell the user which one it is.
