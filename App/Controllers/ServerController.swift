@@ -2655,8 +2655,13 @@ actor ServerNetworkManager {
             let start = ContinuousClock.now
             let resolvedClient = clientNameProvider?() ?? client.name ?? "Unknown client"
             let services = await self.services
-            let matchedService = services.first { $0.tools.contains { $0.name == params.name } }
-            let matchedTool = matchedService?.tools.first { $0.name == params.name }
+            // A service builds its tools each time it is asked, so they are looked up once. Services can share
+            // a tool, such as mobile_status, and the first one that is on answers.
+            let matches = services.compactMap { service in
+                service.tools.first { $0.name == params.name }.map { (service: service, tool: $0) }
+            }
+            let matchedService = matches.first?.service
+            let matchedTool = matches.first?.tool
             // What the call is classified, confirmed and run with: the arguments as the tool's schema reads them.
             let callArguments = matchedTool?.decodingJSONText(in: params.arguments ?? [:]) ?? params.arguments ?? [:]
             let defaultServiceName = matchedService.map(Self.serviceDisplayName) ?? "Unknown"
@@ -2707,7 +2712,7 @@ actor ServerNetworkManager {
                 "Tool call received from \(connectionID), client \(clientLabel, privacy: .public) \(clientName, privacy: .private(mask: .hash)): \(toolName, privacy: .public)"
             )
             // People read the title; a model may also need the name to call or turn on.
-            let toolTitle = services.lazy.flatMap(\.tools).first { $0.name == params.name }?.annotations.title
+            let toolTitle = matchedTool?.annotations.title
             let toolLabel = toolTitle.map { "\"\($0)\" (\(params.name))" } ?? params.name
 
             guard RunningCalls.shared.begin() else {
@@ -2771,8 +2776,7 @@ actor ServerNetworkManager {
             }
 
             if let effectiveAllowed {
-                let tool = services.lazy.flatMap(\.tools).first { $0.name == params.name }
-                guard let tool, await effectiveAllowed(tool) else {
+                guard let matchedTool, await effectiveAllowed(matchedTool) else {
                     log.notice("Tool call rejected: \(params.name) isn't allowed for this client")
                     await record(
                         .denied,
@@ -2849,7 +2853,7 @@ actor ServerNetworkManager {
                 dispatcherOffered = nil
             }
 
-            for service in services {
+            for (service, tool) in matches {
                 let serviceId = String(describing: type(of: service))
                 let serviceName = Self.serviceDisplayName(service)
 
@@ -2857,9 +2861,6 @@ actor ServerNetworkManager {
                 if let isServiceEnabled = await self.serviceBindings[serviceId]?.wrappedValue,
                     isServiceEnabled
                 {
-                    guard let tool = service.tools.first(where: { $0.name == params.name }) else {
-                        continue
-                    }
                     // A routed tool runs on the paired phone instead, when the phone serves its domain.
                     let effectiveTool = await MobileService.shared.routedTool(tool) ?? tool
 
