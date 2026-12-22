@@ -1,3 +1,13 @@
+## 2026-12-22 - Gemini reconnects after its connection was removed
+
+**What changed**: Adding iMCP+ to Gemini again after removing it failed with "Couldn't complete request. Try again. (1162)". Gemini's first `tools/list` after the new sign-in carried the session ID of the removed connection. iMCP+ answered 404, as MCP says, but Gemini doesn't start a new session then: it asked for another sign-in, got a token and sent nothing more. A Gemini sign-in now gets a new session under the ID it sends, with its own permissions, when no other grant or token holds that ID. Other apps still get the 404.
+
+**Checks**: 133 tests passed in `RemoteAccessAuthorizationTests`, `RemoteAccessBindingTests` and `OAuthTests`; the new one covers signing in again, removing and adding, another app's unknown session, and a session in use. Connecting from Gemini itself hasn't been tried on this build yet.
+
+**Installed**: build 122 on the MacBook Pro and home-server, from identical copies.
+
+The Worker's stored logs show each request with its status and whether it carried a session (Workers Observability telemetry query through the Cloudflare connector). The Mac's log doesn't show the session part.
+
 ## 2026-12-22 - Notes workspace and template editor
 
 **What changed**

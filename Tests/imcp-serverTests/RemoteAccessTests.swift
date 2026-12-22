@@ -1632,6 +1632,110 @@ final class RemoteAccessAuthorizationTests: XCTestCase {
         await server.stop()
     }
 
+    /// Gemini's first request after a new sign-in carries the session of the connection its owner removed,
+    /// and it shows an error on a 404 instead of starting a new session.
+    func testGeminiKeepsItsSessionIDAcrossSignInsAndOtherAppsDoNot() async throws {
+        let node = FakeTailnetNode(state: .running(me), peers: [:])
+        let (store, _) = try makeStore()
+        let authority = OAuthAuthority(storage: InMemoryOAuthGrantStorage())
+        let suite = "RemoteAccessTests.gemini.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(TestDefaults.suite(named: suite))
+        addTeardownBlock { defaults.removePersistentDomain(forName: suite) }
+        let server = RemoteAccessServer(
+            tokenStore: store,
+            stateDirectory: URL(filePath: "/nonexistent/Tailscale"),
+            makeNode: { _ in node },
+            makeSessionServer: { _ in MCP.Server(name: "test", version: "1") },
+            sessionRecords: RemoteSessionRecords(defaults: defaults),
+            makeLocalListener: { FakeLocalListener() },
+            oauth: authority
+        )
+        await server.configure(.init(isEnabled: true, port: 4627, hostname: "mac-imcp", funnelEnabled: true))
+        try await waitUntil { await server.hasFunnelHost }
+        let host = "mac-imcp.example.ts.net"
+
+        func signIn(_ client: OAuthClient, redirect: String) throws -> String {
+            let pending = try XCTUnwrap(
+                authority.beginPending(
+                    client: client,
+                    redirectURI: redirect,
+                    state: nil,
+                    challenge: "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM",
+                    resource: "https://\(host)/mcp"
+                )
+            )
+            authority.setDecision(.approved(readOnly: true, code: pending.verificationCode), for: pending.id)
+            let secret = authority.takePollSecret(forPending: pending.id)
+            guard case .approved(_, _, let code) = authority.outcome(ofPending: pending.id, pollSecret: secret) else {
+                throw CancellationError()
+            }
+            return try authority.exchange(
+                code: code,
+                clientID: client.id,
+                redirectURI: redirect,
+                verifier: "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk",
+                resource: "https://\(host)/mcp",
+                host: host
+            ).accessToken
+        }
+        /// Pings in a session, or starts one when there is no ID.
+        func send(secret: String, sessionID: String? = nil) async -> MCP.HTTPResponse? {
+            var headers = [
+                "Host": host,
+                "Authorization": "Bearer \(secret)",
+                "Accept": "application/json, text/event-stream",
+                "Content-Type": "application/json",
+                "MCP-Protocol-Version": "2025-11-25",
+            ]
+            if let sessionID { headers[HTTPHeaderName.sessionID] = sessionID }
+            let body =
+                sessionID == nil
+                ? #"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"test","version":"1"}}}"#
+                : #"{"jsonrpc":"2.0","id":2,"method":"ping"}"#
+            let message = HTTPRequestMessage(
+                method: "POST",
+                path: "/mcp",
+                headers: headers,
+                body: Data(body.utf8),
+                keepAlive: true
+            )
+            guard case .mcp(let response) = await server.respondPublic(to: message) else { return nil }
+            return response
+        }
+
+        let geminiURI = "https://oauth-redirect.googleusercontent.com/r/gemini"
+        let gemini = try authority.register(name: "Google", redirectURIs: [geminiURI])
+        let first = try signIn(gemini, redirect: geminiURI)
+        let started = await send(secret: first)
+        let sessionID = try XCTUnwrap(started?.headers[HTTPHeaderName.sessionID])
+
+        // Signing in again replaces the grant.
+        let second = try signIn(gemini, redirect: geminiURI)
+        let replaced = await send(secret: second, sessionID: sessionID)
+        XCTAssertEqual(replaced?.statusCode, 200)
+
+        // Removing the connection ends its sessions, and Gemini then registers as a new app.
+        let grant = try XCTUnwrap(authority.allGrants.first)
+        try authority.revoke(id: grant.id)
+        await server.closeSessions(forToken: grant.id)
+        let registeredAgain = try authority.register(name: "Google", redirectURIs: [geminiURI])
+        let third = try signIn(registeredAgain, redirect: geminiURI)
+        let removed = await send(secret: third, sessionID: sessionID)
+        XCTAssertEqual(removed?.statusCode, 200)
+        XCTAssertEqual(removed?.headers[HTTPHeaderName.sessionID], sessionID)
+
+        // Another app is told to start a new session, and nobody can take over a session in use.
+        let claude = try authority.register(name: "Claude", redirectURIs: ["https://claude.ai/cb"])
+        let other = try signIn(claude, redirect: "https://claude.ai/cb")
+        let unknown = await send(secret: other, sessionID: UUID().uuidString)
+        XCTAssertEqual(unknown?.statusCode, 404)
+        let claudeStarted = await send(secret: other)
+        let claudeSession = try XCTUnwrap(claudeStarted?.headers[HTTPHeaderName.sessionID])
+        let stolen = await send(secret: third, sessionID: claudeSession)
+        XCTAssertEqual(stolen?.statusCode, 404)
+        await server.stop()
+    }
+
     private func publicRequest(
         path: String = "/mcp",
         host: String,
