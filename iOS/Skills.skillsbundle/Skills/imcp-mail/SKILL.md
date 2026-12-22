@@ -1,6 +1,6 @@
 ---
 name: imcp-mail
-description: Read and search the user's Apple Mail on the Mac, and save drafts. Use when the user asks about mail, email, inbox, messages from a sender, or to draft a reply on the Mac. iMCP Mail never sends.
+description: Read and search the user's Apple Mail on the Mac, and save drafts. Use when the user asks about mail, email, inbox, messages from a sender, or to draft a reply on the Mac. iMCP+ never sends.
 ---
 
 # Mac Mail

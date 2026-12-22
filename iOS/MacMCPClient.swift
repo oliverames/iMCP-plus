@@ -82,13 +82,13 @@ enum MacClientError: Error, CustomLocalizedStringResourceConvertible, CustomStri
         case .notConfigured:
             "This device isn't set up to call a Mac yet. Pair it with iMCP+ on the Mac, or add the Mac address and an access token in iMCP+ on this device."
         case .notReachable:
-            "I couldn't reach your Mac. Check that iMCP+ is open on it and that this phone is connected to it, then try again."
+            "I couldn't reach your Mac. Check that iMCP+ is open on it and that this device is connected to it, then try again."
         case .timedOut:
             "Your Mac didn't answer in time. It may be asleep or busy; try again in a moment."
         case .toolFailed(let message):
             Self.spoken(message)
         case .keychain:
-            "I couldn't read this phone's connection settings. Open iMCP+ on this device and try again."
+            "I couldn't read this device's connection settings. Open iMCP+ on this device and try again."
         }
     }
 
