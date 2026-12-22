@@ -89,7 +89,7 @@ static NSArray *smartSectionsFromObjects(id secs) {
     return out;
 }
 
-/// The sections of a custom smart list, read defensively: an empty array when they
+/// The sections of a custom smart list, read defensively: nil when they
 /// cannot be read, never a failure. RemCTL reads its section rows from the database;
 /// through ReminderKit the way in is
 /// REMSmartListSectionsDataView's fetchSmartListSectionsInSmartList:error:, which
@@ -119,7 +119,7 @@ static NSArray *smartListSections(id smartList) {
             }
         }
     } @catch (NSException *ex) { /* sections are best-effort; see above */ }
-    return @[];
+    return nil;
 }
 
 static NSArray *smartListManualOrder(id smartList) {
@@ -210,9 +210,11 @@ NSDictionary *rkActionSmartLists(NSDictionary *args) {
     if ([mode isEqualToString:@"get"]) {
         id target = resolveCustomSmartList(args);
         if (!target) rkFail(@"not_found", @"No custom smart list matches.");
+        NSArray *sections = smartListSections(target);
         return @{
             @"smartList" : smartSummaryWithKind(target, @"custom"),
-            @"sections" : smartListSections(target),
+            @"sections" : sections ?: @[],
+            @"sectionsReadable" : @(sections != nil),
             @"manualOrder" : smartListManualOrder(target),
         };
     }
@@ -257,7 +259,8 @@ NSDictionary *rkActionSmartLists(NSDictionary *args) {
 NSDictionary *rkActionSmartSectionsList(NSDictionary *args) {
     id target = resolveCustomSmartList(args);
     if (!target) rkFail(@"not_found", @"No custom smart list matches.");
-    return @{ @"smartListId" : rkIdOf(target), @"sections" : smartListSections(target) };
+    NSArray *sections = smartListSections(target);
+    return @{ @"smartListId" : rkIdOf(target), @"sections" : sections ?: @[], @"sectionsReadable" : @(sections != nil) };
 }
 
 #pragma mark - Templates

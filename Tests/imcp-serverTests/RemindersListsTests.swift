@@ -727,7 +727,8 @@ final class RemindersListsTests: XCTestCase {
         reminderID: String? = nil,
         listID: String? = nil,
         performer: @escaping (RemindersPrivate.Request) async throws -> [String: Any] = { _ in [:] },
-        lookup: RemindersPrivate.MessagingLookup = { _ in [] }
+        lookup: RemindersPrivate.MessagingLookup = { _ in [] },
+        listGate: ReminderListGate = .open
     ) async throws -> RemindersService.PrivateFields {
         try await RemindersService().parsePrivateFields(
             arguments,
@@ -736,7 +737,8 @@ final class RemindersListsTests: XCTestCase {
             listID: listID,
             performer: performer,
             resolver: { _ in ["93.184.216.34"] },
-            messagingLookup: lookup
+            messagingLookup: lookup,
+            listGate: listGate
         )
     }
 
@@ -747,6 +749,7 @@ final class RemindersListsTests: XCTestCase {
         reminderID: String? = nil,
         listID: String? = nil,
         performer: @escaping (RemindersPrivate.Request) async throws -> [String: Any] = { _ in [:] },
+        listGate: ReminderListGate = .open,
         file: StaticString = #filePath,
         line: UInt = #line
     ) async {
@@ -756,7 +759,8 @@ final class RemindersListsTests: XCTestCase {
                 isUpdate: isUpdate,
                 reminderID: reminderID,
                 listID: listID,
-                performer: performer
+                performer: performer,
+                listGate: listGate
             )
             XCTFail("expected \(code)", file: file, line: line)
         } catch {
@@ -935,6 +939,104 @@ final class RemindersListsTests: XCTestCase {
         let resolved = try await fields(["section": .string("plan")], listID: id1, performer: one)
         XCTAssertEqual(resolved.sectionMode, "assign")
         XCTAssertEqual(resolved.sectionID, id1)
+    }
+
+    /// Answers as the bridge does: sections come only from smart_sections.list, beside whether they could be read.
+    private func smartListBridge(
+        _ sections: [[String: Any]],
+        readable: Bool = true,
+        filter: [String: Any] = ["flagged": true]
+    ) -> (RemindersPrivate.Request) async throws -> [String: Any] {
+        { request in
+            switch request.action {
+            case "smart_lists" where request.args["mode"] as? String == "list":
+                return ["smartLists": [["id": self.id1, "name": "Focus", "filter": filter]]]
+            case "smart_sections.list":
+                XCTAssertEqual(request.args["smart_list_id"] as? String, self.id1)
+                return ["smartListId": self.id1, "sections": sections, "sectionsReadable": readable]
+            default:
+                throw RemindersInputError(code: "unexpected_action", message: request.json)
+            }
+        }
+    }
+
+    func testASmartListSectionIsResolvedByName() async throws {
+        let found = try await fields(
+            ["smart_list": .string("focus"), "section": .string("plan")],
+            performer: smartListBridge([["id": id2, "name": "Plan"]])
+        )
+        XCTAssertEqual(found.smartListID, id1)
+        XCTAssertEqual(found.sectionID, id2)
+
+        let new = try await fields(
+            ["smart_list": .string("Focus"), "new_section": .string("Later")],
+            performer: smartListBridge([["id": id2, "name": "Plan"]])
+        )
+        XCTAssertEqual(new.sectionMode, "new")
+        XCTAssertEqual(new.smartSectionIDs, [id2])
+
+        let first = try await fields(
+            ["smart_list": .string("Focus"), "new_section": .string("Later")],
+            performer: smartListBridge([])
+        )
+        XCTAssertEqual(first.smartSectionIDs, [])
+    }
+
+    func testASmartListSectionThatCannotBeUsedIsRefused() async {
+        for section in ["section", "new_section"] {
+            await assertFieldsFail(
+                ["smart_list": .string("Focus"), section: .string("Plan")],
+                code: "smart_sections_unavailable",
+                performer: smartListBridge([], readable: false)
+            )
+        }
+        await assertFieldsFail(
+            ["smart_list": .string("Focus"), "new_section": .string("plan")],
+            code: "duplicate",
+            performer: smartListBridge([["id": id2, "name": "Plan"]])
+        )
+        await assertFieldsFail(
+            ["smart_list": .string("Focus"), "section": .string("Missing")],
+            code: "section_not_found",
+            performer: smartListBridge([["id": id2, "name": "Plan"]])
+        )
+        await assertFieldsFail(
+            ["smart_list": .string("Focus")],
+            code: "invalid_arguments",
+            performer: { _ in
+                XCTFail("nothing should be read")
+                return [:]
+            }
+        )
+    }
+
+    /// Sections of a smart list that shows a hidden list are refused, however the section is given.
+    func testASmartListOfAHiddenListTakesNoReminder() async {
+        var selection = CalendarSelection()
+        selection.setSelected(false, for: group1)
+        let gate = ReminderListGate(
+            selection: selection,
+            canCheck: true,
+            lists: { [.init(identifier: self.group1, title: "Hidden")] },
+            listOfReminder: { _ in nil }
+        )
+        let bridge = smartListBridge(
+            [["id": id2, "name": "Plan"]],
+            filter: ["lists": ["include": [group1]]]
+        )
+        for choice: [String: Value] in [
+            ["section": .string("Plan")], ["section_id": .string(id2)], ["new_section": .string("Later")],
+            ["no_section": .bool(true)],
+        ] {
+            await assertFieldsFail(
+                choice.merging(["smart_list_id": .string(id1)]) { first, _ in first },
+                code: "list_not_shared",
+                isUpdate: true,
+                reminderID: id2,
+                performer: bridge,
+                listGate: gate
+            )
+        }
     }
 
     func testPrivateSubtaskParsing() async throws {

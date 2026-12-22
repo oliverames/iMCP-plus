@@ -145,8 +145,15 @@ enum RemindersPrivate {
     ) async -> Set<String> { [] }
 }
 
-/// The list gate `RemindersPrivate.run` takes. Only `.open` is used by Reminders.swift.
+/// The list gate `RemindersPrivate.run` takes. It has nothing to check on iOS, where every bridge call is refused.
 struct ReminderListGate {
+    static func live(defaults: UserDefaults) -> ReminderListGate { .open }
+
+    func check(
+        _ request: RemindersPrivate.Request,
+        performer: (RemindersPrivate.Request) async throws -> [String: Any]
+    ) async throws {}
+
     /// A gate that checks nothing, for reads whose reminders the caller already limited to the shared lists.
     static var open: ReminderListGate { ReminderListGate() }
 }

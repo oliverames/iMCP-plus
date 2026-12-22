@@ -1846,7 +1846,7 @@ struct ReminderListGate {
     }
 
     /// Refuses a smart list whose filter names a hidden list, and a template saved from one,
-    /// when a call creates, pins, applies, or deletes it.
+    /// when a call creates, reads, orders reminders in, pins, applies, or deletes it.
     private func checkSmartListsAndTemplates(
         _ request: RemindersPrivate.Request,
         lists all: [List],
@@ -1861,7 +1861,7 @@ struct ReminderListGate {
         }
         let namesSmartList = args["smart_list"] != nil || args["smart_list_id"] != nil
         if namesSmartList,
-            request.action == "list.pin"
+            ["list.pin", "smart_sections.list", "reminder.move_order"].contains(request.action)
                 || (request.action == "smart_lists" && (mode == "get" || mode == "edit" || mode == "delete"))
         {
             let reply = try await performer(RemindersPrivate.Request(action: "smart_lists", args: ["mode": "list"]))
@@ -1946,6 +1946,7 @@ struct ReminderListGate {
         {
             out["smartList"] = NSNull()
             out.removeValue(forKey: "sections")
+            out.removeValue(forKey: "sectionsReadable")
             out.removeValue(forKey: "manualOrder")
         }
         // Recently Deleted keeps a reminder only when ReminderKit names its list and that list is shared.

@@ -2632,7 +2632,8 @@ final class RemindersService: Service {
             try await RemindersPrivate.perform($0)
         },
         resolver: (String) async -> [String]? = { await RemindersPrivate.resolveAddresses($0) },
-        messagingLookup: RemindersPrivate.MessagingLookup = RemindersPrivate.defaultMessagingLookup
+        messagingLookup: RemindersPrivate.MessagingLookup = RemindersPrivate.defaultMessagingLookup,
+        listGate: ReminderListGate = .live(defaults: .standard)
     ) async throws -> PrivateFields {
         var fields = PrivateFields()
 
@@ -2735,10 +2736,9 @@ final class RemindersService: Service {
 
         // Sections, in the reminder's list or in a custom smart list.
         let noSection = try Self.fieldBool(arguments["no_section"], name: "no_section") ?? false
-        let sectionGiven = [
-            arguments["section"] != nil, arguments["section_id"] != nil,
-            arguments["new_section"] != nil, noSection,
-        ].filter { $0 }.count
+        let sectionGiven =
+            ["section", "section_id", "new_section"].filter { arguments[$0] != nil && arguments[$0] != .null }.count
+            + (noSection ? 1 : 0)
         if sectionGiven > 1 {
             throw RemindersInputError(
                 code: "invalid_arguments",
@@ -2753,12 +2753,23 @@ final class RemindersService: Service {
                 message: "Pass smart_list or smart_list_id, not both."
             )
         }
-        if sectionGiven > 0 || smartName != nil || smartID != nil {
+        if sectionGiven == 0, smartName != nil || smartID != nil {
+            throw RemindersInputError(
+                code: "invalid_arguments",
+                message: "Pass section, section_id, \(isUpdate ? "new_section, or no_section" : "or new_section") with "
+                    + "smart_list. The smart list only says where the section is."
+            )
+        }
+        if sectionGiven > 0 {
             fields.smartListID = try await self.resolveSmartList(
                 name: smartName,
                 id: smartID,
                 performer: performer
             )
+            if let smartListID = fields.smartListID {
+                // A smart list that shows a list the person didn't share is refused before anything is saved.
+                try await listGate.check(Self.smartSectionsRequest(smartListID), performer: performer)
+            }
             try await self.resolveSection(
                 arguments,
                 into: &fields,
@@ -2889,8 +2900,7 @@ final class RemindersService: Service {
     }
 
     /// Resolves the section choice of one call into `fields`, checking it exists where the
-    /// bridge can list sections. Smart-list sections are named by identifier here: Reminders
-    /// exposes no name enumeration for them, so a name needs the smart list's detail to resolve.
+    /// bridge can list sections.
     private func resolveSection(
         _ arguments: [String: Value],
         into fields: inout PrivateFields,
@@ -2913,20 +2923,27 @@ final class RemindersService: Service {
             }
             fields.sectionMode = "new"
             fields.newSectionName = newName
-            if fields.smartListID != nil {
+            if let smartListID = fields.smartListID {
                 // Creating a smart-list section needs the existing order; without it, refuse
                 // rather than risk losing the order Reminders already has.
-                fields.smartSectionIDs = try await self.smartSectionIDs(
-                    fields.smartListID!,
-                    performer: performer
-                )
-                guard fields.smartSectionIDs != nil else {
+                guard let sections = try await self.smartSections(smartListID, performer: performer) else {
                     throw RemindersInputError(
                         code: "smart_sections_unavailable",
                         message:
                             "The smart list's sections could not be read, so a new section cannot be added safely. Pass section_id to use an existing section."
                     )
                 }
+                guard
+                    !sections.contains(where: {
+                        (($0["name"] as? String) ?? "").caseInsensitiveCompare(newName) == .orderedSame
+                    })
+                else {
+                    throw RemindersInputError(
+                        code: "duplicate",
+                        message: "A section named \"\(newName)\" already exists in that smart list. Pass section to use it."
+                    )
+                }
+                fields.smartSectionIDs = sections.compactMap { $0["id"] as? String }
             }
             return
         }
@@ -2942,10 +2959,14 @@ final class RemindersService: Service {
             }
             fields.sectionID = id
         }
-        if fields.smartListID != nil {
+        if let smartListID = fields.smartListID {
             if fields.sectionID == nil {
-                // No name enumeration for smart sections: resolve through the detail when it lists them.
-                let sections = try await self.smartSections(fields.smartListID!, performer: performer) ?? []
+                guard let sections = try await self.smartSections(smartListID, performer: performer) else {
+                    throw RemindersInputError(
+                        code: "smart_sections_unavailable",
+                        message: "The smart list's sections could not be read. Pass section_id instead of section."
+                    )
+                }
                 let named = sections.filter {
                     (($0["name"] as? String) ?? "").caseInsensitiveCompare(name ?? "") == .orderedSame
                 }
@@ -2992,23 +3013,18 @@ final class RemindersService: Service {
         }
     }
 
+    private static func smartSectionsRequest(_ smartListID: String) -> RemindersPrivate.Request {
+        RemindersPrivate.Request(action: "smart_sections.list", args: ["smart_list_id": smartListID])
+    }
+
+    /// A smart list's sections, or nil when ReminderKit couldn't read them.
     private func smartSections(
         _ smartListID: String,
         performer: (RemindersPrivate.Request) async throws -> [String: Any]
     ) async throws -> [[String: Any]]? {
-        let reply = try await performer(
-            RemindersPrivate.Request(action: "smart_lists", args: ["mode": "get", "id": smartListID])
-        )
-        let detail = (reply["smartList"] as? [String: Any]) ?? reply
-        return detail["sections"] as? [[String: Any]]
-    }
-
-    private func smartSectionIDs(
-        _ smartListID: String,
-        performer: (RemindersPrivate.Request) async throws -> [String: Any]
-    ) async throws -> [String]? {
-        guard let sections = try await smartSections(smartListID, performer: performer) else { return nil }
-        return sections.compactMap { $0["id"] as? String }
+        let reply = try await performer(Self.smartSectionsRequest(smartListID))
+        guard reply["sectionsReadable"] as? Bool != false else { return nil }
+        return reply["sections"] as? [[String: Any]]
     }
 
     /// Parses subtask objects. Unknown keys are refused;
@@ -3349,7 +3365,8 @@ final class RemindersService: Service {
             arguments,
             isUpdate: isUpdate,
             reminderID: reminderID,
-            listID: listID
+            listID: listID,
+            listGate: .live(defaults: defaults)
         )
     }
 

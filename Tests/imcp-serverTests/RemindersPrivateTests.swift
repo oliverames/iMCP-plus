@@ -2021,6 +2021,21 @@ final class RemindersPrivateTests: XCTestCase {
                 XCTAssertEqual((error as? RemindersInputError)?.code, "list_not_shared", mode)
             }
         }
+        for request in [
+            RemindersPrivate.Request(action: "smart_sections.list", args: ["smart_list_id": "sl-hidden"]),
+            RemindersPrivate.Request(action: "smart_sections.list", args: ["smart_list": "secret"]),
+            RemindersPrivate.Request(
+                action: "reminder.move_order",
+                args: ["mode": "first", "smart_list_id": "sl-hidden"]
+            ),
+        ] {
+            do {
+                try await gate.check(request, performer: { _ in listReply })
+                XCTFail("expected list_not_shared for \(request.json)")
+            } catch {
+                XCTAssertEqual((error as? RemindersInputError)?.code, "list_not_shared", request.json)
+            }
+        }
         do {
             try await gate.check(
                 RemindersPrivate.Request(
