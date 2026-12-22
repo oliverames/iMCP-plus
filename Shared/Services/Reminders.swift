@@ -3363,14 +3363,14 @@ final class RemindersService: Service {
     /// when ReminderKit can't say.
     private func subtaskCount(of identifier: String) async throws -> Int {
         let found = await RemindersPrivate.details(ids: [identifier], fields: ["subtasks"])
-        guard let details = found.rows?[identifier.lowercased()] else {
+        guard let subtasks = found.rows?[identifier.lowercased()]?.subtaskIds else {
             throw RemindersInputError(
                 code: "subtasks_unreadable",
                 message: "The reminder's subtasks couldn't be read, so it wasn't moved."
                     + (found.note.map { " \($0)" } ?? "")
             )
         }
-        return details.subtaskIds?.count ?? 0
+        return subtasks.count
     }
 
     /// One reminder as a clone move compares it.

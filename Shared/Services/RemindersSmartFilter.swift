@@ -131,7 +131,8 @@ enum RemindersSmartFilter {
         }
     }
 
-    /// The filter as Reminders stores it, with its dates as DD-MM-YYYY, for creating or editing a smart list.
+    /// The filter as Reminders stores it, for creating or editing a smart list: dates as DD-MM-YYYY, and the
+    /// spelling variants that `validate` accepts written the one way Reminders reads.
     ///
     /// Throws what `validate` throws, and `unsupported_in_reminders` for a condition that only previews know
     /// or that RemCTL found Reminders shows no rule for: Reminders keeps such a filter without complaint,
@@ -159,7 +160,31 @@ enum RemindersSmartFilter {
         }
         if let lists = dictionary(filter["lists"]) {
             if stringListOrEmpty(lists, "exclude")?.isEmpty == false { throw refuse("lists left out") }
-            if stringListOrEmpty(lists, "include")?.count != 1 { throw refuse("anything but one list") }
+            guard let include = stringListOrEmpty(lists, "include"), include.count == 1 else {
+                throw refuse("anything but one list")
+            }
+            guard let id = UUID(uuidString: include[0]) else {
+                throw fail("A saved lists filter needs the list's identifier from reminders_lists, not its name.")
+            }
+            out["lists"] = ["include": [id.uuidString], "exclude": [String]()]
+        }
+        if let operation = filter["operation"] as? String {
+            out["operation"] = ["any", "or"].contains(operation) ? "or" : "and"
+        }
+        if let priorities = stringList(filter["priorities"]) {
+            var names: [String] = []
+            for name in priorities.map({ $0.trimmingCharacters(in: .whitespaces).lowercased() })
+            where !names.contains(name) {
+                names.append(name)
+            }
+            out["priorities"] = names
+        }
+        if let place = dictionary(dictionary(filter["location"])?["location"]),
+            let proximity = (place["proximity"] as? String)?.trimmingCharacters(in: .whitespaces)
+        {
+            var stored = place
+            stored["proximity"] = ["leave", "leaving", "exit"].contains(proximity) ? "leave" : "enter"
+            out["location"] = ["location": stored]
         }
         if var date = dictionary(filter["date"]) {
             if isMarker(date, "noDate") { throw refuse("reminders without a date") }

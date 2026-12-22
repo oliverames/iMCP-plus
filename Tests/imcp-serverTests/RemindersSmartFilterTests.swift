@@ -185,7 +185,8 @@ final class RemindersSmartFilterTests: XCTestCase {
         }
         for filter: [String: Any] in [
             ["flagged": true, "priorities": ["high"], "operation": "or"], ["date": ["today": true]],
-            ["hashtags": ["any": ""]], ["time": ["morning": ""]], ["lists": ["include": ["A"]]],
+            ["hashtags": ["any": ""]], ["time": ["morning": ""]],
+            ["lists": ["include": ["6F9619FF-8B86-D011-B42D-00CF4FC964FF"], "exclude": [String]()]],
             ["location": ["vehicle": "connected"]],
         ] {
             XCTAssertEqual(
@@ -194,6 +195,27 @@ final class RemindersSmartFilterTests: XCTestCase {
             )
         }
         XCTAssertThrowsError(try RemindersSmartFilter.normalizedForSaving(["flagged": false])) { error in
+            XCTAssertEqual((error as? RemindersInputError)?.code, "invalid_filter")
+        }
+    }
+
+    func testSpellingVariantsAreSavedTheWayRemindersReadsThem() throws {
+        func saved(_ filter: [String: Any]) throws -> NSDictionary {
+            try RemindersSmartFilter.normalizedForSaving(filter) as NSDictionary
+        }
+        XCTAssertEqual(
+            try saved(["operation": "any", "flagged": true, "priorities": ["HIGH", " high", "low"]]),
+            ["operation": "or", "flagged": true, "priorities": ["high", "low"]]
+        )
+        XCTAssertEqual(try saved(["operation": "all", "flagged": true]), ["operation": "and", "flagged": true])
+        let place: [String: Any] = ["title": "Home", "latitude": 41.9, "longitude": 12.5]
+        for (given, stored) in [("arriving", "enter"), ("exit", "leave")] {
+            XCTAssertEqual(
+                try saved(["location": ["location": place.merging(["proximity": given]) { $1 }]]),
+                ["location": ["location": place.merging(["proximity": stored]) { $1 }]]
+            )
+        }
+        XCTAssertThrowsError(try saved(["lists": ["include": ["Errands"]]])) { error in
             XCTAssertEqual((error as? RemindersInputError)?.code, "invalid_filter")
         }
     }

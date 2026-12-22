@@ -4,10 +4,13 @@
 #import "ReminderKitBridgeInternal.h"
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 
+/// Nil when ReminderKit can't say, which is not the same as having none.
 static NSArray *subtaskIDsOf(id reminder) {
     id store = rkTheStore();
-    if (![store respondsToSelector:@selector(fetchRemindersWithParentReminderIDs:error:)]) return @[];
-    id subs = [store fetchRemindersWithParentReminderIDs:@[ [reminder remObjectID] ] error:nil];
+    if (![store respondsToSelector:@selector(fetchRemindersWithParentReminderIDs:error:)]) return nil;
+    NSError *e = nil;
+    id subs = [store fetchRemindersWithParentReminderIDs:@[ [reminder remObjectID] ] error:&e];
+    if (!subs && e) return nil;
     NSMutableArray *out = [NSMutableArray array];
     for (id s in ([subs isKindOfClass:[NSDictionary class]] ? [subs allValues] : subs) ?: @[]) {
         if ([s isKindOfClass:[NSArray class]]) { for (id x in s) [out addObject:rkIdOf(x)]; }
@@ -431,7 +434,8 @@ NSDictionary *rkActionRecords(NSDictionary *args) {
             d[@"section"] = secDict ?: [NSNull null];
         }
         if (wants(fields, @"subtasks")) {
-            d[@"subtaskIds"] = batchedSubtasks ? (batchedSubtasks[[rid lowercaseString]] ?: @[]) : subtaskIDsOf(reminder);
+            NSArray *subtaskIDs = batchedSubtasks ? (batchedSubtasks[[rid lowercaseString]] ?: @[]) : subtaskIDsOf(reminder);
+            if (subtaskIDs) d[@"subtaskIds"] = subtaskIDs;
         }
         if (wants(fields, @"assignment")) d[@"assignment"] = rkAssignmentOfCached(reminder, shareeCache) ?: [NSNull null];
         if (wants(fields, @"early")) d[@"early"] = rkEarlyRemindersOf(reminder);

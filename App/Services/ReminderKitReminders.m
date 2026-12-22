@@ -493,7 +493,9 @@ NSDictionary *rkActionAttachmentData(NSDictionary *args) {
 static BOOL hasSubtasks(id reminder) {
     id store = rkTheStore();
     if (![store respondsToSelector:@selector(fetchRemindersWithParentReminderIDs:error:)]) return NO;
-    id subs = [store fetchRemindersWithParentReminderIDs:@[ [reminder remObjectID] ] error:nil];
+    NSError *e = nil;
+    id subs = [store fetchRemindersWithParentReminderIDs:@[ [reminder remObjectID] ] error:&e];
+    if (!subs && e) rkFail(@"read_failed", [@"The reminder's subtasks could not be read: " stringByAppendingString:rkErrText(e)]);
     for (id s in ([subs isKindOfClass:[NSDictionary class]] ? [subs allValues] : subs) ?: @[]) {
         if ([s isKindOfClass:[NSArray class]]) {
             if ([s count] > 0) return YES;

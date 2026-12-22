@@ -1388,7 +1388,7 @@ final class RemindersPrivateTests: XCTestCase {
         let names = (listed.result["smartLists"] as? [[String: Any]])?.compactMap { $0["name"] as? String }
         XCTAssertEqual(names, ["Tagged"])
         // A filter that names a hidden list, by identifier or by title, is refused before anything is made.
-        for filter: [String: Any] in [["lists": ["include": [lHidden]]], ["lists": ["include": ["secret"]]]] {
+        for filter: [String: Any] in [["lists": ["include": [lHidden]]], RemindersPrivate.tagFilter(["secret"])] {
             await assertRefused(
                 "reminders_smart_lists",
                 ["action": "create", "name": "S", "filter": filter],
