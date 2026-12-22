@@ -455,6 +455,8 @@ actor RemoteAccessServer {
     /// Counts the times that every session closed,
     /// so that a session that was starting then can tell that it's stale.
     private var sessionEpoch = 0
+    /// Counts the times that only the tailnet's sessions closed.
+    private var tailnetEpoch = 0
     /// Sessions that are starting, which count toward the session limit.
     private var pendingSessions = 0
 
@@ -596,7 +598,7 @@ actor RemoteAccessServer {
         guard configuration.isEnabled, let node else { return }
         let current = generation
         state = .loggingOut
-        await closeAllSessions()
+        await closeTailnetSessions()
         do {
             try await node.logout()
         } catch {
@@ -654,10 +656,8 @@ actor RemoteAccessServer {
         funnelRequested = false
         if cloudflareHost == nil {
             shutdownPublicLoopbackListener()
-            await closeAllSessions()
-        } else {
-            await closeSessions { $0.deviceID != nil }
         }
+        await closeTailnetSessions()
         if hadFunnel {
             // Funnel's configuration is saved with the node, so clear it,
             // or the public name would keep forwarding to a port that another process could take.
@@ -707,7 +707,7 @@ actor RemoteAccessServer {
                 // The node left the tailnet, such as when its key expired.
                 identity = nil
                 peers.removeAll()
-                await closeAllSessions()
+                await closeTailnetSessions()
             }
             switch status.state {
             case .needsLogin(let url): state = .needsLogin(url)
@@ -728,7 +728,7 @@ actor RemoteAccessServer {
             if identity != nil {
                 identity = nil
                 peers.removeAll()
-                await closeAllSessions()
+                await closeTailnetSessions()
             }
             state = .failed(
                 "This node has tags, so iMCP+ can't tell which user owns it. Log out, then log in with your own account."
@@ -742,7 +742,7 @@ actor RemoteAccessServer {
                 return
             }
             peers.removeAll()
-            await closeAllSessions()
+            await closeTailnetSessions()
         }
         identity = me
 
@@ -1848,9 +1848,11 @@ actor RemoteAccessServer {
         caller: Caller,
         peer: TailnetPeer?
     ) async -> MCP.HTTPResponse? {
-        let epoch = sessionEpoch
+        let epoch = self.epoch(for: peer)
         await closeIdleSessions()
-        guard epoch == sessionEpoch, let server = await makeSessionServer(caller.id), epoch == sessionEpoch else {
+        guard epoch == self.epoch(for: peer), let server = await makeSessionServer(caller.id),
+            epoch == self.epoch(for: peer)
+        else {
             return Self.unavailableResponse
         }
         // The origin is checked before each request gets here.
@@ -1868,7 +1870,7 @@ actor RemoteAccessServer {
             return .error(statusCode: 500, .internalError("Internal error: The server couldn't start."))
         }
         // The token could be deleted or its access could end while the server started.
-        guard epoch == sessionEpoch, isCurrent(caller) else {
+        guard epoch == self.epoch(for: peer), isCurrent(caller) else {
             await server.stop()
             return Self.unavailableResponse
         }
@@ -2024,7 +2026,7 @@ actor RemoteAccessServer {
     ) async -> MCP.HTTPResponse {
         // Each wait below can outlast a shutdown or a change of node,
         // so check the epoch after each one.
-        let epoch = sessionEpoch
+        let epoch = self.epoch(for: peer)
         // Reserve a slot first, so that concurrent starts can't exceed the limit.
         pendingSessions += 1
         defer { pendingSessions -= 1 }
@@ -2051,8 +2053,8 @@ actor RemoteAccessServer {
                 return .error(statusCode: 503, .internalError("Service Unavailable: Too many sessions."))
             }
         }
-        guard epoch == sessionEpoch, let server = await makeSessionServer(caller.id),
-            epoch == sessionEpoch
+        guard epoch == self.epoch(for: peer), let server = await makeSessionServer(caller.id),
+            epoch == self.epoch(for: peer)
         else {
             return Self.unavailableResponse
         }
@@ -2077,13 +2079,13 @@ actor RemoteAccessServer {
             log.error("Couldn't start a remote session: \(error)")
             return .error(statusCode: 500, .internalError("Internal error: The session couldn't start."))
         }
-        guard epoch == sessionEpoch else {
+        guard epoch == self.epoch(for: peer) else {
             await server.stop()
             return Self.unavailableResponse
         }
 
         let response = await transport.handleRequest(request)
-        guard epoch == sessionEpoch else {
+        guard epoch == self.epoch(for: peer) else {
             await transport.disconnect()
             await server.stop()
             return Self.unavailableResponse
@@ -2192,6 +2194,20 @@ actor RemoteAccessServer {
         sessionEpoch += 1
         await closeSessions { _ in true }
         await closeStatelessServers { _, _ in true }
+    }
+
+    /// Closes the sessions that depend on the Tailscale node, including the ones that are starting.
+    /// Those that came through Cloudflare don't, so they go on.
+    private func closeTailnetSessions() async {
+        guard cloudflareHost != nil else { return await closeAllSessions() }
+        tailnetEpoch += 1
+        await closeSessions { $0.deviceID != nil }
+        await closeStatelessServers { key, _ in key.host == nil }
+    }
+
+    /// Changes when the sessions that `peer` may start are closed, or every public one if `peer` is `nil`.
+    private func epoch(for peer: TailnetPeer?) -> Int {
+        peer == nil ? sessionEpoch : sessionEpoch + tailnetEpoch
     }
 
     private func closeSessions(where predicate: (Session) -> Bool) async {

@@ -1371,6 +1371,7 @@ final class RemoteAccessAuthorizationTests: XCTestCase {
         store: AccessTokenStore,
         node: FakeTailnetNode,
         local: FakeLocalListener,
+        sessionRecords: RemoteSessionRecords? = RemoteSessionRecords(),
         oauth: OAuthAuthority = OAuthAuthority(storage: InMemoryOAuthGrantStorage())
     ) -> RemoteAccessServer {
         RemoteAccessServer(
@@ -1378,6 +1379,7 @@ final class RemoteAccessAuthorizationTests: XCTestCase {
             stateDirectory: URL(filePath: "/nonexistent/Tailscale"),
             makeNode: { _ in node },
             makeSessionServer: { _ in MCP.Server(name: "test", version: "1") },
+            sessionRecords: sessionRecords,
             makeLocalListener: { local },
             oauth: oauth
         )
@@ -2102,7 +2104,11 @@ final class RemoteAccessAuthorizationTests: XCTestCase {
     func testStreamsOfSignedInAppsLeaveRoomForThePhoneAndOtherRequests() async throws {
         let (store, secret) = try makeStore(publicAccess: true)
         let local = FakeLocalListener()
-        let server = makeFunnelServer(store: store, node: FakeTailnetNode(state: .running(me), peers: [:]), local: local)
+        let server = makeFunnelServer(
+            store: store,
+            node: FakeTailnetNode(state: .running(me), peers: [:]),
+            local: local
+        )
         await server.setMobileHandlers(tcp: nil) { wire, _ in _ = try? await wire.receiveFrame() }
         await server.configure(.init(isEnabled: true, port: 4627, hostname: "mac-imcp", funnelEnabled: true))
         try await waitUntil { await server.hasFunnelHost }
@@ -2131,7 +2137,11 @@ final class RemoteAccessAuthorizationTests: XCTestCase {
     func testPhonesThatNeverFinishTheirHandshakeDoNotKeepOthersOut() async throws {
         let (store, _) = try makeStore(publicAccess: true)
         let local = FakeLocalListener()
-        let server = makeFunnelServer(store: store, node: FakeTailnetNode(state: .running(me), peers: [:]), local: local)
+        let server = makeFunnelServer(
+            store: store,
+            node: FakeTailnetNode(state: .running(me), peers: [:]),
+            local: local
+        )
         let isPaired = LockedBox(false)
         let authenticated = LockedList<Bool>()
         await server.setMobileHandlers(tcp: nil) { wire, _ in
@@ -2314,6 +2324,45 @@ final class RemoteAccessAuthorizationTests: XCTestCase {
         // The node returns early because it's tagged, but the old configuration is already cleared.
         try await waitUntil { node.disableFunnelCount == 1 }
         XCTAssertEqual(node.funnelPorts, [])
+        await server.stop()
+    }
+
+    func testCloudflareSessionsOutliveTheTailscaleNode() async throws {
+        let node = FakeTailnetNode(state: .running(me), peers: ["100.64.0.2": owner])
+        let (store, publicSecret) = try makeStore(publicAccess: true)
+        let (token, secret) = AccessToken.make(name: "Laptop", permissions: .readOnly)
+        try store.add(token)
+        let local = FakeLocalListener()
+        // Without records, a session that closed isn't started again.
+        let server = makeFunnelServer(store: store, node: node, local: local, sessionRecords: nil)
+        let host = "imcp.amesvt.com"
+        await server.configure(
+            .init(isEnabled: true, port: 4627, hostname: "mac-imcp", cloudflareHostname: host)
+        )
+        try await waitUntil { !node.listenedAddresses.isEmpty }
+        let publicReply = await local.connect(sending: initializeRequest(secret: publicSecret, host: host))
+        let cloudflare = try XCTUnwrap(Self.sessionID(in: publicReply))
+        let reply = try await node.connect(from: "100.64.0.2", sending: initializeRequest(secret: secret))
+        let tailnet = try XCTUnwrap(Self.sessionID(in: reply))
+        func pingCloudflare() async -> String {
+            await local.connect(sending: pingRequest(secret: publicSecret, sessionID: cloudflare, host: host))
+        }
+
+        node.state = .needsLogin(nil)
+        await server.refreshStatusNow()
+        node.state = .running(me)
+        await server.refreshStatusNow()
+        let kept = await pingCloudflare()
+        XCTAssertTrue(kept.hasPrefix("HTTP/1.1 200 OK\r\n"), kept)
+        let ended = try await node.connect(
+            from: "100.64.0.2",
+            sending: pingRequest(secret: secret, sessionID: tailnet)
+        )
+        XCTAssertTrue(ended.hasPrefix("HTTP/1.1 404 "), ended)
+
+        await server.logOut()
+        let afterLogOut = await pingCloudflare()
+        XCTAssertTrue(afterLogOut.hasPrefix("HTTP/1.1 200 OK\r\n"), afterLogOut)
         await server.stop()
     }
 
@@ -2562,11 +2611,15 @@ final class RemoteAccessAuthorizationTests: XCTestCase {
         return nil
     }
 
-    private func pingRequest(secret: String, sessionID: String) -> Data {
+    private func pingRequest(
+        secret: String,
+        sessionID: String,
+        host: String = "mac-imcp.example.ts.net:4627"
+    ) -> Data {
         let body = #"{"jsonrpc":"2.0","id":2,"method":"ping"}"#
         let head = [
             "POST /mcp HTTP/1.1",
-            "Host: mac-imcp.example.ts.net:4627",
+            "Host: \(host)",
             "Authorization: Bearer \(secret)",
             "Accept: application/json, text/event-stream",
             "Content-Type: application/json",
