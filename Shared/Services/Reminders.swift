@@ -1060,8 +1060,14 @@ final class RemindersService: Service {
                 let hasOtherChanges = !Self.eventKitChangeKeys.isDisjoint(with: arguments.keys)
                 // A bad value is refused before anything moves.
                 _ = try await self.preparedChange(arguments, of: reminder)
+                guard let before = await self.moveSnapshot(of: reminder) else {
+                    throw RemindersInputError(
+                        code: "reminder_unreadable",
+                        message:
+                            "The reminder and its subtasks couldn't be read in full, so it wasn't moved. Nothing was changed."
+                    )
+                }
                 if let replay = try self.reserveJournal(journal) { return replay }
-                let before = await self.snapshotLines(reminder)
                 let cloned = try await RemindersPrivate.run(
                     tool: RemindersPrivate.cloneTool,
                     arguments: ["id": identifier, "list_id": targetList!.calendarIdentifier],
@@ -1086,13 +1092,23 @@ final class RemindersService: Service {
                             "The copy could not be read back, so the original was kept. Check both lists before trying again."
                     )
                 }
-                let after = await self.snapshotLines(copy)
+                // The copy's fields can arrive a moment after the copy does.
+                var after = await self.moveSnapshot(of: copy)
+                for _ in 0 ..< 10 where after != before {
+                    try? await Task.sleep(for: .milliseconds(200))
+                    copy.refresh()
+                    after = await self.moveSnapshot(of: copy)
+                }
                 guard before == after else {
                     var kept = try self.payload(for: reminder)
                     if case .object(var fields) = kept {
                         fields["partial"] = .object([
                             "failed": .string("clone_move"),
-                            "error": .string("The copy did not match the original, so both reminders are kept."),
+                            "error": .string(
+                                after == nil
+                                    ? "The copy couldn't be read in full, so both reminders are kept."
+                                    : "The copy did not match the original, so both reminders are kept."
+                            ),
                             "completed": .array([]),
                             "oldId": .string(identifier),
                             "newId": .string(newID),
@@ -3333,11 +3349,16 @@ final class RemindersService: Service {
         return details.subtaskIds?.count ?? 0
     }
 
+    /// One reminder as a clone move compares it.
+    struct MoveSnapshotItem {
+        var fields: [String: Value]
+        var details: RemindersRecord.Details
+    }
+
     /// The fields a clone move compares, as text lines: what ReminderKit and EventKit
-    /// agree the reminder is. Recurrence, alarms, tags, attachments, section, and
-    /// subtask order are not compared, as the engine does not compare them.
-    private func snapshotLines(_ reminder: EKReminder) async -> [String] {
-        var lines: [String] = []
+    /// agree the reminder and each of its subtasks are. Recurrence, alarms, tags, attachments,
+    /// section, and subtask order are not compared, as the engine does not compare them.
+    static func moveSnapshot(_ item: MoveSnapshotItem, subtasks: [MoveSnapshotItem]) -> [String] {
         func text(_ value: Value?) -> String {
             switch value {
             case .string(let string): return string
@@ -3348,26 +3369,42 @@ final class RemindersService: Service {
             default: return ""
             }
         }
-        if case .object(let fields) = detail(for: reminder) {
-            for key in ["title", "notes", "dueDate", "displayDate", "priority", "completedAt", "completed"] {
-                lines.append("\(key)=\(text(fields[key]))")
-            }
+        func lines(_ item: MoveSnapshotItem) -> [String] {
+            [
+                "title", "notes", "dueDate", "dueTimeZone", "allDay", "displayDate", "priority", "completedAt",
+                "completed",
+            ].map { "\($0)=\(text(item.fields[$0]))" } + [
+                "flagged=\(item.details.flagged)",
+                "urgent=\(item.details.urgent)",
+                "links=\(item.details.links.sorted().joined(separator: ","))",
+            ]
+        }
+        return lines(item) + subtasks.map { "subtask " + lines($0).joined(separator: "\n") }.sorted()
+    }
+
+    /// A reminder and its subtasks as a clone move compares them, or nil when any of them can't be read.
+    private func moveSnapshot(of reminder: EKReminder) async -> [String]? {
+        func item(_ reminder: EKReminder, _ rows: [String: RemindersRecord.Details]?) -> MoveSnapshotItem? {
+            guard let details = rows?[reminder.calendarItemIdentifier.lowercased()],
+                case .object(var fields) = detail(for: reminder)
+            else { return nil }
+            fields["dueTimeZone"] = reminder.dueDateComponents?.timeZone.map { .string($0.identifier) }
+            return MoveSnapshotItem(fields: fields, details: details)
         }
         let found = await RemindersPrivate.details(
             ids: [reminder.calendarItemIdentifier],
             fields: ["flags", "links", "subtasks"]
         )
-        if let details = found.rows?[reminder.calendarItemIdentifier.lowercased()] {
-            lines.append("flagged=\(details.flagged)")
-            lines.append("urgent=\(details.urgent)")
-            lines.append("links=\(details.links.sorted().joined(separator: ","))")
-            for childID in details.subtaskIds ?? [] {
-                if let child = eventStore.calendarItem(withIdentifier: childID) as? EKReminder {
-                    lines.append("subtask=\(child.title ?? "")")
-                }
-            }
-        }
-        return lines
+        guard let parent = item(reminder, found.rows), let childIDs = parent.details.subtaskIds else { return nil }
+        guard !childIDs.isEmpty else { return Self.moveSnapshot(parent, subtasks: []) }
+        let children = childIDs.compactMap { eventStore.calendarItem(withIdentifier: $0) as? EKReminder }
+        let rows = await RemindersPrivate.details(
+            ids: children.map(\.calendarItemIdentifier),
+            fields: ["flags", "links"]
+        ).rows
+        let items = children.compactMap { item($0, rows) }
+        guard items.count == childIDs.count else { return nil }
+        return Self.moveSnapshot(parent, subtasks: items)
     }
 
     /// Parses the private fields of one create or update call, refusing them first while

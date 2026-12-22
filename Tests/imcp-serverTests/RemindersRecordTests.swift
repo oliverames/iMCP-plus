@@ -93,6 +93,31 @@ final class RemindersRecordTests: XCTestCase {
         }
     }
 
+    /// The original is deleted only when the copy has the same lines, so a lost subtask field has to change them.
+    func testAMoveComparesEverySubtask() {
+        typealias Item = RemindersService.MoveSnapshotItem
+        func item(_ title: String, _ fields: [String: Value] = [:], flagged: Bool = false, links: [String] = []) -> Item
+        {
+            var details = RemindersRecord.Details()
+            details.flagged = flagged
+            details.links = links
+            return Item(fields: fields.merging(["title": .string(title)]) { $1 }, details: details)
+        }
+        let parent = item("Trip")
+        let pack = item("Pack", ["dueDate": .string("2026-12-24")], flagged: true, links: ["https://example.com"])
+        let book = item("Book")
+        let original = RemindersService.moveSnapshot(parent, subtasks: [pack, book])
+        XCTAssertEqual(original, RemindersService.moveSnapshot(parent, subtasks: [book, pack]))
+        for changed in [
+            item("Pack", flagged: true, links: ["https://example.com"]),
+            item("Pack", ["dueDate": .string("2026-12-24")], links: ["https://example.com"]),
+            item("Pack", ["dueDate": .string("2026-12-24")], flagged: true),
+        ] {
+            XCTAssertNotEqual(original, RemindersService.moveSnapshot(parent, subtasks: [changed, book]))
+        }
+        XCTAssertNotEqual(original, RemindersService.moveSnapshot(parent, subtasks: [pack]))
+    }
+
     func testAnAlarmAtTheDueTimeOrNoAlarmLeavesTheDueDateAlone() {
         XCTAssertNil(
             RemindersRecord.displayComponents(
