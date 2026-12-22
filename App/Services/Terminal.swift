@@ -357,23 +357,25 @@ final class TerminalService: Service {
         }
     }
 
-    /// Reads a run that a Terminal tool started with `run_in_background`.
+    /// Reads a run of a Terminal tool: one started with `run_in_background`, or one whose caller stopped waiting.
     private var jobTool: Tool {
         Tool(
             name: "terminal_job",
             description:
-                "Reads a run that a Terminal tool started with \(TerminalJobs.argument): running, or finished with its output or error. A run's output comes only when it ends. Runs are forgotten when iMCP+ restarts, and only the last \(TerminalJobs.limit) are kept.",
+                "Reads a run that a Terminal tool started with \(TerminalJobs.argument): running, or finished with its output or error. Without job_id it lists this client's recent runs, newest first, including the ones it waited for, so a run whose answer never arrived can still be read. A run's output comes only when it ends. Runs are forgotten when iMCP+ restarts, and only the last \(TerminalJobs.limit) are kept.",
             inputSchema: .object(
                 properties: [
-                    "job_id": .string(description: "The job_id the tool answered with.")
+                    "job_id": .string(
+                        description: "The job_id the tool answered with. Leave it out to list the recent runs"
+                    )
                 ],
-                required: ["job_id"],
                 additionalProperties: false
             ),
             annotations: .init(title: "Read Terminal Run", readOnlyHint: true, openWorldHint: false)
-        ) { values in
+        ) { values -> Value in
             guard let id = try TerminalArguments.text("job_id", in: values) else {
-                throw TerminalError("job_id is missing.")
+                let runs = await TerminalJobs.shared.recent(for: ToolCallContext.clientName)
+                return ["runs": .array(runs.map { $0.summary() })]
             }
             guard let job = await TerminalJobs.shared.job(id) else {
                 throw TerminalError(
@@ -443,7 +445,7 @@ final class TerminalService: Service {
         }
         if runsInBackground {
             description +=
-                " It is stopped after \(Self.timeLimit(min(definition.timeoutSeconds, TerminalLimits.maximumTimeout(defaults: store.defaults)))). Clients stop waiting sooner (Claude after 180 seconds), so for anything longer set \(TerminalJobs.argument) and read the run with terminal_job."
+                " It is stopped after \(Self.timeLimit(min(definition.timeoutSeconds, TerminalLimits.maximumTimeout(defaults: store.defaults)))). Clients stop waiting sooner (Claude after 180 seconds), so for anything longer set \(TerminalJobs.argument) and read the run with terminal_job. The command goes on when a client stops waiting, so look in terminal_job before running it again."
         }
         return Tool(
             name: definition.toolName,
@@ -530,25 +532,30 @@ final class TerminalService: Service {
                 throw WritesDisabledError(tool: definition.toolName)
             }
         }
-        if inBackground {
-            let (toolName, limit) = (definition.toolName, request.timeoutSeconds)
-            let start: @Sendable () async -> String = {
-                await TerminalJobs.shared.start(tool: toolName, timeoutSeconds: limit) {
-                    let response = try await send()
-                    if let message = response.error { throw TerminalError(message) }
-                    guard let result = response.result else { throw TerminalError("iMCP+ Helper returned no result.") }
-                    return try Self.value(from: result, timeoutSeconds: limit)
-                }
+        let (toolName, limit) = (definition.toolName, request.timeoutSeconds)
+        // Every run is kept as a job: the helper doesn't stop a command when its caller goes away.
+        let start: @Sendable () async -> TerminalJobs.Started = {
+            await TerminalJobs.shared.start(
+                tool: toolName,
+                client: ToolCallContext.clientName,
+                timeoutSeconds: limit
+            ) {
+                let response = try await send()
+                if let message = response.error { throw TerminalError(message) }
+                guard let result = response.result else { throw TerminalError("iMCP+ Helper returned no result.") }
+                return try Self.value(from: result, timeoutSeconds: limit)
             }
+        }
+        if inBackground {
             // The approval comes first, as for any run; only the waiting moves to the background.
             let id =
                 reads
-                ? await start()
+                ? await start().id
                 : try await confirmer.approve(
                     Self.confirmation(for: definition, request: request, clientName: ToolCallContext.clientName)
                 ) {
                     try checkWrites()
-                    return await start()
+                    return await start().id
                 }
             return [
                 "job_id": .string(id),
@@ -556,20 +563,13 @@ final class TerminalService: Service {
                 "note": "The command is running. Call terminal_job with this job_id for its result.",
             ]
         }
-        let response: TerminalResponse
-        if reads {
-            response = try await send()
-        } else {
-            response = try await confirmer.approve(
-                Self.confirmation(for: definition, request: request, clientName: ToolCallContext.clientName)
-            ) {
-                try checkWrites()
-                return try await send()
-            }
+        if reads { return try await TerminalJobs.shared.answer(of: await start()) }
+        return try await confirmer.approve(
+            Self.confirmation(for: definition, request: request, clientName: ToolCallContext.clientName)
+        ) {
+            try checkWrites()
+            return try await TerminalJobs.shared.answer(of: await start())
         }
-        if let message = response.error { throw TerminalError(message) }
-        guard let result = response.result else { throw TerminalError("iMCP+ Helper returned no result.") }
-        return try Self.value(from: result, timeoutSeconds: request.timeoutSeconds)
     }
 
     /// Whether a run only reads inside the folders shared in Files: a read-only tool, or a read-only command
@@ -854,7 +854,7 @@ final class TerminalService: Service {
     }
 }
 
-/// The runs that Terminal tools started in the background, for this run of the app.
+/// The last runs of the Terminal tools, for this run of the app.
 actor TerminalJobs {
     static let shared = TerminalJobs()
     /// The argument every Terminal tool takes to start a run in the background.
@@ -864,20 +864,30 @@ actor TerminalJobs {
     struct Job: Sendable {
         let id: String
         let tool: String
+        let client: String?
         let timeoutSeconds: Int
         let startedAt: Date
         var finishedAt: Date?
         var result: Value?
         var error: String?
+        /// Whether a caller that waited for the run got its result.
+        var isAnswered = false
 
-        func value(now: Date = Date()) -> Value {
-            var object: [String: Value] = [
+        func summary(now: Date = Date()) -> Value { .object(fields(now: now)) }
+
+        private func fields(now: Date) -> [String: Value] {
+            [
                 "job_id": .string(id),
                 "tool": .string(tool),
                 "status": .string(finishedAt == nil ? "running" : error == nil ? "finished" : "failed"),
+                "startedAt": .string(startedAt.formatted(.iso8601)),
                 "secondsElapsed": .int(Int((finishedAt ?? now).timeIntervalSince(startedAt).rounded())),
                 "timeoutSeconds": .int(timeoutSeconds),
             ]
+        }
+
+        func value(now: Date = Date()) -> Value {
+            var object = fields(now: now)
             if let fields = result?.objectValue { object.merge(fields) { current, _ in current } }
             if let error { object["error"] = .string(error) }
             return .object(object)
@@ -887,25 +897,59 @@ actor TerminalJobs {
     private var jobs: [String: Job] = [:]
     private var order: [String] = []
 
-    /// Starts `run` and answers with the ID its result is kept under.
-    func start(tool: String, timeoutSeconds: Int, run: @escaping @Sendable () async throws -> Value) -> String {
+    /// A run that was started: the ID its result is kept under, and the run itself.
+    struct Started: Sendable {
+        let id: String
+        let run: Task<Value, any Error>
+    }
+
+    func start(
+        tool: String,
+        client: String?,
+        timeoutSeconds: Int,
+        run: @escaping @Sendable () async throws -> Value
+    ) -> Started {
         let id = String(UUID().uuidString.prefix(8)).lowercased()
-        jobs[id] = Job(id: id, tool: tool, timeoutSeconds: timeoutSeconds, startedAt: Date())
+        jobs[id] = Job(id: id, tool: tool, client: client, timeoutSeconds: timeoutSeconds, startedAt: Date())
         order.append(id)
-        // A run that is still going is never dropped: only finished ones make room.
-        while order.count > Self.limit, let old = order.first(where: { jobs[$0]?.finishedAt != nil }) {
+        // A run that is still going is never dropped: only finished ones make room, answered ones first.
+        while order.count > Self.limit,
+            let old = order.first(where: { jobs[$0]?.finishedAt != nil && jobs[$0]?.isAnswered == true })
+                ?? order.first(where: { jobs[$0]?.finishedAt != nil })
+        {
             jobs[old] = nil
             order.removeAll { $0 == old }
         }
-        Task.detached {
+        let task = Task.detached {
             do {
                 let value = try await run()
                 await self.finish(id, result: value, error: nil)
+                return value
             } catch {
                 await self.finish(id, result: nil, error: error.localizedDescription)
+                throw error
             }
         }
-        return id
+        return Started(id: id, run: task)
+    }
+
+    /// Waits for a run and returns its result. A cancelled caller stops waiting at once, and the run goes on.
+    func answer(of started: Started) async throws -> Value {
+        let (ended, continuation) = AsyncStream<Result<Value, any Error>>.makeStream()
+        Task {
+            continuation.yield(await started.run.result)
+            continuation.finish()
+        }
+        for await result in ended {
+            jobs[started.id]?.isAnswered = true
+            return try result.get()
+        }
+        throw CancellationError()
+    }
+
+    /// A client's runs, newest first. Other clients' runs aren't its business.
+    func recent(for client: String?) -> [Job] {
+        order.reversed().compactMap { jobs[$0] }.filter { $0.client == client }
     }
 
     private func finish(_ id: String, result: Value?, error: String?) {
