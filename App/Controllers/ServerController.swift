@@ -456,6 +456,9 @@ final class ServerController: ObservableObject {
         PermissionRequirement.all(for: self?.computedServiceConfigs ?? [])
     }
 
+    /// Why each service that the person last tried to turn on is still off.
+    @Published private(set) var enableFailures: [String: ServiceEnableFailure] = [:]
+
     var computedServiceConfigs: [ServiceConfig] {
         ServiceRegistry.configureServices(
             alarmsEnabled: $alarmsEnabled,
@@ -605,34 +608,47 @@ final class ServerController: ObservableObject {
         Task { await networkManager.updateServiceBindings(self.currentServiceBindings) }
     }
 
-    /// Turns a service on or off. Home access is only asked for with Allow,
-    /// so turning Home on without it opens the Home settings, unless the caller shows Allow itself.
-    func setService(_ config: ServiceConfig, enabled: Bool, showsHomeSettings: Bool = true) {
+    /// Turns a service on or off. A service that can't turn on opens its settings, which say why,
+    /// unless the caller shows `enableFailures` itself.
+    func setService(_ config: ServiceConfig, enabled: Bool, opensSettingsOnFailure: Bool = true) {
         Task {
-            await setServiceAndWait(config, enabled: enabled, showsHomeSettings: showsHomeSettings)
+            await setServiceAndWait(config, enabled: enabled, opensSettingsOnFailure: opensSettingsOnFailure)
         }
     }
 
     /// Turns a service on or off and waits for activation and binding updates to finish.
     /// Onboarding uses this to activate multiple services sequentially so macOS permission prompts don't collide.
-    func setServiceAndWait(_ config: ServiceConfig, enabled: Bool, showsHomeSettings: Bool = true) async {
+    func setServiceAndWait(_ config: ServiceConfig, enabled: Bool, opensSettingsOnFailure: Bool = true) async {
         objectWillChange.send()
         config.binding.wrappedValue = enabled
+        enableFailures[config.id] = nil
 
         if enabled, await !config.isActivated {
-            do {
-                if config.service is HomeService {
-                    if try await !HomeService.shared.activateAskingUser() {
-                        self.objectWillChange.send()
-                        config.binding.wrappedValue = false
+            var isWaitingForLoginItems = false
+            let result = await ServiceEnableFailure.activating(
+                serviceID: config.id,
+                name: config.name,
+                refusal: { ServiceEnableFailure.refusal(for: config.service, after: $0) },
+                activate: {
+                    if config.service is HomeService {
+                        if try await !HomeService.shared.activateAskingUser() {
+                            isWaitingForLoginItems = true
+                            throw HomeService.SetupError.needsApproval
+                        }
+                    } else {
+                        try await config.service.activate()
                     }
-                } else {
-                    try await config.service.activate()
                 }
-            } catch {
+            )
+            if !result.isOn {
                 self.objectWillChange.send()
                 config.binding.wrappedValue = false
-                if showsHomeSettings, (error as? HomeService.SetupError)?.needsHomeAccess == true {
+            }
+            if let failure = result.failure {
+                enableFailures[config.id] = failure
+                AccessibilityNotification.Announcement(failure.message).post()
+                // Home already opened Login Items, which this must not cover.
+                if opensSettingsOnFailure, !isWaitingForLoginItems {
                     UserDefaults.standard.set(
                         SettingsPane.service(config.id).rawValue,
                         forKey: "settingsPane"

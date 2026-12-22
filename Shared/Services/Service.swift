@@ -16,6 +16,11 @@ protocol Service {
     var writesEnabledByDefault: Bool { get }
 }
 
+/// An error of `activate()` that can mean that the person said no to a prompt, which is an answer and not a failure.
+protocol DeclinableError: Error {
+    var isDeclined: Bool { get }
+}
+
 extension Service {
     var isActivated: Bool {
         get async {

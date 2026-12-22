@@ -13,6 +13,7 @@ struct SettingsView: View {
     // Settings reopens to the pane that was open last.
     @AppStorage("settingsPane") private var pane = SettingsPane.general
     @State private var columnVisibility = NavigationSplitViewVisibility.all
+    @Environment(\.accessibilityDifferentiateWithoutColor) private var differentiateWithoutColor
 
     var body: some View {
         let configs = serverController.computedServiceConfigs
@@ -34,13 +35,28 @@ struct SettingsView: View {
 
                 Section("Services") {
                     ForEach(configs) { config in
+                        let isOn = config.binding.wrappedValue
+                        let needsAccess = isOn && !serverController.permissionCheck.missing(for: config.id).isEmpty
                         Label {
-                            Text(config.name)
+                            HStack {
+                                Text(config.name)
+                                Spacer(minLength: 0)
+                                if needsAccess {
+                                    Image(systemName: "exclamationmark.triangle.fill")
+                                        .foregroundStyle(.orange)
+                                        .help("\(config.name) needs access")
+                                } else if isOn, differentiateWithoutColor {
+                                    Image(systemName: "checkmark")
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
                         } icon: {
                             // The colored circles fill the same box as the app tabs' symbols above them.
-                            ServiceIcon(config: config, isOn: config.binding.wrappedValue, size: 24)
+                            ServiceIcon(config: config, isOn: isOn, size: 24)
                         }
-                        .accessibilityValue(config.binding.wrappedValue ? "On" : "Off")
+                        .accessibilityElement(children: .ignore)
+                        .accessibilityLabel(config.name)
+                        .accessibilityValue(needsAccess ? "On, needs access" : isOn ? "On" : "Off")
                         .tag(SettingsPane.service(config.id))
                     }
                 }
@@ -74,6 +90,7 @@ struct SettingsView: View {
                 }
             }
         }
+        .task { await serverController.permissionCheck.check() }
         .navigationSplitViewStyle(.prominentDetail)
         .toolbarBackground(.bar, for: .windowToolbar)
         .toolbarBackgroundVisibility(.visible, for: .windowToolbar)

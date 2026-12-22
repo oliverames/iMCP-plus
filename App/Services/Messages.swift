@@ -1572,7 +1572,7 @@ final class MessageService: NSObject, Service, NSOpenSavePanelDelegate {
         }
     }
 
-    private enum DatabaseAccessError: LocalizedError {
+    private enum DatabaseAccessError: LocalizedError, DeclinableError {
         case noBookmarkFound
         case securityScopeAccessFailed
         case invalidParticipants
@@ -1582,6 +1582,10 @@ final class MessageService: NSObject, Service, NSOpenSavePanelDelegate {
         case invalidFileSelected
         case fileNotReadable
         case queryFailed(String)
+
+        var isDeclined: Bool {
+            if case .userDeclinedAccess = self { true } else { false }
+        }
 
         var errorDescription: String? {
             switch self {
