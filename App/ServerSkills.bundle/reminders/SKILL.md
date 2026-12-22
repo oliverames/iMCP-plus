@@ -77,7 +77,7 @@ An export in JSON imports back with its dates, repeat, alarms, and subtasks. Wha
 ## Delete and restore safely
 
 - `reminders_delete` moves supported reminders to Recently Deleted. Don't promise a recovery deadline.
-- To recover, call `reminders_recently_deleted`, then `reminders_restore` with the item's `id` and the destination list. It brings back the parent and its subtasks. Never rebuild deleted reminders with `reminders_create`.
+- To recover, call `reminders_recently_deleted` (notes and due dates tell reminders with the same title apart), then `reminders_restore` with the item's `id` and the destination list. It brings back the parent and its subtasks. Never rebuild deleted reminders with `reminders_create`.
 
 ## After an uncertain result
 
