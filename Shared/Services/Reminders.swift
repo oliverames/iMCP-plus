@@ -2666,6 +2666,7 @@ final class RemindersService: Service {
         reminderID: String?,
         currentURL: String? = nil,
         listID: String?,
+        subtaskLimit: Int = 20,
         performer: (RemindersPrivate.Request) async throws -> [String: Any] = {
             try await RemindersPrivate.perform($0)
         },
@@ -2902,7 +2903,11 @@ final class RemindersService: Service {
 
         // Subtasks.
         if arguments["subtasks"] != nil, arguments["subtasks"] != .null {
-            fields.subtasks = try await Self.parseSubtasks(arguments["subtasks"], resolver: resolver)
+            fields.subtasks = try await Self.parseSubtasks(
+                arguments["subtasks"],
+                limit: subtaskLimit,
+                resolver: resolver
+            )
         }
         return fields
     }
@@ -3078,13 +3083,14 @@ final class RemindersService: Service {
     /// a nested `subtasks` key is refused too: Reminders allows one level.
     private static func parseSubtasks(
         _ value: Value?,
+        limit: Int,
         resolver: (String) async -> [String]?
     ) async throws -> [SubtaskFields] {
         guard case .array(let items) = value else {
             throw RemindersInputError(code: "invalid_subtasks", message: "subtasks must be an array of objects.")
         }
-        guard items.count <= 20 else {
-            throw RemindersInputError(code: "invalid_subtasks", message: "subtasks takes at most 20 entries.")
+        guard items.count <= limit else {
+            throw RemindersInputError(code: "invalid_subtasks", message: "subtasks takes at most \(limit) entries.")
         }
         let allowed: Set<String> = [
             "title", "notes", "due", "start", "priority", "alarms", "recurrence", "url",
@@ -3439,6 +3445,7 @@ final class RemindersService: Service {
         reminderID: String?,
         currentURL: String? = nil,
         listID: String?,
+        subtaskLimit: Int = 20,
         defaults: UserDefaults = .standard
     ) async throws -> PrivateFields {
         if Self.hasPrivateArguments(arguments), !RemindersPrivate.isEnabled(defaults: defaults) {
@@ -3453,6 +3460,7 @@ final class RemindersService: Service {
             reminderID: reminderID,
             currentURL: currentURL,
             listID: listID,
+            subtaskLimit: subtaskLimit,
             listGate: .live(defaults: defaults)
         )
     }
@@ -4208,7 +4216,7 @@ final class RemindersService: Service {
 
     /// Exports reminders as JSON or CSV text in the result. The JSON form is the file the
     /// engine's export writes, with native identifiers: an envelope naming the format, and
-    /// flat rows (subtasks are rows with `parentID`, as the engine exports them).
+    /// flat rows (subtasks are rows with `parentID`, as the engine exports them, which `importRows` nests again).
     private func exportReminders(_ arguments: [String: Value]) async throws -> Value {
         try Self.rejectUnknownKeys(arguments, allowed: ["list", "list_id", "completed", "format"])
         let lists = try scopedLists(arguments)
@@ -4253,21 +4261,11 @@ final class RemindersService: Service {
                 case .bool(let flag): row[key] = flag
                 case .int(let int): row[key] = int
                 case .double(let double): row[key] = double
-                case .array(let items):
-                    row[key] = items.map { item -> Any in
-                        switch item {
-                        case .string(let text): return text
-                        case .bool(let flag): return flag
-                        case .int(let int): return int
-                        case .double(let double): return double
-                        default: return ""
-                        }
-                    }
-                case .object:
+                case .array, .object:
                     if let data = try? JSONEncoder().encode(value),
-                        let dict = try? JSONSerialization.jsonObject(with: data)
+                        let json = try? JSONSerialization.jsonObject(with: data)
                     {
-                        row[key] = dict
+                        row[key] = json
                     }
                 default: break
                 }
@@ -4281,6 +4279,8 @@ final class RemindersService: Service {
             put("dueDate", fields["dueDate"])
             put("displayDate", fields["displayDate"])
             put("allDay", fields["allDay"])
+            put("startDate", fields["startDate"])
+            put("alarms", fields["alarms"])
             put("priority", fields["priority"])
             put("recurrence", fields["recurrence"])
             put("completed", .bool(reminder.isCompleted))
@@ -4294,6 +4294,7 @@ final class RemindersService: Service {
             put("earlyReminder", fields["earlyReminder"])
             put("earlyReminders", fields["earlyReminders"])
             put("messagingContact", fields["messagingContact"])
+            put("attachments", fields["attachments"])
             put("createdDate", fields["createdAt"])
             put("completionDate", fields["completedAt"])
             row["deepLink"] = RemindersDeepLink.link(for: reminder.calendarItemIdentifier)
@@ -4362,24 +4363,177 @@ final class RemindersService: Service {
             rows = Array(rows.prefix(kept.count))
             content = kept.text
         }
-        return Value.object([
+        var result: [String: Value] = [
             "format": .string(format),
             "content": .string(content),
             "count": .int(rows.count),
             "truncated": .bool(truncated),
-        ])
+        ]
+        if format == "json" {
+            let imported = Self.importRows(
+                rows.compactMap { try? Value(jsonObject: $0) },
+                nestsSubtasks: true
+            )
+            result["note"] = Self.importNote(imported.flatMap(\.ignored)).map {
+                .string("reminders_import can't bring back everything in this export. \($0)")
+            }
+        }
+        return .object(result)
+    }
+
+    /// One new reminder of an import: its place in the file, the entry with its subtask rows nested in it,
+    /// and the names of the fields, its own and its subtasks', that a new reminder can't take.
+    struct ImportRow {
+        var index: Int
+        var item: Value
+        var ignored: [String] = []
+        var subtaskCount = 0
+    }
+
+    /// The entries of an import in the form that reminders_create takes. An export writes subtasks as rows of
+    /// their own that name their parent, and some fields the way the read tools show them.
+    /// A subtask whose parent isn't in the file, or any subtask without `nestsSubtasks`, stays a reminder of its own.
+    static func importRows(_ entries: [Value], nestsSubtasks: Bool) -> [ImportRow] {
+        func text(_ entry: Value, _ key: String) -> String? { entry.objectValue?[key]?.stringValue?.lowercased() }
+        let parents = Set(entries.compactMap { text($0, "parentID") == nil ? text($0, "id") : nil })
+        var rows: [ImportRow] = []
+        var rowOfID: [String: Int] = [:]
+        var children: [(item: [String: Value], parentID: String)] = []
+        for (index, entry) in entries.enumerated() {
+            guard let object = entry.objectValue else {
+                rows.append(ImportRow(index: index, item: entry))
+                continue
+            }
+            let parentID = text(entry, "parentID")
+            if nestsSubtasks, let parentID, parents.contains(parentID) {
+                children.append((object, parentID))
+                continue
+            }
+            if parentID == nil, let id = text(entry, "id") { rowOfID[id] = rows.count }
+            let (item, ignored) = importFields(of: object, asSubtask: false)
+            rows.append(
+                ImportRow(
+                    index: index,
+                    item: .object(item),
+                    ignored: ignored + (parentID == nil ? [] : ["parentID"])
+                )
+            )
+        }
+        for child in children {
+            guard let row = rowOfID[child.parentID], case .object(var item) = rows[row].item else { continue }
+            let (subtask, ignored) = importFields(of: child.item, asSubtask: true)
+            item["subtasks"] = .array((item["subtasks"]?.arrayValue ?? []) + [.object(subtask)])
+            rows[row].item = .object(item)
+            rows[row].ignored += ignored
+            rows[row].subtaskCount += 1
+        }
+        return rows
+    }
+
+    private static let importedSubtaskKeys: Set<String> = [
+        "title", "notes", "due", "start", "priority", "alarms", "recurrence", "url", "tags", "links", "flagged",
+        "urgent", "early_reminder",
+    ]
+
+    /// What an export says about the old reminder that a new one has of its own, or that other fields already say.
+    private static let exportedIdentityKeys: Set<String> = [
+        "id", "identifier", "listId", "listIdentifier", "deepLink", "displayDate", "createdDate", "createdAt",
+        "modifiedAt", "completionDate", "completedAt", "subtaskCount", "isSubtask", "parentID",
+        "parentDeepLink", "priorityValue", "allDay", "privateNote",
+    ]
+
+    /// One exported or hand-written entry in the words reminders_create uses, and the names of the fields left behind.
+    private static func importFields(
+        of entry: [String: Value],
+        asSubtask: Bool
+    ) -> (item: [String: Value], ignored: [String]) {
+        var item = entry
+        var ignored: [String] = []
+        func rename(_ exported: String, to key: String, _ convert: (Value) -> Value?) {
+            guard let value = item.removeValue(forKey: exported), item[key] == nil, value != .null else { return }
+            if let converted = convert(value) { item[key] = converted } else { ignored.append(exported) }
+        }
+        rename("startDate", to: "start") { $0 }
+        rename("earlyReminder", to: "early_reminder") { value in
+            guard let early = value.objectValue, early["direction"] == .string("before"),
+                let count = early["value"]?.intValue, let unit = early["unitCode"]?.intValue,
+                (0 ... 4).contains(unit)
+            else { return nil }
+            return .string("\(count)" + ["m", "h", "d", "w", "mo"][unit])
+        }
+        if let all = item.removeValue(forKey: "earlyReminders")?.arrayValue, all.count > 1 {
+            ignored.append("earlyReminders")
+        }
+        rename("messagingContact", to: "messaging_contact") { value in
+            let addresses = ["phones", "emails"].flatMap { value.objectValue?[$0]?.arrayValue ?? [] }
+            return addresses.isEmpty ? nil : .array(addresses)
+        }
+        if let all = item.removeValue(forKey: "recurrences")?.arrayValue {
+            if item["recurrence"] == nil { item["recurrence"] = all.first }
+            if all.count > 1 { ignored.append("recurrences") }
+        }
+        if let alarms = item["alarms"]?.arrayValue {
+            let kept = alarms.compactMap(importedAlarm)
+            if kept.count < alarms.count { ignored.append("alarms") }
+            item["alarms"] = .array(kept)
+        }
+        if item["completed"] == .bool(true) { ignored.append("completed") }
+        item["completed"] = nil
+
+        var known = Self.importedSubtaskKeys
+        if asSubtask {
+            if item["due"] == nil, let due = item["dueDate"] { item["due"] = due }
+            let due = try? importedDue(item["due"], allDay: item["allDay"], calendar: localCalendar)
+            item["due"] = due ?? item["due"]
+            item["dueDate"] = nil
+            item["list"] = nil
+        } else {
+            known.formUnion(Self.privateArgumentKeys)
+            known.formUnion(["dueDate", "alarm", "list"])
+        }
+        for (key, value) in item where !known.contains(key) {
+            if !Self.exportedIdentityKeys.contains(key), value != .null, value != .array([]) { ignored.append(key) }
+            if asSubtask { item[key] = nil }
+        }
+        return (asSubtask ? withoutDefaultPrivateValues(item.filter { $0.value != .null }) : item, ignored)
+    }
+
+    /// An exported alarm in the form that `parsedAlarm` takes, or nil for a place without coordinates.
+    private static func importedAlarm(_ alarm: Value) -> Value? {
+        guard case .object(var fields) = alarm else { return alarm }
+        switch fields["type"] {
+        case .string("relative"):
+            fields["label"] = nil
+        case .string("location"):
+            guard fields["latitude"] != nil, fields["longitude"] != nil else { return nil }
+            fields["type"] = .string("proximity")
+            fields["locationTitle"] = fields.removeValue(forKey: "title") ?? .string("")
+        default: break
+        }
+        return .object(fields)
+    }
+
+    /// The fields an import leaves behind and how often, in words, or nil when there are none.
+    static func importNote(_ ignored: [String]) -> String? {
+        guard !ignored.isEmpty else { return nil }
+        let counts = Dictionary(ignored.map { ($0, 1) }, uniquingKeysWith: +)
+        let named = counts.sorted { $0.key < $1.key }.map { "\($0.key) (\($0.value))" }.joined(separator: ", ")
+        var note = "Not carried over: \(named)."
+        if counts["completed"] != nil { note += " Completed reminders come in as incomplete." }
+        if counts["parentID"] != nil { note += " Those subtasks come in as reminders of their own." }
+        return note
     }
 
     /// One import item, validated: the arguments `apply` and the private parser consume.
     private struct ImportItem {
+        var index: Int
         var ekArguments: [String: Value]
         var fields: PrivateFields
         var listID: String
     }
 
-    /// Validates one import item against the create/update rules. Identity and unknown
-    /// keys are ignored, as the engine's importer ignores them; `completed` is ignored too
-    /// (imported reminders start incomplete).
+    /// Validates one import item from `importRows` against the create/update rules. Keys it doesn't know are
+    /// ignored, as the engine's importer ignores them.
     private func validatedImportItem(
         _ item: [String: Value],
         index: Int
@@ -4427,7 +4581,10 @@ final class RemindersService: Service {
         // The target list must resolve; an unmatched name refuses the item (the file named it).
         var calendar = eventStore.defaultCalendarForNewReminders()
         if case .string(let listName) = item["list"] {
-            guard let resolved = try listIfPresent(named: listName) else {
+            // An export also has the list's identifier, which tells lists of the same name apart.
+            let exported = item["listId"]?.stringValue.flatMap { eventStore.calendar(withIdentifier: $0) }
+            let named = exported?.title == listName ? exported : try listIfPresent(named: listName)
+            guard let resolved = named else {
                 throw fail("list \"\(listName)\" was not found.")
             }
             calendar = resolved
@@ -4439,9 +4596,10 @@ final class RemindersService: Service {
             Self.withoutDefaultPrivateValues(item),
             isUpdate: false,
             reminderID: nil,
-            listID: calendar.calendarIdentifier
+            listID: calendar.calendarIdentifier,
+            subtaskLimit: 500
         )
-        return ImportItem(ekArguments: ek, fields: fields, listID: calendar.calendarIdentifier)
+        return ImportItem(index: index, ekArguments: ek, fields: fields, listID: calendar.calendarIdentifier)
     }
 
     /// An imported due date. An all-day reminder can be written with a time, midnight as a rule,
@@ -4510,8 +4668,16 @@ final class RemindersService: Service {
         // Validate every item first: a bad item anywhere creates nothing.
         var items: [ImportItem] = []
         var errors: [[String: Any]] = []
-        for (index, raw) in rawItems.enumerated() {
-            guard case .object(let object) = raw else {
+        let rows = Self.importRows(rawItems, nestsSubtasks: RemindersPrivate.isEnabled())
+        let ignored = rows.flatMap(\.ignored)
+        func noting(_ fields: [String: Value]) -> Value {
+            guard let note = Self.importNote(ignored) else { return .object(fields) }
+            let names = Set(ignored).sorted().map { Value.string($0) }
+            return .object(fields.merging(["ignoredFields": .array(names), "note": .string(note)]) { $1 })
+        }
+        for row in rows {
+            let index = row.index
+            guard case .object(let object) = row.item else {
                 errors.append(["index": index, "message": "Item \(index): item must be an object."])
                 continue
             }
@@ -4534,9 +4700,10 @@ final class RemindersService: Service {
             ])
         }
         if dryRun {
-            return Value.object([
+            return noting([
                 "status": .string("valid"),
-                "count": .int(items.count),
+                "count": .int(rawItems.count),
+                "subtasks": .int(rows.reduce(0) { $0 + $1.subtaskCount }),
                 "created": .int(0),
             ])
         }
@@ -4545,7 +4712,8 @@ final class RemindersService: Service {
 
         var createdIds: [String] = []
         var createErrors: [[String: Any]] = []
-        for (index, item) in items.enumerated() {
+        for item in items {
+            let index = item.index
             do {
                 let reminder = EKReminder(eventStore: eventStore)
                 reminder.title = item.ekArguments["title"]?.stringValue ?? ""
@@ -4555,6 +4723,8 @@ final class RemindersService: Service {
                 let payload = try self.payload(for: reminder)
                 let finished = await finishPrivateFields(item.fields, reminder: reminder, into: payload)
                 createdIds.append(reminder.calendarItemIdentifier)
+                createdIds += (finished.objectValue?["subtasks"]?.arrayValue ?? [])
+                    .compactMap { $0.objectValue?["identifier"]?.stringValue }
                 if case .object(let fields) = finished, let partial = fields["partial"] {
                     createErrors.append([
                         "index": index,
@@ -4567,9 +4737,9 @@ final class RemindersService: Service {
                 createErrors.append(["index": index, "message": message])
             }
         }
-        let result = Value.object([
+        let result = noting([
             "status": .string(createErrors.isEmpty ? "completed" : "partial"),
-            "total": .int(items.count),
+            "total": .int(rawItems.count),
             "created": .int(createdIds.count),
             "createdIds": .array(createdIds.map { .string($0) }),
             "errors": .array(createErrors.map { (try? Value(jsonObject: $0)) ?? .null }),

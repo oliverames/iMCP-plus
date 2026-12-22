@@ -64,6 +64,8 @@ A write can save part of the change and then fail. The result then carries `part
 
 `reminders_import` reports this as `status` `partial`, with the failed items in `errors` and what was made in `createdIds`. Import only the items that are missing, never the whole file again. An import with an item that can't be read is refused before anything is created; `dry_run` lists every such item.
 
+An export in JSON imports back with its dates, repeat, alarms, and subtasks. What can't come back is in the `note` of both results and in `ignoredFields` of the import: assignments, attachments, completion, a place alarm without coordinates, and the order in the list. Tell the user before you import.
+
 ## Move reminders
 
 `reminders_update` with `list` or `list_id` moves a reminder. Moves of a reminder with subtasks, or to a shared list, copy it and delete the original: the result then has the new `identifier` (and `oldId`) to use from then on. If a move reports the copy did not match, both reminders are kept: check both lists and ask the user before retrying. Order within a list is `reminders_move`; nesting is `reminders_subtasks`.

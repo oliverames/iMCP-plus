@@ -1234,6 +1234,65 @@ final class RemindersListsTests: XCTestCase {
         }
     }
 
+    /// An exported row for each kind of thing that used to be lost on the way back in.
+    func testExportedRowsImportWithTheirSubtasksStartAndAlarms() async throws {
+        let entries: [Value] = [
+            .object([
+                "id": .string("CHILD"), "parentID": .string("parent"), "isSubtask": .bool(true),
+                "title": .string("Pack"), "list": .string("Trip"), "listId": .string("L"),
+                "dueDate": .string("2026-12-24T00:00:00"), "allDay": .bool(true),
+                "section": .string("Soon"), "completed": .bool(false), "flagged": .bool(false),
+                "tags": .array([.string("bag")]),
+                "earlyReminder": .object([
+                    "unitCode": .int(2), "count": .int(-1), "value": .int(1), "direction": .string("before"),
+                ]),
+            ]),
+            .object([
+                "id": .string("PARENT"), "isSubtask": .bool(false), "title": .string("Fly"),
+                "dueDate": .string("2026-12-24T09:00:00"), "startDate": .string("2026-12-20"),
+                "completed": .bool(true), "assignment": .object(["status": .int(1)]),
+                "messagingContact": .object(["emails": .array([.string("a@example.com")])]),
+                "alarms": .array([
+                    .object(["type": .string("relative"), "minutes": .int(30), "label": .string("30 minutes before")]),
+                    .object([
+                        "type": .string("location"), "proximity": .string("leave"), "title": .string("Home"),
+                        "radius": .double(100), "latitude": .double(44.4), "longitude": .double(-73.2),
+                    ]),
+                    .object(["type": .string("location"), "title": .string("Nowhere"), "radius": .double(100)]),
+                ]),
+            ]),
+            .object(["id": .string("LOST"), "parentID": .string("gone"), "title": .string("Orphan")]),
+        ]
+        let rows = RemindersService.importRows(entries, nestsSubtasks: true)
+        XCTAssertEqual(rows.map(\.index), [1, 2])
+        let parent = try XCTUnwrap(rows[0].item.objectValue)
+        XCTAssertEqual(parent["start"], .string("2026-12-20"))
+        XCTAssertEqual(parent["messaging_contact"], .array([.string("a@example.com")]))
+        XCTAssertEqual(rows[0].subtaskCount, 1)
+        XCTAssertEqual(rows[0].ignored.sorted(), ["alarms", "assignment", "completed", "section"])
+        XCTAssertEqual(rows[1].ignored, ["parentID"])
+
+        // The same parsers that creating uses take what is left, the subtask's strict ones included.
+        let scheduled = EKReminder(eventStore: EKEventStore())
+        let change = try await RemindersService().preparedChange(
+            ["due": .string("2026-12-24 09:00"), "alarms": try XCTUnwrap(parent["alarms"])],
+            of: scheduled
+        )
+        change()
+        XCTAssertEqual(scheduled.alarms?.map(\.relativeOffset).filter { $0 != 0 }, [-1800])
+        XCTAssertEqual(scheduled.alarms?.compactMap(\.structuredLocation?.title), ["Home"])
+        let parsed = try await fields(["subtasks": try XCTUnwrap(parent["subtasks"])])
+        XCTAssertEqual(parsed.subtasks.map(\.title), ["Pack"])
+        XCTAssertEqual(parsed.subtasks[0].ekArguments["due"], .string("2026-12-24"))
+        XCTAssertEqual(parsed.subtasks[0].tags, ["bag"])
+        XCTAssertEqual(parsed.subtasks[0].early, .set(unitCode: 2, count: -1))
+
+        // Without private features nothing can be nested, so the subtask is kept as a reminder.
+        let flat = RemindersService.importRows(entries, nestsSubtasks: false)
+        XCTAssertEqual(flat.map(\.index), [0, 1, 2])
+        XCTAssertTrue(flat[0].ignored.contains("parentID"))
+    }
+
     func testARefusedImportNamesItsBadItems() {
         let errors: [[String: Any]] = (0 ..< 12).map {
             ["index": $0, "message": $0 == 0 ? "Item 0: title must be a non-empty string." : "Bad date."]
