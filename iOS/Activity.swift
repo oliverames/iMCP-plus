@@ -336,7 +336,7 @@ struct ActivityDetailView: View {
                 .accessibilityElement(children: .combine)
             }
             Section {
-                LabeledContent("Result") {
+                BadgeRow(title: "Result") {
                     StatusBadge(text: event.outcome.label, kind: event.outcome.badgeKind)
                 }
                 LabeledContent("Made a change", value: event.isWrite ? "Yes" : "No")

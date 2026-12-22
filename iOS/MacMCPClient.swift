@@ -80,7 +80,7 @@ enum MacClientError: Error, CustomLocalizedStringResourceConvertible, CustomStri
     var description: String {
         switch self {
         case .notConfigured:
-            "This iPhone isn't set up to call a Mac yet. Pair it with iMCP+ on the Mac, or add the Mac address and an access token in iMCP+ on this device."
+            "This device isn't set up to call a Mac yet. Pair it with iMCP+ on the Mac, or add the Mac address and an access token in iMCP+ on this device."
         case .notReachable:
             "I couldn't reach your Mac. Check that iMCP+ is open on it and that this phone is connected to it, then try again."
         case .timedOut:
@@ -190,7 +190,7 @@ enum MacMCPClient: Sendable {
     ) async throws -> Value {
         guard let credentials = PhoneCredentials.load() else {
             throw MacClientError.toolFailed(
-                "To make changes on your Mac from Siri, pair this iPhone with iMCP+ on the Mac."
+                "To make changes on your Mac from Siri, pair this device with iMCP+ on the Mac."
             )
         }
         let start = ContinuousClock.now

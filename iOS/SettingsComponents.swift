@@ -95,7 +95,7 @@ private struct SettingsRowLabelStyle: LabelStyle {
     }
 }
 
-/// A short status in a capsule.
+/// A short status in a capsule. At accessibility text sizes it wraps.
 struct StatusBadge: View {
     enum Kind {
         case good, attention, neutral, bad
@@ -113,20 +113,47 @@ struct StatusBadge: View {
     let text: String
     var kind: Kind = .neutral
     var symbol: String?
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    /// The system colors are too light to read as small text on a light background.
+    private var textColor: Color {
+        guard colorScheme == .light else { return kind.color }
+        return kind == .neutral ? .primary.opacity(0.65) : kind.color.mix(with: .black, by: 0.45, in: .device)
+    }
 
     var body: some View {
-        HStack(spacing: 3) {
+        HStack(alignment: .firstTextBaseline, spacing: 3) {
             if let symbol {
                 Image(systemName: symbol)
             }
             Text(text)
         }
         .font(.caption.weight(.semibold))
-        .foregroundStyle(kind.color)
+        .foregroundStyle(textColor)
         .padding(.horizontal, 8)
         .padding(.vertical, 3)
-        .background(kind.color.opacity(0.14), in: Capsule())
-        .fixedSize()
+        .background(kind.color.opacity(0.14), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .fixedSize(horizontal: !typeSize.isAccessibilitySize, vertical: true)
+    }
+}
+
+/// A row with a title and a badge, one above the other at accessibility text sizes.
+struct BadgeRow<Badge: View>: View {
+    let title: String
+    @ViewBuilder var badge: () -> Badge
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    var body: some View {
+        if typeSize.isAccessibilitySize {
+            VStack(alignment: .leading, spacing: 4) {
+                Text(title)
+                badge()
+            }
+            .accessibilityElement(children: .combine)
+        } else {
+            LabeledContent(title, content: badge)
+        }
     }
 }
 

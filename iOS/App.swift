@@ -29,6 +29,8 @@ struct MobileApp: App {
                 backgroundGraceTask = nil
                 activity.loadIfNeeded()
                 connection.resume()
+                // Notifications can be turned on or off in Settings while the app is away.
+                Task { await approvals.refreshNotificationStatus() }
                 Task { await PhoneBackend.shared.syncAll() }
                 // Keep Siri's copy of the Mac's notes and contacts current.
                 Task { try? await MacEntityIndex.refresh() }

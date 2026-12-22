@@ -67,7 +67,7 @@ struct RootView: View {
                 showingOnboarding = true
             } else {
                 OnboardingGate.hasSeen = true
-                approvals.requestNotificationPermission()
+                Task { await approvals.requestNotificationPermission() }
             }
             await connection.refreshQueue()
             // Expired requests leave the screen on their own.
@@ -141,11 +141,12 @@ struct MacHomeView: View {
     var showActivity: () -> Void = {}
     let openGuide: () -> Void
     @State private var showingPairing = false
+    @State private var reviewing: RemoteApprovalRequest?
 
     var body: some View {
         NavigationStack {
             List {
-                ApprovalsSection(approvals: approvals)
+                ApprovalsSection(approvals: approvals) { reviewing = $0 }
 
                 Section {
                     if connection.credentials == nil {
@@ -164,6 +165,10 @@ struct MacHomeView: View {
                             ? "Your data goes only to the Mac you pair, encrypted. Nothing goes through iCloud."
                             : "Your data goes only to this Mac, encrypted. Nothing goes through iCloud."
                     )
+                }
+
+                if connection.credentials != nil, approvals.notificationStatus == .denied {
+                    Section { NotificationsOffNote() }
                 }
 
                 Section {
@@ -207,6 +212,7 @@ struct MacHomeView: View {
             .sheet(isPresented: $showingPairing) {
                 PairingView(connection: connection) { showingPairing = false }
             }
+            .sheet(item: $reviewing) { ApprovalConfirmation(request: $0, approvals: approvals) }
         }
     }
 }
@@ -236,9 +242,14 @@ private struct RecentActivitySection: View {
 private struct MacStatusCard: View {
     @ObservedObject var connection: PhoneConnection
     @ScaledMetric(relativeTo: .title) private var iconSize: CGFloat = 48
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
-        HStack(spacing: 14) {
+        // Beside the icon, large text would have too little width.
+        let layout =
+            typeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 10)) : AnyLayout(HStackLayout(spacing: 14))
+        layout {
             SettingsIcon(symbol: "macbook", color: .blue, size: iconSize)
             VStack(alignment: .leading, spacing: 4) {
                 Text(connection.credentials?.macName ?? "Your Mac")
