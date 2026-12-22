@@ -443,9 +443,9 @@ final class ServerController: ObservableObject {
     /// The apps that the owner approved through OAuth, for Settings.
     let oauthConnections = OAuthConnectionsModel()
     /// Manages Cloudflare Tunnel login, API provisioning, and `cloudflared` process lifecycle.
-    let cloudflareTunnel = CloudflareTunnelController()
+    let cloudflareTunnel = CloudflareTunnelController(defaults: connectionDefaults)
     /// The hub Worker at the shared address: this Mac's heartbeats, shared settings and shared OAuth grants.
-    private(set) lazy var hub = HubController(tunnel: cloudflareTunnel)
+    private(set) lazy var hub = HubController(tunnel: cloudflareTunnel, defaults: Self.connectionDefaults)
     private var cloudflareCancellables: Set<AnyCancellable> = []
     /// Applies remote access settings in the order that they change.
     private var remoteAccessConfigurationTask: Task<Void, Never>?
@@ -862,12 +862,24 @@ final class ServerController: ObservableObject {
         }
     }
 
+    /// An Xcode preview runs beside the installed app and shares its defaults and keychain,
+    /// so it never joins the hub or changes the tunnel's sign-in.
+    static let isPreview = ProcessInfo.processInfo.environment["XCODE_RUNNING_FOR_PREVIEWS"] == "1"
+
+    private static var connectionDefaults: UserDefaults {
+        #if DEBUG
+            if isPreview, let defaults = UserDefaults(suiteName: "previews") { return defaults }
+        #endif
+        return .standard
+    }
+
     /// Debug captures of Settings draw the views only, so nothing connects to the network.
     static var isCapturingSettings: Bool {
         #if DEBUG
-            ProcessInfo.processInfo.arguments.contains {
-                $0.hasPrefix("--snapshot-settings=") || $0.hasPrefix("--snapshot-onboarding")
-            }
+            isPreview
+                || ProcessInfo.processInfo.arguments.contains {
+                    $0.hasPrefix("--snapshot-settings=") || $0.hasPrefix("--snapshot-onboarding")
+                }
         #else
             false
         #endif
@@ -1323,7 +1335,8 @@ final class ServerController: ObservableObject {
         Task { await HomeService.shared.carryOverHomeAccess(isHomeOn: isHomeOn) }
 
         // No client can still read the image files that an earlier launch wrote.
-        PhotosService.removeAllReferenceFiles()
+        // A capture runs beside the app, whose clients can.
+        if !Self.isCapturingSettings { PhotosService.removeAllReferenceFiles() }
 
         // A tool that a client adds shows in Settings and in clients' lists at once.
         TerminalService.shared.onToolsChanged = { [weak self] in
@@ -3230,18 +3243,31 @@ actor ServerNetworkManager {
     extension ServerController {
         /// Screenshots only: shows a Tailscale state without starting the node or joining any network.
         func debugShowTailscale(_ scenario: String) {
+            var endpoint = RemoteAccessServer.Endpoint(
+                url: "http://imcp-mac.example.ts.net:4627/mcp",
+                dnsName: "imcp-mac.example.ts.net",
+                ipv4Address: "100.64.0.2"
+            )
             switch scenario {
             case "connected":
-                remoteAccessState = .running(
-                    RemoteAccessServer.Endpoint(
-                        url: "http://imcp-mac.example.ts.net:4627/mcp",
-                        dnsName: "imcp-mac.example.ts.net",
-                        ipv4Address: "100.64.0.2"
-                    )
+                remoteAccessState = .running(endpoint)
+            case "funnelfailed":
+                endpoint.funnel = .failed(
+                    "Funnel isn't turned on for your tailnet. To turn it on, visit https://login.tailscale.com/f/funnel?node=example"
                 )
+                remoteAccessState = .running(endpoint)
+            case "failed":
+                remoteAccessState = .failed("The node couldn't reach the control server at controlplane.tailscale.com.")
+            case "starting":
+                remoteAccessState = .starting
             default:
                 remoteAccessState = .needsLogin(URL(string: "https://login.tailscale.com/a/example"))
             }
+        }
+
+        /// Previews only: shows a service that macOS refused.
+        func debugShowEnableFailure(_ failure: ServiceEnableFailure) {
+            enableFailures[failure.serviceID] = failure
         }
     }
 #endif

@@ -160,9 +160,9 @@
                     serverController.cloudflareTunnel.debugShow(scenario)
                     pane = "remoteAccess"
                 } else if pane.hasPrefix("remoteAccess-tailscale") {
-                    // "remoteAccess-tailscale-connected" or "-signedout".
+                    // "remoteAccess-tailscale-connected", "-funnelfailed", "-failed", "-starting" or "-signedout".
                     UserDefaults.standard.set("tailscale", forKey: "debugRemoteSelection")
-                    serverController.debugShowTailscale(pane.hasSuffix("connected") ? "connected" : "signedout")
+                    serverController.debugShowTailscale(pane.split(separator: "-").last.map(String.init) ?? "signedout")
                     pane = "remoteAccess"
                 } else if pane.hasPrefix("remoteAccess-") {
                     UserDefaults.standard.set(
