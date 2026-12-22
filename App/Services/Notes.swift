@@ -346,7 +346,7 @@ final class NotesService: NSObject, Service, NSOpenSavePanelDelegate {
         Tool(
             name: "notes_attachments",
             description:
-                "List the attachments of a note in the Notes app, such as images, drawings, tables, PDFs, and link cards, with each one's name, kind, type, and size in bytes. Returns what Notes records about them, not the files' contents, except that an image or scan with text Notes recognized in it has that text as recognizedText (not note text; it can be wrong, and a long one is cut, with recognizedTextTruncated), and a drawing with handwriting Notes recognized has it as handwritingText (the same caveats, cut with handwritingTextTruncated). Recognized and handwriting text across the whole list is also capped, with recognizedTextTruncated on the result when text is left out. Notes locked with a password can't be read.",
+                "List the attachments of a note in the Notes app, such as images, drawings, tables, PDFs, and link cards, with each one's name, kind, type, and size in bytes. Returns what Notes records about them, not the files' contents (notes_attachment_image shows an image or a drawing), except that an image or scan with text Notes recognized in it has that text as recognizedText (not note text; it can be wrong, and a long one is cut, with recognizedTextTruncated), and a drawing with handwriting Notes recognized has it as handwritingText (the same caveats, cut with handwritingTextTruncated). Recognized and handwriting text across the whole list is also capped, with recognizedTextTruncated on the result when text is left out. Notes locked with a password can't be read.",
             inputSchema: .object(
                 properties: [
                     "id": .string(
@@ -363,6 +363,42 @@ final class NotesService: NSObject, Service, NSOpenSavePanelDelegate {
             )
         ) { arguments in
             try await self.attachmentsResult(arguments)
+        }
+
+        Tool(
+            name: "notes_attachment_image",
+            description: """
+                Show an image or a drawing from a note in the Notes app as a JPEG image, \
+                scaled to fit maxDimension, without its location or other metadata. \
+                Scans, PDFs, and other attachments can't be shown, and neither can an image file over 25 MiB. \
+                An image that is only in iCloud has to be downloaded first; opening the note in Notes may do that. \
+                Notes locked with a password can't be read.
+                """,
+            inputSchema: .object(
+                properties: [
+                    "id": .string(
+                        description: "The note @id, as returned by notes_fetch"
+                    ),
+                    "attachmentId": .string(
+                        description: "The @id of an image or a drawing in the note, as returned by notes_attachments"
+                    ),
+                    "maxDimension": .integer(
+                        description: "Length of the longest edge in pixels; a smaller image is not enlarged",
+                        default: .int(NoteImageRequest.defaultMaxDimension),
+                        minimum: 1,
+                        maximum: NoteImageRequest.maximumMaxDimension
+                    ),
+                ],
+                required: ["id", "attachmentId"],
+                additionalProperties: false
+            ),
+            annotations: .init(
+                title: "Show Note Image",
+                readOnlyHint: true,
+                openWorldHint: false
+            )
+        ) { arguments in
+            try await self.attachmentImageResult(arguments)
         }
 
         Tool(
@@ -647,6 +683,22 @@ final class NotesService: NSObject, Service, NSOpenSavePanelDelegate {
             list["recognizedTextTruncated"] = true
         }
         return .object(list)
+    }
+
+    private func attachmentImageResult(_ arguments: [String: Value]) async throws -> Value {
+        let request = try NoteImageRequest(arguments)
+        try self.checkDatabaseAccess()
+        // The file is read in here too, because the grant for the Notes folder ends when `withStore` returns.
+        let data = try await self.withStore { store in
+            let url = try await store.withSnapshot { snapshot in
+                let content = try snapshot.content(for: request.noteID)
+                return try snapshot.fileURL(for: imageAttachment(request.attachmentID, in: content).id)
+            }
+            guard let url else { throw NoteImageError.notDownloaded }
+            return try noteImageData(at: url)
+        }
+        try Task.checkCancellation()
+        return .data(mimeType: "image/jpeg", try noteImageJPEG(from: data, maxDimension: request.maxDimension))
     }
 
     private func accountsResult() async throws -> Value {

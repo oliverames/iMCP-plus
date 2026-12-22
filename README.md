@@ -82,7 +82,7 @@ and a [growing list of clients][mcp-clients] that support the
       <img src="Assets/notes.svg" width="48" height="48" alt="" role="presentation"/>
     </th>
     <td><strong>Notes</strong></td>
-    <td>Search notes by text, tag, folder, date, pinned state, or what they contain (checklists, tables, links, attachments), and read them as Markdown. List accounts, folders, attachments, and counts. With "Allow tools that make changes" on, create notes and folders.</td>
+    <td>Search notes by text, tag, folder, date, pinned state, or what they contain (checklists, tables, links, attachments), and read them as Markdown. List accounts, folders, attachments, and counts, and show a note's images and drawings. With "Allow tools that make changes" on, create notes and folders.</td>
   </tr>
   <tr>
     <th width="48">
@@ -1062,6 +1062,9 @@ The Notes service reads notes with TopoText and returns them as Markdown.
 
 Besides `notes_fetch` and `notes_read`,
 the service lists accounts, folders (with their paths), attachments, and note counts.
+`notes_attachment_image` shows an image or a drawing from a note as a JPEG,
+scaled down and without its location or other metadata.
+It reads files of up to 25 MiB that are already on this Mac.
 Each note has a `notes://showNote?identifier=` link that opens it in the Notes app.
 Filters on word counts and on what a note contains
 need to read each candidate note's contents,

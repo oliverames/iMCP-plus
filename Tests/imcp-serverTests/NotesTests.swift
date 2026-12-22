@@ -1,5 +1,7 @@
 import Foundation
+import ImageIO
 import TopoText
+import UniformTypeIdentifiers
 import XCTest
 
 final class NotesTests: XCTestCase {
@@ -321,6 +323,168 @@ final class NotesTests: XCTestCase {
             noteURL(for: TopoText.Note.ID("ABC-123")!),
             "notes://showNote?identifier=ABC-123"
         )
+    }
+
+    // MARK: - Images
+
+    /// An image file whose left half is red and whose right half is blue, or clear if `isOpaque` is false.
+    private func imageFile(
+        width: Int,
+        height: Int,
+        type: UTType = .jpeg,
+        isOpaque: Bool = true,
+        properties: [CFString: Any] = [:]
+    ) throws -> Data {
+        let context = try XCTUnwrap(
+            CGContext(
+                data: nil,
+                width: width,
+                height: height,
+                bitsPerComponent: 8,
+                bytesPerRow: 0,
+                space: XCTUnwrap(CGColorSpace(name: CGColorSpace.sRGB)),
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+            )
+        )
+        context.setFillColor(CGColor(srgbRed: 1, green: 0, blue: 0, alpha: 1))
+        context.fill(CGRect(x: 0, y: 0, width: width / 2, height: height))
+        if isOpaque {
+            context.setFillColor(CGColor(srgbRed: 0, green: 0, blue: 1, alpha: 1))
+            context.fill(CGRect(x: width / 2, y: 0, width: width - width / 2, height: height))
+        }
+        let data = NSMutableData()
+        let destination = try XCTUnwrap(
+            CGImageDestinationCreateWithData(data as CFMutableData, type.identifier as CFString, 1, nil)
+        )
+        CGImageDestinationAddImage(destination, try XCTUnwrap(context.makeImage()), properties as CFDictionary)
+        XCTAssertTrue(CGImageDestinationFinalize(destination))
+        return data as Data
+    }
+
+    private func imageProperties(_ data: Data) throws -> [CFString: Any] {
+        let source = try XCTUnwrap(CGImageSourceCreateWithData(data as CFData, nil))
+        return try XCTUnwrap(CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any])
+    }
+
+    private func imageSize(_ data: Data) throws -> [Int?] {
+        let properties = try imageProperties(data)
+        return [kCGImagePropertyPixelWidth, kCGImagePropertyPixelHeight].map { properties[$0] as? Int }
+    }
+
+    /// The red, green, and blue values of the pixel at a point, counted from the top left.
+    private func pixel(_ data: Data, x: Int, y: Int) throws -> [UInt8] {
+        let source = try XCTUnwrap(CGImageSourceCreateWithData(data as CFData, nil))
+        let image = try XCTUnwrap(CGImageSourceCreateImageAtIndex(source, 0, nil))
+        var bytes = [UInt8](repeating: 0, count: 4)
+        let context = try XCTUnwrap(
+            CGContext(
+                data: &bytes,
+                width: 1,
+                height: 1,
+                bitsPerComponent: 8,
+                bytesPerRow: 4,
+                space: XCTUnwrap(CGColorSpace(name: CGColorSpace.sRGB)),
+                bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue
+            )
+        )
+        context.draw(image, in: CGRect(x: -x, y: y + 1 - image.height, width: image.width, height: image.height))
+        return Array(bytes.prefix(3))
+    }
+
+    func testNoteImageIsScaledDownButNeverUp() throws {
+        for type in [UTType.jpeg, .png, .heic] {
+            let file = try imageFile(width: 400, height: 200, type: type)
+            XCTAssertEqual(try imageSize(noteImageJPEG(from: file, maxDimension: 100)), [100, 50])
+            XCTAssertEqual(try imageSize(noteImageJPEG(from: file, maxDimension: 1024)), [400, 200])
+        }
+    }
+
+    func testNoteImageIsTurnedTheWayItsOrientationSays() throws {
+        // Orientation 6: turn it 90 degrees clockwise to show it, so the left (red) half is at the top.
+        let file = try imageFile(width: 80, height: 40, properties: [kCGImagePropertyOrientation: 6])
+        let shown = try noteImageJPEG(from: file, maxDimension: 1024)
+        XCTAssertEqual(try imageSize(shown), [40, 80])
+        XCTAssertGreaterThan(try pixel(shown, x: 20, y: 10)[0], 200)
+        XCTAssertGreaterThan(try pixel(shown, x: 20, y: 70)[2], 200)
+    }
+
+    func testNoteImageLeavesOutTheLocation() throws {
+        let location: [CFString: Any] = [kCGImagePropertyGPSLatitude: 45.5, kCGImagePropertyGPSLatitudeRef: "N"]
+        let file = try imageFile(width: 80, height: 40, properties: [kCGImagePropertyGPSDictionary: location])
+        XCTAssertNotNil(try imageProperties(file)[kCGImagePropertyGPSDictionary])
+        let shown = try noteImageJPEG(from: file, maxDimension: 1024)
+        XCTAssertNil(try imageProperties(shown)[kCGImagePropertyGPSDictionary])
+    }
+
+    func testTransparentNoteImageIsShownOnWhite() throws {
+        let file = try imageFile(width: 80, height: 40, type: .png, isOpaque: false)
+        let shown = try noteImageJPEG(from: file, maxDimension: 1024)
+        XCTAssertTrue(try pixel(shown, x: 70, y: 20).allSatisfy { $0 > 250 })
+    }
+
+    func testNoteImageRefusesUnreadableDataAndTooManyPixels() throws {
+        XCTAssertThrowsError(try noteImageJPEG(from: Data("not an image".utf8), maxDimension: 1024)) {
+            XCTAssertEqual($0 as? NoteImageError, .notAnImage)
+            // The server interpolates the error, so the client must get its message and not its case name.
+            XCTAssertTrue("\($0)".hasPrefix("The attachment's file is damaged"))
+        }
+        let file = try imageFile(width: 80, height: 40)
+        XCTAssertNoThrow(try noteImageJPEG(from: file, maxDimension: 1024, pixelLimit: 3_200))
+        XCTAssertThrowsError(try noteImageJPEG(from: file, maxDimension: 1024, pixelLimit: 3_199)) {
+            XCTAssertEqual($0 as? NoteImageError, .tooManyPixels(width: 80, height: 40))
+        }
+    }
+
+    func testOnlyImagesAndDrawingsInTheNoteAreShown() throws {
+        let content = Content(paragraphs: [
+            Paragraph(runs: [attachment("I1", type: "public.heic"), attachment("D1", type: "com.apple.paper")]),
+            Paragraph(runs: [attachment("P1", type: "com.adobe.pdf"), attachment("TB", type: "com.apple.notes.table")]),
+            Paragraph(runs: [attachment("S1", type: "com.apple.notes.gallery")]),
+        ])
+        for id in ["I1", "D1"] {
+            XCTAssertEqual(try imageAttachment(.init(id)!, in: content).id.description, id)
+        }
+        let refusals: [(String, NoteImageError)] = [
+            ("P1", .wrongKind("pdf")), ("TB", .wrongKind("table")), ("S1", .wrongKind("scannedDocument")),
+            ("I2", .notInNote),
+        ]
+        for (id, refusal) in refusals {
+            XCTAssertThrowsError(try imageAttachment(.init(id)!, in: content)) {
+                XCTAssertEqual($0 as? NoteImageError, refusal)
+            }
+        }
+    }
+
+    func testNoteImageFileIsReadUpToTheLimit() throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: url) }
+        // More than one chunk, so the read has to go on to the end of the file.
+        let bytes = Data(repeating: 7, count: 3 << 20)
+        try bytes.write(to: url)
+        XCTAssertEqual(try noteImageData(at: url, limit: bytes.count), bytes)
+        XCTAssertThrowsError(try noteImageData(at: url, limit: bytes.count - 1)) {
+            XCTAssertEqual($0 as? NoteImageError, .fileTooLarge(limit: bytes.count - 1))
+        }
+        // This device has no size and no end, like a file that grows while it is read.
+        XCTAssertThrowsError(try noteImageData(at: URL(fileURLWithPath: "/dev/zero"), limit: 10)) {
+            XCTAssertEqual($0 as? NoteImageError, .fileTooLarge(limit: 10))
+        }
+    }
+
+    func testNoteImageRequestChecksItsArguments() throws {
+        let ids: [String: Value] = ["id": "N1", "attachmentId": " I1\n"]
+        let request = try NoteImageRequest(ids)
+        XCTAssertEqual(request.noteID.description, "N1")
+        XCTAssertEqual(request.attachmentID.description, "I1")
+        XCTAssertEqual(request.maxDimension, 1024)
+        for (value, expected) in [(Value.int(1), 1), (.double(4096), 4096)] {
+            XCTAssertEqual(try NoteImageRequest(ids.merging(["maxDimension": value]) { $1 }).maxDimension, expected)
+        }
+        for value: Value in [0, 4097, 10.5, "1024"] {
+            XCTAssertThrowsError(try NoteImageRequest(ids.merging(["maxDimension": value]) { $1 }))
+        }
+        XCTAssertThrowsError(try NoteImageRequest(["attachmentId": "I1"]))
+        XCTAssertThrowsError(try NoteImageRequest(["id": "N1", "attachmentId": " "]))
     }
 
     // MARK: - Search

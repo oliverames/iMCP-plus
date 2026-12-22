@@ -1,4 +1,5 @@
 import Foundation
+import ImageIO
 import TopoText
 
 // This file holds the parts of the Notes service that don't need a database:
@@ -402,6 +403,140 @@ func imageTextValues(
         if budget.isExhausted { break }
     }
     return ImageTextList(values: values, truncated: budget.truncated)
+}
+
+// MARK: - Images
+
+/// The arguments of `notes_attachment_image`.
+struct NoteImageRequest: Sendable {
+    // The same sizes as `photo_image_fetch`.
+    static let defaultMaxDimension = 1024
+    static let maximumMaxDimension = 4096
+
+    var noteID: TopoText.Note.ID
+    var attachmentID: TopoText.Note.Attachment.ID
+    var maxDimension: Int
+
+    init(_ arguments: [String: Value]) throws {
+        func identifier(_ name: String) throws -> String {
+            try arguments.string(name)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        }
+        guard let noteID = TopoText.Note.ID(try identifier("id")) else {
+            throw ArgumentError.invalid("id must be the @id of a note")
+        }
+        guard let attachmentID = TopoText.Note.Attachment.ID(try identifier("attachmentId")) else {
+            throw ArgumentError.invalid("attachmentId must be the @id of an attachment from notes_attachments")
+        }
+        let maxDimension = try arguments.integer("maxDimension") ?? Self.defaultMaxDimension
+        guard (1 ... Self.maximumMaxDimension).contains(maxDimension) else {
+            throw ArgumentError.invalid("maxDimension must be from 1 to \(Self.maximumMaxDimension)")
+        }
+        self.noteID = noteID
+        self.attachmentID = attachmentID
+        self.maxDimension = maxDimension
+    }
+}
+
+/// A reason that `notes_attachment_image` can't show an attachment.
+///
+/// The server reports a tool's error by interpolating it,
+/// so the error describes itself with its readable message.
+enum NoteImageError: LocalizedError, CustomStringConvertible, Equatable {
+    case notInNote
+    case wrongKind(String)
+    case notDownloaded
+    case fileNotReadable(String)
+    case fileTooLarge(limit: Int)
+    case tooManyPixels(width: Int, height: Int)
+    case notAnImage
+
+    var description: String { localizedDescription }
+
+    var errorDescription: String? {
+        switch self {
+        case .notInNote:
+            return "The note has no attachment with that identifier; call notes_attachments to list its attachments"
+        case .wrongKind(let kind):
+            return "The attachment's kind is \(kind), and only images and drawings can be shown"
+        case .notDownloaded:
+            return "The attachment's file isn't on this Mac; opening the note in Notes may download it"
+        case .fileNotReadable(let message):
+            return "The attachment's file could not be read: \(message)"
+        case .fileTooLarge(let limit):
+            return "The attachment's file is over the limit of \(limit) bytes"
+        case .tooManyPixels(let width, let height):
+            return "The image is \(width) by \(height) pixels, which is too large to show"
+        case .notAnImage:
+            return "The attachment's file is damaged or not in an image format that this Mac can read"
+        }
+    }
+}
+
+/// Returns the image or drawing with the identifier in a note's contents.
+func imageAttachment(
+    _ id: TopoText.Note.Attachment.ID,
+    in content: TopoText.Note.Content
+) throws -> TopoText.Note.Attachment {
+    let attachments = content.paragraphs.lazy.flatMap(\.runs).compactMap(\.attachment)
+    guard let attachment = attachments.first(where: { $0.id == id }) else {
+        throw NoteImageError.notInNote
+    }
+    guard attachment.kind == .image || attachment.kind == .drawing else {
+        throw NoteImageError.wrongKind(attachment.kind.label)
+    }
+    return attachment
+}
+
+/// Reads an image file of at most `limit` bytes.
+func noteImageData(at url: URL, limit: Int = 25 * 1024 * 1024) throws -> Data {
+    do {
+        guard try url.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0 <= limit else {
+            throw NoteImageError.fileTooLarge(limit: limit)
+        }
+        let handle = try FileHandle(forReadingFrom: url)
+        defer { try? handle.close() }
+        var data = Data()
+        while let chunk = try handle.read(upToCount: 1 << 20), !chunk.isEmpty {
+            data.append(chunk)
+            // The file may have grown since its size was checked.
+            guard data.count <= limit else { throw NoteImageError.fileTooLarge(limit: limit) }
+        }
+        return data
+    } catch let error as NoteImageError {
+        throw error
+    } catch {
+        throw NoteImageError.fileNotReadable(error.localizedDescription)
+    }
+}
+
+/// Encodes an image file as a JPEG on white whose longest edge is at most `maxDimension` pixels,
+/// turned the way its orientation says and without the file's metadata.
+/// - Parameter pixelLimit: The most pixels to decode, because a small file can hold a huge image.
+func noteImageJPEG(from data: Data, maxDimension: Int, pixelLimit: Int = 120_000_000) throws -> Data {
+    guard let source = CGImageSourceCreateWithData(data as CFData, nil) else {
+        throw NoteImageError.notAnImage
+    }
+    let index = CGImageSourceGetPrimaryImageIndex(source)
+    guard
+        let properties = CGImageSourceCopyPropertiesAtIndex(source, index, nil) as? [CFString: Any],
+        let width = properties[kCGImagePropertyPixelWidth] as? Int, width > 0,
+        let height = properties[kCGImagePropertyPixelHeight] as? Int, height > 0
+    else {
+        throw NoteImageError.notAnImage
+    }
+    guard width <= pixelLimit / height else {
+        throw NoteImageError.tooManyPixels(width: width, height: height)
+    }
+    // ImageIO doesn't enlarge an image that is smaller than the maximum size.
+    let options: [CFString: Any] = [
+        kCGImageSourceCreateThumbnailFromImageAlways: true,
+        kCGImageSourceCreateThumbnailWithTransform: true,
+        kCGImageSourceThumbnailMaxPixelSize: maxDimension,
+    ]
+    guard let image = CGImageSourceCreateThumbnailAtIndex(source, index, options as CFDictionary) else {
+        throw NoteImageError.notAnImage
+    }
+    return try PhotosService.jpegData(PhotosService.sRGBImage(image), quality: 0.8)
 }
 
 /// A folder's place in the folder tree, for `folderPath(of:in:)`.
