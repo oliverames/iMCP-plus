@@ -755,7 +755,9 @@ final class MessageService: NSObject, Service, NSOpenSavePanelDelegate {
                 await self.drafts.finish(id, mayHaveSent: true)
                 return result
             } catch {
-                let unsent = error is OutboundConfirmationError || error is DraftChanged
+                let unsent =
+                    error is OutboundConfirmationError || error is DraftChanged
+                    || (error as? SendError)?.isCertainlyUnsent == true
                 await self.drafts.finish(id, mayHaveSent: !unsent)
                 throw error
             }
@@ -2731,8 +2733,21 @@ extension MessageService {
             }
         }
 
+        /// Whether nothing can have gone out. An error that Messages reports during the send leaves that open.
+        var isCertainlyUnsent: Bool {
+            if case .appleScript = self { false } else { true }
+        }
+
+        /// Whether Messages stopped answering, so the send can still go through.
+        var isTimeout: Bool {
+            if case .appleScript(Int(errAETimeout), _) = self { true } else { false }
+        }
+
         var errorDescription: String? {
             switch self {
+            case .appleScript where isTimeout:
+                return
+                    "Messages didn't answer in time, so this may or may not have been sent. Look for it with messages_fetch before sending it again."
             case .invalidArgument(let message):
                 return "Invalid argument: \(message)"
             case .notAuthorized:
@@ -2958,11 +2973,10 @@ extension MessageService {
                 baseline.withLock { $0 = rowID }
             }
         } catch {
-            await stager.remove(staged)
-            if let error = error as? NSAppleScript.ExecutionError {
-                throw SendError(error, request: destination)
-            }
-            throw error
+            let sendError = (error as? NSAppleScript.ExecutionError).map { SendError($0, request: destination) }
+            // Messages may still read the file after it stops answering.
+            if sendError?.isTimeout != true { await stager.remove(staged) }
+            throw sendError ?? error
         }
         log.notice("Messages accepted a file for sending")
 

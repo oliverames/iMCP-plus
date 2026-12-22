@@ -231,7 +231,9 @@ enum MailMimeParts {
         case "us-ascii", "ascii":
             return .ascii
         default:
-            return .utf8
+            let encoding = CFStringConvertIANACharSetNameToEncoding(name as CFString)
+            guard !name.isEmpty, encoding != kCFStringEncodingInvalidId else { return .utf8 }
+            return String.Encoding(rawValue: CFStringConvertEncodingToNSStringEncoding(encoding))
         }
     }
 
@@ -743,35 +745,32 @@ enum MailCalendarEvents {
     /// start, end, and description, null when the event omits a field.
     static func parseVEvents(_ icsText: String) -> [Value] {
         var events: [Value] = []
-        var current: [String: String] = [:]
-        var key = ""
-        for rawLine in icsText.replacingOccurrences(of: "\r\n", with: "\n").split(
-            separator: "\n",
-            omittingEmptySubsequences: false
-        ) {
-            let line = String(rawLine)
-            if line.hasPrefix(" "), !key.isEmpty {
-                current[key] = (current[key] ?? "") + String(line.dropFirst())
-                continue
-            }
+        /// The open event's fields, or nil outside one.
+        var current: [String: String]?
+        /// How many components, such as an alarm with its own description, are open inside the event.
+        var depth = 0
+        // A line that starts with a space or a tab goes on from the one before it.
+        let unfolded =
+            icsText
+            .replacingOccurrences(of: "\r\n", with: "\n")
+            .replacingOccurrences(of: "\n ", with: "")
+            .replacingOccurrences(of: "\n\t", with: "")
+        for line in unfolded.split(separator: "\n") {
             let uppercased = line.uppercased()
             if uppercased == "BEGIN:VEVENT" {
                 current = [:]
-                key = ""
-                continue
+                depth = 0
+            } else if uppercased == "END:VEVENT" {
+                if let current, !current.isEmpty { events.append(veventValue(current)) }
+                current = nil
+            } else if uppercased.hasPrefix("BEGIN:") {
+                depth += 1
+            } else if uppercased.hasPrefix("END:") {
+                depth = max(0, depth - 1)
+            } else if current != nil, depth == 0, let colon = line.firstIndex(of: ":") {
+                let key = String(line[..<colon].split(separator: ";", maxSplits: 1).first ?? "").uppercased()
+                current?[key] = String(line[line.index(after: colon)...])
             }
-            if uppercased == "END:VEVENT" {
-                if !current.isEmpty {
-                    events.append(veventValue(current))
-                }
-                current = [:]
-                key = ""
-                continue
-            }
-            guard let colon = line.firstIndex(of: ":") else { continue }
-            let name = line[..<colon]
-            key = String(name.split(separator: ";", maxSplits: 1).first ?? "").uppercased()
-            current[key] = String(line[line.index(after: colon)...])
         }
         return events
     }

@@ -116,7 +116,7 @@ struct VoicemailStore {
     private func read<T>(_ operation: (VoicemailStoreDatabase) throws -> T) throws -> T {
         do {
             return try operation(VoicemailStoreDatabase(path: databasePath, immutable: false))
-        } catch is SQLiteError {
+        } catch let error as SQLiteError where !error.isBusy {
             return try operation(VoicemailStoreDatabase(path: databasePath, immutable: true))
         }
     }
@@ -529,7 +529,9 @@ enum QuickTimeMovie {
                         length: durationLength,
                         within: header
                     ),
-                    timescale > 0
+                    timescale > 0,
+                    // All ones means the length isn't known.
+                    duration != (isVersion1 ? UInt64.max : UInt64(UInt32.max))
                 else { continue }
                 return TimeInterval(duration) / TimeInterval(timescale)
             }
@@ -623,7 +625,7 @@ private final class VoicemailStoreDatabase {
         var statement: OpaquePointer?
         let sql = "SELECT name FROM pragma_table_info('ZSTOREDMESSAGE')"
         guard sqlite3_prepare_v2(connection, sql, -1, &statement, nil) == SQLITE_OK else {
-            throw SQLiteError(message: String(cString: sqlite3_errmsg(connection)))
+            throw SQLiteError(connection)
         }
         defer { sqlite3_finalize(statement) }
         var names: Set<String> = []
@@ -635,7 +637,7 @@ private final class VoicemailStoreDatabase {
             step = sqlite3_step(statement)
         }
         guard step == SQLITE_DONE else {
-            throw SQLiteError(message: String(cString: sqlite3_errmsg(connection)))
+            throw SQLiteError(connection)
         }
         cachedColumns = names
         return names
@@ -662,9 +664,10 @@ private final class VoicemailStoreDatabase {
         var connection: OpaquePointer?
         guard sqlite3_open_v2(filename, &connection, flags, nil) == SQLITE_OK else {
             defer { sqlite3_close(connection) }
-            throw SQLiteError(message: String(cString: sqlite3_errmsg(connection)))
+            throw SQLiteError(connection)
         }
         self.connection = connection!
+        sqlite3_busy_timeout(connection, 2000)
     }
 
     deinit {
@@ -677,7 +680,7 @@ private final class VoicemailStoreDatabase {
 
         var statement: OpaquePointer?
         guard sqlite3_prepare_v2(connection, sql, -1, &statement, nil) == SQLITE_OK else {
-            throw SQLiteError(message: String(cString: sqlite3_errmsg(connection)))
+            throw SQLiteError(connection)
         }
         defer { sqlite3_finalize(statement) }
 
@@ -692,7 +695,7 @@ private final class VoicemailStoreDatabase {
             result = sqlite3_step(statement)
         }
         guard result == SQLITE_DONE else {
-            throw SQLiteError(message: String(cString: sqlite3_errmsg(connection)))
+            throw SQLiteError(connection)
         }
         return messages
     }
@@ -706,7 +709,7 @@ private final class VoicemailStoreDatabase {
             WHERE Z_PK = ? AND ZDATEDELETED IS NULL
             """
         guard sqlite3_prepare_v2(connection, sql, -1, &statement, nil) == SQLITE_OK else {
-            throw SQLiteError(message: String(cString: sqlite3_errmsg(connection)))
+            throw SQLiteError(connection)
         }
         defer { sqlite3_finalize(statement) }
 
@@ -717,8 +720,8 @@ private final class VoicemailStoreDatabase {
             return VoicemailMessage(statement)
         case SQLITE_DONE:
             return nil
-        case let result:
-            throw SQLiteError(message: "stepping the statement failed with code \(result)")
+        default:
+            throw SQLiteError(connection)
         }
     }
 
@@ -726,7 +729,7 @@ private final class VoicemailStoreDatabase {
         var statement: OpaquePointer?
         let sql = "SELECT ZTRANSCRIPT FROM ZSTOREDMESSAGE WHERE Z_PK = ? AND ZDATEDELETED IS NULL"
         guard sqlite3_prepare_v2(connection, sql, -1, &statement, nil) == SQLITE_OK else {
-            throw SQLiteError(message: String(cString: sqlite3_errmsg(connection)))
+            throw SQLiteError(connection)
         }
         defer { sqlite3_finalize(statement) }
 
@@ -740,14 +743,24 @@ private final class VoicemailStoreDatabase {
             return Data(bytes: bytes, count: byteCount)
         case SQLITE_DONE:
             return nil
-        case let result:
-            throw SQLiteError(message: "stepping the statement failed with code \(result)")
+        default:
+            throw SQLiteError(connection)
         }
     }
 }
 
 private struct SQLiteError: LocalizedError {
     let message: String
+    /// Whether another program held the database, which passes.
+    var isBusy = false
+
+    init(message: String) { self.message = message }
+
+    /// The connection's last error.
+    init(_ connection: OpaquePointer?) {
+        message = String(cString: sqlite3_errmsg(connection))
+        isBusy = [SQLITE_BUSY, SQLITE_LOCKED].contains(sqlite3_errcode(connection))
+    }
 
     var errorDescription: String? {
         return "SQLite error: \(message)"

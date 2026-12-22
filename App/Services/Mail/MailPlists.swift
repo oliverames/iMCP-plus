@@ -57,74 +57,6 @@ enum MailViews {
     }
 }
 
-/// Calendar invitations carried inside a message file.
-/// Ported from MailCTL's `calendar_payloads`, `parse_vevents`, and
-/// `_vevent_json` (mailctl/engine/emlx.py, Federico Viticci, MIT
-/// licensed): text/calendar and application/ics parts, and `.ics`
-/// attachments, decode to their VEVENTs, folded lines joined. Field
-/// values pass through as the invitation wrote them.
-enum MailCalendar {
-    /// The calendar payloads of one message's walked parts, as texts.
-    static func payloads(in parts: [MailMimePart]) -> [String] {
-        parts.compactMap { part in
-            let isCalendar = part.contentType == "text/calendar" || part.contentType == "application/ics"
-            let isICSFile = part.filename?.lowercased().hasSuffix(".ics") ?? false
-            guard isCalendar || isICSFile else { return nil }
-            return MailMimeParts.decodeText(part)
-        }
-    }
-
-    /// Every VEVENT one calendar payload declares, as tool values.
-    static func events(inICS icsText: String) -> [Value] {
-        var events: [Value] = []
-        var current: [String: String] = [:]
-        var key = ""
-        for rawLine in icsText.replacingOccurrences(of: "\r\n", with: "\n").split(
-            separator: "\n",
-            omittingEmptySubsequences: false
-        ) {
-            let line = String(rawLine)
-            if line.hasPrefix(" "), !key.isEmpty {
-                current[key] = (current[key] ?? "") + String(line.dropFirst())
-                continue
-            }
-            if line.uppercased() == "BEGIN:VEVENT" {
-                current = [:]
-                key = ""
-                continue
-            }
-            if line.uppercased() == "END:VEVENT" {
-                if !current.isEmpty {
-                    events.append(veventValue(current))
-                }
-                current = [:]
-                key = ""
-                continue
-            }
-            guard let colon = line.firstIndex(of: ":") else { continue }
-            let name = String(line[..<colon])
-            key = String(name.split(separator: ";", maxSplits: 1).first ?? "").uppercased()
-            current[key] = String(line[line.index(after: colon)...])
-        }
-        return events
-    }
-
-    private static func veventValue(_ fields: [String: String]) -> Value {
-        func field(_ name: String) -> Value {
-            fields[name].map(Value.string) ?? .null
-        }
-        return .object([
-            "source": .string("text/calendar"),
-            "uid": field("UID"),
-            "summary": field("SUMMARY"),
-            "location": field("LOCATION"),
-            "start": field("DTSTART"),
-            "end": field("DTEND"),
-            "description": field("DESCRIPTION"),
-        ])
-    }
-}
-
 /// Web addresses in a decoded body.
 /// Ported from MailCTL's `extract_urls` and `_URL_RE` (mailctl/engine/emlx.py,
 /// Federico Viticci, MIT licensed): `https?://` runs to whitespace or a quote
@@ -246,51 +178,41 @@ enum MailHTMLText {
             guard let end = rest.firstIndex(of: first) else { return nil }
             return decodeEntities(String(rest[..<end]))
         }
-        let value = rest.prefix { !$0.isWhitespace && $0 != ">" && $0 != "/" }
+        let value = rest.prefix { !$0.isWhitespace && $0 != ">" }
         return value.isEmpty ? nil : decodeEntities(String(value))
     }
 
-    /// The character references HTML text commonly carries.
+    /// The character references HTML text commonly carries. Each is decoded once, so `&amp;lt;` is the text `&lt;`.
     private static func decodeEntities(_ text: String) -> String {
-        var result = text
-        let named: [(String, String)] = [
-            ("&nbsp;", " "),
-            ("&amp;", "&"),
-            ("&lt;", "<"),
-            ("&gt;", ">"),
-            ("&quot;", "\""),
-            ("&#39;", "'"),
-            ("&apos;", "'"),
-        ]
-        for (entity, replacement) in named {
-            result = result.replacingOccurrences(of: entity, with: replacement)
-        }
-        // Numeric references (&#123; and &#x1F600;) decode when they name a
-        // scalar; anything else stays as written.
+        let named = ["nbsp": " ", "amp": "&", "lt": "<", "gt": ">", "quot": "\"", "apos": "'"]
         var decoded = ""
-        var rest = result[...]
-        while let start = rest.firstIndex(of: "&"), rest[start...].hasPrefix("&#") {
+        var rest = text[...]
+        while let start = rest.firstIndex(of: "&") {
             decoded += rest[..<start]
-            let afterMarker = rest.index(start, offsetBy: 2)
-            let hex = rest[afterMarker...].hasPrefix("x") || rest[afterMarker...].hasPrefix("X")
-            let digitsStart = hex ? rest.index(after: afterMarker) : afterMarker
-            guard let semi = rest[digitsStart...].firstIndex(of: ";") else {
-                decoded += rest[start...]
-                rest = ""
-                break
+            rest = rest[start...]
+            // The longest reference here is &#x10FFFF;.
+            guard let semicolon = rest.prefix(12).firstIndex(of: ";") else {
+                decoded.append("&")
+                rest = rest.dropFirst()
+                continue
             }
-            let digits = String(rest[digitsStart ..< semi])
-            let value = Int(digits, radix: hex ? 16 : 10).flatMap { UInt32($0) }
-                .flatMap { UnicodeScalar($0) }
-            if let value, digits.allSatisfy({ $0.isHexDigit || !hex }) {
-                decoded.append(Character(value))
+            let name = rest[rest.index(after: start) ..< semicolon]
+            var value = named[String(name)]
+            if value == nil, name.first == "#" {
+                let isHex = name.dropFirst().first?.lowercased() == "x"
+                // A number that names no scalar stays as written.
+                value = UInt32(name.dropFirst(isHex ? 2 : 1), radix: isHex ? 16 : 10)
+                    .flatMap(UnicodeScalar.init).map { String(Character($0)) }
+            }
+            if let value {
+                decoded += value
+                rest = rest[rest.index(after: semicolon)...]
             } else {
-                decoded += rest[start ... semi]
+                decoded.append("&")
+                rest = rest.dropFirst()
             }
-            rest = rest[rest.index(after: semi)...]
         }
-        decoded += rest
-        return decoded
+        return decoded + rest
     }
 }
 

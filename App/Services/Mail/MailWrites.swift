@@ -963,6 +963,8 @@ enum MailMessageWrites {
         // Change, then read back, one message at a time.
         var results: [Value] = []
         var abortedByFatalError: String?
+        // How long all messages together wait for Mail's index to show a change.
+        let rereadDeadline = ContinuousClock.now + .seconds(3)
         for (index, snapshot) in snapshots.enumerated() {
             let destination = destinations[index]
             var row: [String: Value] = [
@@ -1030,7 +1032,13 @@ enum MailMessageWrites {
                         let readAfter: Bool? =
                             fields[4] == "true" ? true : (fields[4] == "false" ? false : nil)
                         verified = readAfter == read
-                        if let reread = await rereadIsRead(snapshot) {
+                        if var reread = await rereadIsRead(snapshot) {
+                            // Mail writes its index a moment after it answers.
+                            while reread != read, ContinuousClock.now < rereadDeadline {
+                                try? await Task.sleep(for: .milliseconds(250))
+                                guard !Task.isCancelled, let again = await rereadIsRead(snapshot) else { break }
+                                reread = again
+                            }
                             row["envelopeIsRead"] = .bool(reread)
                             if reread != read {
                                 verified = false

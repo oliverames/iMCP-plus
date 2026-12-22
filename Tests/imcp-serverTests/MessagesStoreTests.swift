@@ -128,8 +128,11 @@ final class MessagesStoreTests: XCTestCase {
             event("3", "me", 2001),
             event("4", "me", 3001),  // takes the like away
             event("5", "+1666", 2004, part: 1),
+            event("6", "me", 2001),
+            event("7", "me", 3001),
+            event("8", "me", 2000),  // set again, and listed once
         ])
-        XCTAssertEqual(current["T"]?.map(\.guid), ["2", "5"])
+        XCTAssertEqual(current["T"]?.map(\.guid), ["2", "5", "8"])
     }
 
     // MARK: - Services
@@ -378,6 +381,8 @@ final class MessagesStoreTests: XCTestCase {
         filter = .init()
         filter.handles = try store.handles(matching: ["(555) 123-0001"])
         XCTAssertEqual(filter.handles, ["+15551230001"])
+        // The end of a number that is too short to name one person.
+        XCTAssertEqual(try store.handles(matching: ["0001"]), [])
         // Their message, and mine in a conversation with them.
         XCTAssertEqual(try store.messages(filter, limit: 10).map(\.guid), ["M2", "M1"])
 

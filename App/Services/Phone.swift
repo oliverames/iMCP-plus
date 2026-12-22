@@ -365,7 +365,7 @@ final class PhoneService: NSObject, Service, NSOpenSavePanelDelegate {
     private func read<T>(at path: String, _ operation: (CallHistoryDatabase) throws -> T) throws -> T {
         do {
             return try operation(CallHistoryDatabase(path: path, immutable: false))
-        } catch let error as SQLiteError {
+        } catch let error as SQLiteError where !error.isBusy {
             log.warning(
                 "Live read of the call history database failed (\(error.message)); retrying without its write-ahead log"
             )
@@ -534,9 +534,10 @@ final class CallHistoryDatabase {
         var connection: OpaquePointer?
         guard sqlite3_open_v2(filename, &connection, flags, nil) == SQLITE_OK else {
             defer { sqlite3_close(connection) }
-            throw SQLiteError(message: String(cString: sqlite3_errmsg(connection)))
+            throw SQLiteError(connection)
         }
         self.connection = connection!
+        sqlite3_busy_timeout(connection, 2000)
     }
 
     deinit {
@@ -548,7 +549,7 @@ final class CallHistoryDatabase {
 
         var statement: OpaquePointer?
         guard sqlite3_prepare_v2(connection, sql, -1, &statement, nil) == SQLITE_OK else {
-            throw SQLiteError(message: String(cString: sqlite3_errmsg(connection)))
+            throw SQLiteError(connection)
         }
         defer { sqlite3_finalize(statement) }
 
@@ -563,7 +564,7 @@ final class CallHistoryDatabase {
             result = sqlite3_step(statement)
         }
         guard result == SQLITE_DONE else {
-            throw SQLiteError(message: String(cString: sqlite3_errmsg(connection)))
+            throw SQLiteError(connection)
         }
         return records
     }
@@ -571,6 +572,16 @@ final class CallHistoryDatabase {
 
 private struct SQLiteError: LocalizedError {
     let message: String
+    /// Whether another program held the database, which passes.
+    var isBusy = false
+
+    init(message: String) { self.message = message }
+
+    /// The connection's last error.
+    init(_ connection: OpaquePointer?) {
+        message = String(cString: sqlite3_errmsg(connection))
+        isBusy = [SQLITE_BUSY, SQLITE_LOCKED].contains(sqlite3_errcode(connection))
+    }
 
     var errorDescription: String? {
         return "SQLite error: \(message)"
@@ -710,8 +721,10 @@ extension CallRecord {
 
     /// The record as a JSON object for tool output.
     var value: Value {
-        let minutes = Int(duration) / 60
-        let seconds = Int(duration) % 60
+        // A value that is no length, such as an infinite one, would stop the app.
+        let total = Int(exactly: duration.rounded(.towardZero)) ?? 0
+        let minutes = total / 60
+        let seconds = total % 60
         var object: [String: Value] = [
             "@id": .string(String(id)),
             "phoneNumber": .string(address ?? "Unknown"),

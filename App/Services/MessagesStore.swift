@@ -174,7 +174,7 @@ enum MessagesDecoding {
         for event in events {
             let key = Key(target: event.targetGUID, part: event.part, sender: event.sender)
             if event.tapback.isRemoval {
-                current[key] = nil
+                if current.removeValue(forKey: key) != nil { order.removeAll { $0 == key } }
             } else {
                 if current[key] == nil { order.append(key) }
                 current[key] = event
@@ -937,8 +937,9 @@ final class MessagesStore {
 
     // MARK: Handles
 
-    /// The handles in chat.db that match phone numbers or email addresses as given,
-    /// the same way the iMessage package matches them: exactly, as typed, or as a suffix.
+    /// The handles in chat.db that match phone numbers or email addresses as given: exactly, as typed, or, for a
+    /// phone number of seven digits or more, as the end of a longer one. The end of an address or a short code
+    /// belongs to other people too.
     func handles(matching aliases: [String]) throws -> [String] {
         let pairs: [(raw: String, normalized: String)] = aliases.compactMap { alias in
             let trimmed = alias.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -953,21 +954,16 @@ final class MessagesStore {
         guard !pairs.isEmpty else { return [] }
         let normalized = pairs.map(\.normalized)
         let rawAliases = pairs.map(\.raw)
-        let escapedSuffixes = normalized.map { value in
-            value
-                .replacingOccurrences(of: "\\", with: "\\\\")
-                .replacingOccurrences(of: "%", with: "\\%")
-                .replacingOccurrences(of: "_", with: "\\_")
-        }
+        let suffixes = normalized.filter { $0.count >= 7 && $0.allSatisfy { $0.isASCII && $0.isNumber } }
         let p = Self.placeholders(pairs.count)
-        let suffix = escapedSuffixes.map { _ in #"h.id LIKE '%' || ? ESCAPE '\'"# }.joined(separator: " OR ")
+        let suffix = suffixes.map { _ in " OR h.id LIKE '%' || ?" }.joined()
         var result: [String] = []
         let bindings =
-            normalized.map(Binding.text) + rawAliases.map(Binding.text) + escapedSuffixes.map(Binding.text)
+            normalized.map(Binding.text) + rawAliases.map(Binding.text) + suffixes.map(Binding.text)
         try query(
             """
             SELECT DISTINCT h.id FROM handle h
-            WHERE h.id IN (\(p)) OR h.uncanonicalized_id IN (\(p)) OR (\(suffix))
+            WHERE lower(h.id) IN (\(p)) OR h.uncanonicalized_id IN (\(p))\(suffix)
             LIMIT 200
             """,
             bindings
@@ -1014,10 +1010,12 @@ final class MessagesStore {
             chats[row.int(0)]?.unreadCount = Int(row.int(1))
         }
 
+        // By date: iCloud can bring older messages in later, with higher row IDs. SQLite takes message_id from the
+        // row that has the MAX.
         var lastByChat: [Int64: Int64] = [:]
         try query(
             """
-            SELECT cmj.chat_id, MAX(cmj.message_id) FROM chat_message_join cmj
+            SELECT cmj.chat_id, cmj.message_id, MAX(m.date) FROM chat_message_join cmj
             JOIN message m ON m.ROWID = cmj.message_id
             WHERE \(plain)
             GROUP BY cmj.chat_id

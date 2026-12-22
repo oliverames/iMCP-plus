@@ -543,7 +543,7 @@ final class VoicemailService: NSObject, Service, NSOpenSavePanelDelegate {
 extension VoicemailMessage {
     /// The record as a JSON object for tool output.
     var value: Value {
-        let totalSeconds = Int(duration.rounded())
+        let totalSeconds = Int(exactly: duration.rounded()) ?? 0
         let minutes = totalSeconds / 60
         let seconds = totalSeconds % 60
         return [

@@ -1844,6 +1844,30 @@ final class MailTierDTests: XCTestCase {
         XCTAssertEqual(payload.objectValue?["status"], .string("partial"))
     }
 
+    func testMarkReadWaitsForMailsIndex() async throws {
+        let runner = FakeMailRunner()
+        runner.responses["listAccounts"] = [accountsFields()]
+        runner.responses["messageRows"] = [candidateFields()]
+        runner.responses["messageHeader"] = [["abc123@example.com"]]
+        runner.responses["applyToMessage"] = [["ok", "101", "Hello", "sender@example.com", "true", "false", "INBOX"]]
+        var reads = 0
+        let payload = try await MailMessageWrites.change(
+            runner: runner,
+            writesEnabled: true,
+            context: MailWriteContext(snapshots: [snapshot()], mailboxes: mailboxRows(), versionURL: nil),
+            action: .setRead(true),
+            accountToken: nil,
+            expectations: nil,
+            rereadIsRead: { _ in
+                reads += 1
+                return reads > 1
+            },
+            scanDestination: { _, _ in nil }
+        )
+        let row = payload.objectValue?["results"]?.arrayValue?.first?.objectValue
+        XCTAssertEqual(row?["verified"], .bool(true))
+    }
+
     func testApplyTimeoutIsOutcomeUnknown() async throws {
         let runner = FakeMailRunner()
         runner.responses["listAccounts"] = [accountsFields()]
@@ -3872,25 +3896,6 @@ final class MailRunReadsTests: XCTestCase {
         XCTAssertEqual(missing.objectValue?["events"], .array([]))
         XCTAssertEqual(missing.objectValue?["status"], "partial")
         XCTAssertEqual(missing.objectValue?["bodyAvailability"], "not_downloaded")
-    }
-
-    func testCalendarVEventParametersAndMissingFields() {
-        let events = MailCalendar.events(
-            inICS: """
-                BEGIN:VCALENDAR
-                BEGIN:VEVENT
-                UID:plain-1
-                DTSTART;TZID=Europe/Rome:20260302T090000
-                END:VEVENT
-                END:VCALENDAR
-                """
-        )
-        XCTAssertEqual(events.count, 1)
-        XCTAssertEqual(events.first?.objectValue?["uid"], "plain-1")
-        XCTAssertEqual(events.first?.objectValue?["start"], "20260302T090000")
-        XCTAssertEqual(events.first?.objectValue?["summary"], .null)
-        XCTAssertEqual(events.first?.objectValue?["description"], .null)
-        XCTAssertTrue(MailCalendar.events(inICS: "BEGIN:VCALENDAR\nEND:VCALENDAR").isEmpty)
     }
 
     func testBusinessesListAndSearch() async throws {
@@ -6048,6 +6053,27 @@ final class MailMiscTests: XCTestCase {
         XCTAssertEqual(event?["start"], "20260101T000000")
         XCTAssertEqual(event?["end"], .null)
         XCTAssertEqual(event?["description"], .null)
+    }
+
+    func testAnAlarmDoesNotReplaceTheEventsDescription() {
+        let ics = [
+            "BEGIN:VEVENT", "UID:u1", "DESCRIPTION:Bring the", "\t plans", "BEGIN:VALARM", "DESCRIPTION:Reminder",
+            "END:VALARM", "LOCATION:Room 1", "END:VEVENT",
+        ].joined(separator: "\r\n")
+        let event = MailCalendarEvents.parseVEvents(ics).first?.objectValue
+        XCTAssertEqual(event?["description"], "Bring the plans")
+        XCTAssertEqual(event?["location"], "Room 1")
+    }
+
+    func testLessCommonCharsetsAreDecoded() {
+        XCTAssertEqual(String(bytes: [0xCF, 0xF0], encoding: MailMimeParts.stringEncoding(for: "Windows-1251")), "Пр")
+        XCTAssertEqual(MailMimeParts.stringEncoding(for: "no-such-charset"), .utf8)
+        XCTAssertEqual(MailMimeParts.stringEncoding(for: nil), .utf8)
+    }
+
+    func testHTMLReferencesAreDecodedOnceAndUnquotedLinksKeepTheirPath() {
+        XCTAssertEqual(MailHTMLText.text(in: "<p>AT&T &#8217;s &amp;lt; &#x41;</p>"), "AT&T \u{2019}s &lt; A")
+        XCTAssertEqual(MailHTMLText.hrefs(in: "<a href=https://x.test/a/b>b</a>"), ["https://x.test/a/b"])
     }
 
     // MARK: body search scan path
