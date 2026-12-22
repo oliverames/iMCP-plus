@@ -512,7 +512,7 @@ final class SafariTests: XCTestCase {
             INSERT INTO history_items VALUES (1, 'https://swift.org/blog', 3), (2, 'https://apple.com/', 1);
             INSERT INTO history_visits VALUES
               (1, 1, 100, 'Old title'), (2, 1, 300, 'Swift Blog'), (3, 1, 400, NULL),
-              (4, 2, 200, 'Apple');
+              (4, 2, 200, 'Apple École');
             """
         )
         try SafariDatabase.withCopy(of: url) { database in
@@ -527,6 +527,10 @@ final class SafariTests: XCTestCase {
             query.text = "swift BLOG"
             (page, total) = try query.run(on: database)
             XCTAssertEqual(page.map(\.url), ["https://swift.org/blog"])
+
+            query.text = "école"
+            (page, total) = try query.run(on: database)
+            XCTAssertEqual(page.map(\.url), ["https://apple.com/"])
 
             query.text = nil
             query.before = Date(timeIntervalSinceReferenceDate: 250)

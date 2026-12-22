@@ -232,6 +232,23 @@ final class SafariDatabase {
             throw SafariError.libraryUnreadable(url.lastPathComponent, message)
         }
         self.connection = connection
+        // SQLite's own lower() changes only ASCII letters, so "école" would never match "École".
+        sqlite3_create_function_v2(
+            connection,
+            "unicode_lower",
+            1,
+            SQLITE_UTF8 | SQLITE_DETERMINISTIC,
+            nil,
+            { context, _, arguments in
+                guard let text = arguments?[0].flatMap({ sqlite3_value_text($0) }) else {
+                    return sqlite3_result_null(context)
+                }
+                sqlite3_result_text(context, String(cString: text).lowercased(), -1, SQLiteHelpers.transient)
+            },
+            nil,
+            nil,
+            nil
+        )
     }
 
     func close() {
@@ -510,7 +527,7 @@ struct SafariHistoryQuery: Equatable, Sendable {
         let words = (text ?? "").lowercased().split(whereSeparator: \.isWhitespace).map(String.init)
         var having: [String] = []
         for word in words {
-            having.append("(instr(lower(i.url), ?) > 0 OR instr(lower(coalesce(title, '')), ?) > 0)")
+            having.append("(instr(unicode_lower(i.url), ?) > 0 OR instr(unicode_lower(coalesce(title, '')), ?) > 0)")
             bindings += [.text(word), .text(word)]
         }
 
