@@ -1572,6 +1572,12 @@ func workspaceCallIsWrite(_ tool: Tool, arguments: [String: Value]) -> Bool {
     return NotesPrivate.isWrite(tool: tool.name, arguments: plain)
 }
 
+/// Whether one call of `tool` is meant to change something, which decides how the Activity list and
+/// a result card show it. A dry run, a preview and a read action aren't changes.
+func callMakesChange(_ tool: Tool, arguments: [String: Value]) -> Bool {
+    workspaceCallIsWrite(tool, arguments: arguments) && !AppWidget.asksForDryRun(arguments)
+}
+
 // MARK: - The tool
 
 /// `notes_mutate_workspace`, iMCP+'s native answer to the engine plugin's
