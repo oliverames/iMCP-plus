@@ -799,6 +799,65 @@ struct KeychainCloudflareSecretStorage: CloudflareSecretStorage {
 
 protocol CloudflareProcessHandle: AnyObject, Sendable {
     func terminate()
+    /// Whether `cloudflared` holds a connection to Cloudflare now, or `nil` if it can't be told.
+    func isReady() async -> Bool?
+}
+
+/// Reads `cloudflared`'s own `/ready` endpoint, which answers 200 while it holds a connection to Cloudflare and 503
+/// while it holds none.
+enum CloudflaredReadiness {
+    /// The port in the line that `cloudflared` logs at start: `Starting metrics server on 127.0.0.1:20241/metrics`.
+    static func port(inLog log: String) -> UInt16? {
+        guard let match = log.firstMatch(of: /Starting metrics server on \S*:(\d+)\/metrics/) else { return nil }
+        return UInt16(match.1)
+    }
+
+    static func parse(_ answer: String) -> Bool? {
+        guard answer.contains("\"readyConnections\"") else { return nil }
+        let status = answer.split(separator: " ", maxSplits: 2).dropFirst().first
+        return status == "200" ? true : status == "503" ? false : nil
+    }
+
+    static func check(port: UInt16) async -> Bool? {
+        await withCheckedContinuation { continuation in
+            DispatchQueue.global(qos: .utility).async {
+                continuation.resume(returning: ask(port: port).flatMap(parse))
+            }
+        }
+    }
+
+    /// Plain sockets, because App Transport Security applies to an HTTP request through `URLSession`.
+    private static func ask(port: UInt16) -> String? {
+        let socket = Darwin.socket(AF_INET, SOCK_STREAM, 0)
+        guard socket >= 0 else { return nil }
+        defer { close(socket) }
+        var timeout = timeval(tv_sec: 2, tv_usec: 0)
+        var on: Int32 = 1
+        setsockopt(socket, SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
+        setsockopt(socket, SOL_SOCKET, SO_SNDTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
+        setsockopt(socket, SOL_SOCKET, SO_NOSIGPIPE, &on, socklen_t(MemoryLayout<Int32>.size))
+        var address = sockaddr_in()
+        address.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+        address.sin_family = sa_family_t(AF_INET)
+        address.sin_port = port.bigEndian
+        address.sin_addr.s_addr = inet_addr("127.0.0.1")
+        let connected = withUnsafePointer(to: &address) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                connect(socket, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
+            }
+        }
+        let request = Data("GET /ready HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n".utf8)
+        guard connected == 0, request.withUnsafeBytes({ send(socket, $0.baseAddress, $0.count, 0) }) == request.count
+        else { return nil }
+        var answer = Data()
+        var buffer = [UInt8](repeating: 0, count: 1024)
+        while answer.count < 8192 {
+            let count = recv(socket, &buffer, buffer.count, 0)
+            guard count > 0 else { break }
+            answer.append(contentsOf: buffer[..<count])
+        }
+        return String(decoding: answer, as: UTF8.self)
+    }
 }
 
 protocol CloudflareProcessRunner: Sendable {
@@ -1017,17 +1076,19 @@ final class SystemCloudflareProcessRunner: CloudflareProcessRunner, @unchecked S
         env["NO_AUTOUPDATE"] = "true"
         process.environment = env
 
+        let handle = ProcessHandle(process: process)
         let stderrPipe = Pipe()
         let outputLock = NSLock()
         var stderrTail = Data()
-        stderrPipe.fileHandleForReading.readabilityHandler = { handle in
-            let chunk = handle.availableData
+        stderrPipe.fileHandleForReading.readabilityHandler = { reader in
+            let chunk = reader.availableData
             guard !chunk.isEmpty else {
-                handle.readabilityHandler = nil
+                reader.readabilityHandler = nil
                 return
             }
             outputLock.withLock {
                 stderrTail.append(chunk)
+                handle.findReadinessPort(in: stderrTail)
                 if stderrTail.count > 4096 {
                     stderrTail = stderrTail.suffix(4096)
                 }
@@ -1036,7 +1097,6 @@ final class SystemCloudflareProcessRunner: CloudflareProcessRunner, @unchecked S
         process.standardError = stderrPipe
         process.standardOutput = FileHandle.nullDevice
 
-        let handle = ProcessHandle(process: process)
         process.terminationHandler = { proc in
             stderrPipe.fileHandleForReading.readabilityHandler = nil
             let tail = outputLock.withLock { String(decoding: stderrTail, as: UTF8.self) }
@@ -1063,9 +1123,22 @@ final class SystemCloudflareProcessRunner: CloudflareProcessRunner, @unchecked S
         private let lock = NSLock()
         private let process: Process
         private var stopped = false
+        private var readinessPort: UInt16?
 
         init(process: Process) {
             self.process = process
+        }
+
+        func findReadinessPort(in log: Data) {
+            lock.withLock {
+                guard readinessPort == nil else { return }
+                readinessPort = CloudflaredReadiness.port(inLog: String(decoding: log, as: UTF8.self))
+            }
+        }
+
+        func isReady() async -> Bool? {
+            guard let port = lock.withLock({ readinessPort }) else { return nil }
+            return await CloudflaredReadiness.check(port: port)
         }
 
         var wasExplicitlyStopped: Bool { lock.withLock { stopped } }
@@ -1205,6 +1278,29 @@ final class CloudflareTunnelController: ObservableObject {
     private let containerCertURL: URL
     private let certSearchURLs: [URL]
 
+    /// How often and how long the controller looks at whether `cloudflared` reached Cloudflare.
+    struct ReadinessTiming: Sendable {
+        var whileDown: Duration = .seconds(2)
+        var whileUp: Duration = .seconds(10)
+        /// After this long without an answer from `cloudflared`, its readiness counts as unknown.
+        var untilUnknown: Duration = .seconds(15)
+        /// After this long without a connection, Settings shows it as a failure.
+        var untilFailure: Duration = .seconds(30)
+    }
+
+    private let readinessTiming: ReadinessTiming
+    private var readinessTask: Task<Void, Never>?
+    private var readiness: Bool?
+    private var notReadySince: ContinuousClock.Instant?
+    private var readinessAnsweredAt = ContinuousClock.now
+
+    /// Whether this Mac's tunnel reaches Cloudflare now, for the hub. `nil` if that can't be told, which includes a
+    /// Mac where iMCP+ runs no tunnel.
+    var isTunnelReady: Bool? {
+        guard canRun, isEnabled, account != nil else { return nil }
+        return processHandle == nil ? false : readiness
+    }
+
     private var processHandle: (any CloudflareProcessHandle)?
     private var currentLoopbackPort: UInt16?
     private var connectTask: Task<Void, Never>?
@@ -1222,8 +1318,10 @@ final class CloudflareTunnelController: ObservableObject {
         processRunner: any CloudflareProcessRunner = SystemCloudflareProcessRunner(),
         containerCertURL: URL = CloudflareAccount.containerCertURL(),
         certSearchURLs: [URL]? = nil,
-        computerName: String? = LocalHostName.localizedName
+        computerName: String? = LocalHostName.localizedName,
+        readinessTiming: ReadinessTiming = ReadinessTiming()
     ) {
+        self.readinessTiming = readinessTiming
         self.secretStorage = secretStorage
         self.defaults = defaults
         self.httpTransport = httpTransport
@@ -1736,13 +1834,14 @@ final class CloudflareTunnelController: ObservableObject {
             }
             processHandle = handle
             tunnelStartedAt = Date()
-            let publicURL = FunnelPolicy.publicURL(host: provisioned.hostname)
-            state = .connected(
-                url: publicURL,
-                tunnelName: provisioned.tunnelName,
-                tunnelID: provisioned.tunnelID
+            watchReadiness(
+                of: handle,
+                connected: .connected(
+                    url: FunnelPolicy.publicURL(host: provisioned.hostname),
+                    tunnelName: provisioned.tunnelName,
+                    tunnelID: provisioned.tunnelID
+                )
             )
-            log.notice("Cloudflare Tunnel connected at \(publicURL, privacy: .public)")
         } catch is CancellationError {
             return
         } catch {
@@ -1750,6 +1849,59 @@ final class CloudflareTunnelController: ObservableObject {
             log.error("Cloudflare Tunnel provisioning failed: \(error.localizedDescription, privacy: .public)")
             state = .failed(error.localizedDescription)
             retryAfterFailure()
+        }
+    }
+
+    /// Follows `cloudflared`'s connection to Cloudflare while it runs. A process that runs isn't a tunnel that works:
+    /// a network can block it. `cloudflared` reconnects by itself, so nothing is restarted here.
+    private func watchReadiness(of handle: any CloudflareProcessHandle, connected: State) {
+        readinessTask?.cancel()
+        readiness = false
+        notReadySince = .now
+        readinessAnsweredAt = .now
+        readinessTask = Task { [weak self] in
+            var wait = Duration.zero
+            while true {
+                do { try await Task.sleep(for: wait) } catch { return }
+                let ready = await handle.isReady()
+                guard !Task.isCancelled, let self, self.processHandle === handle else { return }
+                wait = self.takeReadiness(ready, connected: connected)
+            }
+        }
+    }
+
+    /// Returns how long to wait before the next look.
+    private func takeReadiness(_ ready: Bool?, connected: State) -> Duration {
+        let now = ContinuousClock.now
+        if ready != nil { readinessAnsweredAt = now }
+        switch ready {
+        case true?:
+            if readiness != true {
+                log.notice("Cloudflare Tunnel connected at \(connected.activeURL ?? "", privacy: .public)")
+            }
+            readiness = true
+            notReadySince = nil
+            if state != connected { state = connected }
+            return readinessTiming.whileUp
+        case false?:
+            if readiness == true { log.notice("Cloudflare Tunnel lost its connection to Cloudflare") }
+            readiness = false
+            let since = notReadySince ?? now
+            notReadySince = since
+            let shown: State =
+                now - since < readinessTiming.untilFailure
+                ? .provisioning
+                : .failed(
+                    "The tunnel can't reach Cloudflare. iMCP+ keeps trying. Some networks block the port that it uses."
+                )
+            if state != shown { state = shown }
+            return readinessTiming.whileDown
+        case nil:
+            // It logs its address just after it starts, and one missed answer says nothing.
+            if now - readinessAnsweredAt < readinessTiming.untilUnknown { return readinessTiming.whileDown }
+            readiness = nil
+            if state != connected { state = connected }
+            return readinessTiming.whileUp
         }
     }
 
@@ -1811,6 +1963,8 @@ final class CloudflareTunnelController: ObservableObject {
     }
 
     private func stopProcess() {
+        readinessTask?.cancel()
+        readinessTask = nil
         processHandle?.terminate()
         processHandle = nil
     }

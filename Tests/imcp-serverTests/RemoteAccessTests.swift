@@ -3162,6 +3162,24 @@ final class CloudflareTunnelTests: XCTestCase {
         XCTAssertTrue(hostnames.contains("mac-a.imcp.dev"), "\(hostnames)")
     }
 
+    func testReadsCloudflaredReadiness() {
+        let log = "2026-12-22T14:00:00Z INF Starting metrics server on 127.0.0.1:20241/metrics\n"
+        XCTAssertEqual(CloudflaredReadiness.port(inLog: log), 20241)
+        XCTAssertNil(CloudflaredReadiness.port(inLog: "INF Starting metrics server on 127.0.0.1:20"))
+
+        func answer(_ status: String, _ body: String) -> String {
+            "HTTP/1.1 \(status)\r\nContent-Type: application/json\r\n\r\n\(body)"
+        }
+        XCTAssertEqual(CloudflaredReadiness.parse(answer("200 OK", #"{"status":200,"readyConnections":4}"#)), true)
+        XCTAssertEqual(
+            CloudflaredReadiness.parse(answer("503 Service Unavailable", #"{"status":503,"readyConnections":0}"#)),
+            false
+        )
+        // Another program may have taken the port.
+        XCTAssertNil(CloudflaredReadiness.parse(answer("200 OK", "hello")))
+        XCTAssertNil(CloudflaredReadiness.parse(answer("404 Not Found", "404 page not found")))
+    }
+
     @MainActor
     func testControllerLoginProvisionConnectAndDisconnect() async throws {
         let suite = "CloudflareTests.\(UUID())"
@@ -3245,7 +3263,13 @@ final class CloudflareTunnelTests: XCTestCase {
             processRunner: runner,
             containerCertURL: URL(fileURLWithPath: "/nonexistent/cert.pem"),
             certSearchURLs: [],
-            computerName: "Test Mac"
+            computerName: "Test Mac",
+            readinessTiming: .init(
+                whileDown: .milliseconds(10),
+                whileUp: .milliseconds(10),
+                untilUnknown: .milliseconds(200),
+                untilFailure: .milliseconds(200)
+            )
         )
         XCTAssertEqual(controller.defaultTunnelName, "imcp-test-mac")
         XCTAssertEqual(controller.state, .off)
@@ -3261,15 +3285,22 @@ final class CloudflareTunnelTests: XCTestCase {
         controller.selectedZoneID = "zone_2"
         XCTAssertEqual(controller.hostnameDraft, "imcp.ames.consulting")
 
+        XCTAssertNil(controller.isTunnelReady)
         await controller.provisionAndConnect()
         XCTAssertEqual(requestedHost.value, "imcp.ames.consulting")
 
+        // A process that runs without a connection isn't shown as connected.
+        runner.ready.value = false
         // Simulate RemoteAccessServer starting LoopbackListener on port 55123.
         controller.handleLoopbackPortChange(55123)
         try await waitUntil {
-            if case .connected = await controller.state { return true }
+            if case .failed = await controller.state { return true }
             return false
         }
+        XCTAssertEqual(controller.isTunnelReady, false)
+
+        runner.ready.value = true
+        try await waitUntil { await controller.isTunnelReady == true }
 
         XCTAssertEqual(
             controller.state,
@@ -3279,6 +3310,14 @@ final class CloudflareTunnelTests: XCTestCase {
                 tunnelID: "tun_mac"
             )
         )
+        runner.ready.value = false
+        try await waitUntil { await controller.isTunnelReady == false }
+        XCTAssertNil(controller.state.activeURL)
+
+        // Without an answer nothing is claimed, and the state stays as it was before readiness was known.
+        runner.ready.value = nil
+        try await waitUntil { await controller.isTunnelReady == nil }
+        XCTAssertNotNil(controller.state.activeURL)
         XCTAssertEqual(runner.startedTokens, ["cf_run_token"])
 
         controller.disconnect()
@@ -3348,14 +3387,21 @@ private final class MockCloudflareTransport: @unchecked Sendable {
 private final class FakeCloudflareProcessRunner: CloudflareProcessRunner, @unchecked Sendable {
     private final class Handle: CloudflareProcessHandle, @unchecked Sendable {
         let onTerminate: @Sendable () -> Void
-        init(onTerminate: @escaping @Sendable () -> Void) { self.onTerminate = onTerminate }
+        let ready: @Sendable () -> Bool?
+        init(onTerminate: @escaping @Sendable () -> Void, ready: @escaping @Sendable () -> Bool?) {
+            self.onTerminate = onTerminate
+            self.ready = ready
+        }
         func terminate() { onTerminate() }
+        func isReady() async -> Bool? { ready() }
     }
 
     private let lock = NSLock()
     private var _startedTokens: [String] = []
     private var _terminatedCount = 0
     var browserAccount: CloudflareAccount?
+    /// What each process that it starts says about its connection to Cloudflare.
+    let ready = LockedBox<Bool?>(true)
 
     var startedTokens: [String] { lock.withLock { _startedTokens } }
     var terminatedCount: Int { lock.withLock { _terminatedCount } }
@@ -3374,9 +3420,10 @@ private final class FakeCloudflareProcessRunner: CloudflareProcessRunner, @unche
         onExit: @escaping @Sendable (Int32, String) -> Void
     ) throws -> any CloudflareProcessHandle {
         lock.withLock { _startedTokens.append(runToken) }
-        return Handle { [self] in
-            lock.withLock { _terminatedCount += 1 }
-        }
+        return Handle(
+            onTerminate: { [self] in lock.withLock { _terminatedCount += 1 } },
+            ready: { [ready] in ready.value }
+        )
     }
 }
 

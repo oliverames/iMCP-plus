@@ -778,6 +778,9 @@ struct HubSyncRequest: Encodable, Sendable {
     var signingKey: String?
     /// The mobile domains this Mac's paired phone serves, for the hub's routing. Omitted when there are none.
     var mobileDomains: [String]? = nil
+    /// False while this Mac's `cloudflared` isn't connected, so its sessions may move. Omitted when unknown, which
+    /// counts as ready.
+    var tunnelReady: Bool? = nil
 }
 
 struct HubPeer: Decodable, Equatable, Sendable {
@@ -1581,7 +1584,8 @@ final class HubController: ObservableObject {
             grantsIssuedAt: grantsIssuedAt,
             knownGrants: knownGrants,
             signingKey: signingPublicKey,
-            mobileDomains: providedDomains.isEmpty ? nil : providedDomains
+            mobileDomains: providedDomains.isEmpty ? nil : providedDomains,
+            tunnelReady: tunnel.isTunnelReady
         )
         let client = HubClient(host: identity.hubHost, token: HubKeyStore.token(for: key), transport: transport)
         let response: HubSyncResponse
