@@ -349,6 +349,33 @@ final class MobileLinkTests: XCTestCase {
         XCTAssertNil(storedKey(storeB))
     }
 
+    func testANewMacTakesThePhonesOwnKeyFromAMacThatOnlyKnowsTheOldKeyIsUnpaired() async throws {
+        let (storeA, storeC) = (MobileMemoryPairings(), MobileMemoryPairings())
+        let macA = builtInMac(key: 1, store: storeA)
+        let phone = MobileDevice(id: "built-in", name: "Phone", pairedAt: Date(timeIntervalSinceNow: -100))
+        try storeA.save(phone, key: SymmetricKey(data: Data(repeating: 9, count: 32)))
+        // Another Mac unpaired the built-in key before that scan, so A keeps the key's mark and no removal.
+        let old = BuiltInPairing.fingerprint(of: SymmetricKey(data: Data(repeating: 1, count: 32)))
+        let before = Date(timeIntervalSinceNow: -500)
+        await macA.mergeSharedPairings(HubPairings(removed: ["built-in": before], unpairedKeys: [old]))
+
+        let macC = builtInMac(key: 1, store: storeC)
+        await macC.mergeSharedPairings(await macA.sharedPairings())
+        XCTAssertEqual(storedKey(storeC), 9)
+        await macA.mergeSharedPairings(await macC.sharedPairings())
+        XCTAssertEqual(storedKey(storeA), 9)
+    }
+
+    func testUnpairingAnOldBuiltInKeyLeavesANewerOneOnAnotherMac() async throws {
+        let (storeA, storeB) = (MobileMemoryPairings(), MobileMemoryPairings())
+        // B already runs the build with the new key when the old one is unpaired on A.
+        let macA = builtInMac(key: 1, store: storeA)
+        let macB = builtInMac(key: 2, store: storeB)
+        await macA.unpair("built-in", at: Date(timeIntervalSinceNow: 5))
+        await macB.mergeSharedPairings(await macA.sharedPairings())
+        XCTAssertEqual(storedKey(storeB), 2)
+    }
+
     func testMacCanRevokeAPairing() async throws {
         let code = try await service.beginPairing()
         let welcome = try await connectPhone(MobileDialer.pairing(code, device: "phone-1", name: "Test iPhone"))

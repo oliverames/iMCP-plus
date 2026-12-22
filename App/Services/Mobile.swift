@@ -927,7 +927,8 @@ actor MobileService: MobileBackend {
                 log.notice("The built-in pairing was unpaired on another Mac")
                 await unpair(
                     builtIn.id,
-                    at: shared.removed[builtIn.id] ?? Date(),
+                    // Without a removal, the ID may belong to a phone that has scanned a code since.
+                    at: shared.removed[builtIn.id] ?? .distantPast,
                     builtInKeys: shared.unpairedKeys ?? [stored]
                 )
             } else if let keys = shared.unpairedKeys {
@@ -940,6 +941,8 @@ actor MobileService: MobileBackend {
             guard date.timeIntervalSince(removed[id] ?? .distantPast) > 1 else { continue }
             if let mine = pairings.devices().first(where: { $0.id == id }) {
                 guard mine.pairedAt < date else { continue }
+                // It was another built-in key that was unpaired, or this one would be gone by now.
+                if id == builtIn?.id, shared.unpairedKeys != nil, storedBuiltInKey != nil { continue }
                 log.notice("\(mine.name, privacy: .public) was unpaired on another Mac")
                 await unpair(id, at: date, builtInKeys: shared.unpairedKeys)
             } else {
