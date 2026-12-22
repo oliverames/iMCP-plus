@@ -78,7 +78,7 @@ enum SettingsItem: CaseIterable, Sendable {
     case claudeDesktopSetup, claudeCodeSetup, connectorAddress, cloudClients, clientInstructions
     case trustedApps, approveAgainList, connectedCloudApps
     // iPhone & iPad
-    case pairedDevices, pairDevice, unpairDevice, routeList, connectVia, approveOnIPhone, activityHistory
+    case pairedDevices, pairDevice, unpairDevice, routeList, connectVia, approveOnIPhone, activityHistory, clearActivity
     // iMCP Helper
     case helperStatus, helperRestart, helperServices, helperRefreshTools, helperPermissions, helperRegistration
     // Remote Access
@@ -96,7 +96,7 @@ enum SettingsItem: CaseIterable, Sendable {
             .trustedApps, .approveAgainList, .connectedCloudApps:
             .clients
         case .pairedDevices, .pairDevice, .unpairDevice, .routeList, .connectVia, .approveOnIPhone,
-            .activityHistory:
+            .activityHistory, .clearActivity:
             .mobile
         case .helperStatus, .helperRestart, .helperServices, .helperRefreshTools, .helperPermissions,
             .helperRegistration:

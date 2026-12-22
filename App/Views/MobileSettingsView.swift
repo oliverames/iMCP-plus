@@ -10,7 +10,10 @@ struct MobileSettingsView: View {
     @State private var connected: [String: MobileTransportMode] = [:]
     @State private var code: MobilePairingCode?
     @State private var expires: Date?
+    @State private var hasExpired = false
     @State private var error: String?
+    @State private var isConfirmingClear = false
+    @State private var clearError: String?
     @State private var removing: MobileDevice?
     @State private var siriWritesDevices = Set(UserDefaults.standard.stringArray(forKey: SiriWrites.defaultsKey) ?? [])
     @AppStorage(RemoteApprovals.defaultsKey) private var approveOnIPhone = true
@@ -123,6 +126,20 @@ struct MobileSettingsView: View {
                         SettingsIcon(symbol: "clock.arrow.circlepath", color: .orange)
                     }
                 }
+                LabeledContent {
+                    Button("Clear…") { isConfirmingClear = true }
+                        .accessibilityLabel("Clear activity history")
+                } label: {
+                    RowLabel(
+                        title: "Activity history on this Mac",
+                        subtitle: "The latest tool calls, kept for your phone"
+                    ) {
+                        SettingsIcon(symbol: "trash", color: .red)
+                    }
+                }
+                if let clearError {
+                    Label(clearError, systemImage: "exclamationmark.triangle.fill").foregroundStyle(.red)
+                }
             }
             .onChange(of: activityHistoryEnabled) { _, _ in applyTransportSettings() }
             .onChange(of: transportModeRaw) { _, _ in applyTransportSettings() }
@@ -147,6 +164,21 @@ struct MobileSettingsView: View {
             if let code, let expires {
                 pairingSheet(code, expires: expires)
             }
+        }
+        .alert("Clear the activity history?", isPresented: $isConfirmingClear) {
+            Button("Cancel", role: .cancel) {}
+            Button("Clear", role: .destructive) {
+                Task {
+                    do {
+                        try await MobileService.shared.clearActivity()
+                        clearError = nil
+                    } catch {
+                        clearError = "The history wasn't cleared. \(error.localizedDescription)"
+                    }
+                }
+            }
+        } message: {
+            Text("This Mac forgets the tool calls it recorded. Your phone keeps the ones it already has.")
         }
         .alert(
             "Unpair \(removing?.name ?? "this device")?",
@@ -218,7 +250,7 @@ struct MobileSettingsView: View {
                 .menuStyle(.borderlessButton)
                 .menuIndicator(.hidden)
                 .fixedSize()
-                .accessibilityLabel("More")
+                .accessibilityLabel("More for \(device.name)")
             }
 
             HStack(spacing: 8) {
@@ -257,7 +289,33 @@ struct MobileSettingsView: View {
         return entry.isOffered ? nil : "Not offered in local-only mode"
     }
 
+    @ViewBuilder
     private func pairingSheet(_ code: MobilePairingCode, expires: Date) -> some View {
+        if hasExpired {
+            VStack(spacing: 16) {
+                Image(systemName: "clock.badge.xmark")
+                    .font(.largeTitle)
+                    .foregroundStyle(.secondary)
+                    .accessibilityHidden(true)
+                Text("This code expired").font(.headline)
+                HStack {
+                    Button("Cancel", role: .cancel) { cancelPairing() }
+                        .keyboardShortcut(.cancelAction)
+                    Button("New Code") { Task { await beginPairing() } }
+                        .keyboardShortcut(.defaultAction)
+                }
+                if let error {
+                    Text(error).font(.caption).foregroundStyle(.red)
+                }
+            }
+            .padding(24)
+            .frame(width: 320)
+        } else {
+            activeCode(code, expires: expires)
+        }
+    }
+
+    private func activeCode(_ code: MobilePairingCode, expires: Date) -> some View {
         VStack(spacing: 16) {
             if let image = Self.qrImage(code.url.absoluteString) {
                 Image(nsImage: image)
@@ -274,7 +332,7 @@ struct MobileSettingsView: View {
                     .foregroundStyle(.secondary)
             }
             HStack {
-                Button("Copy Link") { copyToSettingsPasteboard(code.url.absoluteString) }
+                CopyButton(title: "Copy Link", text: code.url.absoluteString)
                 Button("Cancel", role: .cancel) { cancelPairing() }
                     .keyboardShortcut(.cancelAction)
             }
@@ -288,6 +346,7 @@ struct MobileSettingsView: View {
             await MobileService.shared.cancelPairing()
             code = nil
             expires = nil
+            hasExpired = false
         }
     }
 
@@ -295,6 +354,7 @@ struct MobileSettingsView: View {
         do {
             code = try await MobileService.shared.beginPairing()
             expires = Date().addingTimeInterval(MobileService.pairingLifetime)
+            hasExpired = false
             error = nil
         } catch {
             self.error = error.localizedDescription
@@ -309,11 +369,15 @@ struct MobileSettingsView: View {
         routes = MobileConfigurationBuilder.entries(await service.currentState)
         siriWritesDevices = Set(UserDefaults.standard.stringArray(forKey: SiriWrites.defaultsKey) ?? [])
         let pairing = await service.isPairing
-        if code != nil, !pairing {
-            // The code was used or expired.
-            if devices.count > before.count { error = nil }
-            code = nil
-            expires = nil
+        if code != nil, !pairing, !hasExpired {
+            let isUsed = devices.count > before.count
+            if isUsed { error = nil }
+            if !isUsed, PairingCodeEnd(expires: expires) == .expired {
+                hasExpired = true
+            } else {
+                code = nil
+                expires = nil
+            }
         }
         if code == nil, let message = await service.pairingError { error = message }
     }
