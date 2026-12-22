@@ -59,7 +59,9 @@ Not in iMCP+: NotesCTL's visual template editor and its ChatGPT workspace page. 
 
 **Verified on 120**: 154 tests in the changed classes. Live on the MacBook Pro: a rename read back as saved, and the delete guard then took the new name.
 
-**Verified on 119**: 604 tests in the Notes, server-skill and tool-list classes. Live with a throwaway note and folder: an empty table, both forms of highlight, a partial checklist match, coverage (its totals equal the folder counts), and refusals by `scopeGuard` in each tool above but `notes_update` and `notes_attach_clipboard`, which tests or shared code cover.
+120 is installed on both Macs, from identical copies. `Scripts/verify-install.sh` passes only on a Mac that has this checkout's secrets file, so on home-server its bootstrap check fails; the signature and runtime checks pass there.
+
+**Verified on 119**: 604 tests in the Notes, server-skill and tool-list classes. Live with a throwaway note and folder: an empty table, both forms of highlight, a partial checklist match, coverage (its totals equal the folder counts), and refusals by `scopeGuard` in each tool above (`notes_update` on 120) but `notes_attach_clipboard`, which uses the same check.
 
 **Verified**: 669 tests in the Notes, server-skill and tool-list classes. Live on the MacBook Pro with throwaway iCloud notes, builds 113 and 114: blocks, formatting, appends, edits, dividers, tables, link cards, note links, an SVG drawing, moves, deletes, guarded deletes and scope guards; folder counts match the Notes sidebar. On 118, 440 tests in the changed areas, and live: a Body paragraph got its link, the web link answered through the hub in about 0.3 s and was repaired after its paragraph was deleted and typed again elsewhere, and an unknown link gives 404. A section link between headings works; giving a paragraph a new identifier for a section link was not checked live, but uses the same code as paragraph links.
 
