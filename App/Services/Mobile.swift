@@ -211,6 +211,8 @@ actor MobileService: MobileBackend {
     private var pendingPairing: (code: MobilePairingCode, expires: Date)?
     private var expiryTask: Task<Void, Never>?
     private var link: (any MobilePeerLink)?
+    /// Waits to start the listeners again after one failed.
+    private var listenerRetry: Task<Void, Never>?
     private var syncTask: Task<Void, Never>?
     private var draining = false
     private var needsDrain = false
@@ -520,6 +522,8 @@ actor MobileService: MobileBackend {
     func stop() async {
         expiryTask?.cancel()
         expiryTask = nil
+        listenerRetry?.cancel()
+        listenerRetry = nil
         _ = await listenerUpdate?.result
         await stopListener()
         await stopWebSocketListener()
@@ -626,6 +630,41 @@ actor MobileService: MobileBackend {
         }
         // Keep the same port when the listener restarts after pairing changes.
         port = NWEndpoint.Port(rawValue: ready) ?? .any
+        restartOnFailure(of: listener)
+    }
+
+    /// Starts the listeners again when `listener` fails after it was ready, such as when the network goes away.
+    private func restartOnFailure(of listener: NWListener) {
+        listener.stateUpdateHandler = { [weak self, weak listener] state in
+            guard case .failed(let error) = state, let listener else { return }
+            Task { await self?.listenerFailed(listener, error: error) }
+        }
+    }
+
+    private func listenerFailed(_ failed: NWListener, error: NWError) {
+        if failed === listener {
+            listener = nil
+        } else if failed === webSocketListener {
+            webSocketListener = nil
+            webSocketListeningPort = nil
+        } else {
+            return
+        }
+        failed.cancel()
+        log.error("The listener for iPhone and iPad connections failed: \(error.localizedDescription, privacy: .public)")
+        listenerRetry?.cancel()
+        listenerRetry = Task { [weak self] in
+            var delay: Duration = .seconds(5)
+            while !Task.isCancelled {
+                try? await Task.sleep(for: delay)
+                guard !Task.isCancelled, let self else { return }
+                do {
+                    return try await self.start()
+                } catch {
+                    delay = min(delay * 2, .seconds(300))
+                }
+            }
+        }
     }
 
     /// Starts the local loopback WebSocket listener for Cloudflare Tunnel (`127.0.0.1:<port>`).
@@ -657,6 +696,7 @@ actor MobileService: MobileBackend {
             listener.start(queue: .global())
         }
         self.webSocketListeningPort = ready
+        restartOnFailure(of: listener)
     }
 
     private func stopWebSocketListener() async {
@@ -1620,7 +1660,9 @@ actor MobileService: MobileBackend {
                         from: Data(text.utf8)
                     )
                     let previousAcked = await store.ackedSequence(for: current.device.id)
-                    let acked = response.ackedSequence > 0 ? response.ackedSequence : (pending.last?.sequence ?? 0)
+                    // A phone paired with two Macs can answer with the other one's higher number.
+                    let sent = pending.last?.sequence ?? 0
+                    let acked = response.ackedSequence > 0 ? min(response.ackedSequence, sent) : sent
                     guard acked > previousAcked else { return }
                     await store.acknowledge(acked, for: current.device.id)
                 } catch is MobileLinkLost {

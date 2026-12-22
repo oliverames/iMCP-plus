@@ -63,7 +63,8 @@ final class PhoneActivityStore: ObservableObject {
 
         highestAckedSequence = max(highestAckedSequence, maxIncoming)
         save()
-        return MobileActivitySyncResponse(ackedSequence: highestAckedSequence)
+        // Only what this Mac sent: another paired Mac counts its events on its own.
+        return MobileActivitySyncResponse(ackedSequence: maxIncoming)
     }
 
     func clear() {

@@ -87,9 +87,9 @@ struct AlarmsPhoneService: PhoneService {
     private static let log = Logger(subsystem: "co.dododo.iMCP.iOS", category: "alarms")
     private var manager: AlarmManager { .shared }
 
-    /// The alarms that this app scheduled, or none if AlarmKit can't say.
-    static func alarms() -> [Alarm] {
-        (try? AlarmManager.shared.alarms) ?? []
+    /// The alarms that this app scheduled. Throws if AlarmKit can't say, which doesn't mean that there are none.
+    static func alarms() throws -> [Alarm] {
+        try AlarmManager.shared.alarms
     }
 
     // MARK: - Tools
@@ -97,7 +97,7 @@ struct AlarmsPhoneService: PhoneService {
     func call(_ tool: String, _ args: MobileArguments) async throws -> Value {
         switch tool {
         case "alarms_list":
-            return MobileEnvelope.make(domain: .alarms, source: .live, syncedAt: Date(), results: Self.snapshot())
+            return MobileEnvelope.make(domain: .alarms, source: .live, syncedAt: Date(), results: try Self.snapshot())
         case "alarms_create", "timers_create":
             return try await create(MobileAlarmRequest(tool: tool, args))
         case "alarms_cancel":
@@ -111,7 +111,7 @@ struct AlarmsPhoneService: PhoneService {
         let labels = AlarmLabel.all()
         // A retried call carries the same ID; return the alarm it already created.
         if let label = labels[request.id] {
-            return Self.payload(label, alarm: Self.alarms().first { $0.id == request.id })
+            return Self.payload(label, alarm: try Self.alarms().first { $0.id == request.id })
         }
         guard manager.authorizationState == .authorized else {
             throw MobileError(
@@ -181,7 +181,7 @@ struct AlarmsPhoneService: PhoneService {
     }
 
     private func cancel(_ id: UUID) async throws -> Value {
-        let existed = Self.alarms().contains { $0.id == id }
+        let existed = try Self.alarms().contains { $0.id == id }
         if existed { try manager.cancel(id: id) }
         let label = AlarmLabel.update { $0.removeValue(forKey: id) }
         await PhoneBackend.shared.sync(.alarms)
@@ -201,8 +201,8 @@ struct AlarmsPhoneService: PhoneService {
 
     /// The app's alarms, joined with their labels.
     /// Labels for alarms that AlarmKit no longer has, such as one-time alarms that ended, are dropped.
-    static func snapshot() -> [Value] {
-        let alarms = Self.alarms()
+    static func snapshot() throws -> [Value] {
+        let alarms = try Self.alarms()
         let live = Set(alarms.map(\.id))
         let labels = AlarmLabel.update { stored -> [UUID: AlarmLabel] in
             let stale = stored.keys.filter { !live.contains($0) }
@@ -275,7 +275,7 @@ struct AlarmsPhoneService: PhoneService {
         case .notDetermined: state = "notDetermined"
         @unknown default: state = "unknown"
         }
-        var object: [String: Value] = ["authorization": .string(state), "alarms": .int(Self.alarms().count)]
+        var object: [String: Value] = ["authorization": .string(state), "alarms": (try? Self.alarms()).map { .int($0.count) } ?? .null]
         if manager.authorizationState == .denied {
             object["note"] = "Alarms are off for iMCP+. Allow them in Settings > Apps > iMCP+."
         }
@@ -404,7 +404,11 @@ struct AlarmListView: View {
     }
 
     private func refresh() {
-        alarms = AlarmsPhoneService.snapshot()
+        do {
+            alarms = try AlarmsPhoneService.snapshot()
+        } catch {
+            self.error = error.localizedDescription
+        }
     }
 
     private func detail(_ object: [String: Value]) -> String {
