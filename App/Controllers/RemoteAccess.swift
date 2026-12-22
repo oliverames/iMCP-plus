@@ -796,8 +796,10 @@ actor RemoteAccessServer {
                 tailscaleFunnelHost = nil
                 await clearFunnel(node)
                 guard current == generation else { return }
-                await syncPublicLoopbackListener()
-                guard current == generation else { return }
+                // Cloudflare may still use the listener. Reporting it again would restart its tunnel.
+                if cloudflareHost == nil {
+                    shutdownPublicLoopbackListener()
+                }
             }
         } else if !funnelConfigured || needsFunnelRetry {
             funnelConfigured = true

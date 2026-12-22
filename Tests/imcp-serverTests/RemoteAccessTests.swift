@@ -1581,6 +1581,40 @@ final class RemoteAccessAuthorizationTests: XCTestCase {
         await server.stop()
     }
 
+    func testLosingFunnelLeavesTheCloudflareTunnelAlone() async throws {
+        let node = FakeTailnetNode(state: .running(me), peers: [:])
+        let (store, _) = try makeStore()
+        let local = FakeLocalListener()
+        let server = makeFunnelServer(store: store, node: node, local: local)
+        // Each report makes the app start its tunnel again.
+        let reports = LockedList<RemoteAccessServer.PublicLoopbackState>()
+        await server.setPublicLoopbackHandler { reports.append($0) }
+        let states = StateLog()
+        await server.setHandlers(state: { states.append($0) }, tokenUsage: {})
+        await server.configure(
+            .init(
+                isEnabled: true,
+                port: 4627,
+                hostname: "mac-imcp",
+                funnelEnabled: true,
+                cloudflareHostname: "imcp.amesvt.com"
+            )
+        )
+        try await waitUntil {
+            guard case .running(let endpoint) = states.last, case .active = endpoint.funnel else { return false }
+            return true
+        }
+        let before = reports.all.count
+        let disabled = node.disableFunnelCount
+
+        node.funnelCapabilityGranted = false
+        await server.refreshStatusNow()
+        XCTAssertEqual(node.disableFunnelCount, disabled + 1)
+        XCTAssertEqual(reports.all.count, before)
+        XCTAssertEqual(local.shutdownCount, 0)
+        await server.stop()
+    }
+
     func testFunnelBlocksRepeatedBadTokensButNotGoodOnes() async throws {
         let node = FakeTailnetNode(state: .running(me), peers: [:])
         let (store, secret) = try makeStore(publicAccess: true)
