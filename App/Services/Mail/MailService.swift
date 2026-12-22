@@ -158,7 +158,7 @@ final class MailService: NSObject, Service, NSOpenSavePanelDelegate, Sendable {
         Tool(
             name: "mail_mailboxes_list",
             description:
-                "List mailboxes in the local Mail index. Use each @id as the mailbox search filter. Account email is included when available. Each mailbox carries counts (total, unread, deleted, unseen) exactly as Mail maintains them on the index's mailboxes table — never recomputed from message rows, so deleted messages and label-only membership are already inside the stored numbers; a count the index does not record is null. account keeps only one account's mailboxes, resolved as the engine resolves it: exact or partial account UUID (@id), name, or email/address, preferring the Accounts grant's records when granted and otherwise the Envelope-derived @id and email (an ambiguous partial then refuses; an unknown account refuses). tree nests mailboxes under their parents by path segment (synthetic parents carry mailbox null), adds each mailbox's Info.plist record when Mail left one, and takes the display name from its MailboxName as the engine does. Roles are guessed from mailbox names, then corrected by the account's special-mailbox settings when the Accounts grant is on; roleSource says which (\"accounts\" or \"heuristic\"). Without the Accounts grant the account records in ~/Library/Accounts are not read and that is named under unavailable. Deltas from the engine's mail_mailboxes, honestly: ids are native (@id is store:row, and id carries the bare row the engine calls id; account is an {@id,email} object where the engine's account is the UUID string, also given as accountID); flat rows are in mailbox row order and tree nodes sort by account then path, as the engine's outputs do; the flat envelope is the native item list with a count, not the engine's mailboxes key and meta; a null stored count is null here where the engine reports 0; a file-URL (On My Mac) mailbox's account, path and name are derived from its store folder (the account folder under the version directory, the remaining folders with .mbox stripped) where the engine's URL parse reports an empty account, the full filesystem path and the .mbox name and finds no Info.plist or role for it. Requires folder access.",
+                "List mailboxes in the local Mail index. Use each @id as the mailbox search filter. Account email is included when available. Each mailbox carries counts (total, unread, deleted, unseen) exactly as Mail maintains them on the index's mailboxes table — never recomputed from message rows, so deleted messages and label-only membership are already inside the stored numbers; a count the index does not record is null. account keeps only one account's mailboxes, resolved by exact or partial account UUID (@id), name, or email/address, preferring the Accounts grant's records when granted and otherwise the Envelope-derived @id and email (an ambiguous partial then refuses; an unknown account refuses). tree nests mailboxes under their parents by path segment (synthetic parents carry mailbox null), adds each mailbox's Info.plist record when Mail left one, and takes the display name from its MailboxName. Roles are guessed from mailbox names, then corrected by the account's special-mailbox settings when the Accounts grant is on; roleSource says which (\"accounts\" or \"heuristic\"). Without the Accounts grant the account records in ~/Library/Accounts are not read and that is named under unavailable. @id is store:row, and id is the bare row; account is an {@id,email} object, and accountID is its UUID string. Flat rows are in mailbox row order, as an item list with a count, and tree nodes sort by account then path. A file-URL (On My Mac) mailbox's account, path and name are derived from its store folder (the account folder under the version directory, the remaining folders with .mbox stripped). Requires folder access.",
             inputSchema: .object(
                 properties: [
                     "account": .string(
@@ -184,7 +184,7 @@ final class MailService: NSObject, Service, NSOpenSavePanelDelegate, Sendable {
         Tool(
             name: "mail_status",
             description:
-                "Report how native Mail reading stands, without reading any message: whether the Mail index is readable, the store name, the mailbox count when the index reads, the stored folder grant's access level (read-only), the macOS Full Disk Access and Mail Automation states read without prompting, and which native features (mailbox list, search views, Boolean query search with bounded body scan, inbox categories, drafts, message read/show/info, headers, body, links, attachment list, accounts and the Accounts4 records behind their grant, stats, rules, rule toggle, signatures, smart mailboxes, Remind Me, unsubscribe info, compose, writes) are available, with a reason for each that is not. This is iMCP+'s own answer to the engine's doctor, capabilities and permissions-status tools, which it replaces; it never raises the Automation prompt or opens Full Disk Access settings. Native Mail writes run through Apple Mail scripting under Mail's \"Allow tools that make changes\" setting and the macOS Automation permission. Flagged, threads, attachment fetch, urgent, follow-up, categories and generated summaries are read directly from the index tables when this store's schema records them, and say so when it does not. High-impact and send-later lists, one mailbox's messages, calendar events, the business and sender tables, and the store schema census are read directly too. There is deliberately no body search index to build, update or drop: body search runs on demand (bounded scans), and the report's bodyIndex feature says so.",
+                "Report how native Mail reading stands, without reading any message: whether the Mail index is readable, the store name, the mailbox count when the index reads, the stored folder grant's access level (read-only), the macOS Full Disk Access and Mail Automation states read without prompting, and which native features (mailbox list, search views, Boolean query search with bounded body scan, inbox categories, drafts, message read/show/info, headers, body, links, attachment list, accounts and the Accounts4 records behind their grant, stats, rules, rule toggle, signatures, smart mailboxes, Remind Me, unsubscribe info, compose, writes) are available, with a reason for each that is not. It never raises the Automation prompt or opens Full Disk Access settings. Native Mail writes run through Apple Mail scripting under Mail's \"Allow tools that make changes\" setting and the macOS Automation permission. Flagged, threads, attachment fetch, urgent, follow-up, categories and generated summaries are read directly from the index tables when this store's schema records them, and say so when it does not. High-impact and send-later lists, one mailbox's messages, calendar events, the business and sender tables, and the store schema census are read directly too. There is deliberately no body search index to build, update or drop: body search runs on demand (bounded scans), and the report's bodyIndex feature says so.",
             inputSchema: .object(
                 properties: [:],
                 additionalProperties: false
@@ -240,7 +240,7 @@ final class MailService: NSObject, Service, NSOpenSavePanelDelegate, Sendable {
         Tool(
             name: "mail_accounts_list",
             description:
-                "List Mail accounts. With the read-only Accounts grant (Settings > Mail > Accounts folder), each account carries its Accounts4.sqlite record as the engine reports it: id, name, type, addresses, specialMailboxes (the role-to-name settings Mail keeps), roleSource, gmailLabelStores, diskRoot, and parent when the account is a child of another, beside the native @id, email, mailboxCount and mailboxes. Without that grant — ~/Library/Accounts is outside the Mail folder grant — only the Envelope-derived answer stands (each account's @id, email and mailbox count) and the missing records are named under unavailable; nothing is guessed. Requires folder access.",
+                "List Mail accounts. With the read-only Accounts grant (Settings > Mail > Accounts folder), each account carries its Accounts4.sqlite record: id, name, type, addresses, specialMailboxes (the role-to-name settings Mail keeps), roleSource, gmailLabelStores, diskRoot, and parent when the account is a child of another, beside the native @id, email, mailboxCount and mailboxes. Without that grant — ~/Library/Accounts is outside the Mail folder grant — only the Envelope-derived answer stands (each account's @id, email and mailbox count) and the missing records are named under unavailable; nothing is guessed. Requires folder access.",
             inputSchema: .object(
                 properties: [:],
                 additionalProperties: false
@@ -257,7 +257,7 @@ final class MailService: NSObject, Service, NSOpenSavePanelDelegate, Sendable {
         Tool(
             name: "mail_store_stats",
             description:
-                "Counts the index can answer exactly: indexed messages in the whole store and per mailbox, mailbox and account counts, each mailbox's guessed role, and — read directly from the index tables — total, unread, flagged and deleted message counts overall and unread/deleted per mailbox, as the engine's mail_stats totals them. A count whose column this store's index lacks is null and named under unavailable, never estimated. Requires folder access.",
+                "Counts the index can answer exactly: indexed messages in the whole store and per mailbox, mailbox and account counts, each mailbox's guessed role, and — read directly from the index tables — total, unread, flagged and deleted message counts overall and unread/deleted per mailbox. A count whose column this store's index lacks is null and named under unavailable, never estimated. Requires folder access.",
             inputSchema: .object(
                 properties: [:],
                 additionalProperties: false
@@ -297,7 +297,7 @@ final class MailService: NSObject, Service, NSOpenSavePanelDelegate, Sendable {
         Tool(
             name: "mail_rules_list",
             description:
-                "List Mail's rules from its SyncedRules, UnsyncedRules and RulesActiveState property lists in the scoped Mail folder: id, name, whether synced, whether active (from the active-state list, else the rule's Enabled value), and the criteria and actions as Mail stores them, decoded but not interpreted. This is iMCP+'s own answer to the engine's mail_rules tool, which it replaces; the name carries _list because mail_rules is the engine name. Rule criteria and actions are returned as stored; nothing is evaluated. Requires folder access.",
+                "List Mail's rules from its SyncedRules, UnsyncedRules and RulesActiveState property lists in the scoped Mail folder: id, name, whether synced, whether active (from the active-state list, else the rule's Enabled value), and the criteria and actions as Mail stores them, decoded but not interpreted. Rule criteria and actions are returned as stored; nothing is evaluated. Requires folder access.",
             inputSchema: .object(
                 properties: [:],
                 additionalProperties: false
@@ -327,15 +327,12 @@ final class MailService: NSObject, Service, NSOpenSavePanelDelegate, Sendable {
         Tool(
             name: "mail_signatures_list",
             description:
-                "List Mail's signatures from AllSignatures.plist and the .mailsignature files in the Signatures folder of the scoped Mail folder: id, name, and the accounts each belongs to when AllSignatures records them. includeBody (also spelled body, as the engine's mail_signatures spells it) adds each signature's text. A signature only in a file is listed by its file stem. This is iMCP+'s own answer to the engine's mail_signatures tool, which it replaces; the name carries _list because mail_signatures is the engine name. Requires folder access.",
+                "List Mail's signatures from AllSignatures.plist and the .mailsignature files in the Signatures folder of the scoped Mail folder: id, name, and the accounts each belongs to when AllSignatures records them. includeBody adds each signature's text. A signature only in a file is listed by its file stem. Requires folder access.",
             inputSchema: .object(
                 properties: [
                     "includeBody": .boolean(
                         description: "Include each signature's text"
-                    ),
-                    "body": .boolean(
-                        description: "The engine's spelling of includeBody"
-                    ),
+                    )
                 ],
                 additionalProperties: false
             ),
@@ -379,7 +376,7 @@ final class MailService: NSObject, Service, NSOpenSavePanelDelegate, Sendable {
         Tool(
             name: "mail_smart_mailboxes_list",
             description:
-                "List smart mailbox definitions from SyncedSmartMailboxes.plist and SmartMailboxesLocalProperties.plist in the scoped Mail folder: id, name, whether all criteria must be satisfied, and the criteria as Mail stores them, decoded but not evaluated. Local properties are attached when the local list names the same id. This is iMCP+'s own answer to the engine's mail_smart_mailboxes tool, which it replaces; the name carries _list because mail_smart_mailboxes is the engine name. Requires folder access.",
+                "List smart mailbox definitions from SyncedSmartMailboxes.plist and SmartMailboxesLocalProperties.plist in the scoped Mail folder: id, name, whether all criteria must be satisfied, and the criteria as Mail stores them, decoded but not evaluated. Local properties are attached when the local list names the same id. Requires folder access.",
             inputSchema: .object(
                 properties: [:],
                 additionalProperties: false
@@ -412,7 +409,7 @@ final class MailService: NSObject, Service, NSOpenSavePanelDelegate, Sendable {
         Tool(
             name: "mail_remind_me_list",
             description:
-                "List Remind Me items from the remindMe property list in the scoped Mail folder, joined to index messages by their message_id hash when the index names one: each item has its reminder date, display date, the Message-ID Mail recorded, and the joined message when one is found. The join scans up to 5000 newest messages (join.scanned and join.exhaustive say how far it got), because Envelope cannot look a message up by message_id. Items Mail keeps only in the index's read_later_date column are unioned in after the joined items (source read_later_date, counted under join.readLater) when this store records that column; a store without it keeps the plist-only answer and says so under unavailable. account, mailbox, unread and since keep only joined items that match, as the engine keeps only joined items under those filters; all_mailboxes is accepted and changes nothing, because Remind Me items are already cross-mailbox. sort accepts received only; sent and display are refused because Envelope exposes no sent or display date. fields accepts minimal, standard and full for the joined message. This is iMCP+'s own answer to the engine's mail_remind_me tool, which it replaces; the name carries _list because mail_remind_me is the engine name. Requires folder access.",
+                "List Remind Me items from the remindMe property list in the scoped Mail folder, joined to index messages by their message_id hash when the index names one: each item has its reminder date, display date, the Message-ID Mail recorded, and the joined message when one is found. The join scans up to 5000 newest messages (join.scanned and join.exhaustive say how far it got), because Envelope cannot look a message up by message_id. Items Mail keeps only in the index's read_later_date column are unioned in after the joined items (source read_later_date, counted under join.readLater) when this store records that column; a store without it keeps the plist-only answer and says so under unavailable. account, mailbox, unread and since keep only joined items that match; all_mailboxes is accepted and changes nothing, because Remind Me items are already cross-mailbox. sort accepts received only; sent and display are refused because Envelope exposes no sent or display date. fields accepts minimal, standard and full for the joined message. Requires folder access.",
             inputSchema: .object(
                 properties: [
                     "account": .string(
@@ -600,7 +597,7 @@ final class MailService: NSObject, Service, NSOpenSavePanelDelegate, Sendable {
         Tool(
             name: "mail_messages_search",
             description:
-                "Search local sender and subject metadata. Filters combine with AND; newest first by received date. To get the next page, pass nextCursor as cursor with the same filters. Does not search bodies or download messages. Sync status is unknown; empty results do not prove the server mailbox is empty. view picks a named list: recent (every mailbox, the default), unread, inbox (mailboxes guessed to be the inbox), or drafts (mailboxes guessed to be drafts). The inbox and drafts guesses use the mailbox name, so a custom-named inbox or drafts mailbox is missed; those views scan to fill the page and report no scope count. The engine's recent and unread list arguments are accepted here: account (an @id or email from mail_accounts_list; account names are not in the Envelope index), mailbox (an @id, a role, a name, or a url substring, resolved over mail_mailboxes_list), all_mailboxes (with inbox or drafts, searches every mailbox instead of the guessed role; recent and unread are already cross-mailbox), unread, since (received at or after YYYY-MM-DD local time or an ISO 8601 date), offset (skips matching rows by walking cursor pages), limit up to 500, and fields (minimal drops the mailbox field; standard is the usual row; full adds messageID and mailboxURL). sort accepts received only on the Envelope path: sent and display are refused there because Envelope exposes only the received date, and threads=true is refused there (use mail_thread, or threads=true on mail_messages_flagged, mail_messages_urgent, and mail_messages_follow_up, which read conversation_id directly). With query, the search reads the index directly like those lists: sort may be received, sent or display (refused when the index lacks that date), threads groups by conversation, and the engine's Boolean query language applies over index columns; body=true scans up to 500 candidates' text for the query's words beside the filters. When mailbox or account matches several mailboxes, the search filters on each message's home mailbox; label-only membership in a matched mailbox is not matched in that case. Rows tie-break by row identifier descending; the engine ties-break ascending.",
+                "Search local sender and subject metadata. Filters combine with AND; newest first by received date. To get the next page, pass nextCursor as cursor with the same filters. Does not search bodies or download messages. Sync status is unknown; empty results do not prove the server mailbox is empty. view picks a named list: recent (every mailbox, the default), unread, inbox (mailboxes guessed to be the inbox), or drafts (mailboxes guessed to be drafts). The inbox and drafts guesses use the mailbox name, so a custom-named inbox or drafts mailbox is missed; those views scan to fill the page and report no scope count. The list arguments are account (an @id or email from mail_accounts_list; account names are not in the Envelope index), mailbox (an @id, a role, a name, or a url substring, resolved over mail_mailboxes_list), all_mailboxes (with inbox or drafts, searches every mailbox instead of the guessed role; recent and unread are already cross-mailbox), unread, since (received at or after YYYY-MM-DD local time or an ISO 8601 date), offset (skips matching rows by walking cursor pages), limit up to 500, and fields (minimal drops the mailbox field; standard is the usual row; full adds messageID and mailboxURL). sort accepts received only on the Envelope path: sent and display are refused there because Envelope exposes only the received date, and threads=true is refused there (use mail_thread, or threads=true on mail_messages_flagged, mail_messages_urgent, and mail_messages_follow_up, which read conversation_id directly). With query, the search reads the index directly like those lists: sort may be received, sent or display (refused when the index lacks that date), threads groups by conversation, and a Boolean query language applies over index columns; body=true scans up to 500 candidates' text for the query's words beside the filters. When mailbox or account matches several mailboxes, the search filters on each message's home mailbox; label-only membership in a matched mailbox is not matched in that case. Rows tie-break by row identifier descending.",
             inputSchema: .object(
                 properties: [
                     "view": .string(
@@ -912,7 +909,7 @@ final class MailService: NSObject, Service, NSOpenSavePanelDelegate, Sendable {
         Tool(
             name: "mail_messages_body",
             description:
-                "The decoded body of one message. By default the plain-text body when Mail has one (a blank plain part beside an HTML part falls back to the HTML text), else the HTML source; html returns the HTML source instead when Mail kept one. maxChars (also max_chars) cuts text after that many characters, default 20000. part returns one MIME part by the partId mail_messages_attachments lists: a downloaded text part as text, other downloaded bytes as base64; a part Mail has not fetched is partial, never empty bytes. raw returns the whole message as received: rfc822 is the RFC 822 bytes (the engine's field) and emlx the whole .emlx file, both base64, up to 4 MiB as stored (larger is partial with bodyAvailability too_large), and raw wins over part and html. A message whose file cannot be read is partial with bodyAvailability not_downloaded. id accepts a mail_messages_search @id, a bare row number, mid:, or gid:, as mail_messages_read does. Requires folder access.",
+                "The decoded body of one message. By default the plain-text body when Mail has one (a blank plain part beside an HTML part falls back to the HTML text), else the HTML source; html returns the HTML source instead when Mail kept one. maxChars cuts text after that many characters, default 20000. part returns one MIME part by the partId mail_messages_attachments lists: a downloaded text part as text, other downloaded bytes as base64; a part Mail has not fetched is partial, never empty bytes. raw returns the whole message as received: rfc822 is the RFC 822 bytes and emlx the whole .emlx file, both base64, up to 4 MiB as stored (larger is partial with bodyAvailability too_large), and raw wins over part and html. A message whose file cannot be read is partial with bodyAvailability not_downloaded. id accepts a mail_messages_search @id, a bare row number, mid:, or gid:, as mail_messages_read does. Requires folder access.",
             inputSchema: .object(
                 properties: [
                     "id": .string(
@@ -929,11 +926,6 @@ final class MailService: NSObject, Service, NSOpenSavePanelDelegate, Sendable {
                     ),
                     "maxChars": .integer(
                         description: "Cut the text after this many characters (1 to 200000, default 20000)",
-                        minimum: 1,
-                        maximum: 200_000
-                    ),
-                    "max_chars": .integer(
-                        description: "The engine's spelling of maxChars",
                         minimum: 1,
                         maximum: 200_000
                     ),
@@ -975,7 +967,7 @@ final class MailService: NSObject, Service, NSOpenSavePanelDelegate, Sendable {
         Tool(
             name: "mail_messages_attachments",
             description:
-                "The attachments of one message, merged as the engine merges them: the MIME parts inside the message file, the index attachments table (attachment_id, name), and the files Mail saved beside the message. Each row has index (its position here), partId (pass it to mail_attachment_fetch), name, media type, whether Mail stores the part outside the message file, size, downloaded state, and stub flag. id accepts a mail_messages_search @id, a bare row number, mid:, or gid:. Requires folder access.",
+                "The attachments of one message, merged from three sources: the MIME parts inside the message file, the index attachments table (attachment_id, name), and the files Mail saved beside the message. Each row has index (its position here), partId (pass it to mail_attachment_fetch), name, media type, whether Mail stores the part outside the message file, size, downloaded state, and stub flag. id accepts a mail_messages_search @id, a bare row number, mid:, or gid:. Requires folder access.",
             inputSchema: .object(
                 properties: [
                     "id": .string(
@@ -1028,7 +1020,7 @@ final class MailService: NSObject, Service, NSOpenSavePanelDelegate, Sendable {
         Tool(
             name: "mail_messages_unsubscribe_info",
             description:
-                "The unsubscribe read side for one message: the index's unsubscribe_type bitmask decoded (code, mailto, http, oneClick, flags, present, usable) when this store's index records the column, the List-Unsubscribe targets parsed from its headers (mailto and http, in order, duplicates removed), whether List-Unsubscribe-Post asks for one-click unsubscribe, and the accept/ignore decision Mail recorded in listUnsubscribeInfo.plist for the message's List-Id or sender. When the index has no unsubscribe_type column, type reports code null with present false and says so under unavailable; targets still come from the headers themselves. id accepts a mail_messages_search @id, a bare row number, mid:, or gid:. This is iMCP+'s own answer to the engine's mail_unsubscribe_info tool, which it replaces; the name follows mail_messages_* because mail_unsubscribe_info is the engine name. Requires folder access.",
+                "The unsubscribe read side for one message: the index's unsubscribe_type bitmask decoded (code, mailto, http, oneClick, flags, present, usable) when this store's index records the column, the List-Unsubscribe targets parsed from its headers (mailto and http, in order, duplicates removed), whether List-Unsubscribe-Post asks for one-click unsubscribe, and the accept/ignore decision Mail recorded in listUnsubscribeInfo.plist for the message's List-Id or sender. When the index has no unsubscribe_type column, type reports code null with present false and says so under unavailable; targets still come from the headers themselves. id accepts a mail_messages_search @id, a bare row number, mid:, or gid:. Requires folder access.",
             inputSchema: .object(
                 properties: [
                     "id": .string(
@@ -1074,7 +1066,7 @@ final class MailService: NSObject, Service, NSOpenSavePanelDelegate, Sendable {
         Tool(
             name: "mail_messages_flagged",
             description:
-                "Flagged messages from the Envelope Index, read directly (messages.flagged, with flag_color when the store records it). color filters by flag colour name (red, orange, yellow, green, blue, purple, gray) or its number 1-7, as the engine's mail_flagged does. The other list arguments match mail_messages_search: account, mailbox, all_mailboxes (accepted; flagged is already cross-mailbox), unread, since, limit (1-500, default 50), offset, fields, and threads (group by conversation, paging conversations). sort is received, or sent/display when the index records those dates. Rows carry flagged, flagColor, conversationId and threadRef. Requires folder access.",
+                "Flagged messages from the Envelope Index, read directly (messages.flagged, with flag_color when the store records it). color filters by flag colour name (red, orange, yellow, green, blue, purple, gray) or its number 1-7. The other list arguments match mail_messages_search: account, mailbox, all_mailboxes (accepted; flagged is already cross-mailbox), unread, since, limit (1-500, default 50), offset, fields, and threads (group by conversation, paging conversations). sort is received, or sent/display when the index records those dates. Rows carry flagged, flagColor, conversationId and threadRef. Requires folder access.",
             inputSchema: .object(
                 properties: [
                     "color": .string(
@@ -1258,7 +1250,7 @@ final class MailService: NSObject, Service, NSOpenSavePanelDelegate, Sendable {
         Tool(
             name: "mail_thread",
             description:
-                "One conversation from the Envelope Index, read directly: every message sharing a conversation_id, newest first, with unread and flagged counts and the sender addresses seen across it. id accepts a row's threadRef (conv:<conversation_id>), a message @id from mail_messages_search, a bare row number, mid:<Message-ID>, or gid:<global_message_id>; for mid: and gid: the result says how many rows the reference named under matches and describes the first. bodies adds each message's text, cut at maxChars (default 20000). This is iMCP+'s own answer to the engine's mail_thread tool. Requires folder access.",
+                "One conversation from the Envelope Index, read directly: every message sharing a conversation_id, newest first, with unread and flagged counts and the sender addresses seen across it. id accepts a row's threadRef (conv:<conversation_id>), a message @id from mail_messages_search, a bare row number, mid:<Message-ID>, or gid:<global_message_id>; for mid: and gid: the result says how many rows the reference named under matches and describes the first. bodies adds each message's text, cut at maxChars (default 20000). Requires folder access.",
             inputSchema: .object(
                 properties: [
                     "id": .string(
@@ -1268,11 +1260,6 @@ final class MailService: NSObject, Service, NSOpenSavePanelDelegate, Sendable {
                     "bodies": .boolean(description: "Include each message's text"),
                     "maxChars": .integer(
                         description: "With bodies: cut each text after this many characters (1 to 200000)",
-                        minimum: 1,
-                        maximum: 200_000
-                    ),
-                    "max_chars": .integer(
-                        description: "The engine's spelling of maxChars",
                         minimum: 1,
                         maximum: 200_000
                     ),
@@ -1292,7 +1279,7 @@ final class MailService: NSObject, Service, NSOpenSavePanelDelegate, Sendable {
         Tool(
             name: "mail_categories",
             description:
-                "Inbox category counts from the Envelope Index, read directly (message_global_data model_category / model_subcategory): counts, high-impact and temporary tallies per category type and subtype, plus the uncategorized count. Scoped like the engine's mail_categories: inbox mailboxes by default, narrowed by account (an @id or email) or mailbox (an @id, role, name, or url substring), widened by all_mailboxes, with unread and since filters. Category decoration follows the engine's: types primary, transactions, updates, promotions. Refuses when the store's index has no model_category column. Requires folder access.",
+                "Inbox category counts from the Envelope Index, read directly (message_global_data model_category / model_subcategory): counts, high-impact and temporary tallies per category type and subtype, plus the uncategorized count. Scoped to inbox mailboxes by default, narrowed by account (an @id or email) or mailbox (an @id, role, name, or url substring), widened by all_mailboxes, with unread and since filters. Category types are primary, transactions, updates, promotions. Refuses when the store's index has no model_category column. Requires folder access.",
             inputSchema: .object(
                 properties: [
                     "account": .string(
@@ -1327,7 +1314,7 @@ final class MailService: NSObject, Service, NSOpenSavePanelDelegate, Sendable {
         Tool(
             name: "mail_messages_high_impact",
             description:
-                "High-impact messages from the Envelope Index, read directly (message_global_data model_high_impact = 1): messages Mail marked high-impact. The list arguments match mail_messages_flagged: account, mailbox, all_mailboxes, unread, threads (group by conversation), since, limit (1-500, default 50), offset, sort (received, sent, display when the index records them), and fields. Rows carry highImpact true, the decorated category, primaryReason and any follow-up window. Refuses when the store's index has no model_high_impact column. This is iMCP+'s own answer to the engine's high-impact list command. Requires folder access.",
+                "High-impact messages from the Envelope Index, read directly (message_global_data model_high_impact = 1): messages Mail marked high-impact. The list arguments match mail_messages_flagged: account, mailbox, all_mailboxes, unread, threads (group by conversation), since, limit (1-500, default 50), offset, sort (received, sent, display when the index records them), and fields. Rows carry highImpact true, the decorated category, primaryReason and any follow-up window. Refuses when the store's index has no model_high_impact column. Requires folder access.",
             inputSchema: .object(
                 properties: [
                     "account": .string(
@@ -1386,7 +1373,7 @@ final class MailService: NSObject, Service, NSOpenSavePanelDelegate, Sendable {
         Tool(
             name: "mail_messages_send_later",
             description:
-                "Send Later messages from the Envelope Index, read directly: messages with a non-zero message_global_data send_later_date, plus every row filed in a Send Later mailbox, as the engine's send-later command joins them. The list arguments match mail_messages_flagged: account, mailbox, all_mailboxes, unread, threads (group by conversation), since, limit (1-500, default 50), offset, sort (received, sent, display when the index records them), and fields. Rows carry the decorated category, primaryReason and any follow-up window. When this store's index has no send_later_date column, only Send Later mailbox rows are listed and that is said under unavailable; when neither half can be named the tool refuses naming the column. This is iMCP+'s own answer to the engine's send-later list command. Requires folder access.",
+                "Send Later messages from the Envelope Index, read directly: messages with a non-zero message_global_data send_later_date, plus every row filed in a Send Later mailbox. The list arguments match mail_messages_flagged: account, mailbox, all_mailboxes, unread, threads (group by conversation), since, limit (1-500, default 50), offset, sort (received, sent, display when the index records them), and fields. Rows carry the decorated category, primaryReason and any follow-up window. When this store's index has no send_later_date column, only Send Later mailbox rows are listed and that is said under unavailable; when neither half can be named the tool refuses naming the column. Requires folder access.",
             inputSchema: .object(
                 properties: [
                     "account": .string(
@@ -1445,7 +1432,7 @@ final class MailService: NSObject, Service, NSOpenSavePanelDelegate, Sendable {
         Tool(
             name: "mail_businesses_list",
             description:
-                "Businesses and brands Mail recognizes, from the Envelope Index businesses table, read directly: every column this store records for each row, with id from the row identifier when the table has no id column of its own. search matches text in address_comment, domain, localized_brand_name, and name (each only when this store records the column) or in the row identifier as text, as the engine's businesses command does. limit (1-500, default 50) and offset page the rows in row order; count is the exact number of matching rows. Refuses when the store's index has no businesses table. This is iMCP+'s own answer to the engine's businesses command; the name carries _list because mail_businesses is the engine name. Requires folder access.",
+                "Businesses and brands Mail recognizes, from the Envelope Index businesses table, read directly: every column this store records for each row, with id from the row identifier when the table has no id column of its own. search matches text in address_comment, domain, localized_brand_name, and name (each only when this store records the column) or in the row identifier as text. limit (1-500, default 50) and offset page the rows in row order; count is the exact number of matching rows. Refuses when the store's index has no businesses table. Requires folder access.",
             inputSchema: .object(
                 properties: [
                     "search": .string(
@@ -1478,7 +1465,7 @@ final class MailService: NSObject, Service, NSOpenSavePanelDelegate, Sendable {
         Tool(
             name: "mail_senders_list",
             description:
-                "Senders Mail records, from the Envelope Index senders table, read directly: every column this store records for each sender, with id from the row identifier when the table has no id column of its own, plus bucket and userInitiated under those spellings. search matches contact_identifier and, through sender_addresses, the sender's addresses and their comments, keeping each sender once, as the engine's senders command does; a sender matched only through an address needs this store's sender_addresses and addresses tables, and matches nothing when they are absent. limit (1-500, default 50) and offset page the rows in row order; count is the exact number of matching rows. Refuses when the store's index has no senders table. This is iMCP+'s own answer to the engine's senders command; the name carries _list because mail_senders is the engine name. Requires folder access.",
+                "Senders Mail records, from the Envelope Index senders table, read directly: every column this store records for each sender, with id from the row identifier when the table has no id column of its own, plus bucket and userInitiated under those spellings. search matches contact_identifier and, through sender_addresses, the sender's addresses and their comments, keeping each sender once; a sender matched only through an address needs this store's sender_addresses and addresses tables, and matches nothing when they are absent. limit (1-500, default 50) and offset page the rows in row order; count is the exact number of matching rows. Refuses when the store's index has no senders table. Requires folder access.",
             inputSchema: .object(
                 properties: [
                     "search": .string(
@@ -1511,7 +1498,7 @@ final class MailService: NSObject, Service, NSOpenSavePanelDelegate, Sendable {
         Tool(
             name: "mail_vips_list",
             description:
-                "VIP senders and VIP mailbox unread counts from VIPs.plist and VIPMailboxes.plist in the scoped Mail folder: each VIP's key, email, and name as Mail records them (any other stored fields under raw), and each VIP mailbox with its unread count. Absent plists answer empty lists. This is iMCP+'s own answer to the engine's vips command; the name carries _list because mail_vips is the engine name. Requires folder access.",
+                "VIP senders and VIP mailbox unread counts from VIPs.plist and VIPMailboxes.plist in the scoped Mail folder: each VIP's key, email, and name as Mail records them (any other stored fields under raw), and each VIP mailbox with its unread count. Absent plists answer empty lists. Requires folder access.",
             inputSchema: .object(
                 properties: [:],
                 additionalProperties: false
@@ -1528,7 +1515,7 @@ final class MailService: NSObject, Service, NSOpenSavePanelDelegate, Sendable {
         Tool(
             name: "mail_flags_list",
             description:
-                "Flag mailboxes from FlagMailboxes.plist in the scoped Mail folder: each flag's id (parsed from its flag-<n> key when it carries one), key, and unread count, sorted by id then key. When Mail's preferences name the flag colours and can be read, each named flag also carries name and nameSource prefs; unreadable preferences leave the rows unnamed, never guessed. This is iMCP+'s own answer to the engine's flags command; the name carries _list because mail_flags is the engine name. Requires folder access.",
+                "Flag mailboxes from FlagMailboxes.plist in the scoped Mail folder: each flag's id (parsed from its flag-<n> key when it carries one), key, and unread count, sorted by id then key. When Mail's preferences name the flag colours and can be read, each named flag also carries name and nameSource prefs; unreadable preferences leave the rows unnamed, never guessed. Requires folder access.",
             inputSchema: .object(
                 properties: [:],
                 additionalProperties: false
@@ -1545,7 +1532,7 @@ final class MailService: NSObject, Service, NSOpenSavePanelDelegate, Sendable {
         Tool(
             name: "mail_index_schema",
             description:
-                "A census of this store's Envelope Index: the store's schema version label, UUID, and properties; every table with its columns and row count; which optional columns the store records; which feature reads the schema supports (categories, high-impact, send-later dates, events, rich links, and the rest, with bodyIndex false because body search scans on demand and keeps no index to build); and warnings for missing required tables, an unknown schema version, or a table whose count could not be read. This is iMCP+'s own answer to the engine's schema command. Requires folder access.",
+                "A census of this store's Envelope Index: the store's schema version label, UUID, and properties; every table with its columns and row count; which optional columns the store records; which feature reads the schema supports (categories, high-impact, send-later dates, events, rich links, and the rest, with bodyIndex false because body search scans on demand and keeps no index to build); and warnings for missing required tables, an unknown schema version, or a table whose count could not be read. Requires folder access.",
             inputSchema: .object(
                 properties: [:],
                 additionalProperties: false
@@ -1562,7 +1549,7 @@ final class MailService: NSObject, Service, NSOpenSavePanelDelegate, Sendable {
         Tool(
             name: "mail_messages_events",
             description:
-                "Calendar events for one message from the Envelope Index and its own iCalendar parts, read directly: the events table's rows for the message first (source table, with start, end, location, all-day, uid, and response-requested), then the VEVENTs declared in its text/calendar or application/ics parts and .ics attachments (source text/calendar, with uid, summary, location, start, end, and description as stored). When this store's index has no events table that half is named under unavailable and the parts still answer. A message with no local file and no table events is partial with bodyAvailability not_downloaded. id accepts a mail_messages_search @id, a bare row number, mid:, or gid:, as mail_messages_read does. This is iMCP+'s own answer to the engine's events command. Requires folder access.",
+                "Calendar events for one message from the Envelope Index and its own iCalendar parts, read directly: the events table's rows for the message first (source table, with start, end, location, all-day, uid, and response-requested), then the VEVENTs declared in its text/calendar or application/ics parts and .ics attachments (source text/calendar, with uid, summary, location, start, end, and description as stored). When this store's index has no events table that half is named under unavailable and the parts still answer. A message with no local file and no table events is partial with bodyAvailability not_downloaded. id accepts a mail_messages_search @id, a bare row number, mid:, or gid:, as mail_messages_read does. Requires folder access.",
             inputSchema: .object(
                 properties: [
                     "id": .string(
@@ -1622,7 +1609,7 @@ final class MailService: NSObject, Service, NSOpenSavePanelDelegate, Sendable {
         Tool(
             name: "mail_inbox",
             description:
-                "Inbox messages from the Envelope Index, read directly: inbox-role mailboxes by default (roles corrected by the account's special-mailbox settings when the Accounts grant is on), narrowed by account or mailbox, widened by all_mailboxes. category picks the engine's inbox categories: primary (category primary or time-sensitive), transactions, updates, promotions, uncategorized, or all (default). The list arguments match mail_messages_flagged: account, mailbox, all_mailboxes, unread, threads (group by conversation), since, limit (1-500, default 50), offset, sort (received, sent, display when the index records them), and fields. Rows carry the decorated category, primaryReason for primary/all, and any follow-up window. Refuses a category this store's index cannot name. This is iMCP+'s own answer to the engine's mail_inbox tool, which it replaces. Requires folder access.",
+                "Inbox messages from the Envelope Index, read directly: inbox-role mailboxes by default (roles corrected by the account's special-mailbox settings when the Accounts grant is on), narrowed by account or mailbox, widened by all_mailboxes. category picks an inbox category: primary (category primary or time-sensitive), transactions, updates, promotions, uncategorized, or all (default). The list arguments match mail_messages_flagged: account, mailbox, all_mailboxes, unread, threads (group by conversation), since, limit (1-500, default 50), offset, sort (received, sent, display when the index records them), and fields. Rows carry the decorated category, primaryReason for primary/all, and any follow-up window. Refuses a category this store's index cannot name. Requires folder access.",
             inputSchema: .object(
                 properties: self.inboxListProperties(),
                 additionalProperties: false
@@ -1639,7 +1626,7 @@ final class MailService: NSObject, Service, NSOpenSavePanelDelegate, Sendable {
         Tool(
             name: "mail_drafts",
             description:
-                "Draft messages from the Envelope Index, read directly: drafts-role mailboxes plus every message carrying the draft flag (messages.flags & 64), wherever Mail filed it, as the engine's mail_drafts lists them. The list arguments match mail_messages_flagged: account, mailbox, all_mailboxes (accepted; drafts are already cross-mailbox), unread, threads, since, limit (1-500, default 50), offset, sort, and fields. When this store's index has no flags column, only drafts-role mailboxes can be named and that is said under unavailable. This is iMCP+'s own answer to the engine's mail_drafts tool, which it replaces. Requires folder access.",
+                "Draft messages from the Envelope Index, read directly: drafts-role mailboxes plus every message carrying the draft flag (messages.flags & 64), wherever Mail filed it. The list arguments match mail_messages_flagged: account, mailbox, all_mailboxes (accepted; drafts are already cross-mailbox), unread, threads, since, limit (1-500, default 50), offset, sort, and fields. When this store's index has no flags column, only drafts-role mailboxes can be named and that is said under unavailable. Requires folder access.",
             inputSchema: .object(
                 properties: self.inboxListProperties(includeCategory: false),
                 additionalProperties: false
@@ -1656,7 +1643,7 @@ final class MailService: NSObject, Service, NSOpenSavePanelDelegate, Sendable {
         Tool(
             name: "mail_messages_in_mailbox",
             description:
-                "The messages in one mailbox, read directly from the Envelope Index: mailbox names the mailbox (an @id from mail_mailboxes_list, a role, a name, or a url substring, required) and the other list arguments match mail_messages_flagged: account, all_mailboxes (accepted; the named mailbox governs), unread, threads (group by conversation), since, limit (1-500, default 50), offset, sort (received, sent, display when the index records them), and fields. Deleted rows are kept only when every matched mailbox is a trash mailbox, as the engine keeps them. This is iMCP+'s own answer to the engine's mailbox command, reachable through mail_run, which it replaces. Requires folder access.",
+                "The messages in one mailbox, read directly from the Envelope Index: mailbox names the mailbox (an @id from mail_mailboxes_list, a role, a name, or a url substring, required) and the other list arguments match mail_messages_flagged: account, all_mailboxes (accepted; the named mailbox governs), unread, threads (group by conversation), since, limit (1-500, default 50), offset, sort (received, sent, display when the index records them), and fields. Deleted rows are kept only when every matched mailbox is a trash mailbox. Requires folder access.",
             inputSchema: .object(
                 properties: self.inboxListProperties(includeCategory: false),
                 required: ["mailbox"],
@@ -1674,7 +1661,7 @@ final class MailService: NSObject, Service, NSOpenSavePanelDelegate, Sendable {
         Tool(
             name: "mail_show",
             description:
-                "One message in full, as the engine's mail_show reports it and iMCP+ shapes it: the full index row (flags decoded, category, labels, recipients), its body text (html returns the HTML source instead), bodyFormat, truncated, bodyAvailability (not_downloaded when Mail has no local file for it, never an empty body claimed as ok), the .emlx path and kind when the locator resolves one, and its merged attachment list. id accepts a mail_messages_search @id, a bare row number, mid:, or gid: (a mid:/gid: naming several rows describes the lowest and says so under matches). maxChars cuts the body (default 20000). Fields this store's index or files do not record are named under unavailable. This is iMCP+'s own answer to the engine's mail_show tool, which it replaces. Requires folder access.",
+                "One message in full: the full index row (flags decoded, category, labels, recipients), its body text (html returns the HTML source instead), bodyFormat, truncated, bodyAvailability (not_downloaded when Mail has no local file for it, never an empty body claimed as ok), the .emlx path and kind when the locator resolves one, and its merged attachment list. id accepts a mail_messages_search @id, a bare row number, mid:, or gid: (a mid:/gid: naming several rows describes the lowest and says so under matches). maxChars cuts the body (default 20000). Fields this store's index or files do not record are named under unavailable. Requires folder access.",
             inputSchema: .object(
                 properties: [
                     "id": .string(
@@ -1686,11 +1673,6 @@ final class MailService: NSObject, Service, NSOpenSavePanelDelegate, Sendable {
                     ),
                     "maxChars": .integer(
                         description: "Cut the body after this many characters (1 to 200000, default 20000)",
-                        minimum: 1,
-                        maximum: 200_000
-                    ),
-                    "max_chars": .integer(
-                        description: "The engine's spelling of maxChars",
                         minimum: 1,
                         maximum: 200_000
                     ),
@@ -1710,7 +1692,7 @@ final class MailService: NSObject, Service, NSOpenSavePanelDelegate, Sendable {
         Tool(
             name: "mail_info",
             description:
-                "The full record for one message, as the engine's mail_info reports it and iMCP+ shapes it: the full index row (flags, category, labels, recipients), the .emlx path, kind and trailer when resolvable, the server_messages state (junk level, draft/forwarded/redirected, remote id), rich links, calendar events from the index events table, the decoded generated summary, headers, and attachments. Fields this store's index does not record (no server_messages, events, rich-link or summary tables) are null and named under unavailable, never estimated. all lists every row a mid:/gid: id names, in every mailbox, with where each is filed and no content. A message with no local file is partial with bodyAvailability not_downloaded. This is iMCP+'s own answer to the engine's mail_info tool, which it replaces. Requires folder access.",
+                "The full record for one message: the full index row (flags, category, labels, recipients), the .emlx path, kind and trailer when resolvable, the server_messages state (junk level, draft/forwarded/redirected, remote id), rich links, calendar events from the index events table, the decoded generated summary, headers, and attachments. Fields this store's index does not record (no server_messages, events, rich-link or summary tables) are null and named under unavailable, never estimated. all lists every row a mid:/gid: id names, in every mailbox, with where each is filed and no content. A message with no local file is partial with bodyAvailability not_downloaded. Requires folder access.",
             inputSchema: .object(
                 properties: [
                     "id": .string(
@@ -1734,7 +1716,7 @@ final class MailService: NSObject, Service, NSOpenSavePanelDelegate, Sendable {
         Tool(
             name: "mail_attachment_fetch",
             description:
-                "One attachment's bytes, by the partId mail_messages_attachments lists: the MediaObject like messages_attachment_read, base64, with name, media type, size, sha256, and whether Mail fetched the part. Bytes come from the file Mail saved beside the message or from the fully downloaded MIME part inside the message file; a part Mail has not downloaded is reported not_downloaded, never fetched, and a part over maxBytes (default 256 KiB, at most 4 MiB, as the engine's mail_attachment_fetch) is reported too_large with no bytes. output content returns an image or audio file as MCP content instead; other files fall back to object. Saving attachments into a caller-named directory (the engine's attachments --save, reachable through mail_run) is deliberately not offered: a directory a client names bypasses iMCP's read roots, so the bytes come back here instead. id accepts a message @id, a bare row number, mid:, or gid:. Requires folder access.",
+                "One attachment's bytes, by the partId mail_messages_attachments lists: the MediaObject like messages_attachment_read, base64, with name, media type, size, sha256, and whether Mail fetched the part. Bytes come from the file Mail saved beside the message or from the fully downloaded MIME part inside the message file; a part Mail has not downloaded is reported not_downloaded, never fetched, and a part over maxBytes (default 256 KiB, at most 4 MiB) is reported too_large with no bytes. output content returns an image or audio file as MCP content instead; other files fall back to object. Saving attachments into a caller-named directory is deliberately not offered: a directory a client names bypasses iMCP's read roots, so the bytes come back here instead. id accepts a message @id, a bare row number, mid:, or gid:. Requires folder access.",
             inputSchema: .object(
                 properties: [
                     "id": .string(
@@ -1746,11 +1728,6 @@ final class MailService: NSObject, Service, NSOpenSavePanelDelegate, Sendable {
                     "maxBytes": .integer(
                         description: "Largest file to return (1 to 4194304, default 262144)",
                         default: .int(262_144),
-                        minimum: 1,
-                        maximum: 4_194_304
-                    ),
-                    "max_bytes": .integer(
-                        description: "The engine's spelling of maxBytes",
                         minimum: 1,
                         maximum: 4_194_304
                     ),
@@ -1869,7 +1846,7 @@ final class MailService: NSObject, Service, NSOpenSavePanelDelegate, Sendable {
         Tool(
             name: "mail_messages_flag",
             description:
-                "Flag messages in Apple Mail, or clear the flag with flagged false. Mail picks the flag colour: the engine measured that setting a colour over Apple events (flag index) reaches neither Gmail nor iCloud messages, so no colour argument is offered. ids and expect mean what mail_messages_archive says they mean. The Envelope index does not expose the flagged state, so the read-back is Mail's own answer after the change, and the result says so.",
+                "Flag messages in Apple Mail, or clear the flag with flagged false. Mail picks the flag colour: setting a colour over Apple events (flag index) reaches neither Gmail nor iCloud messages, so no colour argument is offered. ids and expect mean what mail_messages_archive says they mean. The Envelope index does not expose the flagged state, so the read-back is Mail's own answer after the change, and the result says so.",
             inputSchema: .object(
                 properties: [
                     "ids": .array(
@@ -1998,7 +1975,7 @@ final class MailService: NSObject, Service, NSOpenSavePanelDelegate, Sendable {
         Tool(
             name: "mail_draft_create",
             description:
-                "Save a new draft in Apple Mail. It is never sent. Calling this twice leaves two drafts unless both calls pass the same request_id. attachments are inline objects {\"name\": \"file.pdf\", \"content_base64\": \"...\"} (contentBase64 is also accepted); a path is refused, because a sandboxed caller cannot hand Mail a file it may name. At most 20 attachments, 15 MB each, 18 MB in all, as the engine allows. template starts from a saved template (see mail_templates_list); every {{placeholder}} must have a value in variables, and fields given here win over the template's. The saved draft is read back through Mail scripting (subject, content, recipients, attachment names); the result's draftId is a best-effort Envelope find in Drafts afterwards, or null. Staged attachment files are written under iMCP's Application Support folder for Mail to read; if Mail cannot read that folder the read-back will say so.",
+                "Save a new draft in Apple Mail. It is never sent. Calling this twice leaves two drafts unless both calls pass the same request_id. attachments are inline objects {\"name\": \"file.pdf\", \"content_base64\": \"...\"} (contentBase64 is also accepted); a path is refused, because a sandboxed caller cannot hand Mail a file it may name. At most 20 attachments, 15 MB each, 18 MB in all. template starts from a saved template (see mail_templates_list); every {{placeholder}} must have a value in variables, and fields given here win over the template's. The saved draft is read back through Mail scripting (subject, content, recipients, attachment names); the result's draftId is a best-effort Envelope find in Drafts afterwards, or null. Staged attachment files are written under iMCP's Application Support folder for Mail to read; if Mail cannot read that folder the read-back will say so.",
             inputSchema: .object(
                 properties: [
                     "to": .array(
@@ -2084,7 +2061,7 @@ final class MailService: NSObject, Service, NSOpenSavePanelDelegate, Sendable {
         Tool(
             name: "mail_forward_draft",
             description:
-                "Save a forward of one message as a draft in Apple Mail, never sent. to is required. The original's headers and text follow body, as Mail's own forward makes them. Attachment carry-over: when body is given, the forward's text is set as a whole, and measured Mail behaviour (the engine's finding) is that Mail drops the attachments it carried into the forward at that moment; the Envelope index holds no attachment bytes to re-attach, so each of the original's attachments is then reported per file as not carried. With no body, Mail's own forward text and carried attachments are kept, and the read-back names what arrived. Refused for a message that is itself a draft. expect and request_id mean what mail_reply_draft says they mean.",
+                "Save a forward of one message as a draft in Apple Mail, never sent. to is required. The original's headers and text follow body, as Mail's own forward makes them. Attachment carry-over: when body is given, the forward's text is set as a whole, and measured Mail behaviour is that Mail drops the attachments it carried into the forward at that moment; the Envelope index holds no attachment bytes to re-attach, so each of the original's attachments is then reported per file as not carried. With no body, Mail's own forward text and carried attachments are kept, and the read-back names what arrived. Refused for a message that is itself a draft. expect and request_id mean what mail_reply_draft says they mean.",
             inputSchema: .object(
                 properties: [
                     "id": .string(
@@ -2155,7 +2132,7 @@ final class MailService: NSObject, Service, NSOpenSavePanelDelegate, Sendable {
         Tool(
             name: "mail_templates_list",
             description:
-                "List the draft templates iMCP keeps (not Mail's), each with its placeholders. With name, show one template in full. With name and variables, preview it filled in, with any missing placeholders; nothing is saved. This is iMCP+'s own answer to the engine's mail_templates tool, which it replaces; the name carries _list because mail_templates is the engine name.",
+                "List the draft templates iMCP keeps (not Mail's), each with its placeholders. With name, show one template in full. With name and variables, preview it filled in, with any missing placeholders; nothing is saved.",
             inputSchema: .object(
                 properties: [
                     "name": .string(description: "Template name. Omit to list every template.", maxLength: 64),
@@ -2199,7 +2176,7 @@ final class MailService: NSObject, Service, NSOpenSavePanelDelegate, Sendable {
         Tool(
             name: "mail_template_save",
             description:
-                "Save a draft template in iMCP's own storage, never in Mail. Any field can carry {{name}} placeholders. Refused if the name exists, unless replace is true. Use it with mail_draft_create's template and variables. This is iMCP+'s own answer to the engine's mail_template_save tool, which it replaces.",
+                "Save a draft template in iMCP's own storage, never in Mail. Any field can carry {{name}} placeholders. Refused if the name exists, unless replace is true. Use it with mail_draft_create's template and variables.",
             inputSchema: .object(
                 properties: [
                     "name": .string(
@@ -2251,7 +2228,7 @@ final class MailService: NSObject, Service, NSOpenSavePanelDelegate, Sendable {
         Tool(
             name: "mail_template_delete",
             description:
-                "Delete one draft template from iMCP's own storage, never from Mail. Refused when no template of that name exists. This replaces the engine's `template delete` command; the engine's templates are kept in a different app's container and are not touched.",
+                "Delete one draft template from iMCP's own storage, never from Mail. Refused when no template of that name exists.",
             inputSchema: .object(
                 properties: [
                     "name": .string(
@@ -2284,7 +2261,7 @@ final class MailService: NSObject, Service, NSOpenSavePanelDelegate, Sendable {
         Tool(
             name: "mail_messages_open",
             description:
-                "Show one message in Apple Mail. The message is resolved in its home mailbox and verified (ROWID, subject, sender, received second, Message-ID when known) before Mail is asked to open it; an ambiguous or changed message refuses and nothing opens. A message with no Message-ID header opens too: the engine's open command, which follows a message:// deep link, cannot name those. This is iMCP+'s own answer to the engine's open command, which it replaces. Needs folder access and Mail's Automation permission.",
+                "Show one message in Apple Mail. The message is resolved in its home mailbox and verified (ROWID, subject, sender, received second, Message-ID when known) before Mail is asked to open it; an ambiguous or changed message refuses and nothing opens. A message with no Message-ID header opens too. Needs folder access and Mail's Automation permission.",
             inputSchema: .object(
                 properties: [
                     "id": .string(

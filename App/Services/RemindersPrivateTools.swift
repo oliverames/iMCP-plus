@@ -303,7 +303,7 @@ enum RemindersPrivateTools {
             name: "reminders_sharees",
             title: "List Sharees",
             description:
-                "Read who a list is shared with: each person's identifier, name, address, status, and access level, and which one is the list's owner. Pass list or list_id. An unshared list has none. Each id is ReminderKit's identifier for the person, which reminders_list_sharing takes as sharee_id; the Reminders engine reports the same value as objectUUID (its numeric id is a database row).",
+                "Read who a list is shared with: each person's identifier, name, address, status, and access level, and which one is the list's owner. Pass list or list_id. An unshared list has none. Each id is ReminderKit's identifier for the person, which reminders_list_sharing takes as sharee_id.",
             properties: [
                 "list": .string(description: "List name"),
                 "list_id": .string(description: "List identifier"),

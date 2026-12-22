@@ -3947,7 +3947,7 @@ final class NotesPrivateTests: XCTestCase {
         XCTAssertNotNil(pushProperties["verifyFolders"])
         XCTAssertNotNil(pushProperties["account"])
         XCTAssertTrue(String(describing: push.description).contains("quits Notes.app"))
-        XCTAssertTrue(String(describing: push.description).contains("--verify-folder"))
+        XCTAssertTrue(String(describing: push.description).contains("verifyFolder"))
     }
 
     func testSyncToolsAreRefusedByTheServiceGateWhileWritesAreOff() async throws {

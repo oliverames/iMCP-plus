@@ -120,7 +120,7 @@ final class NotesService: NSObject, Service, NSOpenSavePanelDelegate {
         Tool(
             name: "notes_fetch",
             description:
-                "Fetch notes from the Notes app, most recently edited first, with each note's title, preview, folder, dates, tags (keywords), and the notes it links to (linkedNotes). Tags and links are database records, which may remain after their text is deleted; links set on ordinary text are not listed. Locked and Recently Deleted notes supply no tags or links but can be link targets. Filter by text, folder, account, edit or creation dates, tags, pinned, locked, shared, or Quick Note state, word counts, and what a note contains (checklists, tables, links, attachments). With a query, each note has matchedIn: the parts of the note that contain the query, from title, text (the body, including tags, tables, and link cards), imageText (text Notes recognized in images or scans), and handwriting (text Notes recognized in handwriting in drawings). It is empty when none of them contains the query alone, for instance when only the preview or text spanning two parts matched; it is omitted for a note whose contents could not be read unless its title matched. With structuredQuery instead of query, a Boolean query in the Notes engine's syntax selects the notes: title:, body:, text:, folder:, account:, tag:, has: facets, checklist:done/open, pinned/locked/shared/quicknote, words: comparisons, and created:/modified: date comparisons, combined with AND, OR, NOT, -, parentheses, and quoted phrases; the other filters cannot be combined with it, and folder and account still scope it. Use notes_read for a note's full contents. Notes in Recently Deleted are left out unless that folder is requested or includeRecentlyDeleted is true. To list every note locked with a password, including locked notes in Recently Deleted, pass locked: true with includeRecentlyDeleted: true; locked notes with no folder (abandoned drafts) are listed from the database too, with no isPartOf, when no folder or account scopes the fetch. An unscoped fetch with includeRecentlyDeleted also lists, after the page, the tombstoned notes marked for deletion and pending permanent deletion (marked tombstoned), as the Notes engine's trash --all listed them. When more notes may match, the result has a nextCursor; pass it as cursor, with the same filters, to continue.",
+                "Fetch notes from the Notes app, most recently edited first, with each note's title, preview, folder, dates, tags (keywords), and the notes it links to (linkedNotes). Tags and links are database records, which may remain after their text is deleted; links set on ordinary text are not listed. Locked and Recently Deleted notes supply no tags or links but can be link targets. Filter by text, folder, account, edit or creation dates, tags, pinned, locked, shared, or Quick Note state, word counts, and what a note contains (checklists, tables, links, attachments). With a query, each note has matchedIn: the parts of the note that contain the query, from title, text (the body, including tags, tables, and link cards), imageText (text Notes recognized in images or scans), and handwriting (text Notes recognized in handwriting in drawings). It is empty when none of them contains the query alone, for instance when only the preview or text spanning two parts matched; it is omitted for a note whose contents could not be read unless its title matched. With structuredQuery instead of query, a Boolean query selects the notes: title:, body:, text:, folder:, account:, tag:, has: facets, checklist:done/open, pinned/locked/shared/quicknote, words: comparisons, and created:/modified: date comparisons, combined with AND, OR, NOT, -, parentheses, and quoted phrases; the other filters cannot be combined with it, and folder and account still scope it. Use notes_read for a note's full contents. Notes in Recently Deleted are left out unless that folder is requested or includeRecentlyDeleted is true. To list every note locked with a password, including locked notes in Recently Deleted, pass locked: true with includeRecentlyDeleted: true; locked notes with no folder (abandoned drafts) are listed from the database too, with no isPartOf, when no folder or account scopes the fetch. An unscoped fetch with includeRecentlyDeleted also lists, after the page, the tombstoned notes marked for deletion and pending permanent deletion (marked tombstoned). When more notes may match, the result has a nextCursor; pass it as cursor, with the same filters, to continue.",
             inputSchema: .object(
                 properties: [
                     "query": .string(
@@ -210,7 +210,7 @@ final class NotesService: NSObject, Service, NSOpenSavePanelDelegate {
                     ),
                     "structuredQuery": .string(
                         description:
-                            "A Boolean query in the Notes engine's syntax, used instead of query: fields title:, body:, text:, folder:, account:, tag:, has: (link, attachment, checklist, drawing, image, video, audio, pdf, url, scan, map, table), checklist:done/open, pinned/locked/shared/quicknote, words: and created:/modified: comparisons, with AND, OR, NOT, -, parentheses, and \"quoted phrases\""
+                            "A Boolean query, used instead of query: fields title:, body:, text:, folder:, account:, tag:, has: (link, attachment, checklist, drawing, image, video, audio, pdf, url, scan, map, table), checklist:done/open, pinned/locked/shared/quicknote, words: and created:/modified: comparisons, with AND, OR, NOT, -, parentheses, and \"quoted phrases\""
                     ),
                     "scanLimit": .integer(
                         description:
@@ -672,11 +672,7 @@ final class NotesService: NSObject, Service, NSOpenSavePanelDelegate {
                     "id": .string(
                         description:
                             "The note @id (UUID) as returned by notes_fetch, or its x-coredata:// scriptIdentifier"
-                    ),
-                    "note_id": .string(
-                        description:
-                            "The note's id, under the spelling the Notes engine's notes_open_link took; the same values id takes"
-                    ),
+                    )
                 ],
                 additionalProperties: false
             ),
@@ -732,9 +728,6 @@ final class NotesService: NSObject, Service, NSOpenSavePanelDelegate {
                         description:
                             "start, or the changeCursor of the last row of the previous page. Oldest first."
                     ),
-                    "changed_after": .string(
-                        description: "The same bound as changedAfter, under the spelling the Notes engine took."
-                    ),
                     "includeRecentlyDeleted": .boolean(
                         description: "Whether notes in Recently Deleted, and tombstoned notes, are listed",
                         default: false
@@ -771,7 +764,7 @@ final class NotesService: NSObject, Service, NSOpenSavePanelDelegate {
         Tool(
             name: "notes_stats",
             description:
-                "Summarize the notes in the Notes app: how many there are in total, by account, pinned, locked, and in Recently Deleted, and when the oldest and newest were last edited, with how many accounts, folders, smart folders, tags, attachments, media files, and notes with a checklist the library holds. Reads metadata only, so it is quick. With sync: true it also adds syncStatus, read only and never forcing a sync: the engine sync-status fields (state, pendingUpload, unclassifiedCloudStates, secondsSinceLocalChange, recentLocalActivity, warnings) counted over every cloud object in the Notes database, so pending folder and smart folder changes count too (pendingByKind, foldersPending), and, with Private Notes features on, per account how many notes wait to upload to iCloud (uploadPending, from the note's own change or an attachment) as Notes holds it on this Mac. The per-account part reads every note, so it is slower; without Private Notes features, accountsUnavailable says why.",
+                "Summarize the notes in the Notes app: how many there are in total, by account, pinned, locked, and in Recently Deleted, and when the oldest and newest were last edited, with how many accounts, folders, smart folders, tags, attachments, media files, and notes with a checklist the library holds. Reads metadata only, so it is quick. With sync: true it also adds syncStatus, read only and never forcing a sync: the overall sync fields (state, pendingUpload, unclassifiedCloudStates, secondsSinceLocalChange, recentLocalActivity, warnings) counted over every cloud object in the Notes database, so pending folder and smart folder changes count too (pendingByKind, foldersPending), and, with Private Notes features on, per account how many notes wait to upload to iCloud (uploadPending, from the note's own change or an attachment) as Notes holds it on this Mac. The per-account part reads every note, so it is slower; without Private Notes features, accountsUnavailable says why.",
             inputSchema: .object(
                 properties: [
                     "sync": .boolean(
@@ -803,11 +796,7 @@ final class NotesService: NSObject, Service, NSOpenSavePanelDelegate {
                     "id": .string(
                         description:
                             "The note @id (UUID) as returned by notes_fetch, or its x-coredata:// scriptIdentifier"
-                    ),
-                    "note_id": .string(
-                        description:
-                            "The note's id, under the spelling the Notes engine's notes_decode_tables took; the same values id takes"
-                    ),
+                    )
                 ],
                 additionalProperties: false
             ),
@@ -848,10 +837,6 @@ final class NotesService: NSObject, Service, NSOpenSavePanelDelegate {
                         description:
                             "The note @id (UUID) as returned by notes_fetch, or its x-coredata:// scriptIdentifier, to list only that note's links"
                     ),
-                    "note_id": .string(
-                        description:
-                            "The note's id, under the spelling the Notes engine's notes_links took; the same values id takes"
-                    ),
                     "folder": .string(
                         description:
                             "Only notes directly in this folder: its name, its path (Parent/Child), its @id as returned by notes_folders, or its x-coredata:// scriptIdentifier"
@@ -863,10 +848,6 @@ final class NotesService: NSObject, Service, NSOpenSavePanelDelegate {
                     "includeInline": .boolean(
                         description:
                             "Also scan note bodies for inline text links when listing a folder, an account, or every note",
-                        default: false
-                    ),
-                    "include_inline": .boolean(
-                        description: "The same switch, under the spelling the Notes engine took.",
                         default: false
                     ),
                 ],
@@ -899,10 +880,6 @@ final class NotesService: NSObject, Service, NSOpenSavePanelDelegate {
                     "id": .string(
                         description:
                             "The note @id (UUID) as returned by notes_fetch, or its x-coredata:// scriptIdentifier"
-                    ),
-                    "note_id": .string(
-                        description:
-                            "The note's id, under the spelling the Notes engine's notes_transcribe took; the same values id takes"
                     ),
                     "attachmentIdentifier": .string(
                         description:
@@ -1007,21 +984,9 @@ final class NotesService: NSObject, Service, NSOpenSavePanelDelegate {
                         description:
                             "The note @id (UUID) as returned by notes_fetch, or its x-coredata:// scriptIdentifier"
                     ),
-                    "note_uuid": .string(
-                        description:
-                            "The note's UUID, under the spelling the Notes engine's notes_fetch_image took; the same value id takes"
-                    ),
                     "attachmentId": .string(
                         description:
                             "The attachment's @id from notes_attachments, or its x-coredata:// id from notes_list_attachments"
-                    ),
-                    "attachmentIdentifier": .string(
-                        description:
-                            "The attachment's identifier, under the spelling the Notes engine's notes_fetch_image took"
-                    ),
-                    "attachment_identifier": .string(
-                        description:
-                            "The attachment's identifier, under the spelling the Notes engine's notes_fetch_image took."
                     ),
                     "maxDimension": .integer(
                         description:
@@ -1029,9 +994,6 @@ final class NotesService: NSObject, Service, NSOpenSavePanelDelegate {
                         default: .int(2048),
                         minimum: 64,
                         maximum: 8192
-                    ),
-                    "max_dimension": .integer(
-                        description: "The same limit as maxDimension, under the spelling the Notes engine took."
                     ),
                     "original": .boolean(
                         description:
@@ -1051,9 +1013,6 @@ final class NotesService: NSObject, Service, NSOpenSavePanelDelegate {
                         minimum: 1,
                         maximum: 25_000_000
                     ),
-                    "max_bytes": .integer(
-                        description: "The same limit as maxBytes, under the spelling the Notes engine took."
-                    ),
                 ],
                 additionalProperties: false
             ),
@@ -1072,28 +1031,16 @@ final class NotesService: NSObject, Service, NSOpenSavePanelDelegate {
         Tool(
             name: "notes_attachment_bytes",
             description:
-                "Return one attachment's original bytes as base64 with its size and SHA-256, without writing any file. Get the attachment identifier from notes_attachments. Any kind of attachment can be read this way — an image, a PDF, an audio or video file, or another file — as long as its original file is downloaded to this Mac; a preview fallback is never returned in place of the original, and a locked note is refused. maxBytes caps the size (8 MiB by default, at most 25 MiB); a larger attachment is refused before it is read, and can be saved to a file with notes_save_attachment instead. This is iMCP+'s own answer to the Notes engine's fetch-attachment command, which notes_read_command exposed.",
+                "Return one attachment's original bytes as base64 with its size and SHA-256, without writing any file. Get the attachment identifier from notes_attachments. Any kind of attachment can be read this way — an image, a PDF, an audio or video file, or another file — as long as its original file is downloaded to this Mac; a preview fallback is never returned in place of the original, and a locked note is refused. maxBytes caps the size (8 MiB by default, at most 25 MiB); a larger attachment is refused before it is read, and can be saved to a file with notes_save_attachment instead.",
             inputSchema: .object(
                 properties: [
                     "id": .string(
                         description:
                             "The note @id (UUID) as returned by notes_fetch, or its x-coredata:// scriptIdentifier"
                     ),
-                    "note_uuid": .string(
-                        description:
-                            "The note's UUID, under the spelling the Notes engine's fetch-attachment took; the same value id takes"
-                    ),
                     "attachmentId": .string(
                         description:
                             "The attachment's @id from notes_attachments, or its x-coredata:// id from notes_list_attachments"
-                    ),
-                    "attachmentIdentifier": .string(
-                        description:
-                            "The attachment's identifier, under the spelling the Notes engine's fetch-attachment took"
-                    ),
-                    "attachment_identifier": .string(
-                        description:
-                            "The attachment's identifier, under the spelling the Notes engine's fetch-attachment took."
                     ),
                     "maxBytes": .integer(
                         description:
@@ -1101,9 +1048,6 @@ final class NotesService: NSObject, Service, NSOpenSavePanelDelegate {
                         default: .int(noteAttachmentBytesDefaultLimit),
                         minimum: 1,
                         maximum: noteAttachmentBytesMaximumLimit
-                    ),
-                    "max_bytes": .integer(
-                        description: "The same limit as maxBytes, under the spelling the Notes engine took."
                     ),
                 ],
                 additionalProperties: false

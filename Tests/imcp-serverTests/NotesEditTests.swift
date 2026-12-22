@@ -778,16 +778,23 @@ final class NotesEditTests: XCTestCase {
         return try XCTUnwrap(try JSONSerialization.jsonObject(with: data) as? [String: Any])
     }
 
-    func testTheSchemaIsAnObjectWithFlatEditsAndTheEngineSpellings() throws {
+    func testTheSchemaIsAnObjectWithFlatEditsAndOneSpellingForEachArgument() throws {
         let defaults = suite()
         NotesWriteTools.setWritesEnabled(true, in: defaults)
         let tool = NotesPrivateTools.edit(defaults: defaults)
         let root = try schema(tool)
         XCTAssertEqual(root["type"] as? String, "object")
-        // Nothing is required at the schema root: the note may be id, note_uuid or note_id, the
+        // Nothing is required at the schema root: the note may be named by an older spelling of id, the
         // edits may be operations, and the hash may come from a revisionBefore instead.
         XCTAssertEqual(Set(root["required"] as? [String] ?? []), [])
-        XCTAssertEqual(Set((root["properties"] as? [String: Any] ?? [:]).keys), NotesEdit.allowedProperties)
+        let olderSpellings: Set<String> = [
+            "note_uuid", "note_id", "folder_identifier", "revision_before", "dry_run", "require_non_system_paper",
+        ]
+        XCTAssertTrue(olderSpellings.isSubset(of: NotesEdit.allowedProperties))
+        XCTAssertEqual(
+            Set((root["properties"] as? [String: Any] ?? [:]).keys),
+            NotesEdit.allowedProperties.subtracting(olderSpellings)
+        )
         let edits = try XCTUnwrap((root["properties"] as? [String: Any])?["edits"] as? [String: Any])
         XCTAssertEqual(edits["minItems"] as? Int, 1)
         XCTAssertEqual(edits["maxItems"] as? Int, 200)

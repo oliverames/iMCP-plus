@@ -68,12 +68,24 @@ extension Tool {
         var arguments = arguments
         for (name, value) in arguments {
             guard let text = value.stringValue,
-                let type = properties[name]?.objectValue?["type"]?.stringValue,
+                let property = properties[name] ?? properties[Self.currentSpelling(of: name)],
+                let type = property.objectValue?["type"]?.stringValue,
                 let decoded = Self.decoded(text, as: type)
             else { continue }
             arguments[name] = decoded
         }
         return arguments
+    }
+
+    /// The schema's name for an argument given in an older spelling that tools still accept, such as `dry_run`.
+    private static func currentSpelling(of name: String) -> String {
+        switch name {
+        case "identifiers": return "ids"
+        case "body": return "includeBody"
+        default:
+            let words = name.split(separator: "_")
+            return words.prefix(1).joined() + words.dropFirst().map(\.capitalized).joined()
+        }
     }
 
     /// `text` read as the schema's `type`, or nil when it isn't one. A client with an old copy of a tool's schema

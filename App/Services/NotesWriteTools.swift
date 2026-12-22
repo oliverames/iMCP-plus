@@ -124,14 +124,8 @@ enum NotesWriteTools {
                             description:
                                 "Attach this file to the new note: its absolute path, up to \(NotesAttachmentStaging.maximumPathBytes / 1024 / 1024) MB, inside the attachments folder (\(NotesAttachmentFolder.defaultURL.path)). \(NotesAttachmentFolder.grantedRootsNotice) Give macPath or dataBase64, not both"
                         ),
-                        "mac_path": .string(
-                            description: "The same path as macPath, under the spelling the Notes engine took."
-                        ),
                         "dataBase64": .string(
                             description: "Attach this file instead: its contents, base64 encoded, with filename"
-                        ),
-                        "data_base64": .string(
-                            description: "The same contents as dataBase64, under the spelling the Notes engine took."
                         ),
                         "filename": .string(
                             description: "The attached file's name, with its extension, for dataBase64 contents"

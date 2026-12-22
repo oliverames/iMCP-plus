@@ -66,6 +66,30 @@ final class ToolArgumentsTests: XCTestCase {
         XCTAssertEqual(left["limit"], "2.5")
     }
 
+    func testTextUnderAnOlderSpellingIsReadAsTheCurrentArgumentsType() {
+        let tool = Tool(
+            name: "example",
+            description: "example",
+            inputSchema: .object(
+                properties: [
+                    "dryRun": .boolean(), "maxBytes": .integer(), "ids": .array(items: .string()),
+                    "includeBody": .boolean(), "folderIdentifier": .string(),
+                ],
+                additionalProperties: false
+            ),
+            annotations: .init(readOnlyHint: false)
+        ) { _ in "ok" }
+        let decoded = tool.decodingJSONText(in: [
+            "dry_run": "true", "max_bytes": "20", "identifiers": "[\"a\"]", "body": "true",
+            "folder_identifier": "true",
+        ])
+        XCTAssertEqual(decoded["dry_run"], true)
+        XCTAssertEqual(decoded["max_bytes"], 20)
+        XCTAssertEqual(decoded["identifiers"], ["a"])
+        XCTAssertEqual(decoded["body"], true)
+        XCTAssertEqual(decoded["folder_identifier"], "true")
+    }
+
     // MARK: - messages_fetch
 
     // MARK: - events_fetch
