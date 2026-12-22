@@ -33,9 +33,11 @@ final class PhoneActivityStore: ObservableObject {
         load()
     }
 
-    func sync(_ request: MobileActivitySyncRequest) -> MobileActivitySyncResponse {
+    /// Throws when the events couldn't be saved, such as while the phone is locked. The Mac sends events
+    /// until they are acknowledged, so acknowledging unsaved ones would lose them when iOS ends the app.
+    func sync(_ request: MobileActivitySyncRequest) throws -> MobileActivitySyncResponse {
         let acked = history.add(request, limit: maxEvents)
-        save()
+        guard save() else { throw MobileError("The activity history can't be saved right now.") }
         return MobileActivitySyncResponse(ackedSequence: acked)
     }
 
@@ -98,11 +100,13 @@ final class PhoneActivityStore: ObservableObject {
         if !loaded { load() }
     }
 
-    private func save() {
-        guard let url else { return }
+    /// Returns whether the history is as safe as it can be: on disk, or in memory when there is no file to use.
+    @discardableResult
+    private func save() -> Bool {
+        guard let url else { return true }
         if !loaded {
             load()
-            guard loaded else { return }
+            guard loaded else { return false }
         }
         let data: Data
         do {
@@ -111,14 +115,16 @@ final class PhoneActivityStore: ObservableObject {
             Self.log.error(
                 "Couldn't encode the activity history to save at \(url.path, privacy: .private): \(error.localizedDescription, privacy: .private)"
             )
-            return
+            return false
         }
         do {
             try data.write(to: url, options: [.atomic, .completeFileProtectionUnlessOpen])
+            return true
         } catch {
             Self.log.error(
                 "Couldn't write the saved activity history at \(url.path, privacy: .private): \(error.localizedDescription, privacy: .private)"
             )
+            return false
         }
     }
 }
@@ -158,6 +164,7 @@ struct ActivityView: View {
     @State private var filter: ActivityFilter = .all
     @State private var searchText = ""
     @State private var confirmingClear = false
+    @State private var now = Date()
 
     private var filteredEvents: [MobileActivityEvent] {
         let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -212,6 +219,7 @@ struct ActivityView: View {
             }
         }
         .listStyle(.insetGrouped)
+        .onCalendarDayChange { now = Date() }
         .navigationTitle(filter == .all ? "Activity" : filter.rawValue)
         .navigationDestination(for: UUID.self) { id in
             if let event = activity.events.first(where: { $0.id == id }) {
@@ -248,8 +256,12 @@ struct ActivityView: View {
 
     private func dayTitle(_ day: Date) -> String {
         let calendar = Calendar.current
-        if calendar.isDateInToday(day) { return "Today" }
-        if calendar.isDateInYesterday(day) { return "Yesterday" }
+        if calendar.isDate(day, inSameDayAs: now) { return "Today" }
+        if let yesterday = calendar.date(byAdding: .day, value: -1, to: now),
+            calendar.isDate(day, inSameDayAs: yesterday)
+        {
+            return "Yesterday"
+        }
         return day.formatted(.dateTime.weekday(.wide).month(.wide).day())
     }
 }
@@ -272,8 +284,20 @@ private struct ActivityServiceIcon: View {
     }
 }
 
+extension View {
+    /// Runs `action` when the day changes, or when the app comes back after it did,
+    /// so that "Today" and a time without a date don't outlive their day.
+    func onCalendarDayChange(_ action: @escaping () -> Void) -> some View {
+        onReceive(
+            NotificationCenter.default.publisher(for: .NSCalendarDayChanged).receive(on: DispatchQueue.main)
+        ) { _ in action() }
+    }
+}
+
 struct ActivityRow: View {
     let event: MobileActivityEvent
+    /// Now, in a list without day headings, where the row itself has to say the day. Nil under a heading.
+    var sayingDayAsOf: Date?
 
     var body: some View {
         HStack(alignment: .top, spacing: 14) {
@@ -299,8 +323,14 @@ struct ActivityRow: View {
                             .foregroundStyle(event.outcome.badgeKind.color)
                             .accessibilityLabel(event.outcome.label)
                         }
-                        Text(event.timestamp, format: .dateTime.hour().minute())
-                            .foregroundStyle(.secondary)
+                        Group {
+                            if let sayingDayAsOf {
+                                Text(event.shortWhen(relativeTo: sayingDayAsOf))
+                            } else {
+                                Text(event.timestamp, format: .dateTime.hour().minute())
+                            }
+                        }
+                        .foregroundStyle(.secondary)
                     }
                     .font(.subheadline)
                 }
@@ -384,7 +414,7 @@ extension MobileActivityEvent.Outcome {
 #Preview("Activity") {
     let store = PhoneActivityStore(url: nil)
     let now = Date()
-    _ = store.sync(
+    _ = try? store.sync(
         MobileActivitySyncRequest(events: [
             .init(
                 sequence: 4,

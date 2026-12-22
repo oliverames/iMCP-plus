@@ -221,6 +221,7 @@ struct MacHomeView: View {
 private struct RecentActivitySection: View {
     @ObservedObject var activity: PhoneActivityStore
     let showAll: () -> Void
+    @State private var now = Date()
 
     var body: some View {
         Section {
@@ -228,13 +229,14 @@ private struct RecentActivitySection: View {
                 EmptyRow(symbol: "clock.arrow.circlepath", text: "No activity yet")
             } else {
                 ForEach(activity.events.prefix(3)) { event in
-                    ActivityRow(event: event)
+                    ActivityRow(event: event, sayingDayAsOf: now)
                 }
                 Button("Show All Activity", action: showAll)
             }
         } header: {
             Text("Recent Activity")
         }
+        .onCalendarDayChange { now = Date() }
     }
 }
 

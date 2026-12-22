@@ -178,8 +178,8 @@ actor PhoneBackend: MobileBackend {
                     MobileActivitySyncRequest.self,
                     from: JSONEncoder().encode(input)
                 )
-                let response = await BackgroundWork.run("Sync activity") {
-                    await PhoneActivityStore.shared.sync(request)
+                let response = try await BackgroundWork.attempt("Sync activity") {
+                    try await PhoneActivityStore.shared.sync(request)
                 }
                 return try JSONDecoder().decode(Value.self, from: MobileCoding.encoder.encode(response))
             },

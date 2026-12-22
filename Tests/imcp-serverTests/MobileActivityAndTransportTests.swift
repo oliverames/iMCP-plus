@@ -63,6 +63,26 @@ final class MobileActivityAndTransportTests: XCTestCase {
         XCTAssertEqual(reloaded, history)
     }
 
+    /// The iPhone's Mac screen has no day headings, so last night's call must not show a bare time.
+    func testShortWhenSaysTheDayOfAnEarlierCall() throws {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = try XCTUnwrap(TimeZone(identifier: "America/New_York"))
+        let locale = Locale(identifier: "en_US")
+        func date(_ year: Int, _ month: Int, _ day: Int, _ hour: Int, _ minute: Int) throws -> Date {
+            try XCTUnwrap(
+                calendar.date(from: DateComponents(year: year, month: month, day: day, hour: hour, minute: minute))
+            )
+        }
+        let now = try date(2026, 12, 22, 18, 32)
+        func when(_ date: Date) -> String {
+            event(1, at: date.timeIntervalSince1970).shortWhen(relativeTo: now, calendar: calendar, locale: locale)
+        }
+        XCTAssertTrue(when(try date(2026, 12, 22, 0, 1)).hasPrefix("12:01"))
+        XCTAssertEqual(when(try date(2026, 12, 21, 19, 20)), "Yesterday")
+        XCTAssertEqual(when(try date(2026, 12, 20, 19, 20)), "Dec 20")
+        XCTAssertEqual(when(try date(2025, 12, 22, 18, 0)), "Dec 22, 2025")
+    }
+
     // MARK: - MobileActivityStore
 
     /// A phone on this version reads events from an older Mac, which sends no title,

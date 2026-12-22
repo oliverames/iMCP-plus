@@ -61,6 +61,23 @@ extension MobileActivityEvent {
         if let toolTitle, !toolTitle.isEmpty { return toolTitle }
         return ToolTitle.from(toolName)
     }
+
+    /// When the call ran, for a list without day headings: the time today, "Yesterday", or the date.
+    /// A time alone would read as today's.
+    func shortWhen(relativeTo now: Date, calendar: Calendar = .current, locale: Locale = .current) -> String {
+        var style = Date.FormatStyle(locale: locale, calendar: calendar, timeZone: calendar.timeZone)
+        if calendar.isDate(timestamp, inSameDayAs: now) {
+            return timestamp.formatted(style.hour().minute())
+        }
+        if let yesterday = calendar.date(byAdding: .day, value: -1, to: now),
+            calendar.isDate(timestamp, inSameDayAs: yesterday)
+        {
+            return String(localized: "Yesterday")
+        }
+        style = style.month(.abbreviated).day()
+        if !calendar.isDate(timestamp, equalTo: now, toGranularity: .year) { style = style.year() }
+        return timestamp.formatted(style)
+    }
 }
 
 /// A tool's name as people read it, for tools that don't have a title.
