@@ -635,6 +635,8 @@ struct CloudflareAPIClient: Sendable {
 
         var urlRequest = URLRequest(url: url)
         urlRequest.httpMethod = method
+        // The tunnel waits for these calls, and the system's default lets each one stall for 60 seconds.
+        urlRequest.timeoutInterval = 10
         urlRequest.setValue("Bearer \(apiToken)", forHTTPHeaderField: "Authorization")
         urlRequest.setValue("application/json", forHTTPHeaderField: "Accept")
         if let body {
