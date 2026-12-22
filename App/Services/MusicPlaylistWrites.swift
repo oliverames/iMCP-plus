@@ -368,17 +368,45 @@ enum MusicPlaylistScripts {
         on requireorder(thePlaylist, expectedIDs)
             -- Positions are only good for the order they were read from: refuse if the playlist changed since.
             tell application id "com.apple.Music"
-                set currentIDs to persistent ID of every track of thePlaylist
+                set currentIDs to {}
+                if (count of tracks of thePlaylist) > 0 then set currentIDs to persistent ID of every track of thePlaylist
             end tell
             if not my samelist(currentIDs, expectedIDs) then error "The playlist changed since it was read, so nothing was changed. Read it again and retry." number \(MusicPlaylistWrites.notEditableNumber)
         end requireorder
 
-        on copiedpositions(currentIDs, countBefore, copiedIDs)
-            -- The positions past countBefore that hold copies, highest first. Another track there was added by
-            -- someone else, on another device for one, and stays.
+        on entryidsinorder(thePlaylist, expectedIDs)
+            -- The playlist's own ID for each entry, once its tracks are known to be the expected ones. An entry keeps
+            -- its ID when a song that syncs in moves it, which a position doesn't.
+            tell application id "com.apple.Music"
+                set entryIDs to id of every track of thePlaylist
+                my requireorder(thePlaylist, expectedIDs)
+                set entryIDsAfter to id of every track of thePlaylist
+            end tell
+            if not my samelist(entryIDs, entryIDsAfter) then error "The playlist changed while it was being read, so nothing was changed. Read it again and retry." number \(MusicPlaylistWrites.notEditableNumber)
+            return entryIDs
+        end entryidsinorder
+
+        on deleteentry(thePlaylist, entryID, trackID)
+            tell application id "com.apple.Music"
+                if ((persistent ID of track id entryID of thePlaylist) as text) is not (trackID as text) then error "The playlist changed while songs were being taken out, so iMCP+ stopped." number \(MusicPlaylistWrites.notEditableNumber)
+                delete track id entryID of thePlaylist
+            end tell
+        end deleteentry
+
+        on startswith(currentIDs, expectedIDs)
+            if (count of currentIDs) < (count of expectedIDs) then return false
+            if (count of expectedIDs) is 0 then return true
+            return my samelist(items 1 thru (count of expectedIDs) of currentIDs, expectedIDs)
+        end startswith
+
+        on copiedpositions(currentIDs, expectedIDs, copiedIDs)
+            -- The positions that hold copies, highest first. Another track past the original ones was added by someone
+            -- else, on another device for one, and stays. When the original tracks aren't all where they were, one of
+            -- them could pass for a copy, so nothing counts as one.
+            if not my startswith(currentIDs, expectedIDs) then return {}
             copy copiedIDs to remainingIDs
             set foundPositions to {}
-            repeat with p from (count of currentIDs) to (countBefore + 1) by -1
+            repeat with p from (count of currentIDs) to ((count of expectedIDs) + 1) by -1
                 set theID to (item p of currentIDs) as text
                 repeat with i from (count of remainingIDs) to 1 by -1
                     if ((item i of remainingIDs) as text) is theID then
@@ -398,33 +426,56 @@ enum MusicPlaylistScripts {
                 with timeout of 900 seconds
                     set thePlaylist to my findplaylist(playlistID)
                     my requireplain(thePlaylist)
-                    my requireorder(thePlaylist, expectedIDs)
+                    set entryIDs to my entryidsinorder(thePlaylist, expectedIDs)
                     set countBefore to count of expectedIDs
                     set firstPosition to fromPosition as integer
                     set replacedCount to countBefore - firstPosition + 1
                     if firstPosition < 1 or replacedCount < 1 or (count of positions) > replacedCount then error "The positions don't match the playlist." number \(MusicPlaylistWrites.notEditableNumber)
-                    set copiedIDs to {}
+                    set wantedIDs to {}
                     repeat with onePosition in positions
                         set p to (contents of onePosition) as integer
                         if p < firstPosition or p > countBefore then error "A position is outside the playlist." number \(MusicPlaylistWrites.notEditableNumber)
-                        set end of copiedIDs to (item p of expectedIDs) as text
+                        set end of wantedIDs to (item p of expectedIDs) as text
                     end repeat
-                    -- Copies go to the end, so the first countBefore positions keep their tracks while copying.
-                    repeat with onePosition in positions
-                        duplicate track ((contents of onePosition) as integer) of thePlaylist to thePlaylist
-                    end repeat
-                    set currentIDs to persistent ID of every track of thePlaylist
-                    if not my samelist(currentIDs, expectedIDs & copiedIDs) then
-                        -- Take back only the copies made here, never a track that arrived meanwhile.
-                        repeat with onePosition in my copiedpositions(currentIDs, countBefore, copiedIDs)
-                            set p to contents of onePosition
-                            if ((persistent ID of track p of thePlaylist) as text) is ((item p of currentIDs) as text) then delete track p of thePlaylist
+                    -- Copies go to the end. Any failure here shows in the check below.
+                    set copiedIDs to {}
+                    try
+                        repeat with onePosition in positions
+                            set p to (contents of onePosition) as integer
+                            duplicate (track id (item p of entryIDs) of thePlaylist) to thePlaylist
+                            set end of copiedIDs to (item p of expectedIDs) as text
                         end repeat
-                        error "The playlist changed while its tracks were being copied, or Music didn't copy every track. The copies were taken back and the original tracks left in place. Read it again and retry." number \(MusicPlaylistWrites.notEditableNumber)
+                    end try
+                    set isCopied to true
+                    try
+                        set entryIDs to my entryidsinorder(thePlaylist, expectedIDs & wantedIDs)
+                    on error
+                        set isCopied to false
+                    end try
+                    if not isCopied then
+                        -- Take back only the copies made here, never an original or a track that arrived meanwhile.
+                        set isTakenBack to false
+                        try
+                            set currentIDs to persistent ID of every track of thePlaylist
+                            set entryIDs to my entryidsinorder(thePlaylist, currentIDs)
+                            if my startswith(currentIDs, expectedIDs) then
+                                repeat with onePosition in my copiedpositions(currentIDs, expectedIDs, copiedIDs)
+                                    set p to contents of onePosition
+                                    my deleteentry(thePlaylist, item p of entryIDs, item p of currentIDs)
+                                end repeat
+                                set isTakenBack to true
+                            end if
+                        end try
+                        if isTakenBack then error "The playlist changed while its tracks were being copied, or Music didn't copy every track. The copies were taken back and the original tracks left in place. Read it again and retry." number \(MusicPlaylistWrites.notEditableNumber)
+                        error "The playlist changed while its tracks were being copied, so iMCP+ stopped. No original track was removed, but some tracks can now be in it twice, with the copies near the end. Read it, and ask the user before you take any out." number \(MusicPlaylistWrites.notEditableNumber)
                     end if
-                    repeat replacedCount times
-                        delete track firstPosition of thePlaylist
-                    end repeat
+                    try
+                        repeat with p from countBefore to firstPosition by -1
+                            my deleteentry(thePlaylist, item p of entryIDs, item p of expectedIDs)
+                        end repeat
+                    on error
+                        error "The new order was copied to the end of the playlist, but iMCP+ stopped while taking out the old entries, because the playlist changed or Music didn't answer. No song is lost, but some are in it twice. Read it, and ask the user before you take any out." number \(MusicPlaylistWrites.notEditableNumber)
+                    end try
                     return {(name of thePlaylist) as text, countBefore, count of tracks of thePlaylist}
                 end timeout
             end tell
@@ -434,11 +485,11 @@ enum MusicPlaylistScripts {
             tell application id "com.apple.Music"
                 set thePlaylist to my findplaylist(playlistID)
                 my requireplain(thePlaylist)
-                my requireorder(thePlaylist, expectedIDs)
-                set countBefore to count of tracks of thePlaylist
-                -- Positions arrive highest first, so each delete leaves the others in place.
+                set entryIDs to my entryidsinorder(thePlaylist, expectedIDs)
+                set countBefore to count of expectedIDs
                 repeat with onePosition in positions
-                    delete track ((contents of onePosition) as integer) of thePlaylist
+                    set p to (contents of onePosition) as integer
+                    my deleteentry(thePlaylist, item p of entryIDs, item p of expectedIDs)
                 end repeat
                 return {(name of thePlaylist) as text, countBefore, count of tracks of thePlaylist}
             end tell
@@ -494,9 +545,10 @@ enum MusicPlaylistScripts {
             end tell
         end moveintofolder
 
-        on deleteplaylist(playlistID)
+        on deleteplaylist(playlistID, isCopied, expectedIDs)
             tell application id "com.apple.Music"
                 set thePlaylist to my findplaylist(playlistID)
+                if isCopied then my requireorder(thePlaylist, expectedIDs)
                 if (special kind of thePlaylist) is not folder then
                     if (class of thePlaylist) is not user playlist or (special kind of thePlaylist) is not none then
                         error "Only your own playlists and folders can be deleted." number \(MusicPlaylistWrites.notEditableNumber)
@@ -618,8 +670,10 @@ enum MusicPlaylistScripts {
         return id
     }
 
-    static func deletePlaylist(playlistID: String) -> NSAppleScript.Subroutine {
-        .init("deleteplaylist", [.string(playlistID)])
+    /// `copied` is the track IDs that another playlist now holds in place of this one; the script refuses to delete
+    /// a playlist that no longer has just those.
+    static func deletePlaylist(playlistID: String, copied: [String]? = nil) -> NSAppleScript.Subroutine {
+        .init("deleteplaylist", [.string(playlistID), .boolean(copied != nil), .strings(copied ?? [])])
     }
 
     static func removeFromLibrary(trackIDs: [String]) -> NSAppleScript.Subroutine {

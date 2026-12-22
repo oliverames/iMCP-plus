@@ -1654,7 +1654,18 @@ extension MusicService {
                 "The playlist changed while it was being copied, so the copy was deleted and the playlist was left in its folder. Try again."
             )
         }
-        _ = try await runPlaylistScript(MusicPlaylistScripts.deletePlaylist(playlistID: playlist.id))
+        do {
+            _ = try await runPlaylistScript(
+                MusicPlaylistScripts.deletePlaylist(playlistID: playlist.id, copied: order.ids)
+            )
+        } catch let refusal as MusicPlaylistWriteError {
+            // Only a refusal says for certain that the original is still there, so only then does the copy go.
+            guard case .notEditable = refusal else { throw refusal }
+            _ = try? await runPlaylistScript(MusicPlaylistScripts.deletePlaylist(playlistID: newID))
+            throw MusicPlaylistWriteError.failed(
+                "The playlist couldn't be taken out of its folder, so the copy was deleted and it was left there: \(refusal.localizedDescription)"
+            )
+        }
         await MusicCreations.shared.forget(playlist.id)
         return newID
     }

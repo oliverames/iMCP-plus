@@ -47,6 +47,8 @@ A song in a playlist is not a song in the library. Don't call `music_library_add
 - `music_library_tracks` lists songs only, not music videos or podcasts, and `music_library_remove` by date selects songs only. A date has to be a full ISO 8601 date or time.
 - Only playlists that the user filled can change. Smart playlists, and those that Music manages, are refused.
 - Reordering and replacing copy the songs after the change back in, so Music shows them as added now.
+- Reordering, replacing and removing duplicates stop when they find that the playlist changed, such as when a song syncs in. No song is lost, but the error says if some are now in the playlist twice. Read it, and ask the user before you take any out.
+- Moving a playlist out of its folder stops, and keeps the original, if the playlist changed while it was copied.
 - `music_playlist_replace_track` keeps the old song when it can't tell that the new entry is the one asked for (`matchedByPlace`). Both are then in the playlist: read it, and ask the user which one goes.
 - Turning off "Allow tools that make changes" stops a change that is still under way. Songs that were already sent stay.
 - Catalog songs need an Apple Music subscription with Sync Library on.

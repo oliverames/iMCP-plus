@@ -797,25 +797,33 @@ final class MusicPlaylistWritesTests: XCTestCase {
 
     /// A rebuild that has to be taken back deletes its own copies and leaves a song another device added.
     func testARebuildTakesBackOnlyItsOwnCopies() throws {
-        guard NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.apple.Music") != nil else {
-            throw XCTSkip("Music isn't installed")
-        }
+        let original = ["A", "B", "C"]
         func positions(_ current: [String], copied: [String]) throws -> [String] {
-            let script = try XCTUnwrap(NSAppleScript(source: MusicPlaylistScripts.source))
-            let call = NSAppleScript.Subroutine(
-                "copiedpositions",
-                [.strings(current), .string("3"), .strings(copied)]
+            MusicPlaylistResults.strings(
+                ofList: try runHandler("copiedpositions", [.strings(current), .strings(original), .strings(copied)])
             )
-            var errorInfo: NSDictionary?
-            let answer = script.executeAppleEvent(call.event(), error: &errorInfo)
-            XCTAssertNil(errorInfo)
-            return MusicPlaylistResults.strings(ofList: answer)
         }
         XCTAssertEqual(try positions(["A", "B", "C", "C", "NEW", "B"], copied: ["C", "B"]), ["6", "4"])
         // One copy wasn't made: the song that arrived makes the count right, but stays.
         XCTAssertEqual(try positions(["A", "B", "C", "C", "NEW"], copied: ["C", "B"]), ["4"])
         // The original tracks are never among them.
         XCTAssertEqual(try positions(["A", "B", "C"], copied: ["C", "B"]), [])
+        // A song that synced in at the front moved the original C to where a copy of it would be.
+        XCTAssertEqual(try positions(["NEW", "A", "B", "C", "B", "A"], copied: ["C", "B", "A"]), [])
+    }
+
+    /// Runs one of the script's handlers that ask Music nothing.
+    private func runHandler(_ name: String, _ parameters: [NSAppleScript.Subroutine.Parameter]) throws
+        -> NSAppleEventDescriptor
+    {
+        guard NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.apple.Music") != nil else {
+            throw XCTSkip("Music isn't installed")
+        }
+        let script = try XCTUnwrap(NSAppleScript(source: MusicPlaylistScripts.source))
+        var errorInfo: NSDictionary?
+        let answer = script.executeAppleEvent(NSAppleScript.Subroutine(name, parameters).event(), error: &errorInfo)
+        XCTAssertNil(errorInfo)
+        return answer
     }
 
     func testANewPlaylistIsToldFromOthersOfItsName() {
