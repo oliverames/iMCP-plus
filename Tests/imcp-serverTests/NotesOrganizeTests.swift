@@ -3339,6 +3339,10 @@ final class NotesOrganizeTests: XCTestCase {
         for (name, arguments): (String, [String: Value]) in [
             ("notes_delete", ["id": .string(noteID), "expectedContentHash": hash]),
             ("notes_move", ["id": .string(noteID), "folder": "Tattoos"]),
+            ("notes_add_attachment", ["id": .string(noteID), "base64": "YQ==", "filename": "a.txt"]),
+            ("notes_rename_folder", ["folder": .string(folderUUID), "newName": "Projects"]),
+            ("notes_update", ["id": .string(noteID), "expectedContentHash": hash, "body": "b"]),
+            ("notes_append", ["id": .string(noteID), "text": "b"]),
         ] {
             let message = await refusal { try await refusing[name]!(arguments.merging(["scopeGuard": scope]) { $1 }) }
             XCTAssertTrue(message?.contains("outside the scope") == true, "\(name): \(message ?? "ran")")
@@ -3350,9 +3354,12 @@ final class NotesOrganizeTests: XCTestCase {
             ])
         }
         XCTAssertTrue(batch?.contains("outside the scope") == true, batch ?? "ran")
-        XCTAssertFalse(runner.recorded.contains { $0.name == "deleteNote" || $0.name == "moveNote" })
+        let writes = [
+            "deleteNote", "moveNote", "addAttachment", "renameFolder", "renameFolderByID", "updateNote", "appendToNote",
+        ]
+        XCTAssertFalse(runner.recorded.contains { writes.contains($0.name) })
         let calls = asked.withLock { $0 }
-        XCTAssertEqual(calls.count, 3)
+        XCTAssertEqual(calls.count, 7)
         XCTAssertEqual(calls[1]["destinations"] as? [String], ["x-coredata://ABC/ICFolder/p5"])
         XCTAssertEqual(calls[0]["ids"] as? [String], [noteID])
     }

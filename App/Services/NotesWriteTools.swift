@@ -316,6 +316,7 @@ enum NotesWriteTools {
                             description:
                                 "The name of the account that holds the folder, such as iCloud. Leave it out for the default account"
                         ),
+                        "scopeGuard": NotesOrganizeTools.scopeGuardValue,
                     ],
                     required: ["name"],
                     additionalProperties: false
@@ -350,6 +351,29 @@ enum NotesWriteTools {
                     account: accountText
                 )
                 let resolved = try await request.resolvingParent(runner: runner)
+                if let scope = try NotesOrganizeTools.scopeGuard(in: arguments) {
+                    var destinations: [String] = []
+                    if !resolved.parent.components.isEmpty {
+                        let parent = try await existingAncestor(
+                            of: resolved.parent,
+                            account: resolved.account,
+                            runner: runner
+                        )
+                        destinations = [
+                            try NotesOrganizeTools.scopeDestination(
+                                NotesDestinationGuard.Checked(folderID: parent.created),
+                                path: resolved.parent
+                            )
+                        ]
+                    }
+                    try await NotesOrganizeTools.checkScope(
+                        scope,
+                        notes: [],
+                        requireNamed: false,
+                        destinations: destinations,
+                        check: scopeCheck
+                    )
+                }
                 let result = try await runner.run(NotesScripts.source, calling: NotesScripts.createFolder(resolved))
                 guard result.count >= 3 else {
                     throw NotesWriteError.scriptFailed("Notes returned an unexpected answer")
@@ -402,7 +426,7 @@ enum NotesWriteTools {
     /// top of the account, inside no folder; `created` is set only when the whole path turns out to exist.
     ///
     /// Names are compared exactly, as the script that makes the missing folders compares them.
-    private static func existingAncestor(
+    static func existingAncestor(
         of path: NotesFolderPath,
         account: String?,
         runner: any NotesScriptRunning
@@ -419,13 +443,13 @@ enum NotesWriteTools {
             throw error
         } catch {
             throw NotesWriteError.invalid(
-                "the account's folders could not be read to check scopeGuard (\(error.localizedDescription)). Nothing was created."
+                "the account's folders could not be read to check scopeGuard (\(error.localizedDescription)). Nothing was changed."
             )
         }
         // Every account has at least its default folder, so an empty list is not an answer.
         guard !folders.isEmpty else {
             throw NotesWriteError.invalid(
-                "the account's folders could not be read to check scopeGuard. Nothing was created."
+                "the account's folders could not be read to check scopeGuard. Nothing was changed."
             )
         }
         let entries = folders.map { NotesFolderResolver.Entry(id: $0.id, name: $0.name, parentID: $0.parentID) }
@@ -435,7 +459,7 @@ enum NotesWriteTools {
             let found = paths.filter { $0.components == prefix }
             guard found.count <= 1 else {
                 throw NotesWriteError.invalid(
-                    "\"\(prefix.joined(separator: "/"))\" matches more than one folder, so scopeGuard could not be checked. Nothing was created."
+                    "\"\(prefix.joined(separator: "/"))\" matches more than one folder, so scopeGuard could not be checked. Nothing was changed."
                 )
             }
             if let folder = found.first {

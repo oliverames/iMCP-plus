@@ -187,7 +187,8 @@ enum NotesEdit {
     /// bold, italic, underline, strikethrough and a link on the paragraph's text or on one match in it. `checked` is
     /// the native planner's `set_checked`.
     struct Format: Equatable {
-        var paragraph: NoteEdit.ParagraphAnchor
+        /// The paragraph to change, or nil for the whole note (`format_text` with `whole_note`).
+        var paragraph: NoteEdit.ParagraphAnchor?
         var style: String?
         var clearBold = false
         /// For `format_text`: the text in the paragraph to change, or the whole paragraph's text when nil.
@@ -329,7 +330,8 @@ enum NotesEdit {
         "set_checked": ["paragraph", "checked"],
         "set_style": ["paragraph", "style", "clear_bold"],
         "format_text": [
-            "paragraph", "find", "occurrence", "bold", "italic", "underline", "strikethrough", "link", "highlight",
+            "paragraph", "whole_note", "find", "occurrence", "bold", "italic", "underline", "strikethrough", "link",
+            "highlight",
         ],
         "set_cell": ["table", "attachment", "row", "column", "text"],
         "insert_rows": ["table", "attachment", "rows", "at"],
@@ -1138,7 +1140,7 @@ enum NotesEdit {
         }
     }
 
-    /// A table block's rows, held to the rules of `notes_table`. A cell may be any scalar; null is an empty cell.
+    /// A table block's rows, held to the rules of `notes_table`; without any, the empty table. A cell may be any scalar; null is an empty cell.
     private static func engineTableRows(_ raw: Any?) throws -> [[String]] {
         let rows = (raw as? [Any])?.map { row -> Any in
             guard let cells = row as? [Any] else { return row }
@@ -1149,6 +1151,7 @@ enum NotesEdit {
                 return number.stringValue
             }
         }
+        if raw == nil || raw is NSNull || rows?.isEmpty == true { return NotesPrivate.emptyTableRows }
         return try NotesPrivate.tableRows(["rows": rows ?? raw ?? NSNull()])
     }
 
@@ -1715,7 +1718,11 @@ enum NotesEdit {
 
     private static func format(_ object: [String: Any], op: String, budget: inout Budget) throws -> Format {
         try NotesPrivate.reject(object, allowed: (opProperties[op] ?? []).union(["op"]))
-        let paragraph = try anchor(object, "paragraph", &budget)
+        let wholeNote = op == "format_text" ? try NotesPrivate.bool(object, "whole_note") ?? false : false
+        if wholeNote, object["paragraph"] != nil {
+            throw fail("invalid_arguments", "Pass paragraph or whole_note, not both.")
+        }
+        let paragraph = wholeNote ? nil : try anchor(object, "paragraph", &budget)
         if op == "set_style" {
             guard let name = object["style"] as? String, paragraphStyleNames.contains(name) else {
                 throw fail("invalid_style", "style must be one of: \(paragraphStyleNames.joined(separator: ", ")).")
@@ -2606,9 +2613,10 @@ enum NotesEdit {
     /// The paragraph and range that each format names, in the note as the text edits leave it.
     static func resolve(_ formats: [Format], in paragraphs: [Paragraph]) throws -> [ResolvedFormat] {
         let shown = counted(paragraphs)
-        return try formats.map { format in
+        return try formats.flatMap { format -> [ResolvedFormat] in
+            guard let anchor = format.paragraph else { return try resolveInWholeNote(format, in: shown) }
             let index: Int
-            switch format.paragraph {
+            switch anchor {
             case .index(let given):
                 guard shown.indices.contains(given) else {
                     throw fail(
@@ -2638,15 +2646,17 @@ enum NotesEdit {
                 guard range.lowerBound >= 0, range.upperBound <= units.count else {
                     throw fail("edit_mismatch", "A format is outside its paragraph's text, so nothing was changed.")
                 }
-                return ResolvedFormat(
-                    paragraph: index,
-                    format: format,
-                    start: range.lowerBound,
-                    length: range.count
-                )
+                return [
+                    ResolvedFormat(
+                        paragraph: index,
+                        format: format,
+                        start: range.lowerBound,
+                        length: range.count
+                    )
+                ]
             }
             guard let find = format.find else {
-                return ResolvedFormat(paragraph: index, format: format, start: 0, length: units.count)
+                return [ResolvedFormat(paragraph: index, format: format, start: 0, length: units.count)]
             }
             let text = shown[index].text as NSString
             var found: [NSRange] = []
@@ -2680,8 +2690,66 @@ enum NotesEdit {
                 }
                 chosen = found[0]
             }
-            return ResolvedFormat(paragraph: index, format: format, start: chosen.location, length: chosen.length)
+            return [ResolvedFormat(paragraph: index, format: format, start: chosen.location, length: chosen.length)]
         }
+    }
+
+    /// A `whole_note` format as one range in each paragraph it touches: all of the note's text with its title, or one
+    /// match of `find`, which ignores case here and can run over several paragraphs. A table's paragraph is passed over.
+    private static func resolveInWholeNote(_ format: Format, in shown: [Paragraph]) throws -> [ResolvedFormat] {
+        let whole = shown.map(\.text).joined(separator: "\n") as NSString
+        var target = NSRange(location: 0, length: whole.length)
+        if let find = format.find {
+            var found: [NSRange] = []
+            var begin = 0
+            while begin < whole.length {
+                let match = whole.range(
+                    of: find,
+                    options: .caseInsensitive,
+                    range: NSRange(location: begin, length: whole.length - begin)
+                )
+                guard match.location != NSNotFound, match.length > 0 else { break }
+                found.append(match)
+                begin = match.location + 1
+            }
+            guard !found.isEmpty else { throw fail("text_not_found", "That text is not in the note.") }
+            if let occurrence = format.occurrence {
+                guard occurrence <= found.count else {
+                    throw fail(
+                        "occurrence_not_found",
+                        "The text matches \(found.count) times in the note, so there is no occurrence \(occurrence)."
+                    )
+                }
+                target = found[occurrence - 1]
+            } else {
+                guard found.count == 1 else {
+                    throw fail(
+                        "ambiguous_text",
+                        "The text matches \(found.count) times in the note. Say which with occurrence."
+                    )
+                }
+                target = found[0]
+            }
+        }
+        var out: [ResolvedFormat] = []
+        var start = 0
+        for (index, paragraph) in shown.enumerated() {
+            let length = paragraph.text.utf16.count
+            let part = NSIntersectionRange(target, NSRange(location: start, length: length))
+            if part.length > 0, !paragraph.attachmentTypes.contains(NativeNotesEdit.tableType) {
+                out.append(
+                    ResolvedFormat(
+                        paragraph: index,
+                        format: format,
+                        start: part.location - start,
+                        length: part.length
+                    )
+                )
+            }
+            start += length + 1
+        }
+        guard !out.isEmpty else { throw fail("text_not_found", "The note has no text to format.") }
+        return out
     }
 
     /// The preview entry for one format, and whether it changes anything. A bold, italic, underline, strikethrough or

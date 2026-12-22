@@ -13,7 +13,7 @@
 - To guard a batch, pass `expectedFolders` or `expectedContentHashes`.
 - A shared note, or one in a shared folder, is refused, and so is a move into a shared folder, a smart folder or Recently Deleted. The user can do it in Notes.
 - `verified: false`, or an error, doesn't prove that the note didn't move. Read the note's folder before you try again. When an outcome is unclear, a batch stops and marks the rest as skipped.
-- With `scopeGuard`, a batch checks the whole guard before its first change. If it doesn't hold, nothing in the batch is changed.
+- `scopeGuard` works on every tool that creates, changes, moves or deletes a note, creates or renames a folder, or attaches a file. It names where notes and folders must be, and the folders to stay out of. With it, a batch checks the whole guard before its first change. If it doesn't hold, nothing in the batch is changed.
 - If a nested folder isn't found by name, pass its `identifier` from `notes_folders`, or write it as `Parent/Child`.
 - For a note with attachments, compare `notes_attachments` before and after.
 

@@ -6,7 +6,7 @@ NotesCTL 1.0.0 was compared with iMCP+ by reading its source; none of it runs in
 
 - Compose blocks in `notes_create_markdown` and `notes_append_rich` are built with Notes' own styles instead of going through Markdown, which dropped colors, highlights and dashed lists and read literal `**` as bold.
 - Moves and deletes check where the note ended up. Shared notes, notes already in Recently Deleted, and moves into a smart or shared folder are refused. Delete tokens are `v2` and also hold the attachments; a `v1` token is refused.
-- `scopeGuard` works on every Notes write.
+- `scopeGuard` works on the Notes writes that NotesCTL guards; build 119 added the last eight.
 - Reading counts what the Notes sidebar shows. Math Notes and notes not yet downloaded are left out; Quick Notes and call recordings are counted in their folder, among all notes and in Shared. NotesCTL leaves both out, which is wrong on macOS 27.4. Gallery pages are listed under their gallery.
 - Exports come from the note's database record, with checklists, tables, link cards and gallery pages. HTML links keep only known schemes.
 - Attachment paths can be in a folder the person gave iMCP+, for local clients only, up to 64 MB.
@@ -38,6 +38,21 @@ A review of the merged branches found 15 defects. The ones worth remembering: a 
 - Not checked on a real note, at Oliver's choice: gallery scans and hand-drawn Paper shapes. Tests cover both.
 
 118 is installed on both Macs.
+
+**Added in build 119**
+
+A second comparison found these gaps. Some had been left open because a code comment called the difference intended; a comment is not a reason to leave one.
+
+- `format_text` takes `whole_note: true` in place of `paragraph`, and with it looks for `find` in the whole note, ignoring case. The workspace `highlight` uses it, so it works without `match`. Leaving out both is still an error.
+- A table without `rows` is an empty one of two rows and two columns, in `notes_table`, table blocks and the workspace `add_table`.
+- `notes_fetch` takes `coverage` (NotesCTL's `search --report`: candidate, scanned and unexamined notes, stop reason, sync state) and `wordCounts`.
+- `notes_checklist` `set` takes part of an item's text when only one item contains it.
+- `notes_status` reports Paper pictures as readable.
+- `scopeGuard` was missing from `notes_create_folder`, `notes_rename_folder`, `notes_create_smart_folder`, `notes_create_markdown`, `notes_add_attachment`, `notes_attach_clipboard`, `notes_update` and `notes_append`.
+
+Not in iMCP+: NotesCTL's visual template editor and its ChatGPT workspace page. An attach with `revision_before` stays refused; NotesCTL's attach has no such guard either.
+
+**Verified on 119**: 604 tests in the Notes, server-skill and tool-list classes. Live with a throwaway note and folder: an empty table, both forms of highlight, a partial checklist match, coverage (its totals equal the folder counts), and refusals by `scopeGuard` in each tool above but `notes_update` and `notes_attach_clipboard`, which tests or shared code cover.
 
 **Verified**: 669 tests in the Notes, server-skill and tool-list classes. Live on the MacBook Pro with throwaway iCloud notes, builds 113 and 114: blocks, formatting, appends, edits, dividers, tables, link cards, note links, an SVG drawing, moves, deletes, guarded deletes and scope guards; folder counts match the Notes sidebar. On 118, 440 tests in the changed areas, and live: a Body paragraph got its link, the web link answered through the hub in about 0.3 s and was repaired after its paragraph was deleted and typed again elsewhere, and an unknown link gives 404. A section link between headings works; giving a paragraph a new identifier for a section link was not checked live, but uses the same code as paragraph links.
 

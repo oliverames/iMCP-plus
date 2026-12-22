@@ -434,6 +434,29 @@ final class NotesWriteTests: XCTestCase {
         return (asked.withLock { $0 }, message)
     }
 
+    func testAGuardedFolderCreateChecksItsParentFirst() async throws {
+        let scope: Value = ["forbiddenFolderIdentifiers": ["x-coredata://1/ICFolder/p9"]]
+        let asked = OSAllocatedUnfairLock<[[String]]>(initialState: [])
+        let runner = FakeRunner(folders: ["x-coredata://1/ICFolder/p2", "Work", "", "iCloud", "0"])
+        let create = tools(
+            runner: runner,
+            scopeCheck: { arguments in
+                asked.withLock { $0.append(arguments["destinations"] as? [String] ?? ["none"]) }
+                throw NotesWriteError.invalid("inside a forbidden folder")
+            }
+        )["notes_create_folder"]!
+        for arguments: [String: Value] in [["name": "Ideas", "parent": "Work"], ["name": "Ideas"]] {
+            do {
+                _ = try await create(arguments.merging(["scopeGuard": scope]) { $1 })
+                XCTFail("created a folder outside the scope")
+            } catch {
+                XCTAssertTrue(error.localizedDescription.contains("forbidden"), error.localizedDescription)
+            }
+        }
+        XCTAssertEqual(asked.withLock { $0 }, [["x-coredata://1/ICFolder/p2"], []])
+        XCTAssertFalse(runner.recorded.contains { $0.name.hasPrefix("createFolder") })
+    }
+
     func testAGuardedCreateWithoutAFolderChecksTheDefaultFolderAndCreatesThere() async throws {
         let runner = FakeRunner()
         let done = await guardedCreate(["account": "iCloud"], runner: runner)

@@ -1064,35 +1064,36 @@ final class NotesWorkspaceTests: XCTestCase {
         XCTAssertEqual(edit?["key"]?.stringValue, "ISBN")
     }
 
-    func testChangeKindsWithoutNativeEquivalentAreRefused() {
-        // A highlight without a match has nothing for notes_edit to name (the
-        // engine highlights the whole note; notes_edit formats one stretch).
-        XCTAssertThrowsError(
+    func testHighlightAndAddTableTakeTheirWholeNoteAndEmptyForms() throws {
+        func change(_ kind: String, _ change: [String: Value]) throws -> [String: Value] {
             try plan(
                 "notes_preview_change",
                 [
                     "note_uuid": .string("N"), "folder_identifier": .string("F"),
-                    "kind": .string("highlight"),
-                    "change": .object(["color": .string("Pink")]),
+                    "kind": .string(kind), "change": .object(change),
                 ]
-            )
-        ) { error in
-            XCTAssertEqual((error as? WorkspaceMutateError)?.code, "unsupported_change")
+            ).arguments
         }
-        // An add_table without rows asks for the engine's empty table, which
-        // the native table create cannot express (it builds from row text).
-        XCTAssertThrowsError(
-            try plan(
-                "notes_preview_change",
-                [
-                    "note_uuid": .string("N"), "folder_identifier": .string("F"),
-                    "kind": .string("add_table"),
-                    "change": .object([:]),
-                ]
-            )
-        ) { error in
-            XCTAssertEqual((error as? WorkspaceMutateError)?.code, "unsupported_change")
-        }
+        // Without match, the whole note is highlighted, its title included.
+        let whole = try change("highlight", ["color": .string("Pink")])
+        XCTAssertEqual(
+            whole["edits"],
+            [["op": "format_text", "whole_note": true, "highlight": "Pink"]]
+        )
+        // With it, the first match in the note.
+        let first = try change("highlight", ["color": .string("Pink"), "match": .string("milk")])
+        XCTAssertEqual(
+            first["edits"],
+            [["op": "format_text", "whole_note": true, "highlight": "Pink", "find": "milk", "occurrence": 1]]
+        )
+        XCTAssertThrowsError(try change("highlight", ["color": .string("Pink"), "match": .string(" ")]))
+        // Without rows, the table is empty.
+        let table = try change("add_table", [:])
+        XCTAssertEqual(table["action"], "create")
+        XCTAssertNil(table["rows"])
+    }
+
+    func testAnUnknownChangeKindIsRefused() {
         // An unknown kind is the engine builder's whole-call refusal.
         XCTAssertThrowsError(
             try plan(

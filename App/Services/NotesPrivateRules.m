@@ -27,6 +27,20 @@ static NSDictionary *changed(NSString *selector) {
     return items;
 }
 
++ (NSArray<NSDictionary *> *)checklistItems:(NSArray<NSDictionary *> *)items matching:(NSString *)match {
+    NSCharacterSet *space = NSCharacterSet.whitespaceAndNewlineCharacterSet;
+    NSString *needle = [match stringByTrimmingCharactersInSet:space].lowercaseString;
+    if (!needle.length) return @[];
+    NSMutableArray *exact = [NSMutableArray array], *containing = [NSMutableArray array];
+    for (NSDictionary *item in items) {
+        NSString *text = [item[@"text"] stringByReplacingOccurrencesOfString:@"\uFFFC" withString:@""];
+        text = [text stringByTrimmingCharactersInSet:space].lowercaseString;
+        if ([text isEqualToString:needle]) [exact addObject:item];
+        else if ([text rangeOfString:needle].location != NSNotFound) [containing addObject:item];
+    }
+    return exact.count ? exact : containing;
+}
+
 + (NSString *)revisionOfText:(NSString *)text modified:(NSDate *)modified blocks:(NSArray<NSDictionary *> *)blocks {
     return [self revisionOfText:text modified:modified blocks:blocks state:nil];
 }

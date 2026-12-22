@@ -196,6 +196,9 @@ enum NotesPrivate {
     static let maxTableCells = 10_000
     static let maxCellLength = 2000
 
+    /// The cells of an empty table: the two by two grid that Notes' own table button makes.
+    static let emptyTableRows = [["", ""], ["", ""]]
+
     /// A table's rows, each a list of one-line cells. A row shorter than the longest is filled out with empty cells,
     /// since a Notes table has the same columns on every row.
     static func tableRows(_ args: [String: Any]) throws -> [[String]] {
@@ -339,8 +342,8 @@ enum NotesPrivate {
         case "notes_delete_folder": return try deleteFolder(args)
         case "notes_append_rich": return try appendRich(args)
         case "notes_create_markdown":
-            try reject(args, allowed: ["markdown", "blocks", "title", "folder", "account", "linkify"])
-            var out: [String: Any] = [:]
+            try reject(args, allowed: ["markdown", "blocks", "title", "folder", "account", "linkify", "scopeGuard"])
+            var out: [String: Any] = try destinationScope(args)
             var compose: [NotesEdit.EngineParagraph]?
             let title = try string(args, "title", limit: 250)
             if let title, title.contains("\n") { throw fail("invalid_title", "title must be one line.") }
@@ -928,6 +931,13 @@ enum NotesPrivate {
         return ["scopeGuard": scope.bridgeObject]
     }
 
+    /// The `scopeGuard` of a create, which the bridge checks with the folder it creates in. As for notes_create, a
+    /// guard of forbidden folders alone is enough.
+    private static func destinationScope(_ args: [String: Any]) throws -> [String: Any] {
+        try NotesEdit.scopeGuard(args["scopeGuard"], requireTarget: false).map { ["scopeGuard": $0.bridgeObject] }
+            ?? [:]
+    }
+
     /// The folder a guarded write must still find the note in, under either spelling.
     private static func folderGuard(_ args: [String: Any]) throws -> String? {
         let camel = try string(args, "folderIdentifier", limit: 500)
@@ -1191,7 +1201,7 @@ enum NotesPrivate {
             args,
             allowed: [
                 "title", "name", "queryJSON", "query_json", "account", "parent",
-                "repairExisting", "repair_existing", "ifCurrentQueryJSON", "if_current_query_json",
+                "repairExisting", "repair_existing", "ifCurrentQueryJSON", "if_current_query_json", "scopeGuard",
             ]
         )
         guard let title = try aliasedSmartString(args, ["title", "name"]) else {
@@ -1219,7 +1229,9 @@ enum NotesPrivate {
                 "repairExisting and ifCurrentQueryJSON must be provided together."
             )
         }
-        var out: [String: Any] = ["title": title, "queryJSON": queryJSON]
+        var out: [String: Any] = try destinationScope(args)
+        out["title"] = title
+        out["queryJSON"] = queryJSON
         if let account { out["account"] = account }
         if let parent { out["parent"] = parent }
         if repairExisting, let ifCurrent {
@@ -1397,7 +1409,7 @@ enum NotesPrivate {
             }
             return Request(action: "table.get", args: ["id": id])
         }
-        var out: [String: Any] = ["id": id, "rows": try tableRows(args)]
+        var out: [String: Any] = ["id": id, "rows": args["rows"] == nil ? emptyTableRows : try tableRows(args)]
         if let linkify = try bool(args, "linkify") { out["linkify"] = linkify }
         out.merge(guards) { $1 }
         let guardResult = try revisionGuard(args, for: id, what: "table create")
@@ -1748,12 +1760,10 @@ enum NotesPrivate {
                 // NotesShared's drawings helper, which carries strokes but no Paper
                 // shapes; NotesPaperShapes reads those from the fallback PDF. So vector
                 // decode is reported available, and a Paper attachment with neither says
-                // raster-fallback instead of borrowing its preview image.
+                // raster-fallback instead of borrowing its preview image. That picture
+                // is notes_attachment_image's to return, from the files Notes keeps.
                 "paperAuthoring": feature(privateEnabled && ready, privateReason ?? bridgeReason),
-                "paperRasterRead": feature(
-                    false,
-                    "Paper fallback images are not surfaced by notes_list_drawings; it reads vector strokes instead."
-                ),
+                "paperRasterRead": feature(true),
                 "paperVectorDecode": feature(privateEnabled && ready, privateReason ?? bridgeReason),
                 // notes_edit analyzes SVG without a note or the bridge.
                 "paperSVGAnalysis": feature(true),
@@ -2066,6 +2076,8 @@ enum NotesPrivate {
         // Resolve the note-dependent targets before minting anything, so a preview refuses
         // here what the writing call would refuse, without writing.
         var targetBinding: (note: String, folder: String, hash: String)?
+        // The item a checklist set found, so that a match on part of its text can be checked.
+        var checklistItem: [String: Any]?
         switch request.action {
         case "link.insert":
             try await previewLinkTarget(request, bridge: bridge, sourceScriptID: scriptID)
@@ -2080,7 +2092,7 @@ enum NotesPrivate {
                 sourceScriptID: scriptID
             )
         case "checklist.set":
-            try await previewChecklistSet(request, bridge: bridge)
+            checklistItem = try await previewChecklistSet(request, bridge: bridge)
         default:
             break
         }
@@ -2121,6 +2133,7 @@ enum NotesPrivate {
                 ?? current.folderID,
         ]
         if embedPinned, let pinnedNow { result["currentlyPinned"] = pinnedNow }
+        if let checklistItem { result["item"] = checklistItem }
         for (key, value) in extra { result[key] = value }
         return shape(result, isWrite: false)
     }
@@ -2317,9 +2330,13 @@ enum NotesPrivate {
 
     /// The checklist item a set names, resolved for the preview against the note's checklist
     /// as `actionChecklistSet` resolves it when the writing call runs: an index within the
-    /// item count, or the one item whose text equals the given text ignoring case. Refused
-    /// up front when the item is missing or the text is ambiguous.
-    private static func previewChecklistSet(_ request: Request, bridge: Bridge) async throws {
+    /// item count, or the item the text names: the one whose whole text it is ignoring case,
+    /// otherwise the only one that contains it. Refused up front when the item is missing or
+    /// the text is ambiguous.
+    private static func previewChecklistSet(
+        _ request: Request,
+        bridge: Bridge
+    ) async throws -> [String: Any]? {
         guard let id = request.args["id"] as? String else {
             throw fail("bridge_failed", "The checklist preview lost the note's id.")
         }
@@ -2332,22 +2349,22 @@ enum NotesPrivate {
                     "The note has \(items.count) checklist items; index is zero based."
                 )
             }
-            return
+            return items[index]
         }
         if let text = request.args["text"] as? String {
-            let hits = items.filter {
-                (($0["text"] as? String) ?? "").lowercased() == text.lowercased()
-            }
-            if hits.isEmpty {
-                throw fail("item_not_found", "No checklist item has that text.")
-            }
-            if hits.count > 1 {
+            switch workspaceResolveChecklistMatch(text, itemTexts: items.map { $0["text"] as? String ?? "" }) {
+            case .found(let index):
+                return items[index]
+            case .failure(code: "ambiguous_paragraph", _):
                 throw fail(
                     "item_ambiguous",
-                    "More than one checklist item has that text. Use index."
+                    "More than one checklist item has that text. Use a longer text or index."
                 )
+            case .failure:
+                throw fail("item_not_found", "No checklist item has that text.")
             }
         }
+        return nil
     }
 
     /// What a dry run echoes of the change it previews, by bridge action.

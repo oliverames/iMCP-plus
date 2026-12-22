@@ -1081,6 +1081,7 @@ enum NotesOrganizeTools {
                         "title": .string(description: "The note's new title. Leave it out to keep the current title"),
                         "format": formatValue,
                         "linkify": NotesWriteTools.linkifyValue,
+                        "scopeGuard": scopeGuardValue,
                     ],
                     required: ["id", "expectedContentHash", "body"],
                     additionalProperties: false
@@ -1109,6 +1110,13 @@ enum NotesOrganizeTools {
                     account: nil,
                     createMissingFolders: false,
                     linkify: linkify
+                )
+                try await checkScope(
+                    try scopeGuard(in: arguments),
+                    notes: [id],
+                    requireNamed: true,
+                    destinations: [],
+                    check: scopeCheck
                 )
                 let verdict = await NotesRewriteGuard.check(note, lookup: traitLookup)
                 if let refusal = NotesRewriteGuard.refusal(verdict, tool: "notes_update") {
@@ -1162,6 +1170,7 @@ enum NotesOrganizeTools {
                             default: false
                         ),
                         "linkify": NotesWriteTools.linkifyValue,
+                        "scopeGuard": scopeGuardValue,
                     ],
                     required: ["id", "text"],
                     additionalProperties: false
@@ -1193,6 +1202,13 @@ enum NotesOrganizeTools {
                 // The note is always read, so a rewrite that would lose structure is never made
                 // whether or not the caller passed a hash.
                 let note = try await fetchNote(id, runner: runner)
+                try await checkScope(
+                    try scopeGuard(in: arguments),
+                    notes: [id],
+                    requireNamed: true,
+                    destinations: [],
+                    check: scopeCheck
+                )
                 let verdict = await NotesRewriteGuard.check(note, lookup: traitLookup)
                 if let refusal = NotesRewriteGuard.refusal(verdict, tool: "notes_append") {
                     // A note that scripting would damage goes through Notes' own editor while that is on.
@@ -1575,6 +1591,7 @@ enum NotesOrganizeTools {
                                 "The new name, up to \(NotesFolderPath.maximumNameLength) characters, without \"/\""
                         ),
                         "account": accountValue,
+                        "scopeGuard": scopeGuardValue,
                     ],
                     required: ["folder", "newName"],
                     additionalProperties: false
@@ -1590,12 +1607,33 @@ enum NotesOrganizeTools {
                 let target = try NotesOrganizeInput.moveTarget(try requiredString("folder", in: arguments))
                 let newName = try NotesWriteInput.validatedFolderName(try requiredString("newName", in: arguments))
                 let account = try string("account", in: arguments).map(NotesWriteInput.validatedAccount)
-                let folder = try await NotesOrganizeInput.resolvedMove(
+                var folder = try await NotesOrganizeInput.resolvedMove(
                     target,
                     account: account,
                     mapper: mapper,
                     runner: runner
                 )
+                if let scope = try scopeGuard(in: arguments) {
+                    // The folder is renamed by the id that was checked.
+                    if folder.folderID == nil {
+                        folder.folderID = try await NotesWriteTools.existingAncestor(
+                            of: folder.path,
+                            account: account,
+                            runner: runner
+                        ).created
+                    }
+                    let folderID = try scopeDestination(
+                        NotesDestinationGuard.Checked(folderID: folder.folderID),
+                        path: folder.path
+                    )
+                    try await checkScope(
+                        scope,
+                        notes: [],
+                        requireNamed: false,
+                        destinations: [folderID],
+                        check: scopeCheck
+                    )
+                }
                 let fields = try await runner.run(
                     NotesOrganizeScripts.source,
                     calling: folder.folderID.map { NotesOrganizeScripts.renameFolder(folderID: $0, newName: newName) }
@@ -2070,6 +2108,7 @@ enum NotesOrganizeTools {
                             description:
                                 "The same folder as folderIdentifier, under the spelling the Notes engine took."
                         ),
+                        "scopeGuard": scopeGuardValue,
                         "dryRun": .boolean(
                             description: "Validate and report sha256 and size without attaching anything",
                             default: false
@@ -2093,11 +2132,17 @@ enum NotesOrganizeTools {
                 try requireWriteAllowed(dryRun)
                 let resolved = try await requiredNote(in: arguments, mapper: mapper)
                 let id = resolved.scriptID
+                let scope = try scopeGuard(in: arguments)
                 if let folderIdentifier = try aliasedString(
                     ["folderIdentifier", "folder_identifier"],
                     in: arguments,
                     caseInsensitive: true
                 ) {
+                    guard scope == nil else {
+                        throw NotesWriteError.invalid(
+                            "Pass scopeGuard or folderIdentifier, not both: scopeGuard names the note's folder itself"
+                        )
+                    }
                     let current = try await fetchNote(id, runner: runner)
                     guard
                         await moveFolderMatches(
@@ -2144,6 +2189,7 @@ enum NotesOrganizeTools {
                     limit: givenPath == nil
                         ? NotesAttachmentStaging.maximumBytes : NotesAttachmentStaging.maximumPathBytes
                 )
+                try await checkScope(scope, notes: [id], requireNamed: true, destinations: [], check: scopeCheck)
                 if dryRun {
                     return [
                         "dryRun": .bool(true),

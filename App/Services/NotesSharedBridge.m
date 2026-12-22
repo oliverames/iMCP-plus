@@ -553,6 +553,23 @@ static void checkScopeIn(NSManagedObjectContext *f, NSDictionary *scope, NSArray
     }
 }
 
+/// The scope guard of something new that this call makes in `destination` (nil for the top of an account): the folder
+/// and those that hold it are held to the save, and must not be inside a forbidden folder in a fresh read.
+static void requireDestinationScope(id scope, id destination) {
+    if (scope == nil) return;
+    if (![scope isKindOfClass:[NSDictionary class]]) fail(@"invalid_request", @"The scope guard is malformed.");
+    for (id at = destination; at && ![gHeldObjects containsObject:at]; at = smartFolderParent(at)) holdForSave(at, YES);
+    NSManagedObjectID *oid = [destination objectID];
+    NSManagedObjectContext *f = freshContext();
+    (void)onContext(f, ^id {
+        f.stalenessInterval = 0;
+        id fresh = oid ? [f existingObjectWithID:oid error:nil] : nil;
+        if (oid && !fresh) fail(@"scope_conflict", @"The destination folder no longer exists.");
+        checkScopeIn(f, scope, @[], fresh ? @[ fresh ] : @[]);
+        return @YES;
+    });
+}
+
 /// The scope guard of a change that Notes' scripting makes (a move, a delete, a create), checked in a fresh read
 /// just before the script runs: `ids` are the notes being changed, none of which may be inside a forbidden folder
 /// (and with `requireNamed`, each must be one of the guard's notes), and `destinations` the folders a note goes to
@@ -2441,11 +2458,10 @@ static id findFolderByID(NSManagedObjectContext *moc, NSString *ident) {
 // tag selection resolution, and regeneration to the native canonical form
 // the folder is stored and verified in).
 //
-// Intentionally not ported: the engine's generic scopeGuard snapshot (the
-// destination account or parent and the title/query guards are checked in
-// this call instead), its optimistic-locking save policy (the shared
-// context saves as it does for every other write here), its cloud-push
-// accounting fields, and its test-failure injection switches.
+// Not ported: the engine's optimistic-locking save policy (a create's
+// scopeGuard holds its parent folders to the save, as every guarded write
+// here does), its cloud-push accounting fields, and its test-failure
+// injection switches.
 
 typedef void (*VShort)(id, SEL, short);
 typedef struct {
@@ -3562,6 +3578,7 @@ static NSDictionary *actionSmartFolderCreate(NSDictionary *args) {
             account = smartResolveAccount(m, accountRef);
         }
         if (!account) fail(@"invalid_request", @"Account not found");
+        requireDestinationScope(args[@"scopeGuard"], parent);
         NSString *accountIdentifier = smartObjectIdentifier(account);
         if (!accountIdentifier.length) fail(@"internal_error", @"Destination account has no stable identifier");
         NSDictionary *queryResolution = smartRequireResolvedQuery(args[@"queryJSON"], account, m);
@@ -4338,10 +4355,9 @@ static NSDictionary *actionChecklistSet(NSDictionary *args) {
             if (n < 0 || n >= (NSInteger)cl.count) fail(@"invalid_index", [NSString stringWithFormat:@"The note has %lu checklist items; index is zero based.", (unsigned long)cl.count]);
             target = cl[n];
         } else {
-            NSMutableArray *hits = [NSMutableArray array];
-            for (NSDictionary *b in cl) if ([[b[@"text"] lowercaseString] isEqualToString:[args[@"text"] lowercaseString]]) [hits addObject:b];
+            NSArray *hits = [IMCPNotesRules checklistItems:cl matching:args[@"text"]];
             if (hits.count == 0) fail(@"item_not_found", @"No checklist item has that text.");
-            if (hits.count > 1) fail(@"item_ambiguous", @"More than one checklist item has that text. Use index.");
+            if (hits.count > 1) fail(@"item_ambiguous", @"More than one checklist item has that text. Use a longer text or index.");
             target = hits[0];
         }
         if ([target[@"done"] boolValue] != done) {
@@ -5271,6 +5287,7 @@ static NSDictionary *actionCreateMarkdown(NSDictionary *args) {
             if (!folder) fail(@"folder_not_found", @"The account has no default folder. Pass folder.");
         }
         requireDestination(folder);
+        requireDestinationScope(args[@"scopeGuard"], folder);
         NSUInteger linksAdded = 0;
         // Compose blocks make the note from its first paragraph, its title, so that the dividers, tables and link cards
         // after it have a note to belong to; the rest goes in after it, all before the one save.

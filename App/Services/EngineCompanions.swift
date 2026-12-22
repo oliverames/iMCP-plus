@@ -47,6 +47,7 @@ enum EngineCompanions {
                         description:
                             "The attachment's type, such as public.rtf, instead of the one Notes infers from the file. Needs Private Notes features"
                     ),
+                    "scopeGuard": NotesOrganizeTools.scopeGuardValue,
                 ],
                 required: ["id"],
                 additionalProperties: false
@@ -75,6 +76,7 @@ enum EngineCompanions {
                 "filename": .string(name),
             ]
             if case .string(let uti) = arguments["uti"], !uti.isEmpty { request["uti"] = .string(uti) }
+            if let scope = arguments["scopeGuard"] { request["scopeGuard"] = scope }
             return try await attach(request)
         }
     }

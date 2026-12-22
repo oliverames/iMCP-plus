@@ -406,6 +406,31 @@ final class NotesPrivateTests: XCTestCase {
         return reply?.takeUnretainedValue()
     }
 
+    func testChecklistTextPrefersTheWholeItemThenAPartOfIt() throws {
+        let texts = ["Buy milk", "Milk", "Milkshake", "\u{FFFC}Eggs "]
+        let items = texts.enumerated().map { ["index": $0.offset, "text": $0.element] as [String: Any] }
+        let target = try XCTUnwrap(NSClassFromString("IMCPNotesRules")) as AnyObject
+        func found(_ match: String) throws -> [Int] {
+            let reply = target.perform(Selector(("checklistItems:matching:")), with: items, with: match)
+            let hits = try XCTUnwrap(reply?.takeUnretainedValue() as? [[String: Any]]).compactMap {
+                $0["index"] as? Int
+            }
+            // The write and its preview must name the same item.
+            if case .found(let index) = workspaceResolveChecklistMatch(match, itemTexts: texts) {
+                XCTAssertEqual(hits, [index])
+            } else {
+                XCTAssertNotEqual(hits.count, 1)
+            }
+            return hits
+        }
+        XCTAssertEqual(try found("milk"), [1])
+        XCTAssertEqual(try found(" buy "), [0])
+        XCTAssertEqual(try found("eggs"), [3])
+        XCTAssertEqual(try found("mil"), [0, 1, 2])
+        XCTAssertEqual(try found("bread"), [])
+        XCTAssertEqual(try found("  "), [])
+    }
+
     func testChecklistIndexCountsChecklistItemsNotParagraphs() throws {
         let blocks: [[String: Any]] = [
             ["index": 0, "style": "title", "text": "Trip"],
@@ -1350,6 +1375,31 @@ final class NotesPrivateTests: XCTestCase {
         XCTAssertEqual(ragged.args["rows"] as? [[String]], [["a", ""], ["b", "c"], ["", ""]])
     }
 
+    func testATableWithoutRowsIsEmpty() throws {
+        let made = try request("notes_table", ["action": "create", "id": id])
+        XCTAssertEqual(made.args["rows"] as? [[String]], [["", ""], ["", ""]])
+        // Only a new table can be empty: added rows still have to be given.
+        XCTAssertNotNil(
+            failure("notes_table", ["action": "append_rows", "id": id, "expectedContentHash": "abc"])
+        )
+    }
+
+    func testCreatesPassTheirScopeGuardToTheBridge() throws {
+        let scope = ["forbiddenFolderIdentifiers": ["F9"]]
+        for (tool, args) in [
+            ("notes_create_markdown", ["markdown": "# A"]),
+            (
+                "notes_create_smart_folder",
+                ["title": "A", "queryJSON": #"{"entity":"note","type":{"and":[{"tag":"x"}]}}"#]
+            ),
+        ] as [(String, [String: Any])] {
+            let made = try request(tool, args.merging(["scopeGuard": scope]) { $1 })
+            let sent = try XCTUnwrap(made.args["scopeGuard"] as? [String: Any], tool)
+            XCTAssertEqual(sent["forbiddenFolderIdentifiers"] as? [String], ["F9"], tool)
+            XCTAssertNil(try request(tool, args).args["scopeGuard"], tool)
+        }
+    }
+
     func testTableRowValidation() {
         func code(_ rows: Any) -> String? {
             failure("notes_table", ["action": "create", "id": id, "rows": rows])?.code
@@ -1367,7 +1417,7 @@ final class NotesPrivateTests: XCTestCase {
         XCTAssertNil(code(Array(repeating: Array(repeating: "x", count: 100), count: 100)))
         XCTAssertEqual(code(Array(repeating: Array(repeating: "x", count: 101), count: 100)), "invalid_rows")
         XCTAssertEqual(code([Array(repeating: "x", count: 11)] + Array(repeating: ["x"], count: 999)), "invalid_rows")
-        XCTAssertEqual(failure("notes_table", ["action": "create", "id": id])?.code, "invalid_rows")
+        XCTAssertEqual(failure("notes_table", ["action": "create", "id": id, "rows": NSNull()])?.code, "invalid_rows")
         XCTAssertEqual(failure("notes_table", ["action": "get", "id": id, "rows": [["a"]]])?.code, "invalid_arguments")
     }
 
@@ -2808,6 +2858,17 @@ final class NotesPrivateTests: XCTestCase {
             )?.code,
             "invalid_index"
         )
+        XCTAssertTrue(probe.writes.isEmpty)
+
+        // Part of the text is enough when only one item contains it, and the preview names the item.
+        let byPart = try await NotesPrivate.run(
+            tool: "notes_checklist",
+            arguments: set(["text": "gg"]),
+            defaults: defaults,
+            bridge: probe.bridge(),
+            runner: runner
+        )
+        XCTAssertEqual((byPart["item"] as? [String: Any])?["text"] as? String, "Eggs")
         XCTAssertTrue(probe.writes.isEmpty)
 
         // An in-range index and an exact text preview, and the apply works.
@@ -4407,8 +4468,8 @@ final class NotesParagraphLinkTests: XCTestCase {
         XCTAssertEqual(features?["paperSVGAnalysis"]?["available"] as? Bool, true)
         XCTAssertEqual(features?["paperVectorDecode"]?["available"] as? Bool, true)
         XCTAssertNil(features?["paperVectorDecode"]?["reason"])
-        XCTAssertEqual(features?["paperRasterRead"]?["available"] as? Bool, false)
-        XCTAssertNotNil(features?["paperRasterRead"]?["reason"] as? String)
+        XCTAssertEqual(features?["paperRasterRead"]?["available"] as? Bool, true)
+        XCTAssertNil(features?["paperRasterRead"]?["reason"])
 
         let missing = NotesPrivate.statusReport(
             ["storeOpen": true, "missingSelectors": ["ICNote setIsPinned:"]],

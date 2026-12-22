@@ -721,6 +721,39 @@ final class NotesEditTests: XCTestCase {
         )
     }
 
+    func testFormatTextOnTheWholeNoteIsOneRangeInEachParagraph() throws {
+        let note = [
+            NotesEdit.Paragraph(text: "Plan", key: "a"), NotesEdit.Paragraph(text: "", key: "b"),
+            NotesEdit.Paragraph(text: "Buy milk, more MILK", key: "c"),
+        ]
+        func ranges(_ edit: [String: Any]) throws -> [[Int]] {
+            let base: [String: Any] = ["op": "format_text", "whole_note": true, "highlight": "Mint"]
+            let formats = try parse([base.merging(edit) { $1 }]).formats
+            return try NotesEdit.resolve(formats, in: note).map { [$0.paragraph, $0.start, $0.length] }
+        }
+        // The title is included, and a paragraph without text is not.
+        XCTAssertEqual(try ranges([:]), [[0, 0, 4], [2, 0, 19]])
+        // A match ignores case, and occurrence counts through the note.
+        XCTAssertEqual(try ranges(["find": "MILK", "occurrence": 1]), [[2, 4, 4]])
+        XCTAssertEqual(try ranges(["find": "milk", "occurrence": 2]), [[2, 15, 4]])
+        XCTAssertEqual(try ranges(["find": "plan\n\nbuy"]), [[0, 0, 4], [2, 0, 3]])
+        for (edit, expected) in [
+            (["find": "milk"], "ambiguous_text"), (["find": "eggs"], "text_not_found"),
+            (["find": "milk", "occurrence": 3], "occurrence_not_found"),
+        ] as [([String: Any], String)] {
+            XCTAssertThrowsError(try ranges(edit)) {
+                XCTAssertEqual(($0 as? NotesPrivate.Failure)?.code, expected)
+            }
+        }
+        // It has to be asked for: leaving the paragraph out is still a mistake.
+        XCTAssertNotNil(code([["op": "format_text", "bold": true]]))
+        XCTAssertEqual(
+            code([["op": "format_text", "whole_note": true, "paragraph": ["index": 0], "bold": true]]),
+            "invalid_arguments"
+        )
+        XCTAssertNotNil(code([["op": "set_style", "whole_note": true, "style": "body"]]))
+    }
+
     func testDeleteRowByNumberOrByKeyAndValue() throws {
         let attachment = "11111111-2222-3333-4444-555555555555"
         XCTAssertEqual(

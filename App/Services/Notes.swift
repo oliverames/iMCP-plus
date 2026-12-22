@@ -174,6 +174,16 @@ final class NotesService: NSObject, Service, NSOpenSavePanelDelegate {
                         description: "Most words in a note's contents. Reads the contents of each candidate note",
                         minimum: 0
                     ),
+                    "wordCounts": .boolean(
+                        description:
+                            "Add wordCount and charCount to each returned note, without filtering by them. Reads the contents of each returned note; a locked or unreadable note has neither. Results of structuredQuery and of the filters that read contents have them anyway",
+                        default: false
+                    ),
+                    "coverage": .boolean(
+                        description:
+                            "Add coverage: how many candidate notes there are in the folders searched, how many this call examined and left unexamined, why it stopped (complete, result_limit, or scan_limit), how many notes' contents could not be read, and what this Mac knows of the iCloud sync state. With cursor, the candidates are the notes after it",
+                        default: false
+                    ),
                     "createdStart": .string(
                         description:
                             "Start of the range of dates the notes were created (inclusive). If timezone is omitted, local time is assumed. Date-only uses local midnight.",
@@ -230,6 +240,8 @@ final class NotesService: NSObject, Service, NSOpenSavePanelDelegate {
             if let scanLimitArgument, !(1 ... 10_000).contains(scanLimitArgument) {
                 throw ArgumentError.invalid("scanLimit must be between 1 and 10000")
             }
+            let wantsCounts = try self.argument("wordCounts", in: arguments, as: \.boolValue) ?? false
+            let wantsCoverage = try self.argument("coverage", in: arguments, as: \.boolValue) ?? false
             let accountArgument = try self.argument("account", in: arguments, as: \.stringValue)
             if let limit = try self.argument("limit", in: arguments, as: \.intValue) {
                 request.limit = limit
@@ -285,11 +297,13 @@ final class NotesService: NSObject, Service, NSOpenSavePanelDelegate {
                     scanLimit: scanLimitArgument ?? 5000,
                     folderArgument: folderArgument,
                     accountArgument: accountArgument,
-                    includesRecentlyDeleted: request.includesRecentlyDeleted
+                    includesRecentlyDeleted: request.includesRecentlyDeleted,
+                    wantsCoverage: wantsCoverage
                 )
             }
             let metadataScanLimit = scanLimitArgument ?? Self.metadataScanLimit
-            let (page, folders, tags, links, matches, fullTitles) = try await self.withStore { store in
+            let (page, folders, tags, links, matches, fullTitles, counts, unexamined) = try await self.withStore {
+                store in
                 // The folders and the notes come from one snapshot, so they agree.
                 try await store.withSnapshot { snapshot in
                     let folders = try snapshot.folders()
@@ -340,9 +354,20 @@ final class NotesService: NSObject, Service, NSOpenSavePanelDelegate {
                         let title = completedNoteTitle(note.title, content: content)
                         if title != note.title { fullTitles[note.id] = title }
                     }
+                    // The filters that read contents counted their notes already.
+                    var counts: [TopoText.Note.ID: [String: Value]] = [:]
+                    if wantsCounts {
+                        for note in page.notes where page.traits[note.id] == nil && !note.isLocked {
+                            guard let content = try? snapshot.content(for: note.id) else { continue }
+                            counts[note.id] = NoteTraits(content: content).countProperties
+                        }
+                    }
+                    let unexamined =
+                        wantsCoverage
+                        ? try Self.noteCount(after: page.nextCursor, matching: request, in: snapshot) : 0
                     return (
                         page, folders, tags, links, NoteMatches(fields: matches, uncheckedCount: unchecked),
-                        fullTitles
+                        fullTitles, counts, unexamined
                     )
                 }
             }
@@ -402,7 +427,7 @@ final class NotesService: NSObject, Service, NSOpenSavePanelDelegate {
             let elements: [Value] =
                 page.notes.map { note in
                     var object = note.properties(in: folders, tags: tags, links: links)
-                    object.merge(page.traits[note.id]?.properties ?? [:]) { current, _ in current }
+                    object.merge(page.traits[note.id]?.properties ?? counts[note.id] ?? [:]) { current, _ in current }
                     if let title = fullTitles[note.id] { object["name"] = .string(title) }
                     if note.isLocked, let hint = passwordHints[note.id.description.uppercased()] {
                         object["passwordHint"] = .string(hint)
@@ -422,6 +447,19 @@ final class NotesService: NSObject, Service, NSOpenSavePanelDelegate {
             ]
             if let nextCursor = result.nextCursor {
                 list["nextCursor"] = .string(nextCursor.description)
+            }
+            if wantsCoverage {
+                list["coverage"] = await self.coverageValue(
+                    scanned: page.scannedNoteCount,
+                    unexamined: unexamined,
+                    returned: page.notes.count,
+                    scanLimit: metadataScanLimit,
+                    resultLimit: request.limit,
+                    stopReason: page.nextCursor == nil
+                        ? "complete" : page.stoppedEarly == nil ? "result_limit" : "scan_limit",
+                    bodyUnavailable: result.unreadableNoteIDs.count,
+                    includesRecentlyDeleted: request.includesRecentlyDeleted
+                )
             }
             // Without this, a search that skipped some contents looks complete.
             var caveats: [String] = []
@@ -446,7 +484,7 @@ final class NotesService: NSObject, Service, NSOpenSavePanelDelegate {
                     )
                 case .metadataScan:
                     caveats.append(
-                        "The search scanned \(Self.metadataScanLimit) notes without filling the page, so more notes can match. Pass nextCursor as cursor to continue."
+                        "The search scanned \(metadataScanLimit) notes without filling the page, so more notes can match. Pass nextCursor as cursor to continue."
                     )
                 }
             }
@@ -582,7 +620,6 @@ final class NotesService: NSObject, Service, NSOpenSavePanelDelegate {
             }
             object.merge(context.inlineProperties) { current, _ in current }
             object.merge(NoteTraits(content: content).properties) { current, _ in current }
-            object["charCount"] = .int(content.plainText().count)
             // A Notes version without the column still gives the note.
             if let viewed = try? await self.lastViewed(id.description) {
                 object["lastViewed"] = .string(viewed.formatted(.iso8601))
@@ -2750,7 +2787,8 @@ final class NotesService: NSObject, Service, NSOpenSavePanelDelegate {
         scanLimit: Int,
         folderArgument: String?,
         accountArgument: String?,
-        includesRecentlyDeleted: Bool
+        includesRecentlyDeleted: Bool,
+        wantsCoverage: Bool
     ) async throws -> Value {
         let sharedNoteIDs: Set<String>
         let quickNoteIDs: Set<String>
@@ -2768,7 +2806,9 @@ final class NotesService: NSObject, Service, NSOpenSavePanelDelegate {
         // so attachment-kind terms also read the notes' attachment rows.
         let attachmentRecords = query.usesAttachmentKinds ? try await self.attachmentRecords(ofNotes: nil) : [:]
         typealias MatchedNote = (note: TopoText.Note, traits: NoteTraits?)
-        let (matched, folders, tagsByID, linksByID, scanned, stopReason, unreadableIDs, fullTitles) =
+        let (
+            matched, folders, tagsByID, linksByID, scanned, stopReason, unreadableIDs, fullTitles, unexamined, unread
+        ) =
             try await self.withStore { store in
                 try await store.withSnapshot {
                     snapshot -> (
@@ -2779,7 +2819,9 @@ final class NotesService: NSObject, Service, NSOpenSavePanelDelegate {
                         Int,
                         String,
                         [TopoText.Note.ID],
-                        [TopoText.Note.ID: String]
+                        [TopoText.Note.ID: String],
+                        Int,
+                        Int
                     ) in
                     let folders = try snapshot.folders()
                     let scope = try Self.scopedFolderIDs(
@@ -2799,6 +2841,8 @@ final class NotesService: NSObject, Service, NSOpenSavePanelDelegate {
                     var unreadableIDs: [TopoText.Note.ID] = []
                     var fullTitles: [TopoText.Note.ID: String] = [:]
                     var scanned = 0
+                    var unexamined = 0
+                    var unread = 0
                     var stopReason = "scan_limit"
                     while scanned < scanLimit {
                         request.limit = min(TopoText.Note.FetchRequest.maximumLimit, scanLimit - scanned)
@@ -2840,6 +2884,7 @@ final class NotesService: NSObject, Service, NSOpenSavePanelDelegate {
                             do {
                                 content = try snapshot.content(for: note.id)
                             } catch {
+                                unread += 1
                                 if query.evaluateWithoutContents(view: view) != false,
                                     !unreadableIDs.contains(note.id)
                                 {
@@ -2898,6 +2943,8 @@ final class NotesService: NSObject, Service, NSOpenSavePanelDelegate {
                             // Complete only when this page was examined to its end and there is no other page.
                             stopReason =
                                 examined == result.notes.count && result.nextCursor == nil ? "complete" : "result_limit"
+                            unexamined = result.notes.count - examined
+                            request.cursor = result.nextCursor
                             break
                         }
                         guard let next = result.nextCursor else {
@@ -2906,7 +2953,13 @@ final class NotesService: NSObject, Service, NSOpenSavePanelDelegate {
                         }
                         request.cursor = next
                     }
-                    return (matched, folders, tagsByID, linksByID, scanned, stopReason, unreadableIDs, fullTitles)
+                    if wantsCoverage, stopReason != "complete" {
+                        unexamined += try Self.noteCount(after: request.cursor, matching: request, in: snapshot)
+                    }
+                    return (
+                        matched, folders, tagsByID, linksByID, scanned, stopReason, unreadableIDs, fullTitles,
+                        unexamined, unread
+                    )
                 }
             }
 
@@ -2930,6 +2983,18 @@ final class NotesService: NSObject, Service, NSOpenSavePanelDelegate {
                 }
             ),
         ]
+        if wantsCoverage {
+            list["coverage"] = await self.coverageValue(
+                scanned: scanned,
+                unexamined: unexamined,
+                returned: matched.count,
+                scanLimit: scanLimit,
+                resultLimit: limit,
+                stopReason: stopReason,
+                bodyUnavailable: unread,
+                includesRecentlyDeleted: includesRecentlyDeleted
+            )
+        }
         var caveats: [String] = []
         if !unreadableIDs.isEmpty {
             list["unreadableNoteIDs"] = .array(unreadableIDs.map { .string($0.description) })
@@ -2948,6 +3013,54 @@ final class NotesService: NSObject, Service, NSOpenSavePanelDelegate {
             list["description"] = .string(caveats.joined(separator: " "))
         }
         return await self.withScriptIdentifiers(.object(list))
+    }
+
+    /// How many notes follow `cursor` in the folders and dates of `request`, whatever its query; none without a cursor.
+    private static func noteCount(
+        after cursor: TopoText.Note.FetchRequest.Cursor?,
+        matching request: TopoText.Note.FetchRequest,
+        in snapshot: TopoText.Store.Snapshot
+    ) throws -> Int {
+        var request = request
+        request.query = nil
+        request.limit = TopoText.Note.FetchRequest.maximumLimit
+        request.scanLimit = TopoText.Note.FetchRequest.maximumScanLimit
+        request.cursor = cursor
+        var count = 0
+        while request.cursor != nil {
+            let result = try snapshot.search(request)
+            count += result.notes.count
+            request.cursor = result.nextCursor
+        }
+        return count
+    }
+
+    /// The `coverage` of a `notes_fetch`: NotesCTL's search report, with the same fields.
+    private func coverageValue(
+        scanned: Int,
+        unexamined: Int,
+        returned: Int,
+        scanLimit: Int,
+        resultLimit: Int,
+        stopReason: String,
+        bodyUnavailable: Int,
+        includesRecentlyDeleted: Bool
+    ) async -> Value {
+        var coverage = workspaceQueryCoverage(
+            candidateCount: scanned + unexamined,
+            scanned: scanned,
+            unexamined: unexamined,
+            returned: returned,
+            scanLimit: scanLimit,
+            resultLimit: resultLimit,
+            scanComplete: stopReason == "complete",
+            stopReason: stopReason,
+            bodyUnavailable: bodyUnavailable,
+            sort: "modified"
+        )
+        if includesRecentlyDeleted { coverage["scope"] = "local-notes-with-recently-deleted" }
+        coverage["sync"] = await self.syncStatusValue()
+        return .object(coverage)
     }
 
     private func statisticsResult(includingSync: Bool = false) async throws -> Value {

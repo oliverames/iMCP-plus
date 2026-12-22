@@ -10,6 +10,11 @@
 /// index of its block.
 + (NSArray<NSDictionary *> *)checklistItemsFromBlocks:(NSArray<NSDictionary *> *)blocks;
 
+/// The checklist items that `match` names: those whose whole text it is, ignoring case, or, when there are none,
+/// those that contain it. Ends are trimmed and attachment glyphs dropped. More than one is ambiguous.
+/// The Swift side applies the same rule in a preview (`workspaceResolveChecklistMatch`).
++ (NSArray<NSDictionary *> *)checklistItems:(NSArray<NSDictionary *> *)items matching:(NSString *)match;
+
 /// A digest of a note's saved state: when it was last changed, its text, and every paragraph's
 /// block, which holds its style and checklist state. A guarded write compares it just before
 /// editing.

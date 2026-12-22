@@ -948,6 +948,32 @@ final class NotesFixtureIntegrationTests: XCTestCase {
         XCTAssertNil(whole.objectValue?["description"])
     }
 
+    func testCoverageSaysHowMuchOfTheLibraryASearchExamined() async throws {
+        func coverage(_ arguments: [String: Value]) async throws -> [String: Value] {
+            let result = try await call("notes_fetch", arguments.merging(["coverage": true]) { $1 })
+            return try XCTUnwrap(result.objectValue?["coverage"]?.objectValue)
+        }
+        let whole = try await coverage(["structuredQuery": "checklist:open"])
+        XCTAssertEqual(whole["scanComplete"], true)
+        XCTAssertEqual(whole["stopReason"], "complete")
+        XCTAssertEqual(whole["unexaminedNotes"], 0)
+        XCTAssertEqual(whole["scannedNotes"], whole["candidateNotes"])
+        XCTAssertNotNil(whole["sync"])
+
+        let total = try XCTUnwrap(whole["candidateNotes"]?.intValue)
+        for query: [String: Value] in [["structuredQuery": "checklist:open"], [:]] {
+            let stopped = try await coverage(query.merging(["limit": 1]) { $1 })
+            XCTAssertEqual(stopped["stopReason"], "result_limit")
+            XCTAssertEqual(stopped["scanComplete"], false)
+            XCTAssertEqual(stopped["returnedNotes"], 1)
+            XCTAssertEqual(stopped["candidateNotes"]?.intValue, total)
+            let scanned = try XCTUnwrap(stopped["scannedNotes"]?.intValue)
+            XCTAssertEqual(stopped["unexaminedNotes"]?.intValue, total - scanned)
+        }
+        let plain = try await call("notes_fetch", [:])
+        XCTAssertNil(plain.objectValue?["coverage"])
+    }
+
     func testRecentChangesCanIncludeRecentlyDeletedInCursorOrder() async throws {
         let result = try await call(
             "notes_recent_changes",
@@ -1178,6 +1204,27 @@ final class NotesFixtureIntegrationTests: XCTestCase {
         let coverage = try XCTUnwrap(list.objectValue?["coverage"]?.objectValue)
         XCTAssertEqual(coverage["returnedNotes"], .int(1))
         XCTAssertEqual(coverage["stopReason"], .string("complete"))
+    }
+
+    func testFetchAddsWordCountsOnlyWhenAsked() async throws {
+        func row(_ arguments: [String: Value]) async throws -> [String: Value] {
+            let list = try await call("notes_fetch", arguments)
+            return try XCTUnwrap(
+                list.objectValue?["itemListElement"]?.arrayValue?.compactMap(\.objectValue)
+                    .first { $0["@id"]?.stringValue == Self.groceriesID }
+            )
+        }
+        let plain = try await row([:])
+        XCTAssertNil(plain["wordCount"])
+        XCTAssertNil(plain["charCount"])
+
+        let read = try await call("notes_read", ["id": .string(Self.groceriesID)])
+        let counted = try await row(["wordCounts": .bool(true)])
+        XCTAssertEqual(counted["wordCount"], .int(7))
+        XCTAssertEqual(counted["charCount"], try XCTUnwrap(read.objectValue?["charCount"]))
+        // A filter that reads contents gives the same counts.
+        let filtered = try await row(["minWords": .int(1)])
+        XCTAssertEqual(filtered["charCount"], counted["charCount"])
     }
 
     func testWorkspaceDetailAndMentions() async throws {

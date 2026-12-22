@@ -31,6 +31,8 @@ struct NoteTraits: Sendable, Hashable {
     var tags: [String] = []
     var features: Set<NoteFeature> = []
     var wordCount = 0
+    /// The characters in the note's plain text, as `notes_read` counts them.
+    var charCount = 0
     /// The web addresses in the note's text and link cards, without repeats.
     var links: [String] = []
 
@@ -57,6 +59,7 @@ struct NoteTraits: Sendable, Hashable {
             }
             wordCount += noteWordCount(text)
         }
+        charCount = content.plainText().count
     }
 
     private mutating func record(
@@ -214,12 +217,17 @@ extension TopoText.Note.Attachment.Kind {
 }
 
 extension NoteTraits {
+    /// The counts alone, which `notes_fetch` with `wordCounts` adds to each note.
+    var countProperties: [String: Value] {
+        ["wordCount": .int(wordCount), "charCount": .int(charCount)]
+    }
+
     /// The traits as properties of a note in tool output.
     ///
     /// Tags are not here: a note's `keywords` come from the database's tag
     /// records, which are the same records the tag filter reads.
     var properties: [String: Value] {
-        var object: [String: Value] = ["wordCount": .int(wordCount)]
+        var object = countProperties
         if !features.isEmpty {
             object["has"] = .array(features.map(\.rawValue).sorted().map { .string($0) })
         }
@@ -632,6 +640,8 @@ struct NotesPage<Note: FilterableNote>: Sendable {
     var contents: [TopoText.Note.ID: TopoText.Note.Content] = [:]
     /// Whether the search hit a scan limit before filling the page.
     var stoppedEarly: StoppedEarly?
+    /// How many notes the search examined for this page.
+    var scannedNoteCount = 0
 }
 
 // MARK: - Where a query matched
@@ -773,6 +783,7 @@ func searchNotes<Source: NoteSearchSource>(
         request.scanLimit = min(request.scanLimit, remaining)
         let result = try source.search(request)
         scanned += result.scannedNoteCount
+        page.scannedNoteCount = scanned
         // Unreadable notes are reported whether or not they matched.
         result.unreadableNoteIDs.forEach(noteUnreadable)
         // Tags come from the same records the note's `keywords` come from.

@@ -37,13 +37,15 @@ An attachment's id is `objects[].identifier` in `notes_structure`.
 - **Remove blank lines:** `delete_paragraph` for each, last first. For a long run above one paragraph, pass `operations` instead of `edits`, with `trim_line_breaks_before`. It needs the `revisionBefore` of a dry run.
 - **Add a section in the middle:** `insert_paragraphs` after the paragraph before it. At the end, `notes_append_rich` is simpler.
 - **Make plain lines a checklist:** `set_style` with `checklist`.
+- **Highlight or format the whole note:** `format_text` with `whole_note: true` in place of `paragraph`. With `find`, it looks for the words in the whole note, ignoring case; `occurrence: 1` takes the first.
+- **Add an empty table:** `notes_table` with `create` and no `rows`.
 - **Add a table row:** `notes_table` with `append_rows`. Give one cell for each column; a new table fills short rows with empty cells. Never build the note again to add a row.
 - **Link to another note:** `notes_link`. `format_text` takes other addresses, such as web, mail and phone.
 - **Check an SVG before drawing it:** `insert_drawing` with `svg` and `dryRun: true`. Without a note id it only analyzes the file and lists what would be lost.
 
 ## Checklists, tables and tags
 
-- A checklist item is one line. `notes_checklist` with `add` puts items at the end. With `replace: true`, it replaces the whole list.
+- A checklist item is one line. `notes_checklist` with `add` puts items at the end. With `replace: true`, it replaces the whole list. `set` with `text` also takes a part of an item's text when only one item contains it.
 - Plain text leaves out what is in a table. Read cells with `notes_table` and `get`.
 - A tag is one word. Removing it from a note doesn't delete the tag.
 

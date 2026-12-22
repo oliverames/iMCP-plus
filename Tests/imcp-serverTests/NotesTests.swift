@@ -155,6 +155,7 @@ final class NotesTests: XCTestCase {
         XCTAssertEqual(traits.links, ["https://example.com/docs", "https://example.org/a"])
         // "Trip plan", "Book  and  docs" (tags are not words), "Passport".
         XCTAssertEqual(traits.wordCount, 2 + 3 + 1)
+        XCTAssertEqual(traits.charCount, sample.plainText().count)
     }
 
     func testFilterAppliesEveryCondition() {

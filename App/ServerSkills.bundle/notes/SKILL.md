@@ -21,13 +21,14 @@ These tools change real notes, and a careless rewrite can cost the user an attac
 | Plain text, and the `contentHash` that a change needs | `notes_get` |
 | Each run's font name and size, with its other formatting | `notes_read` with `format: blocks` |
 | Paragraph styles and numbers, objects, and sync state | `notes_structure` with `paragraphs: true` or `blocks: true` |
+| Word and character counts in a list | `notes_fetch` with `wordCounts: true` |
 | Drawings as strokes; for the shapes in a Paper drawing, read it alone | `notes_list_drawings` with `attachmentIdentifier` |
-| Pictures and files | `notes_attachments`, then `notes_attachment_image` or `notes_attachment_bytes` |
+| Pictures, files, and the picture of a Paper drawing | `notes_attachments`, then `notes_attachment_image` or `notes_attachment_bytes` |
 | Tags, folders, accounts | `notes_tags`, `notes_folders`, `notes_accounts` |
 | A recording's transcript | `notes_stored_transcript`, or `notes_transcribe_audio` if there is none |
 | Which features work here | `notes_status` |
 
-- One `notes_fetch` call goes through a limited number of notes. While it returns `nextCursor`, it hasn't finished, so don't say that a note doesn't exist.
+- One `notes_fetch` call goes through a limited number of notes. While it returns `nextCursor`, it hasn't finished, so don't say that a note doesn't exist. `coverage: true` gives the numbers: how many notes there are to search, how many it examined, and how many it couldn't read.
 - Text recognized in images and handwriting can be wrong. Say where it came from.
 - A locked note has no text and no hash. The user has to unlock it in Notes.
 

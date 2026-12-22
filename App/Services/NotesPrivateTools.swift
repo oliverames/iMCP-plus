@@ -345,7 +345,7 @@ enum NotesPrivateTools {
             name: "notes_checklist",
             title: "Note Checklist",
             description:
-                "Work with a note's real checklist items (the tappable circles in Notes). Actions: get (every item with its done state), add (append 1 to 128 one-line items at the end, or with replace: true first remove the existing items and put the new list where the first one was; existing text and styles are otherwise untouched, and an item that holds a tag, link, or attachment refuses a replace; web and mail addresses in the items become tappable links unless linkify is false), and set (mark one item done or not done, chosen by index from 0 or by its exact text). Pass expectedContentHash to add or set to refuse the change if the note changed since it was read, or dryRun: with it nothing is written and the result carries revisionBefore (binding the note, its folder, its text hash, and a digest of the change's own arguments), and passing it back applies only if all still match and the arguments are the previewed ones; a dry run of set also refuses a missing or ambiguous item, or an index past the last item, before anything is minted; a dry run works while Allow tools that make changes is off. Verified by reading the checklist back. add and set need Allow tools that make changes.",
+                "Work with a note's real checklist items (the tappable circles in Notes). Actions: get (every item with its done state), add (append 1 to 128 one-line items at the end, or with replace: true first remove the existing items and put the new list where the first one was; existing text and styles are otherwise untouched, and an item that holds a tag, link, or attachment refuses a replace; web and mail addresses in the items become tappable links unless linkify is false), and set (mark one item done or not done, chosen by index from 0 or by text: the item whose whole text it is, ignoring case, otherwise the only item that contains it; a dry run returns the item it found). Pass expectedContentHash to add or set to refuse the change if the note changed since it was read, or dryRun: with it nothing is written and the result carries revisionBefore (binding the note, its folder, its text hash, and a digest of the change's own arguments), and passing it back applies only if all still match and the arguments are the previewed ones; a dry run of set also refuses a missing or ambiguous item, or an index past the last item, before anything is minted; a dry run works while Allow tools that make changes is off. Verified by reading the checklist back. add and set need Allow tools that make changes.",
             properties: [
                 "action": actions(["get", "add", "set"]),
                 "id": .string(description: idHelp),
@@ -356,7 +356,10 @@ enum NotesPrivateTools {
                 "index": .integer(
                     description: "Checklist item number counted from 0, as get returns it, for set"
                 ),
-                "text": .string(description: "Exact item text, for set, when index is not used"),
+                "text": .string(
+                    description:
+                        "For set, when index is not used: the item's whole text, or a part that only one item contains (case-insensitive)"
+                ),
                 "linkify": .boolean(
                     description:
                         "Make web and mail addresses in the text into links that open when tapped (default true). Notes links an address by itself only while someone types it. A bare domain such as example.com is not linked. Pass false to keep them as plain text",
@@ -401,13 +404,13 @@ enum NotesPrivateTools {
             name: "notes_table",
             title: "Note Table",
             description:
-                "Work with a note's native tables. Actions: get (every table with its cells), create (append a new native table from rows of one-line strings, 1 to 1000 rows of up to 1000 cells and 10,000 cells in all; a short row is filled out with empty cells), append_rows (add rows after the last row of an existing table), insert_rows (add rows before row at, from 0), and set_cell (change one cell's text; empty clears it). append_rows and insert_rows take rows with exactly as many cells as the table has columns. The three edits name the table by table (its number among the note's tables, from 0 in text order; default 0) or attachment (its identifier from notes_structure), need expectedContentHash from notes_get (or revisionBefore from a dry run, which also binds the table), go through Notes' own table code, back up the table's cells first (tableBackup), and read every cell and the note's text back (verified); they return the new contentHash. Pass dryRun: true to an edit to see the table before and after without saving, or to create to preview it (with its row and column counts, after the rows' shape is checked: at most 1000 rows, 1000 columns and 10,000 cells) without writing: both results carry revisionBefore, binding the note and its folder and its text hash, and for create also a digest of the rows, and passing it back applies only if all still match. Addresses in cells become links unless linkify is false. Pass expectedContentHash to create to refuse the change if the note changed since it was read, and folderIdentifier to refuse it unless the note is still in that folder. Every change needs Allow tools that make changes; a dry run of create works while they are off.",
+                "Work with a note's native tables. Actions: get (every table with its cells), create (append a new native table from rows of one-line strings, or an empty table of two rows and two columns when rows is left out; 1 to 1000 rows of up to 1000 cells and 10,000 cells in all; a short row is filled out with empty cells), append_rows (add rows after the last row of an existing table), insert_rows (add rows before row at, from 0), and set_cell (change one cell's text; empty clears it). append_rows and insert_rows take rows with exactly as many cells as the table has columns. The three edits name the table by table (its number among the note's tables, from 0 in text order; default 0) or attachment (its identifier from notes_structure), need expectedContentHash from notes_get (or revisionBefore from a dry run, which also binds the table), go through Notes' own table code, back up the table's cells first (tableBackup), and read every cell and the note's text back (verified); they return the new contentHash. Pass dryRun: true to an edit to see the table before and after without saving, or to create to preview it (with its row and column counts, after the rows' shape is checked: at most 1000 rows, 1000 columns and 10,000 cells) without writing: both results carry revisionBefore, binding the note and its folder and its text hash, and for create also a digest of the rows, and passing it back applies only if all still match. Addresses in cells become links unless linkify is false. Pass expectedContentHash to create to refuse the change if the note changed since it was read, and folderIdentifier to refuse it unless the note is still in that folder. Every change needs Allow tools that make changes; a dry run of create works while they are off.",
             properties: [
                 "action": actions(["get", "create", "append_rows", "insert_rows", "set_cell"]),
                 "id": .string(description: idHelp),
                 "rows": .array(
                     description:
-                        "create, append_rows, insert_rows: cell text, row by row; every row the same length; no tabs or line breaks",
+                        "create, append_rows, insert_rows: cell text, row by row; every row the same length; no tabs or line breaks. create without rows makes an empty table",
                     items: .array(items: .string())
                 ),
                 "table": .integer(
@@ -562,7 +565,7 @@ enum NotesPrivateTools {
             name: "notes_list_drawings",
             title: "Read Note Drawings",
             description:
-                "Read a note's drawings as vector strokes: every classic PencilKit drawing (com.apple.drawing) and Paper drawing (com.apple.paper) in body order, one entry per attachment with its identifier, kind, strokeCount, and strokes (each stroke's inkType, color as red/green/blue from 0 to 255 and alpha from 0 to 1, width, and points with x, y, width, opacity, and force). Each entry that carries strokes also has svg, and the result's svg joins those documents in body order with drawingCount. Pass attachmentIdentifier to read one drawing only. Classic drawings decode in full. Paper drawings decode through NotesShared's drawings helper, which carries strokes but not Paper shapes, so a Paper entry with strokes is marked vectorDecode strokes-only and one with none is marked raster-fallback. A Paper drawing read alone with attachmentIdentifier also carries pdfBase64, NotesShared's fallback PDF of the whole drawing, when NotesShared makes one, and the shapes that PDF draws: each one's shape (rectangle, ellipse, line, or path), frame, svgPath, fill, stroke, and lineWidth, with shapeCount and shapesSvg, the shapes alone as SVG. They are placed on the PDF's page (shapesPage), which need not match the strokes' coordinates, so svg holds strokes only. vectorDecode is then strokes+shapes or shapes-only, and shapesIncomplete marks a PDF with text or other content that is not read as a shape. A raster-fallback entry carries the PDF whenever it can be made, and otherwise an error. A fallback picture is never returned as SVG. This is iMCP+'s own answer to the Notes engine's drawing and paper read commands, including their --svg forms, which it replaces. Requires Private Notes features.",
+                "Read a note's drawings as vector strokes: every classic PencilKit drawing (com.apple.drawing) and Paper drawing (com.apple.paper) in body order, one entry per attachment with its identifier, kind, strokeCount, and strokes (each stroke's inkType, color as red/green/blue from 0 to 255 and alpha from 0 to 1, width, and points with x, y, width, opacity, and force). Each entry that carries strokes also has svg, and the result's svg joins those documents in body order with drawingCount. Pass attachmentIdentifier to read one drawing only. Classic drawings decode in full. Paper drawings decode through NotesShared's drawings helper, which carries strokes but not Paper shapes, so a Paper entry with strokes is marked vectorDecode strokes-only and one with none is marked raster-fallback. A Paper drawing read alone with attachmentIdentifier also carries pdfBase64, NotesShared's fallback PDF of the whole drawing, when NotesShared makes one, and the shapes that PDF draws: each one's shape (rectangle, ellipse, line, or path), frame, svgPath, fill, stroke, and lineWidth, with shapeCount and shapesSvg, the shapes alone as SVG. They are placed on the PDF's page (shapesPage), which need not match the strokes' coordinates, so svg holds strokes only. vectorDecode is then strokes+shapes or shapes-only, and shapesIncomplete marks a PDF with text or other content that is not read as a shape. A raster-fallback entry carries the PDF whenever it can be made, and otherwise an error. A fallback picture is never returned as SVG; notes_attachment_image returns the picture Notes keeps of a drawing. This is iMCP+'s own answer to the Notes engine's drawing and paper read commands, including their --svg forms, which it replaces. Requires Private Notes features.",
             properties: [
                 "id": .string(description: idHelp),
                 "attachmentIdentifier": .string(
@@ -764,7 +767,7 @@ enum NotesPrivateTools {
             properties: [
                 "op": .string(
                     description:
-                        "replace_text (find or range, with), delete_text (find or range), insert_text (text and one of before, after, start_of_paragraph, end_of_paragraph, offset), replace_paragraph (paragraph, with), delete_paragraph (paragraph, through), insert_paragraphs (paragraphs, position), set_checked (paragraph, checked), set_style (paragraph, style, clear_bold: changes a paragraph's style, in any paragraph, also one that holds an attachment), format_text (paragraph, optional find and occurrence, and bold, italic, underline, strikethrough as true or false, and link as an address or null: changes the formatting or link of the paragraph's text or of one match in it), set_cell (table or attachment, row, column, text), insert_rows (table or attachment, rows, at), delete_row (table or attachment, and row, or key and value), delete_attachment (attachment), move_attachment (attachment, paragraph, place), insert_attachment (path, or base64 with filename; optional paragraph and place), insert_drawing (svg, or drawing, with allow_svg_loss and svg_analysis_digest for svg), prune_table (orphan_attachment, visible_table). The last eight go alone, one per call",
+                        "replace_text (find or range, with), delete_text (find or range), insert_text (text and one of before, after, start_of_paragraph, end_of_paragraph, offset), replace_paragraph (paragraph, with), delete_paragraph (paragraph, through), insert_paragraphs (paragraphs, position), set_checked (paragraph, checked), set_style (paragraph, style, clear_bold: changes a paragraph's style, in any paragraph, also one that holds an attachment), format_text (paragraph, or whole_note true for the whole note with its title, optional find and occurrence, and bold, italic, underline, strikethrough as true or false, and link as an address or null: changes the formatting or link of that text or of one match in it), set_cell (table or attachment, row, column, text), insert_rows (table or attachment, rows, at), delete_row (table or attachment, and row, or key and value), delete_attachment (attachment), move_attachment (attachment, paragraph, place), insert_attachment (path, or base64 with filename; optional paragraph and place), insert_drawing (svg, or drawing, with allow_svg_loss and svg_analysis_digest for svg), prune_table (orphan_attachment, visible_table). The last eight go alone, one per call",
                     enum: NotesEdit.opProperties.keys.sorted().map { .string($0) }
                 ),
                 "find": .string(description: "replace_text and delete_text: the text to find"),
@@ -884,6 +887,10 @@ enum NotesPrivateTools {
                 "clear_bold": .boolean(
                     description:
                         "set_style: also remove bold from the paragraph's text, as a heading that is also bold looks doubled"
+                ),
+                "whole_note": .boolean(
+                    description:
+                        "format_text, instead of paragraph: true to format all of the note's text, its title included. With find, the text is looked for in the whole note, ignoring case, and occurrence counts its matches there"
                 ),
                 "bold": .boolean(description: "format_text: true to make the text bold, false to remove bold"),
                 "italic": .boolean(description: "format_text: true to make the text italic, false to remove italic"),
@@ -1039,6 +1046,7 @@ enum NotesPrivateTools {
                         "Make web and mail addresses in the text into links that open when tapped (default true). Notes links an address by itself only while someone types it. A bare domain such as example.com is not linked. Pass false to keep them as plain text",
                     default: true
                 ),
+                "scopeGuard": NotesOrganizeTools.scopeGuardValue,
             ],
             required: [],
             defaults: defaults
@@ -1082,6 +1090,7 @@ enum NotesPrivateTools {
                     description:
                         "The same current query as ifCurrentQueryJSON, as JSON text, under the spelling the Notes engine took"
                 ),
+                "scopeGuard": NotesOrganizeTools.scopeGuardValue,
             ],
             required: [],
             defaults: defaults
