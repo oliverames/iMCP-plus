@@ -1,5 +1,7 @@
+import CoreServices
 import Foundation
 import XCTest
+import os
 
 /// These tests use a stand-in for `NSWorkspace` and a sleep that only ends when a test says so,
 /// so nothing real opens or quits.
@@ -330,5 +332,35 @@ private final class LockedFlag: @unchecked Sendable {
     var value: Bool {
         get { lock.withLock { stored } }
         set { lock.withLock { stored = newValue } }
+    }
+}
+
+final class AutomationPermissionTests: XCTestCase {
+    func testAWedgedAppIsGivenUpOnAndHoldsOneCall() async {
+        let release = DispatchSemaphore(value: 0)
+        let calls = OSAllocatedUnfairLock(initialState: 0)
+        let permission = AutomationPermission(timeLimit: .milliseconds(50)) { _ in
+            calls.withLock { $0 += 1 }
+            release.wait()
+            return noErr
+        }
+        for _ in 0 ..< 3 {
+            let status = await permission.status(of: "com.example.wedged")
+            XCTAssertNil(status)
+        }
+        XCTAssertEqual(calls.withLock { $0 }, 1)
+        release.signal()
+    }
+
+    func testEveryCallerGetsTheAnswer() async {
+        let permission = AutomationPermission(timeLimit: .seconds(30)) { _ in
+            Thread.sleep(forTimeInterval: 0.05)
+            return OSStatus(errAEEventNotPermitted)
+        }
+        let answers = await withTaskGroup(of: OSStatus?.self) { group in
+            for _ in 0 ..< 5 { group.addTask { await permission.status(of: "com.example.app") } }
+            return await group.reduce(into: [OSStatus?]()) { $0.append($1) }
+        }
+        XCTAssertEqual(answers, Array(repeating: OSStatus(errAEEventNotPermitted), count: 5))
     }
 }

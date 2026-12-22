@@ -375,3 +375,62 @@ final class RunningCalls: @unchecked Sendable {
         )
     }
 }
+
+/// Reads, without asking the person, whether iMCP may control an app.
+///
+/// macOS can hold the check for as long as the app is wedged, so callers wait for a limited time (#122).
+/// Checks of one app share one call, so a wedged app holds one thread and not one for each check.
+final class AutomationPermission: Sendable {
+    static let shared = AutomationPermission()
+
+    private typealias Waiter = CheckedContinuation<OSStatus?, Never>
+
+    /// The callers waiting for each app that is being checked.
+    private let waiting = OSAllocatedUnfairLock<[String: [UUID: Waiter]]>(initialState: [:])
+    private let timeLimit: Duration
+    private let determine: @Sendable (String) -> OSStatus
+
+    init(
+        timeLimit: Duration = .seconds(3),
+        determine: @escaping @Sendable (String) -> OSStatus = { AutomationPermission.determine($0, asking: false) }
+    ) {
+        self.timeLimit = timeLimit
+        self.determine = determine
+    }
+
+    /// What macOS answered, or nil if it didn't answer in time.
+    func status(of bundleID: String) async -> OSStatus? {
+        let id = UUID()
+        return await withCheckedContinuation { (continuation: Waiter) in
+            let isFirst = waiting.withLock { waiting in
+                defer { waiting[bundleID, default: [:]][id] = continuation }
+                return waiting[bundleID] == nil
+            }
+            if isFirst {
+                DispatchQueue.global(qos: .userInitiated).async { [self] in
+                    let status = determine(bundleID)
+                    let waiters = waiting.withLock { $0.removeValue(forKey: bundleID) } ?? [:]
+                    for waiter in waiters.values { waiter.resume(returning: status) }
+                }
+            }
+            Task { [self] in
+                try? await Task.sleep(for: timeLimit)
+                // The app's entry stays while the call runs, so that later checks join it.
+                waiting.withLock { $0[bundleID]?.removeValue(forKey: id) }?.resume(returning: nil)
+            }
+        }
+    }
+
+    /// Blocks until macOS answers. With `asking`, that is until the person answers its prompt.
+    static func determine(_ bundleID: String, asking: Bool) -> OSStatus {
+        let descriptor = NSAppleEventDescriptor(bundleIdentifier: bundleID)
+        return withExtendedLifetime(descriptor) {
+            AEDeterminePermissionToAutomateTarget(
+                descriptor.aeDesc,
+                AEEventClass(typeWildCard),
+                AEEventID(typeWildCard),
+                asking
+            )
+        }
+    }
+}

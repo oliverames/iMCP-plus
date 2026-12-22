@@ -470,8 +470,7 @@ struct MailPermissions: Equatable, Sendable {
 /// Reads the permission states above for `mail_status`. Neither probe prompts:
 /// Full Disk Access is a plain open attempt (the same protected path
 /// `SystemPermissions` probes), and Automation is
-/// `AEDeterminePermissionToAutomateTarget` with `askPermission` false, the way
-/// `SystemPermissions` reads it off the main thread. Mail's own folder reads
+/// ``AutomationPermission``, as `SystemPermissions` reads it. Mail's own folder reads
 /// need neither — they run under the granted bookmark — but every native
 /// write drives Mail by Apple events, so the Automation state is what a
 /// caller needs before writing.
@@ -489,25 +488,12 @@ enum MailSystemPermissions {
     static func automationMail() async -> String { await automation(of: "com.apple.mail") }
 
     static func automation(of bundleIdentifier: String) async -> String {
-        let status = await withCheckedContinuation { (continuation: CheckedContinuation<OSStatus, Never>) in
-            DispatchQueue.global(qos: .userInitiated).async {
-                let descriptor = NSAppleEventDescriptor(bundleIdentifier: bundleIdentifier)
-                let status = withExtendedLifetime(descriptor) {
-                    AEDeterminePermissionToAutomateTarget(
-                        descriptor.aeDesc,
-                        AEEventClass(typeWildCard),
-                        AEEventID(typeWildCard),
-                        false
-                    )
-                }
-                continuation.resume(returning: status)
-            }
-        }
+        let status = await AutomationPermission.shared.status(of: bundleIdentifier)
         return switch status {
         case 0: "authorized"
         case -1743: "denied"  // errAEEventNotPermitted
         case -1744: "undetermined"  // errAEEventWouldRequireUserConsent
-        default: "not-checked"  // The app is not running, or no answer macOS will give unasked
+        default: "not-checked"  // The app is not running, or macOS gave no answer unasked or in time
         }
     }
 }

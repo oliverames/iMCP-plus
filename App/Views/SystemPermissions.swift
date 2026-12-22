@@ -22,7 +22,8 @@ enum SystemPermissions {
             }
         case .automation(let target):
             guard isRunning(target) else { return .notChecked }
-            return PermissionState(automationStatus: await automationStatus(target, asking: false)) ?? .notChecked
+            guard let status = await AutomationPermission.shared.status(of: target.rawValue) else { return .notChecked }
+            return PermissionState(automationStatus: status) ?? .notChecked
         }
     }
 
@@ -64,10 +65,10 @@ enum SystemPermissions {
         do {
             try await AppLauncher.shared.withApp(target.rawValue) {
                 // An app that just opened can take a moment to receive Apple events.
-                var status = await automationStatus(target, asking: true)
+                var status = await askForAutomation(target)
                 for _ in 0 ..< 20 where PermissionState(automationStatus: status) == .notChecked {
                     try await Task.sleep(for: .milliseconds(250))
-                    status = await automationStatus(target, asking: true)
+                    status = await askForAutomation(target)
                 }
                 switch PermissionState(automationStatus: status) {
                 case .granted, .denied, .notDetermined: return
@@ -82,20 +83,11 @@ enum SystemPermissions {
         }
     }
 
-    /// The call blocks while macOS shows its prompt, so it runs off the main thread.
-    private static func automationStatus(_ target: EnginePermission.AutomationTarget, asking: Bool) async -> OSStatus {
+    /// The call blocks while macOS shows its prompt, so it runs off the main thread, with no time limit.
+    private static func askForAutomation(_ target: EnginePermission.AutomationTarget) async -> OSStatus {
         await withCheckedContinuation { continuation in
             DispatchQueue.global(qos: .userInitiated).async {
-                let descriptor = NSAppleEventDescriptor(bundleIdentifier: target.rawValue)
-                let status = withExtendedLifetime(descriptor) {
-                    AEDeterminePermissionToAutomateTarget(
-                        descriptor.aeDesc,
-                        AEEventClass(typeWildCard),
-                        AEEventID(typeWildCard),
-                        asking
-                    )
-                }
-                continuation.resume(returning: status)
+                continuation.resume(returning: AutomationPermission.determine(target.rawValue, asking: true))
             }
         }
     }

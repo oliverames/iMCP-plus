@@ -25,7 +25,7 @@ final class MessageService: NSObject, Service, NSOpenSavePanelDelegate {
     private let drafts: MessageDrafts
     private let defaults: UserDefaults
     /// Rejects a known Automation denial before the person is asked.
-    private let automationCheck: @Sendable () throws -> Void
+    private let automationCheck: @Sendable () async throws -> Void
     /// Puts a file where Messages can read it. Tests replace it so that no helper is needed.
     private let stager: AttachmentStager
 
@@ -33,7 +33,9 @@ final class MessageService: NSObject, Service, NSOpenSavePanelDelegate {
         confirmer: any OutboundConfirming = MacOutboundConfirmer(),
         drafts: MessageDrafts = .shared,
         defaults: UserDefaults = .standard,
-        automationCheck: @escaping @Sendable () throws -> Void = { try MessageService.checkAutomationPermission() },
+        automationCheck: @escaping @Sendable () async throws -> Void = {
+            try await MessageService.checkAutomationPermission()
+        },
         stager: AttachmentStager = .helper
     ) {
         self.confirmer = confirmer
@@ -606,7 +608,7 @@ final class MessageService: NSObject, Service, NSOpenSavePanelDelegate {
         let approvedChat = try self.chatDetails(for: request)
         let target = try Self.resolvedTarget(for: request, chat: approvedChat)
         if let shown, shown != target { throw DraftChanged() }
-        try self.automationCheck()
+        try await self.automationCheck()
         var result = try await Self.send(
             request,
             identity: Self.sendIdentity(for: request, target: target, chat: approvedChat),
@@ -806,7 +808,7 @@ final class MessageService: NSObject, Service, NSOpenSavePanelDelegate {
             let request = try AttachmentSendRequest(arguments: arguments)
             let approvedChat = try self.chatDetails(for: request.destinationRequest)
             let target = try Self.resolvedTarget(for: request.destinationRequest, chat: approvedChat)
-            try self.automationCheck()
+            try await self.automationCheck()
             var result = try await self.confirmer.approve(
                 Self.explaining(
                     Self.confirmation(for: request, target: target, clientName: ToolCallContext.clientName),
@@ -2651,15 +2653,9 @@ extension MessageService {
     /// Rejects a known Automation denial before confirmation.
     /// Other results allow confirmation to proceed;
     /// macOS can ask for permission when the Apple event is sent.
-    fileprivate static func checkAutomationPermission() throws {
-        let target = NSAppleEventDescriptor(bundleIdentifier: messagesBundleIdentifier)
-        let status = AEDeterminePermissionToAutomateTarget(
-            target.aeDesc,
-            AEEventClass(typeWildCard),
-            AEEventID(typeWildCard),
-            false
-        )
-        if status == errAEEventNotPermitted {
+    fileprivate static func checkAutomationPermission() async throws {
+        let status = await AutomationPermission.shared.status(of: messagesBundleIdentifier)
+        if status == OSStatus(errAEEventNotPermitted) {
             throw SendError.notAuthorized
         }
     }
