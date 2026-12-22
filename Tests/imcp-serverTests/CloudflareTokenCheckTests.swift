@@ -185,7 +185,8 @@ final class CloudflareIngressTests: XCTestCase {
               "ingress":[
                 {"hostname":"imcp.example.com","path":"/api/*","service":"http://localhost:9",
                  "originRequest":{"noTLSVerify":true}},
-                {"hostname":"imcp.example.com","service":"http://localhost:old"},
+                {"hostname":"imcp.example.com","service":"http://localhost:old",
+                 "originRequest":{"disableChunkedEncoding":true,"keepAliveTimeout":90}},
                 {"hostname":"other.example.com","service":"http://localhost:5",
                  "originRequest":{"httpHostHeader":"x"}},
                 {"service":"http_status:418"}
@@ -221,6 +222,10 @@ final class CloudflareIngressTests: XCTestCase {
         )
         XCTAssertEqual((rules[0]["originRequest"] as? [String: Bool])?["noTLSVerify"], true)
         XCTAssertEqual((rules[2]["originRequest"] as? [String: String])?["httpHostHeader"], "x")
+        let ownRequest = try XCTUnwrap(rules[1]["originRequest"] as? [String: Any])
+        XCTAssertEqual(ownRequest["disableChunkedEncoding"] as? Bool, true)
+        // cloudflared lets go of an idle connection before this Mac closes it.
+        XCTAssertLessThan(.seconds(try XCTUnwrap(ownRequest["keepAliveTimeout"] as? Int)), FunnelPolicy.idleTimeout)
     }
 
     func testANewTunnelWithANullConfigGetsTheRuleAndACatchAll() async throws {

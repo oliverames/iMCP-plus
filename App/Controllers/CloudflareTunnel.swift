@@ -346,6 +346,11 @@ struct CloudflareAPIClient: Sendable {
         )
     }
 
+    /// How long `cloudflared` keeps an idle connection to this Mac. It has to be shorter than
+    /// `FunnelPolicy.idleTimeout`: a request sent on a connection that the Mac is closing fails, and one that
+    /// changes something isn't sent again.
+    static let keepAliveSeconds = 45
+
     /// Adds this hostname's rule to the tunnel's ingress without disturbing the rest of the
     /// configuration. The configuration is read and written back as raw JSON, so each rule's
     /// `path` and `originRequest`, the top-level `originRequest` and `warp-routing`, and any
@@ -399,14 +404,21 @@ struct CloudflareAPIClient: Sendable {
             ?? .object(["service": .string("http_status:404")])
         if let catchAllIndex { rules.remove(at: catchAllIndex) }
 
-        // Drop this hostname's old catch-for-the-host rule, but keep its path-specific rules.
+        // Replace this hostname's old catch-for-the-host rule, but keep its fields and the path-specific rules.
+        var rule: [String: CloudflareJSON] = [:]
+        if case .object(let fields)? = rules.first(where: { hostName(of: $0) == normalizedHost && !hasPath($0) }) {
+            rule = fields
+        }
+        rule["hostname"] = .string(hostname)
+        rule["service"] = .string(serviceURL)
+        var originRequest: [String: CloudflareJSON] = [:]
+        if case .object(let fields)? = rule["originRequest"] { originRequest = fields }
+        originRequest["keepAliveTimeout"] = .int(Self.keepAliveSeconds)
+        rule["originRequest"] = .object(originRequest)
         rules.removeAll { hostName(of: $0) == normalizedHost && !hasPath($0) }
         // The new rule goes after the host's path rules, which cloudflared must match first.
         let insertAt = rules.lastIndex { hostName(of: $0) == normalizedHost }.map { $0 + 1 } ?? 0
-        rules.insert(
-            .object(["hostname": .string(hostname), "service": .string(serviceURL)]),
-            at: insertAt
-        )
+        rules.insert(.object(rule), at: insertAt)
         rules.append(catchAll)
 
         config["ingress"] = .array(rules)
