@@ -412,7 +412,7 @@ private let reminderProperties: OrderedDictionary<String, JSONSchema> = [
     ),
     "alarm": .string(
         description:
-            "One alarm, as one entry of alarms: 15m, 1h, 1d before the due date, or a date such as 2026-05-27 09:30. Not together with alarms."
+            "One alarm at a time: 15m, 1h, or 1d before the due date, or a date such as 2026-05-27 09:30. On an update it replaces only the time alarms, so location alarms stay, and clear removes the time alarms. Not together with alarms or a location alarm."
     ),
     "location_address": .string(
         description:
@@ -764,9 +764,10 @@ final class RemindersService: Service {
                         "That list is not a Groceries list, so grocery categorization cannot apply. Nothing was created."
                 )
             }
+            let change = try await self.preparedChange(arguments, of: reminder)
             if let replay = try self.reserveJournal(journal) { return replay }
 
-            try await self.apply(arguments, to: reminder)
+            change()
 
             // Save the reminder
             try self.eventStore.save(reminder, commit: true)
@@ -1038,19 +1039,9 @@ final class RemindersService: Service {
                 needsClone = hasSubtasks || destinationShared
             }
             if needsClone {
-                let changeKeys: Set<String> = [
-                    "title", "notes", "url", "start", "due", "priority", "alarms", "recurrence",
-                    "completed", "completion_date", "location_alarm",
-                ]
-                let hasOtherChanges = arguments.keys.contains {
-                    changeKeys.contains($0)
-                }
-                if hasOtherChanges {
-                    // Try the changes on the original without saving, so that a bad value is
-                    // refused before anything moves.
-                    defer { reminder.rollback() }
-                    try await self.apply(arguments, to: reminder)
-                }
+                let hasOtherChanges = !Self.eventKitChangeKeys.isDisjoint(with: arguments.keys)
+                // A bad value is refused before anything moves.
+                _ = try await self.preparedChange(arguments, of: reminder)
                 if let replay = try self.reserveJournal(journal) { return replay }
                 let before = await self.snapshotLines(reminder)
                 let cloned = try await RemindersPrivate.run(
@@ -1126,8 +1117,9 @@ final class RemindersService: Service {
                 return result
             }
 
+            let change = try await self.preparedChange(arguments, of: reminder)
             if let replay = try self.reserveJournal(journal) { return replay }
-            try await self.apply(arguments, to: reminder)
+            change()
 
             if let targetList {
                 reminder.calendar = targetList
@@ -2505,7 +2497,14 @@ final class RemindersService: Service {
         return title
     }
 
+    /// The arguments that change a reminder's EventKit fields.
+    static let eventKitChangeKeys: Set<String> = [
+        "title", "notes", "url", "start", "due", "priority", "alarm", "alarms", "recurrence",
+        "completed", "completion_date", "location_alarm",
+    ]
+
     /// Folds the alarm and location sugar arguments into `alarms` (create) or `location_alarm` (update).
+    /// An update keeps `alarm`, which changes only the time alarms the reminder already has.
     /// Runs before validation reads anything, so a conflict changes nothing.
     static func applyingAlarmSugar(
         _ arguments: [String: Value],
@@ -2519,12 +2518,14 @@ final class RemindersService: Service {
                     message: "Pass alarm or alarms, not both."
                 )
             }
-            out["alarms"] = .array([alarm])
-            out.removeValue(forKey: "alarm")
+            if !isUpdate {
+                out["alarms"] = .array([alarm])
+                out.removeValue(forKey: "alarm")
+            }
         }
         let locationKeys = ["location_address", "location_title", "latitude", "longitude", "radius", "proximity"]
         guard locationKeys.contains(where: { out[$0] != nil }) else { return out }
-        if out["alarms"] != nil || out["location_alarm"] != nil {
+        if out["alarm"] != nil || out["alarms"] != nil || out["location_alarm"] != nil {
             throw RemindersInputError(
                 code: "invalid_arguments",
                 message:
@@ -2928,7 +2929,8 @@ final class RemindersService: Service {
                 else {
                     throw RemindersInputError(
                         code: "duplicate",
-                        message: "A section named \"\(newName)\" already exists in that smart list. Pass section to use it."
+                        message:
+                            "A section named \"\(newName)\" already exists in that smart list. Pass section to use it."
                     )
                 }
                 fields.smartSectionIDs = sections.compactMap { $0["id"] as? String }
@@ -3065,9 +3067,7 @@ final class RemindersService: Service {
             _ = try Self.dateComponentsChange(ek["start"], description: "start", calendar: localCalendar)
             _ = try Self.priorityChange(ek["priority"])
             _ = try Self.urlChange(ek["url"])
-            if case .array(let alarms) = ek["alarms"] {
-                for alarm in alarms { _ = try Self.parsedAlarm(from: alarm) }
-            }
+            try Self.validateScheduling(ek)
             var subtask = SubtaskFields(title: title, ekArguments: ek)
             if object["tags"] != nil {
                 subtask.tags = try Self.cleanedTags(
@@ -4324,14 +4324,7 @@ final class RemindersService: Service {
         _ = try Self.dateComponentsChange(ek["start"], description: "start", calendar: Self.localCalendar)
         _ = try Self.priorityChange(ek["priority"])
         _ = try Self.urlChange(ek["url"])
-        if case .string(let spec) = ek["recurrence"] {
-            _ = try RemindersQuery.parseRecurrence(spec)
-        } else if case .object(let config) = ek["recurrence"] {
-            _ = try Self.recurrenceRule(from: config)
-        }
-        if case .array(let alarms) = ek["alarms"] {
-            for alarm in alarms { _ = try Self.parsedAlarm(from: alarm) }
-        }
+        try Self.validateScheduling(ek)
         if let flagged = item["flagged"], flagged != .null, case .bool = flagged {
         } else if item["flagged"] != nil
             && item["flagged"] != .null
@@ -4889,11 +4882,17 @@ final class RemindersService: Service {
     }
 
     /// Applies optional properties from tool arguments to a reminder.
+    private func apply(_ arguments: [String: Value], to reminder: EKReminder) async throws {
+        try await preparedChange(arguments, of: reminder)()
+    }
+
+    /// The change that optional properties from tool arguments make to a reminder, ready to run.
     /// A `null` value clears the corresponding property. Everything is
     /// parsed and validated before the reminder is touched: EventKit retains
     /// unsaved mutations in its shared store, so an error halfway through
     /// would otherwise be committed by the next successful save.
-    private func apply(_ arguments: [String: Value], to reminder: EKReminder) async throws {
+    /// It also runs before an operation_id is reserved, so a refused call can be corrected and sent again.
+    func preparedChange(_ arguments: [String: Value], of reminder: EKReminder) async throws -> () -> Void {
         let newTitle = try arguments["title"].map { try Self.requiredTitle($0, of: "reminder") }
 
         let newNotes = try Self.stringChange(arguments["notes"], description: "notes")
@@ -4909,60 +4908,23 @@ final class RemindersService: Service {
         let newDue = try Self.dueChange(arguments["due"], calendar: calendar)
         let newPriority = try Self.priorityChange(arguments["priority"])
         let newCompleted = try Self.boolChange(arguments["completed"], description: "completed")
-        let newRecurrence: PropertyChange<EKRecurrenceRule>
-        switch arguments["recurrence"] {
-        case nil:
-            newRecurrence = .absent
-        case .object(let recurrence):
-            newRecurrence = .set(try Self.recurrenceRule(from: recurrence))
-        case .string(let spec):
-            switch try RemindersQuery.parseRecurrence(spec) {
-            case .clear: newRecurrence = .clear
-            case .rule(let rule): newRecurrence = .set(Self.recurrenceRule(from: rule))
-            }
-        case .null:
-            newRecurrence = .clear
-        default:
-            // inputSchema is advertised, not enforced: a recurrence value
-            // of any other shape is an error, not a silently non-recurring
-            // reminder.
-            throw NSError(
-                domain: "RemindersError",
-                code: 2,
-                userInfo: [
-                    NSLocalizedDescriptionKey:
-                        "Recurrence must be a spec string, an object, or null."
-                ]
-            )
-        }
+        let newRecurrence = try Self.recurrenceChange(arguments["recurrence"])
 
-        // inputSchema is advertised, not enforced: a present value with the
-        // wrong shape is an error, not a silent no-op.
         var newAlarms: PropertyChange<[EKAlarm]>
-        switch arguments["alarms"] {
-        case .array(let alarmConfigs):
-            // Parse every alarm before building any,
-            // so that an invalid alarm fails
-            // before a Maps search runs for another.
-            let parsedAlarms = try alarmConfigs.map(Self.parsedAlarm(from:))
+        // Parse every alarm before building any,
+        // so that an invalid alarm fails
+        // before a Maps search runs for another.
+        switch try Self.alarmsChange(arguments["alarms"]) {
+        case .set(let parsedAlarms):
             var alarms: [EKAlarm] = []
             for parsedAlarm in parsedAlarms {
                 alarms.append(try await Self.makeAlarm(from: parsedAlarm))
             }
             newAlarms = .set(alarms)
-        case .null:
+        case .clear:
             newAlarms = .set([])
-        case nil:
+        case .absent:
             newAlarms = .absent
-        default:
-            throw NSError(
-                domain: "RemindersError",
-                code: 2,
-                userInfo: [
-                    NSLocalizedDescriptionKey:
-                        "Alarms must be an array of alarm configurations or null."
-                ]
-            )
         }
 
         // A location alarm edit replaces only the location alarms, so the time alarms stay.
@@ -4998,6 +4960,20 @@ final class RemindersService: Service {
                 message: "Pass alarms or location_alarm, not both. alarms replaces every alarm."
             )
         }
+        if arguments["alarm"] != nil {
+            guard arguments["alarms"] == nil, arguments["location_alarm"] == nil else {
+                throw RemindersInputError(
+                    code: "alarms_conflict",
+                    message: "Pass alarm, alarms, or location_alarm, only one of them."
+                )
+            }
+            let alarm: EKAlarm?
+            switch try Self.timeAlarmChange(arguments["alarm"]) {
+            case .set(let parsed): alarm = try await Self.makeAlarm(from: parsed)
+            case .clear, .absent: alarm = nil
+            }
+            newAlarms = .set((reminder.alarms ?? []).filter(Self.isLocationAlarm) + (alarm.map { [$0] } ?? []))
+        }
         switch locationEdit {
         case .absent: break
         case .clear:
@@ -5032,20 +5008,11 @@ final class RemindersService: Service {
         case .clear: finalHasRecurrence = false
         case .absent: finalHasRecurrence = !(reminder.recurrenceRules ?? []).isEmpty
         }
-        if finalHasRecurrence, finalDue == nil {
-            throw RemindersInputError(
-                code: "repeating_reminder_requires_due_date",
-                message: "A repeating reminder needs a due date. Nothing was changed."
-            )
-        }
+        if finalHasRecurrence, finalDue == nil { throw Self.repeatNeedsDueDate }
         if case .set(let alarms) = newAlarms, finalDue == nil,
             alarms.contains(where: Self.isRelative)
         {
-            throw RemindersInputError(
-                code: "relative_alarm_requires_due_date",
-                message:
-                    "A relative alarm counts back from the due date, so the reminder needs one. Use an absolute alarm or set a due date."
-            )
+            throw Self.relativeAlarmNeedsDueDate
         }
         if case .absent = newAlarms, let carried = Self.carriedAlarms(of: reminder, newDue: newDue, calendar: calendar)
         {
@@ -5077,51 +5044,147 @@ final class RemindersService: Service {
             }
         }
 
-        if let newTitle { reminder.title = newTitle }
+        let finalAlarms = newAlarms
+        return {
+            if let newTitle { reminder.title = newTitle }
 
-        switch newNotes {
-        case .set(let notes): reminder.notes = notes
-        case .clear: reminder.notes = nil
-        case .absent: break
-        }
+            switch newNotes {
+            case .set(let notes): reminder.notes = notes
+            case .clear: reminder.notes = nil
+            case .absent: break
+            }
 
-        switch newURL {
-        case .set(let url): reminder.url = url
-        case .clear: reminder.url = nil
-        case .absent: break
-        }
+            switch newURL {
+            case .set(let url): reminder.url = url
+            case .clear: reminder.url = nil
+            case .absent: break
+            }
 
-        switch newStart {
-        case .set(let components): reminder.startDateComponents = components
-        case .clear: reminder.startDateComponents = nil
-        case .absent: break
-        }
+            switch newStart {
+            case .set(let components): reminder.startDateComponents = components
+            case .clear: reminder.startDateComponents = nil
+            case .absent: break
+            }
 
-        switch newDue {
-        case .set(let components): reminder.dueDateComponents = components
-        case .clear: reminder.dueDateComponents = nil
-        case .absent: break
-        }
+            switch newDue {
+            case .set(let components): reminder.dueDateComponents = components
+            case .clear: reminder.dueDateComponents = nil
+            case .absent: break
+            }
 
-        if case .set(let priority) = newPriority {
-            reminder.priority = priority
-        }
+            if case .set(let priority) = newPriority {
+                reminder.priority = priority
+            }
 
-        if case .set(let alarms) = newAlarms {
-            reminder.alarms = alarms
-        }
+            if case .set(let alarms) = finalAlarms {
+                reminder.alarms = alarms
+            }
 
-        switch newRecurrence {
-        case .set(let rule): reminder.recurrenceRules = [rule]
-        case .clear: reminder.recurrenceRules = nil
-        case .absent: break
-        }
+            switch newRecurrence {
+            case .set(let rule): reminder.recurrenceRules = [rule]
+            case .clear: reminder.recurrenceRules = nil
+            case .absent: break
+            }
 
-        if case .set(let completed) = newCompleted {
-            reminder.isCompleted = completed
+            if case .set(let completed) = newCompleted {
+                reminder.isCompleted = completed
+            }
+            if let completionDate {
+                reminder.completionDate = completionDate
+            }
         }
-        if let completionDate {
-            reminder.completionDate = completionDate
+    }
+
+    /// An alarm at a place rather than a time.
+    private static func isLocationAlarm(_ alarm: EKAlarm) -> Bool {
+        alarm.structuredLocation != nil || alarm.proximity != .none
+    }
+
+    /// What an update's `alarm` does to the time alarms: "clear" or null removes them.
+    private static func timeAlarmChange(_ value: Value?) throws -> PropertyChange<ParsedAlarm> {
+        switch value {
+        case nil: return .absent
+        case .null: return .clear
+        case .string(let text):
+            if case .clear = try RemindersQuery.parseAlarm(text) { return .clear }
+        default: break
+        }
+        let parsed = try parsedAlarm(from: value!)
+        if case .proximity = parsed.trigger {
+            throw RemindersInputError(
+                code: "invalid_alarm",
+                message: "alarm takes a time. Use location_alarm for an alarm at a place."
+            )
+        }
+        return .set(parsed)
+    }
+
+    private static let repeatNeedsDueDate = RemindersInputError(
+        code: "repeating_reminder_requires_due_date",
+        message: "A repeating reminder needs a due date. Nothing was changed."
+    )
+
+    private static let relativeAlarmNeedsDueDate = RemindersInputError(
+        code: "relative_alarm_requires_due_date",
+        message:
+            "A relative alarm counts back from the due date, so the reminder needs one. Use an absolute alarm or set a due date."
+    )
+
+    /// inputSchema is advertised, not enforced: a recurrence value
+    /// of any other shape is an error, not a silently non-recurring
+    /// reminder.
+    private static func recurrenceChange(_ value: Value?) throws -> PropertyChange<EKRecurrenceRule> {
+        switch value {
+        case nil: return .absent
+        case .null: return .clear
+        case .object(let recurrence): return .set(try recurrenceRule(from: recurrence))
+        case .string(let spec):
+            switch try RemindersQuery.parseRecurrence(spec) {
+            case .clear: return .clear
+            case .rule(let rule): return .set(recurrenceRule(from: rule))
+            }
+        default:
+            throw NSError(
+                domain: "RemindersError",
+                code: 2,
+                userInfo: [
+                    NSLocalizedDescriptionKey:
+                        "Recurrence must be a spec string, an object, or null."
+                ]
+            )
+        }
+    }
+
+    /// inputSchema is advertised, not enforced: a present value with the
+    /// wrong shape is an error, not a silent no-op.
+    private static func alarmsChange(_ value: Value?) throws -> PropertyChange<[ParsedAlarm]> {
+        switch value {
+        case nil: return .absent
+        case .null: return .clear
+        case .array(let configs): return .set(try configs.map(parsedAlarm(from:)))
+        default:
+            throw NSError(
+                domain: "RemindersError",
+                code: 2,
+                userInfo: [
+                    NSLocalizedDescriptionKey:
+                        "Alarms must be an array of alarm configurations or null."
+                ]
+            )
+        }
+    }
+
+    /// Checks what a new reminder's repeat and alarms need, without looking up any place:
+    /// both must parse, and a repeat or a relative alarm needs a due date.
+    private static func validateScheduling(_ arguments: [String: Value]) throws {
+        let recurrence = try recurrenceChange(arguments["recurrence"])
+        let alarms = try alarmsChange(arguments["alarms"])
+        if case .set = try dueChange(arguments["due"], calendar: localCalendar) { return }
+        if case .set = recurrence { throw repeatNeedsDueDate }
+        if case .set(let parsed) = alarms,
+            parsed.contains(where: { if case .relative = $0.trigger { return true } else { return false } })
+        {
+            throw relativeAlarmNeedsDueDate
         }
     }
 

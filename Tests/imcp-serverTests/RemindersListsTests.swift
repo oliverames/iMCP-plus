@@ -1,3 +1,4 @@
+import EventKit
 import Foundation
 import MCP
 import XCTest
@@ -789,6 +790,10 @@ final class RemindersListsTests: XCTestCase {
         ) { error in
             XCTAssertEqual((error as? RemindersInputError)?.code, "invalid_arguments")
         }
+        // An update keeps `alarm` apart from `alarms`, and the clone path has to see it as a change.
+        let update = try RemindersService.applyingAlarmSugar(["alarm": .string("15m")], isUpdate: true)
+        XCTAssertNil(update["alarms"])
+        XCTAssertFalse(RemindersService.eventKitChangeKeys.isDisjoint(with: update.keys))
         let located = try RemindersService.applyingAlarmSugar(
             ["latitude": .double(37.3), "longitude": .double(-122.0)],
             isUpdate: true
@@ -820,6 +825,66 @@ final class RemindersListsTests: XCTestCase {
             )
         ) { error in
             XCTAssertEqual((error as? RemindersInputError)?.code, "invalid_arguments")
+        }
+    }
+
+    /// A reminder that is never saved, due tomorrow, with a time alarm and an alarm at a place.
+    private func reminderWithBothAlarms() -> EKReminder {
+        let reminder = EKReminder(eventStore: EKEventStore())
+        reminder.title = "Milk"
+        reminder.dueDateComponents = DateComponents(year: 2030, month: 5, day: 1, hour: 9, minute: 0)
+        let place = EKAlarm()
+        place.structuredLocation = EKStructuredLocation(title: "Shop")
+        place.proximity = .enter
+        reminder.alarms = [EKAlarm(relativeOffset: -3600), place]
+        return reminder
+    }
+
+    private func change(_ arguments: [String: Value], _ reminder: EKReminder) async throws {
+        let change = try await RemindersService().preparedChange(arguments, of: reminder)
+        change()
+    }
+
+    func testAnAlarmUpdateKeepsLocationAlarms() async throws {
+        let replaced = reminderWithBothAlarms()
+        try await change(["alarm": .string("15m")], replaced)
+        XCTAssertEqual(replaced.alarms?.compactMap { $0.structuredLocation?.title }, ["Shop"])
+        XCTAssertEqual(
+            replaced.alarms?.filter { $0.structuredLocation == nil }.map(\.relativeOffset),
+            [-900]
+        )
+
+        for clear: Value in [.string("clear"), .null] {
+            let cleared = reminderWithBothAlarms()
+            try await change(["alarm": clear], cleared)
+            XCTAssertEqual(cleared.alarms?.map { $0.structuredLocation?.title }, ["Shop"])
+        }
+    }
+
+    func testAnAlarmUpdateThatCannotBeMadeChangesNothing() async {
+        let place: Value = .object([
+            "type": .string("proximity"), "latitude": .double(37.3), "longitude": .double(-122.0),
+            "locationTitle": .string("Shop"),
+        ])
+        for (arguments, code): ([String: Value], String) in [
+            (["alarm": place], "invalid_alarm"),
+            (["alarm": .string("15m"), "location_alarm": .null], "alarms_conflict"),
+            (["alarm": .string("15m"), "alarms": .array([])], "alarms_conflict"),
+            (["alarm": .string("15m"), "due": .null], "relative_alarm_requires_due_date"),
+            (
+                ["title": .string("Eggs"), "due": .null, "recurrence": .string("daily")],
+                "repeating_reminder_requires_due_date"
+            ),
+        ] {
+            let reminder = reminderWithBothAlarms()
+            do {
+                try await change(arguments, reminder)
+                XCTFail("expected \(code)")
+            } catch {
+                XCTAssertEqual((error as? RemindersInputError)?.code, code)
+            }
+            XCTAssertEqual(reminder.title, "Milk")
+            XCTAssertEqual(reminder.alarms?.count, 2)
         }
     }
 
@@ -1082,6 +1147,18 @@ final class RemindersListsTests: XCTestCase {
             ],
             code: "early_reminder_requires_due_date"
         )
+        // What a repeat or an alarm needs is checked before the parent is saved.
+        for (subtask, code): ([String: Value], String) in [
+            (["recurrence": .string("daily")], "repeating_reminder_requires_due_date"),
+            (["alarms": .array([.int(15)])], "relative_alarm_requires_due_date"),
+            (["alarms": .array([.object(["minutes": .int(15)])]), "due": .null], "relative_alarm_requires_due_date"),
+            (["recurrence": .string("now and then"), "due": .string("tomorrow")], "invalid_recurrence"),
+        ] {
+            await assertFieldsFail(
+                ["subtasks": .array([.object(subtask.merging(["title": .string("x")]) { first, _ in first })])],
+                code: code
+            )
+        }
     }
 
     func testPrivateMessagingResolution() async throws {
