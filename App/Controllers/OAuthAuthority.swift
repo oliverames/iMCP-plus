@@ -1051,7 +1051,7 @@ final class OAuthAuthority: @unchecked Sendable {
                 viaGrace = true
             }
             guard let index = found else {
-                if let reused = grants.first(where: { $0.retiredRefreshHashes.contains(digest) }) {
+                if let reused = grants.first(where: { $0.replacedRefreshHash(digest) }) {
                     try? revokeLocked(reused.id)
                     log.notice("A retired refresh token came back, so iMCP revoked its grant")
                 }
@@ -1088,7 +1088,7 @@ final class OAuthAuthority: @unchecked Sendable {
                 rotated.scope = OAuthScope.read
             }
             rotated.retiredRefreshHashes.append(grant.refreshHash)
-            rotated.retiredRefreshHashes = Array(rotated.retiredRefreshHashes.suffix(Self.maximumRetiredRefreshTokens))
+            rotated.trimRetiredRefreshHashes(to: Self.maximumRetiredRefreshTokens)
             rotated.refreshHash = Self.hash(next)
             rotated.lastUsedAt = time
             rotated.rotatedAt = time
@@ -1345,8 +1345,8 @@ final class OAuthAuthority: @unchecked Sendable {
 
     static func lineage(ours: OAuthGrant, theirs: OAuthGrant) -> Lineage {
         if ours.refreshHash == theirs.refreshHash { return .same }
-        if theirs.retiredRefreshHashes.contains(ours.refreshHash) { return .theirsAhead }
-        if ours.retiredRefreshHashes.contains(theirs.refreshHash) { return .oursAhead }
+        if theirs.replacedRefreshHash(ours.refreshHash) { return .theirsAhead }
+        if ours.replacedRefreshHash(theirs.refreshHash) { return .oursAhead }
         // Neither copy descends from the other, or they're too far apart to tell: fail closed.
         return .forked
     }
@@ -1355,11 +1355,11 @@ final class OAuthAuthority: @unchecked Sendable {
     /// so that presenting it still counts as reuse.
     private static func joined(winner: OAuthGrant, loser: OAuthGrant, lastUsed: Date?) -> OAuthGrant {
         var joined = winner
-        var retired = winner.retiredRefreshHashes
-        if loser.refreshHash != winner.refreshHash, !retired.contains(loser.refreshHash) {
-            retired.append(loser.refreshHash)
+        // An older digest stays where it is: appended, it would pass for the token that the current one replaced.
+        if loser.refreshHash != winner.refreshHash, !winner.replacedRefreshHash(loser.refreshHash) {
+            joined.retiredRefreshHashes.append(loser.refreshHash)
         }
-        joined.retiredRefreshHashes = Array(retired.suffix(maximumRetiredRefreshTokens))
+        joined.trimRetiredRefreshHashes(to: maximumRetiredRefreshTokens)
         joined.lastUsedAt = lastUsed
         return joined
     }

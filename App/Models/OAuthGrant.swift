@@ -22,6 +22,10 @@ struct OAuthGrant: Codable, Identifiable, Hashable, Sendable {
     /// Digests of refresh tokens that rotation replaced.
     /// A client that presents one has leaked it or lost track of its tokens, so the grant ends.
     var retiredRefreshHashes: [Data] = []
+    /// The first bytes of the digests that no longer fit in ``retiredRefreshHashes``, oldest first, joined into one
+    /// value. They tell a copy from a Mac that was off for a while from one whose token was reused.
+    /// `nil` until a digest is dropped, or in a grant that an older iMCP saved.
+    var olderRefreshHashes: Data? = nil
     /// When the refresh token last rotated, so that two Macs that share grants can tell which copy is newer.
     /// `nil` for a grant that never rotated (or was saved before this field existed).
     var rotatedAt: Date? = nil
@@ -41,6 +45,34 @@ struct OAuthGrant: Codable, Identifiable, Hashable, Sendable {
     var refreshUsedAt: Date? = nil
 
     var isReadOnly: Bool { permissions == .readOnly }
+
+    /// The bytes of a digest that ``olderRefreshHashes`` keeps, and how many digests it holds:
+    /// with one refresh an hour, about six weeks.
+    static let olderHashLength = 8
+    static let maximumOlderRefreshHashes = 1024
+
+    /// Keeps the newest `limit` retired digests whole, and only the first bytes of the ones before them.
+    mutating func trimRetiredRefreshHashes(to limit: Int) {
+        let excess = retiredRefreshHashes.count - limit
+        guard excess > 0 else { return }
+        var older = olderRefreshHashes ?? Data()
+        for hash in retiredRefreshHashes.prefix(excess) where hash.count >= Self.olderHashLength {
+            older.append(hash.prefix(Self.olderHashLength))
+        }
+        retiredRefreshHashes.removeFirst(excess)
+        olderRefreshHashes = Data(older.suffix(Self.maximumOlderRefreshHashes * Self.olderHashLength))
+    }
+
+    /// Whether `hash` is the digest of a refresh token that this copy of the grant replaced.
+    func replacedRefreshHash(_ hash: Data) -> Bool {
+        if retiredRefreshHashes.contains(hash) { return true }
+        guard let older = olderRefreshHashes, hash.count >= Self.olderHashLength else { return false }
+        let bytes = [UInt8](older)
+        let wanted = [UInt8](hash.prefix(Self.olderHashLength))
+        return stride(from: 0, through: bytes.count - wanted.count, by: wanted.count).contains { start in
+            bytes[start ..< start + wanted.count].elementsEqual(wanted)
+        }
+    }
 }
 
 /// A client that registered itself through RFC 7591, as iMCP keeps it beside the grants.

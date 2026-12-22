@@ -229,6 +229,39 @@ final class OAuthPeerMergeTests: XCTestCase {
         XCTAssertEqual(merged.forked, [id])
     }
 
+    func testAMacThatWasOffForDaysTakesTheNewerCopy() throws {
+        let clock = Clock()
+        let macA = makeAuthority(clock: clock)
+        let macB = makeAuthority(clock: clock)
+        let (client, first) = try connect(macA)
+        try macB.mergePeerSnapshot(macA.peerSnapshot(), publicResources: [resource])
+
+        // Mac B is off while the app refreshes on Mac A, more often than whole digests are kept.
+        var tokens = first
+        for _ in 0 ..< OAuthAuthority.maximumRetiredRefreshTokens + 40 {
+            clock.advance(3600)
+            tokens = try macA.refresh(
+                refreshToken: tokens.refreshToken,
+                clientID: client.id,
+                resource: nil,
+                host: host
+            )
+        }
+        let behind = macB.peerSnapshot()
+        try macB.mergePeerSnapshot(macA.peerSnapshot(), publicResources: [resource])
+        try macA.mergePeerSnapshot(behind, publicResources: [resource])
+        XCTAssertEqual(macA.allGrants.count, 1)
+        XCTAssertNoThrow(
+            try macB.refresh(refreshToken: tokens.refreshToken, clientID: client.id, resource: nil, host: host)
+        )
+
+        // The token from before is still a reused one.
+        XCTAssertThrowsError(
+            try macA.refresh(refreshToken: first.refreshToken, clientID: client.id, resource: nil, host: host)
+        )
+        XCTAssertTrue(macA.allGrants.isEmpty)
+    }
+
     func testFailedSaveDuringAMergeStillEndsTheGrant() throws {
         let clock = Clock()
         let macA = makeAuthority(clock: clock)
