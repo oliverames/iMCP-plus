@@ -244,12 +244,12 @@ enum RemindersPrivateTools {
             name: "reminders_smart_lists",
             title: "Custom Smart Lists",
             description:
-                "Manage custom smart lists. Actions: list (custom lists with their filters, and built-in ones when Reminders exposes them), get (smart_list or smart_list_id; one list with its filter and sections), create (name, then tags for a list of reminders carrying any of those tags, or filter with a raw payload in Reminders' own smart-list format), edit (smart_list or smart_list_id, then filter: the new filter replaces the old one), and delete (smart_list or smart_list_id). Built-in smart lists are never changed. Needs an iCloud Reminders account. Created and edited lists are read back, including the filter.",
+                "Manage custom smart lists. Actions: list (custom lists with their filters, and built-in ones when Reminders exposes them), get (smart_list or smart_list_id; one list with its filter and sections), create (name, then tags for a list of reminders carrying any of those tags, or filter), edit (smart_list or smart_list_id, then filter: the new filter replaces the old one), and delete (smart_list or smart_list_id). Built-in smart lists are never changed. Needs an iCloud Reminders account. Created and edited lists are read back, including the filter. filter is in Reminders' own smart-list format, such as {\"flagged\": true, \"priorities\": [\"high\"]}, with operation \"and\" or \"or\". A list can be saved with flagged, priorities, hashtags (any or selected tags), date (any, today, onDate, beforeDate, afterDate, or dateRange), time (morning, afternoon, evening, or night), lists with one included list, and location (a place, or vehicle connected). Reminders shows no rule for anything else, so it is refused; reminders_smart_filter_preview can still match it.",
             properties: [
                 "action": actions(["list", "get", "create", "edit", "delete"]),
                 "name": .string(description: "Name of the new smart list"),
                 "tags": .array(description: "Match reminders with any of these tags", items: .string()),
-                "filter": .object(description: "Raw smart-list filter payload", properties: [:]),
+                "filter": .object(description: "Smart-list filter to save, for create and edit", properties: [:]),
                 "smart_list": .string(description: "Smart list name"),
                 "smart_list_id": .string(description: "Smart list identifier"),
             ],

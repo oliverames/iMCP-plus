@@ -512,6 +512,25 @@ final class RemindersPrivateTests: XCTestCase {
             ["action": "create", "name": "Raw", "filter": ["flagged": true]]
         )
         XCTAssertNotNil(raw.args["filter"] as? [String: Any])
+        // Reminders stores a filter's dates as DD-MM-YYYY, so that is what is saved and read back.
+        for (given, stored): ([String: Any], [String: Any]) in [
+            (["onDate": "2027-01-15"], ["onDate": "15-01-2027"]),
+            (["beforeDate": "15-01-2027"], ["beforeDate": "15-01-2027"]),
+            (["dateRange": ["2027-01-05", "15-01-2027"]], ["dateRange": ["05-01-2027", "15-01-2027"]]),
+        ] {
+            let edit = try request(
+                "reminders_smart_lists",
+                ["action": "edit", "smart_list": "Raw", "filter": ["date": given]]
+            )
+            XCTAssertEqual((edit.args["filter"] as? NSDictionary), ["date": stored] as NSDictionary)
+        }
+        for action: [String: Any] in [["action": "create", "name": "x"], ["action": "edit", "smart_list": "x"]] {
+            assertFails(
+                "reminders_smart_lists",
+                action.merging(["filter": ["text": ["contains": "tax"]]]) { $1 },
+                code: "unsupported_in_reminders"
+            )
+        }
         assertFails("reminders_smart_lists", ["action": "create", "name": "x"], code: "invalid_arguments")
         assertFails(
             "reminders_smart_lists",

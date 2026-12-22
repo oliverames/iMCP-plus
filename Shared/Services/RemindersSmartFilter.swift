@@ -16,9 +16,10 @@ import Foundation
 /// evaluator over a record: a family it cannot decode refuses the whole filter (`false`) rather than widening
 /// it, and date and time families read the shown (display) date before the due date.
 ///
-/// Four families are iMCP extensions with no Reminders.app counterpart, reading fields RemCTL's evaluator
-/// never tests: `completed`, `urgent`, `sections`, `parent`, `subtasks`, and `text`. They are accepted here
-/// for previews over `Record`; Reminders.app does not write them.
+/// Six families are iMCP extensions with no Reminders.app counterpart, reading fields RemCTL's evaluator
+/// never tests: `completed`, `urgent`, `sections`, `parent`, `subtasks`, and `text`. They are accepted
+/// for previews over `Record`; Reminders.app does not write them, so `normalizedForSaving` refuses them.
+/// Reminders.app stores the dates of a filter as DD-MM-YYYY; `validate` reads YYYY-MM-DD too.
 
 enum RemindersSmartFilter {
     /// One reminder as the filter sees it. Fields mirror what smart-list filters can test.
@@ -128,6 +129,56 @@ enum RemindersSmartFilter {
                 )
             }
         }
+    }
+
+    /// The filter as Reminders stores it, with its dates as DD-MM-YYYY, for creating or editing a smart list.
+    ///
+    /// Throws what `validate` throws, and `unsupported_in_reminders` for a condition that only previews know
+    /// or that RemCTL found Reminders shows no rule for: Reminders keeps such a filter without complaint,
+    /// so reading it back can't catch the mistake.
+    static func normalizedForSaving(_ filter: [String: Any]) throws -> [String: Any] {
+        try validate(filter)
+        for key in previewOnlyConditions where filter[key] != nil {
+            throw RemindersInputError(
+                code: "unsupported_in_reminders",
+                message: "Reminders has no \(key) rule, so it can't be saved in a smart list. "
+                    + "reminders_smart_filter_preview can match it."
+            )
+        }
+        func refuse(_ shape: String) -> RemindersInputError {
+            RemindersInputError(
+                code: "unsupported_in_reminders",
+                message: "Reminders shows no rule for \(shape) when it is saved this way. Nothing was changed."
+            )
+        }
+        var out = filter
+        if isMarker(dictionary(filter["hashtags"]) ?? [:], "untagged") { throw refuse("reminders without tags") }
+        if isMarker(dictionary(filter["time"]) ?? [:], "noTime") { throw refuse("reminders without a time") }
+        if dictionary(filter["location"])?["vehicle"] as? String == "disconnected" {
+            throw refuse("leaving a car")
+        }
+        if let lists = dictionary(filter["lists"]) {
+            if stringListOrEmpty(lists, "exclude")?.isEmpty == false { throw refuse("lists left out") }
+            if stringListOrEmpty(lists, "include")?.count != 1 { throw refuse("anything but one list") }
+        }
+        if var date = dictionary(filter["date"]) {
+            if isMarker(date, "noDate") { throw refuse("reminders without a date") }
+            if date["today"] == nil, date["relativeRange"] != nil { throw refuse("a relative date range") }
+            for key in ["onDate", "beforeDate", "afterDate"] {
+                if let day = (date[key] as? String).flatMap(parseDay) { date[key] = storedText(day) }
+            }
+            if let range = stringList(date["dateRange"]) {
+                date["dateRange"] = range.compactMap(parseDay).map(storedText)
+            }
+            out["date"] = date
+        }
+        return out
+    }
+
+    private static let previewOnlyConditions = ["completed", "urgent", "sections", "parent", "subtasks", "text"]
+
+    private static func storedText(_ day: Day) -> String {
+        String(format: "%02d-%02d-%04d", day.day, day.month, day.year)
     }
 
     private static func validatePriorities(_ value: Any?) throws {

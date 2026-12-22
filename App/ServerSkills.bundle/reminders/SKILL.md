@@ -50,6 +50,8 @@ Tags, rich links, flag and urgent state, sections, assignment, early reminders, 
 - For a location alarm, check the address with `reminders_resolve_location` first. "Home" is a label, not an address: ask the user for the address.
 - Share only with the list's owner inviting: `reminders_list_sharing` asks the person on the Mac every time.
 
+A custom smart list can be saved with flagged, priorities, tags, a date or date range, a time of day, one list, or a place. Reminders shows no rule for the rest (no tags, no date, a relative date range, no time, several or excluded lists, completed, urgent, sections, parent, subtasks, text), so saving them is refused; `reminders_smart_filter_preview` can still match them once.
+
 ## Finish a partial write
 
 A write can save part of the change and then fail. The result then carries `partial` with `failed` naming the step, `error` saying why, and `completed` listing what finished; the reminder's `identifier` is in the result. Never create the reminder again, and never resend the whole call:

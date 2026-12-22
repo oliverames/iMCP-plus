@@ -1326,8 +1326,7 @@ enum RemindersPrivate {
                     "filter must be a JSON object in Reminders' smart-list filter format."
                 )
             }
-            try RemindersSmartFilter.validate(filter)
-            return filter
+            return try RemindersSmartFilter.normalizedForSaving(filter)
         }
         func selector() throws {
             let name = try string(args, "smart_list")

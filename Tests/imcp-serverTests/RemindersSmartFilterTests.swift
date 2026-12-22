@@ -168,6 +168,36 @@ final class RemindersSmartFilterTests: XCTestCase {
         ])
     }
 
+    func testFiltersThatRemindersCannotShowAreNotSaved() throws {
+        let refused: [[String: Any]] = [
+            ["completed": false], ["urgent": true], ["sections": ["include": ["S1"]]], ["parent": ["any": ""]],
+            ["subtasks": ["any": ""]], ["text": ["contains": "tax"]],
+            ["hashtags": ["untagged": ""]], ["date": ["noDate": ""]], ["time": ["noTime": ""]],
+            ["date": ["relativeRange": ["direction": "inNext", "magnitude": 3, "units": "day"]]],
+            ["location": ["vehicle": "disconnected"]],
+            ["lists": ["include": ["A"], "exclude": ["B"]]], ["lists": ["include": ["A", "B"]]], ["lists": [:]],
+        ]
+        for filter in refused {
+            XCTAssertNoThrow(try RemindersSmartFilter.validate(filter), "\(filter)")
+            XCTAssertThrowsError(try RemindersSmartFilter.normalizedForSaving(filter), "\(filter)") { error in
+                XCTAssertEqual((error as? RemindersInputError)?.code, "unsupported_in_reminders", "\(filter)")
+            }
+        }
+        for filter: [String: Any] in [
+            ["flagged": true, "priorities": ["high"], "operation": "or"], ["date": ["today": true]],
+            ["hashtags": ["any": ""]], ["time": ["morning": ""]], ["lists": ["include": ["A"]]],
+            ["location": ["vehicle": "connected"]],
+        ] {
+            XCTAssertEqual(
+                try RemindersSmartFilter.normalizedForSaving(filter) as NSDictionary,
+                filter as NSDictionary
+            )
+        }
+        XCTAssertThrowsError(try RemindersSmartFilter.normalizedForSaving(["flagged": false])) { error in
+            XCTAssertEqual((error as? RemindersInputError)?.code, "invalid_filter")
+        }
+    }
+
     func testValidatorRejectsMalformedFilters() {
         assertInvalid([
             ("empty", [:], "empty"),
