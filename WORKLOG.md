@@ -1,3 +1,28 @@
+## 2026-12-21 - Audit for vulnerabilities, bugs and slow paths
+
+**What changed**
+
+The Mac and iPhone apps, `imcp-server`, the helper and the hub Worker were read for security, correctness and performance. Notes was left to the NotesCTL work above.
+
+- Files stays out of Photos libraries by any path, downloads refuse private hosts, and an iCloud file that isn't on the Mac is reported instead of read as empty.
+- Terminal's git checks follow `commondir`, nested alternates and symlinks. A team-signed interpreter is paired for each script, not once for every script it runs.
+- `imcp-server` answers SIGTERM and exits about 30 s after its client goes when iMCP+ isn't there. Splitting messages into lines takes linear time.
+- Reminders: updates keep tags, subtasks and sharing or refuse when they can't be read; `no_section` and `unassign` take effect (#123). A Contacts update keeps details with other labels.
+- Calendar reads long ranges in three-year parts, because EventKit cuts a longer range short without saying so.
+- Music reports which songs a partly failed change did. Safari search ignores case in every alphabet. Automation permission checks have a time limit (#122).
+- The iPhone's listener starts again after it fails.
+- A Mac that joins the hub no longer replaces the others' settings with its own before the owner trusts them, and can't edit an arrangement it hasn't accepted. Leaving a hub forgets what was exchanged with it.
+- Hub: a tool call that changes something is never sent to a second Mac. Names such as `music_playlist_add_tracks` and `files_set_tags` used to pass as reads. A body without credentials is kept only up to 1 MB, any other up to 8 MB.
+
+**Worth remembering**
+
+- swift-nio is pinned only because the MCP package names it. No iMCP+ target compiles it, so its advisories don't reach the app.
+- Opening the project and building at once makes two package resolutions race for a Git lock. The build then says every package product is missing. Wait after opening; if it says an XCFramework is missing though it is on disk, delete that worktree's `Build` folder.
+
+**Checks**
+
+All 2,729 Mac tests and the hub's 74 passed, and the Mac app with its helper and the iPhone app built. None of this has been installed or tried on a real Mac or iPhone yet.
+
 ## 2026-12-21 - NotesCTL 1.0.0 parity
 
 **What changed**
