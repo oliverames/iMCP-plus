@@ -267,6 +267,18 @@ extension Calendar {
             }
         }
 
+        /// The script never started, because one before it in the queue ran for too long.
+        struct QueueBusyError: LocalizedError, Equatable, Sendable {
+            var errorDescription: String? {
+                "A script for another request, which can be for another app, is still running, so this one didn't start. "
+                    + "It sent and changed nothing. Try again in a minute."
+            }
+        }
+
+        /// How long a script waits for the ones before it. Several requests at once take turns,
+        /// so this is long, but it ends before clients usually give up on a call.
+        static let queueWaitLimit: TimeInterval = 60
+
         /// Creates and runs each script in one block, off the main thread.
         /// Script objects are not shared between queue blocks.
         /// Tests hold this queue to keep a script waiting.
@@ -330,9 +342,10 @@ extension Calendar {
         /// Compiles `source` and runs it on a serial queue, off the main thread.
         ///
         /// A task cancelled before its script starts runs nothing:
-        /// cancellation is checked before the script is queued
-        /// and again on the queue, after compiling and before any Apple event is sent.
+        /// while the script waits in the queue, the caller gets the error at once,
+        /// and cancellation is checked again after compiling and before any Apple event is sent.
         /// A script that has started runs to the end.
+        /// One that hasn't started within `waitLimit` seconds never does.
         ///
         /// `beforeSending` runs on the queue after that last check,
         /// immediately before the script runs;
@@ -341,25 +354,45 @@ extension Calendar {
         /// - Parameters:
         ///   - source: The script's source. Pass a fixed script, not one built from untrusted text.
         ///   - subroutine: A handler of the script to run in place of the script's own `run` handler.
+        ///   - waitLimit: How long the script may wait in the queue, in seconds.
         ///   - beforeSending: A check that runs right before the script, on the queue.
         /// - Returns: The result of the script.
         /// - Throws: ``ExecutionError`` when the script does not compile or fails,
         ///   `CancellationError` when the task is cancelled before the script starts,
+        ///   ``QueueBusyError`` when the script waited too long to start,
         ///   or the error from `beforeSending`.
         static func execute(
             _ source: String,
             calling subroutine: Subroutine? = nil,
+            waitLimit: TimeInterval = queueWaitLimit,
             beforeSending: @escaping @Sendable () throws -> Void = {}
         ) async throws -> NSAppleEventDescriptor {
             try Task.checkCancellation()
             let isCancelled = OSAllocatedUnfairLock(initialState: false)
+            // The caller while the script waits in the queue. Whoever takes it answers it:
+            // the script once it starts, the time limit, or a cancellation.
+            let waiting = OSAllocatedUnfairLock<CheckedContinuation<NSAppleEventDescriptor, any Error>?>(
+                initialState: nil
+            )
+            @Sendable func takeCaller() -> CheckedContinuation<NSAppleEventDescriptor, any Error>? {
+                waiting.withLock { caller in
+                    defer { caller = nil }
+                    return caller
+                }
+            }
             return try await withTaskCancellationHandler {
                 try await withCheckedThrowingContinuation { continuation in
+                    waiting.withLock { $0 = continuation }
+                    // A cancellation before the line above found no caller to answer.
+                    if isCancelled.withLock({ $0 }) {
+                        takeCaller()?.resume(throwing: CancellationError())
+                        return
+                    }
+                    DispatchQueue.global().asyncAfter(deadline: .now() + waitLimit) {
+                        takeCaller()?.resume(throwing: QueueBusyError())
+                    }
                     executionQueue.async {
-                        if isCancelled.withLock({ $0 }) {
-                            continuation.resume(throwing: CancellationError())
-                            return
-                        }
+                        guard let continuation = takeCaller() else { return }
                         guard let script = NSAppleScript(source: source) else {
                             continuation.resume(
                                 throwing: ExecutionError(number: nil, message: "the script could not be loaded")
@@ -404,6 +437,7 @@ extension Calendar {
                 }
             } onCancel: {
                 isCancelled.withLock { $0 = true }
+                takeCaller()?.resume(throwing: CancellationError())
             }
         }
     }

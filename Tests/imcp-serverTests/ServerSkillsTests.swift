@@ -60,6 +60,16 @@ final class ServerSkillsTests: XCTestCase {
         }
     }
 
+    /// These services start with changes off, so their skills name tools that a client may not have.
+    func testSkillsSayWhyAToolThatMakesChangesIsMissing() throws {
+        let skills = try ServerSkills.load(from: Self.directory)
+        for name in ["files", "messages", "phone", "photos", "safari"] {
+            let skill = try XCTUnwrap(skills.first { $0.path == name })
+            let text = String(decoding: try XCTUnwrap(skill.files["SKILL.md"]), as: UTF8.self)
+            XCTAssertTrue(text.contains("The `access` skill says which one it is."), name)
+        }
+    }
+
     func testAnUnapprovedClientGetsNoSkills() async throws {
         let gate = ConnectionApprovalGate()
         let server = MCP.Server(name: "test", version: "1", admissionCheck: gate.admissionCheck)

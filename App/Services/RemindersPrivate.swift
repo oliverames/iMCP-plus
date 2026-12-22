@@ -1215,16 +1215,21 @@ enum RemindersPrivate {
 
     /// Checks a sharing call with the bridge, asks the person on the Mac, and only then makes the change.
     /// A person who is already in the share is reported without asking, since nothing would change.
+    /// "Allow tools that make changes" is checked again after approval, since it can be turned off meanwhile.
     static func shareWithApproval(
         _ request: Request,
         performer: (Request) async throws -> [String: Any],
         confirmer: any OutboundConfirming,
+        areWritesEnabled: () -> Bool,
         clientName: String?
     ) async throws -> [String: Any] {
         let preview = try await performer(Request(action: sharingPreviewAction, args: request.args))
         if preview["alreadyDone"] as? Bool == true { return preview }
         let confirmation = sharingConfirmation(request, preview: preview, clientName: clientName)
-        return try await confirmer.approve(confirmation) { try await performer(request) }
+        return try await confirmer.approve(confirmation) {
+            guard areWritesEnabled() else { throw WritesDisabledError(tool: "reminders_list_sharing") }
+            return try await performer(request)
+        }
     }
 
     /// The list options that `reminders_lists_create` and `reminders_lists_update` pass on to ReminderKit.
@@ -1699,6 +1704,7 @@ enum RemindersPrivate {
                 request,
                 performer: performer,
                 confirmer: confirmer,
+                areWritesEnabled: { writesEnabled(in: defaults) },
                 clientName: ToolCallContext.clientName
             )
         } else {

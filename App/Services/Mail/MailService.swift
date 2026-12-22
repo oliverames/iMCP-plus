@@ -158,7 +158,7 @@ final class MailService: NSObject, Service, NSOpenSavePanelDelegate, Sendable {
         Tool(
             name: "mail_mailboxes_list",
             description:
-                "List mailboxes in the local Mail index. Use each @id as the mailbox search filter. Account email is included when available. Each mailbox carries counts (total, unread, deleted, unseen) exactly as Mail maintains them on the index's mailboxes table — never recomputed from message rows, so deleted messages and label-only membership are already inside the stored numbers; a count the index does not record is null. account keeps only one account's mailboxes, resolved by exact or partial account UUID (@id), name, or email/address, preferring the Accounts grant's records when granted and otherwise the Envelope-derived @id and email (an ambiguous partial then refuses; an unknown account refuses). tree nests mailboxes under their parents by path segment (synthetic parents carry mailbox null), adds each mailbox's Info.plist record when Mail left one, and takes the display name from its MailboxName. Roles are guessed from mailbox names, then corrected by the account's special-mailbox settings when the Accounts grant is on; roleSource says which (\"accounts\" or \"heuristic\"). Without the Accounts grant the account records in ~/Library/Accounts are not read and that is named under unavailable. @id is store:row, and id is the bare row; account is an {@id,email} object, and accountID is its UUID string. Flat rows are in mailbox row order, as an item list with a count, and tree nodes sort by account then path. A file-URL (On My Mac) mailbox's account, path and name are derived from its store folder (the account folder under the version directory, the remaining folders with .mbox stripped). Requires folder access.",
+                "List mailboxes in the local Mail index, each with its account, path, role and counts (total, unread, deleted, unseen). Use @id as the mailbox filter of a search. The counts are the ones Mail keeps; null means that Mail has none. account keeps one account's mailboxes, and is refused when it matches none or several. tree nests mailboxes under their parents and adds each one's Info.plist record. roleSource says whether a role comes from the account's settings (accounts) or is a guess from the mailbox's name (heuristic). Requires folder access.",
             inputSchema: .object(
                 properties: [
                     "account": .string(
@@ -308,13 +308,7 @@ final class MailService: NSObject, Service, NSOpenSavePanelDelegate, Sendable {
                 openWorldHint: false
             )
         ) { _ -> Value in
-            let rules = try self.withMailData { mailData in
-                MailPlists.rules(
-                    synced: self.readPlist(at: mailData.appendingPathComponent(MailPlists.syncedRulesName)),
-                    unsynced: self.readPlist(at: mailData.appendingPathComponent(MailPlists.unsyncedRulesName)),
-                    active: self.readPlist(at: mailData.appendingPathComponent(MailPlists.rulesActiveStateName))
-                )
-            }
+            let rules = try self.storedRules()
             log.debug("Successfully listed \(rules.count) mail rules")
             return [
                 "@context": "https://schema.org",
@@ -1824,7 +1818,8 @@ final class MailService: NSObject, Service, NSOpenSavePanelDelegate, Sendable {
             annotations: .init(
                 title: "Move Mail",
                 readOnlyHint: false,
-                destructiveHint: false,
+                // The destination can be Trash or Junk.
+                destructiveHint: true,
                 idempotentHint: true,
                 openWorldHint: false
             )
@@ -2100,7 +2095,7 @@ final class MailService: NSObject, Service, NSOpenSavePanelDelegate, Sendable {
         Tool(
             name: "mail_rule_set_enabled",
             description:
-                "Turn one Mail rule on or off by its exact name, as mail_rules_list prints it, and read the state back through Apple Mail scripting. Refused when no rule or two rules share the name, or when Mail is not running; nothing is changed by a refusal.",
+                "Turn one Mail rule on or off by its exact name, as mail_rules_list prints it, and read the state back through Apple Mail scripting. Refused when no rule or two rules share the name, or when Mail is not running; nothing is changed by a refusal. A rule can delete, forward or redirect new mail, or run a script: read its actions in mail_rules_list first, and tell the user what it does. The result repeats the rule's stored actions when the Mail folder can be read.",
             inputSchema: .object(
                 properties: [
                     "name": .string(
@@ -2115,9 +2110,10 @@ final class MailService: NSObject, Service, NSOpenSavePanelDelegate, Sendable {
             annotations: .init(
                 title: "Set Mail Rule Enabled",
                 readOnlyHint: false,
-                destructiveHint: false,
+                // The rule itself can delete or forward mail.
+                destructiveHint: true,
                 idempotentHint: true,
-                openWorldHint: false
+                openWorldHint: true
             )
         ) { arguments in
             try self.requireWritesEnabled()
@@ -5563,8 +5559,20 @@ final class MailService: NSObject, Service, NSOpenSavePanelDelegate, Sendable {
             runner: scriptRunner,
             writesEnabled: areMailWritesEnabled,
             name: name,
-            enabled: enabled
+            enabled: enabled,
+            storedRules: storedRules
         )
+    }
+
+    /// Mail's rules as its files store them.
+    private func storedRules() throws -> [Value] {
+        try withMailData { mailData in
+            MailPlists.rules(
+                synced: readPlist(at: mailData.appendingPathComponent(MailPlists.syncedRulesName)),
+                unsynced: readPlist(at: mailData.appendingPathComponent(MailPlists.unsyncedRulesName)),
+                active: readPlist(at: mailData.appendingPathComponent(MailPlists.rulesActiveStateName))
+            )
+        }
     }
 
     /// Shows one message in Apple Mail (`mail_messages_open`), end to end.

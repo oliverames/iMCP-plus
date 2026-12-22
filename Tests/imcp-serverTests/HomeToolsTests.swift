@@ -157,12 +157,25 @@ final class HomeToolsTests: XCTestCase {
                     "services": [
                         [
                             "service": ["id": "A0000000-0000-4000-8000-000000000003", "name": "Lock"],
-                            "characteristics": [["id": .string(lock), "description": "Lock Target State"]],
+                            "characteristics": [
+                                [
+                                    "id": .string(lock), "description": "Lock Target State",
+                                    "type": "0000001E-0000-1000-8000-0026BB765291",
+                                ]
+                            ],
                         ]
                     ],
                 ]
             ],
-            "scenes": [["id": .string(scene), "name": "Good Night"]],
+            "scenes": [
+                [
+                    "id": .string(scene), "name": "Good Night",
+                    "actions": [
+                        ["characteristic": .string(lock), "target": 1],
+                        ["kind": "HMMediaPlaybackAction", "supported": false],
+                    ],
+                ]
+            ],
         ]
         let names = HomeConfirmation.names(in: export)
         XCTAssertEqual(names[try XCTUnwrap(UUID(uuidString: lock))], "Front Door › Lock › Lock Target State")
@@ -177,7 +190,23 @@ final class HomeToolsTests: XCTestCase {
         XCTAssertEqual(write.action, "Change Accessory")
         XCTAssertEqual(write.clientName, "Claude")
         XCTAssertEqual(write.details.map(\.label), ["Characteristic", "Value"])
-        XCTAssertEqual(write.details.map(\.value), ["Front Door › Lock › Lock Target State (\(lock))", "1"])
+        XCTAssertEqual(write.details.map(\.value), ["Front Door › Lock › Lock Target State (\(lock))", "Lock (1)"])
+        // The code alone doesn't tell the person that a door is about to be unlocked.
+        let unlock: Value = ["characteristic": .string(lock.lowercased()), "value": 0]
+        let update = try HomeConfirmation.request(
+            tool: "scenes_update",
+            input: ["scene": .string(scene), "add_actions": [unlock]],
+            names: names,
+            clientName: nil
+        )
+        XCTAssertTrue(try XCTUnwrap(update.body).hasSuffix("Value: Unlock (0)"))
+        let unknown = try HomeConfirmation.request(
+            tool: "characteristics_write",
+            input: ["characteristic": .string(lock), "value": 7],
+            names: names,
+            clientName: nil
+        )
+        XCTAssertEqual(unknown.details.last?.value, "7")
 
         let run = try HomeConfirmation.request(
             tool: "scenes_execute",
@@ -187,6 +216,14 @@ final class HomeToolsTests: XCTestCase {
         )
         XCTAssertEqual(run.action, "Run Scene")
         XCTAssertEqual(run.details.map(\.value), ["Good Night (\(scene))"])
+        XCTAssertEqual(
+            run.body,
+            """
+            What it does:
+            1. Front Door › Lock › Lock Target State: Lock (1)
+            2. Something that iMCP+ can't describe
+            """
+        )
 
         // What the export doesn't name keeps its identifier.
         XCTAssertEqual(
@@ -219,7 +256,9 @@ final class HomeToolsTests: XCTestCase {
     /// Every action of a scene is in the window, on its own line, and a change that can't be shown is refused.
     func testConfirmationsShowEveryActionOrRefuse() throws {
         let ids = (0 ..< 40).map { _ in UUID() }
-        let names = Dictionary(uniqueKeysWithValues: ids.enumerated().map { ($1, "Light \($0 + 1)\nTo: x") })
+        let names = HomeConfirmation.Names(
+            Dictionary(uniqueKeysWithValues: ids.enumerated().map { ($1, "Light \($0 + 1)\nTo: x") })
+        )
         let actions = ids.map { Value.object(["characteristic": .string($0.uuidString), "value": true]) }
         let request = try HomeConfirmation.request(
             tool: "scenes_update",
@@ -244,6 +283,26 @@ final class HomeToolsTests: XCTestCase {
                 try HomeConfirmation.request(tool: "scenes_update", input: input, names: [:], clientName: nil)
             ) { XCTAssertTrue($0.localizedDescription.contains("nothing was changed")) }
         }
+    }
+
+    /// A scene that already exists can always be run: its list of actions is shortened, not refused.
+    func testRunningALongSceneCountsWhatDoesNotFit() throws {
+        let scene = UUID().uuidString
+        let action: Value = [
+            "characteristic": .string(UUID().uuidString), "accessoryName": .string(String(repeating: "家", count: 2000)),
+            "target": true,
+        ]
+        let names = HomeConfirmation.names(in: [
+            "scenes": [["id": .string(scene), "name": "All", "actions": .array(Array(repeating: action, count: 400))]]
+        ])
+        let request = try HomeConfirmation.request(
+            tool: "scenes_execute",
+            input: ["scene": .string(scene)],
+            names: names,
+            clientName: nil
+        )
+        let lines = try XCTUnwrap(request.body).components(separatedBy: "\n")
+        XCTAssertEqual(lines.last, "And \(400 - (lines.count - 2)) more, which don't fit here.")
     }
 
     /// A lookup that fails stops the change instead of asking about identifiers alone.
@@ -371,7 +430,7 @@ final class HomeToolsTests: XCTestCase {
 
     /// One character can have any number of combining marks, so the window's text is limited in bytes too.
     func testConfirmationsRefuseTooManyBytes() throws {
-        func request(_ input: [String: Value], names: [UUID: String] = [:], clientName: String? = nil) throws
+        func request(_ input: [String: Value], names: HomeConfirmation.Names = [:], clientName: String? = nil) throws
             -> OutboundConfirmationRequest
         {
             try HomeConfirmation.request(tool: "zones_create", input: input, names: names, clientName: clientName)

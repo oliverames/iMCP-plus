@@ -455,6 +455,18 @@ final class NotesWorkspaceTests: XCTestCase {
         XCTAssertTrue(
             workspaceCallIsWrite(tool("notes_checklist"), arguments: ["action": .string("set")])
         )
+        // The Reminders tools have their own list of read actions.
+        XCTAssertFalse(
+            workspaceCallIsWrite(tool("reminders_tags"), arguments: ["action": .string("list")])
+        )
+        XCTAssertFalse(
+            workspaceCallIsWrite(tool("reminders_smart_lists"), arguments: ["action": .string("get")])
+        )
+        XCTAssertTrue(
+            workspaceCallIsWrite(tool("reminders_tags"), arguments: ["action": .string("add")])
+        )
+        XCTAssertTrue(workspaceCallIsWrite(tool("reminders_tags"), arguments: [:]))
+        XCTAssertTrue(workspaceCallIsWrite(tool("reminders_delete"), arguments: ["id": .string("R")]))
         // A preview workspace change is a read; an apply is a change.
         let mutate = tool(NotesWorkspaceMutateTools.toolName)
         XCTAssertFalse(
@@ -488,6 +500,10 @@ final class NotesWorkspaceTests: XCTestCase {
         XCTAssertFalse(
             workspaceCallIsWrite(tool("notes_get", readOnly: true), arguments: ["id": .string("N")])
         )
+        // Activity and the cards don't show a dry run of any tool as a change.
+        XCTAssertTrue(callMakesChange(tool("reminders_delete_batch"), arguments: ["dry_run": .bool(false)]))
+        XCTAssertFalse(callMakesChange(tool("reminders_delete_batch"), arguments: ["dry_run": .bool(true)]))
+        XCTAssertFalse(callMakesChange(tool("notes_edit"), arguments: ["dryRun": .bool(true)]))
     }
 
     func testDispatcherFreesTheIDWhenCancelled() async throws {

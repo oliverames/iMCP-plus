@@ -27,7 +27,7 @@ Start with `homes_list`. It shows the homes, which is primary, and whether macOS
 2. Otherwise call `accessories_get` with `include_values`. It gives each characteristic's identifier, format, limits and current value.
 3. Call `characteristics_write` with a value in that format, then read it back.
 
-Unless **Approve automatically** is on, each change, a scene included, opens a window on the Mac that says what will happen, and waits for the user. A change that is too long for that window, or that has more than 10 arguments or 500 values, is refused, so split it.
+Unless **Approve automatically** is on, each change, a scene included, opens a window on the Mac that says what will happen, such as "Unlock (0)" for a lock or each action of a scene, and waits for the user. A change that is too long for that window, or that has more than 10 arguments or 500 values, is refused, so split it.
 
 These calls act on real things. Ask before you open a lock, a garage door or anything else that affects safety, unless the user asked for exactly that.
 

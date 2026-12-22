@@ -1951,13 +1951,30 @@ actor MobileService: MobileBackend {
         (defaults.stringArray(forKey: Self.sourcePausedKey) ?? []).contains("ios")
     }
 
+    /// Whether the phone can't stand in for this Mac in `domain`, whatever the server order says.
+    /// The phone doesn't know which calendars and lists are hidden or limited here,
+    /// and it can't use the private Reminders fields that this Mac's tools offer.
+    private func mustRunOnThisMac(_ domain: MobileDomain) -> Bool {
+        switch domain {
+        case .calendar:
+            return CalendarSelectionStore(defaults: defaults).selection.limitsAccess
+        case .reminders:
+            var store = CalendarSelectionStore.reminderLists
+            store.defaults = defaults
+            return store.selection.limitsAccess || RemindersPrivate.isEnabled(defaults: defaults)
+        default:
+            return false
+        }
+    }
+
     /// The proxy for a tool the phone serves instead of this Mac, or nil when the Mac's own tool
-    /// should run: the phone doesn't report the tool's domain on, or (except for a cached
+    /// should run: `mustRunOnThisMac`, the phone doesn't report the tool's domain on, or (except for a cached
     /// location fix) the iPhone or iPad isn't connected.
     func routedTool(_ matched: Tool) async -> Tool? {
         guard MobileTools.isRouted(matched.name), let domain = MobileTools.domain(of: matched.name) else {
             return nil
         }
+        guard !mustRunOnThisMac(domain) else { return nil }
         guard await phoneDomainEnabled(domain) else { return nil }
         // The owner's server order decides between this Mac and the phone for the routed
         // tools. location_current stays with the phone: its fix is where the person is,

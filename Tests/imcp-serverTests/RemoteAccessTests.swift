@@ -723,6 +723,53 @@ final class RemoteAccessBindingTests: XCTestCase {
         XCTAssertEqual(removed.statusCode, 401)
     }
 
+    /// The skills on offer follow the tools, and a client that listens for them has only this notice to go by.
+    func testAListeningClientHearsThatPromptsAndResourcesChangedToo() async throws {
+        let store = try makeStore()
+        let (token, secret) = AccessToken.make(name: "Laptop", permissions: .readOnly)
+        try store.add(token)
+        let server = RemoteAccessServer.forTesting(tokenStore: store) { _ in
+            MCP.Server(
+                name: "test",
+                version: "1",
+                capabilities: .init(
+                    prompts: .init(listChanged: true),
+                    resources: .init(listChanged: true),
+                    tools: .init(listChanged: true)
+                )
+            )
+        }
+        let wanted = ["toolsListChanged": true, "promptsListChanged": true, "resourcesListChanged": true]
+        let listening = await server.respond(
+            to: try stateless("subscriptions/listen", params: ["notifications": wanted], secret: secret),
+            from: first
+        )
+        guard case .stream(let stream) = listening.body else {
+            return XCTFail("The answer should be a stream, not \(listening.statusCode).")
+        }
+        let started = expectation(description: "The subscription started.")
+        started.assertForOverFulfill = false
+        let heard = LockedList<String>()
+        let reader = Task {
+            for try await event in stream {
+                heard.append(String(decoding: event, as: UTF8.self))
+                started.fulfill()
+            }
+        }
+        await fulfillment(of: [started], timeout: 5)
+        await server.notifyToolListChanged()
+        let kinds = ["tools", "prompts", "resources"]
+        func missing() -> [String] {
+            let all = heard.all.joined()
+            return kinds.filter { !all.contains("notifications/\($0)/list_changed") }
+        }
+        let deadline = ContinuousClock.now + .seconds(5)
+        while !missing().isEmpty, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(20)) }
+        XCTAssertEqual(missing(), [])
+        reader.cancel()
+        await server.closeSessions(forToken: token.id)
+    }
+
     func testConcurrentFirstRequestsWithoutASessionAcceptOnlyOneNode() async throws {
         let store = try makeStore()
         let (token, secret) = AccessToken.make(name: "Race", permissions: .readOnly)

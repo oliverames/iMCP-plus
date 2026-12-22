@@ -363,7 +363,8 @@ final class CalendarService: Service {
                                             enum: Sound.allCases.map { .string($0.rawValue) }
                                         ),
                                         "emailAddress": .string(
-                                            description: "Email address to send notification to"
+                                            description:
+                                                "Email address to send notification to. The user approves it on the Mac"
                                         ),
                                     ],
                                     required: ["minutes"],
@@ -385,7 +386,8 @@ final class CalendarService: Service {
                                             enum: Sound.allCases.map { .string($0.rawValue) }
                                         ),
                                         "emailAddress": .string(
-                                            description: "Email address to send notification to"
+                                            description:
+                                                "Email address to send notification to. The user approves it on the Mac"
                                         ),
                                     ],
                                     required: ["type", "datetime"],
@@ -420,7 +422,8 @@ final class CalendarService: Service {
                                             enum: Sound.allCases.map { .string($0.rawValue) }
                                         ),
                                         "emailAddress": .string(
-                                            description: "Email address to send notification to"
+                                            description:
+                                                "Email address to send notification to. The user approves it on the Mac"
                                         ),
                                     ],
                                     required: ["type", "locationTitle", "latitude", "longitude"],
@@ -460,6 +463,16 @@ final class CalendarService: Service {
                     userInfo: [NSLocalizedDescriptionKey: "Calendar access not authorized"]
                 )
             }
+
+            #if os(macOS)
+                try await self.approveEmailAlarms(
+                    in: arguments,
+                    tool: "events_create",
+                    action: "Create Event",
+                    title: arguments["title"]?.stringValue,
+                    notes: arguments["notes"]?.stringValue
+                )
+            #endif
 
             return try await self.runWrite {
                 // Create new event
@@ -878,7 +891,8 @@ final class CalendarService: Service {
                                             enum: Sound.allCases.map { .string($0.rawValue) }
                                         ),
                                         "emailAddress": .string(
-                                            description: "Email address to send notification to"
+                                            description:
+                                                "Email address to send notification to. The user approves it on the Mac"
                                         ),
                                     ],
                                     required: ["minutes"],
@@ -900,7 +914,8 @@ final class CalendarService: Service {
                                             enum: Sound.allCases.map { .string($0.rawValue) }
                                         ),
                                         "emailAddress": .string(
-                                            description: "Email address to send notification to"
+                                            description:
+                                                "Email address to send notification to. The user approves it on the Mac"
                                         ),
                                     ],
                                     required: ["type", "datetime"],
@@ -935,7 +950,8 @@ final class CalendarService: Service {
                                             enum: Sound.allCases.map { .string($0.rawValue) }
                                         ),
                                         "emailAddress": .string(
-                                            description: "Email address to send notification to"
+                                            description:
+                                                "Email address to send notification to. The user approves it on the Mac"
                                         ),
                                     ],
                                     required: ["type", "locationTitle", "latitude", "longitude"],
@@ -1314,6 +1330,16 @@ final class CalendarService: Service {
                 )
             }
 
+            #if os(macOS)
+                try await self.approveEmailAlarms(
+                    in: arguments,
+                    tool: "events_update",
+                    action: "Update Event",
+                    title: arguments["title"].map(\.stringValue) ?? event.title,
+                    notes: arguments["notes"].map(\.stringValue) ?? event.notes
+                )
+            #endif
+
             return try await self.runWrite {
                 if case .string(let title) = arguments["title"] {
                     event.title = title
@@ -1663,6 +1689,38 @@ final class CalendarService: Service {
 
         return alarm
     }
+
+    #if os(macOS)
+        /// An email alarm can send the event to any address that the call names, so the person approves it first,
+        /// as for anything else that reaches another person. A call without one isn't asked about.
+        func approveEmailAlarms(
+            in arguments: [String: Value],
+            tool: String,
+            action: String,
+            title: String?,
+            notes: String?,
+            confirmer: any OutboundConfirming = MacOutboundConfirmer(),
+            defaults: UserDefaults = .standard
+        ) async throws {
+            let addresses = (arguments["alarms"]?.arrayValue ?? []).compactMap {
+                $0.objectValue?["emailAddress"]?.stringValue
+            }.filter { !$0.isEmpty }
+            guard !addresses.isEmpty else { return }
+            let request = OutboundConfirmationRequest(
+                action: action,
+                clientName: ToolCallContext.clientName,
+                details: [
+                    .init(label: "Email alarm to", value: addresses.joined(separator: ", "), maxLength: 4000),
+                    .init(label: "Event", value: title ?? ""),
+                ],
+                body: notes
+            )
+            try await confirmer.approve(request) {
+                // The person can turn the setting off while the window is open.
+                guard areWritesEnabled(defaults: defaults) else { throw WritesDisabledError(tool: tool) }
+            }
+        }
+    #endif
 
     /// The double a JSON Schema "number" accepts, whether the decoder
     /// produced an Int (no fraction) or a Double.
