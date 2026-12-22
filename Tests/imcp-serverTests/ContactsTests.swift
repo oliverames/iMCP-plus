@@ -46,6 +46,30 @@ final class ContactsTests: XCTestCase {
         XCTAssertEqual(flags, [false, false, false, true, true, false, false, false])
     }
 
+    func testUpdatingOneLabelKeepsTheOthers() {
+        let contact = CNMutableContact()
+        contact.phoneNumbers = [
+            CNLabeledValue(label: CNLabelPhoneNumberiPhone, value: CNPhoneNumber(stringValue: "+1-202-555-0100")),
+            CNLabeledValue(label: CNLabelWork, value: CNPhoneNumber(stringValue: "+1-202-555-0101")),
+        ]
+        contact.emailAddresses = [CNLabeledValue(label: CNLabelHome, value: "a@example.com")]
+
+        let edited = contact.populate(from: [
+            "phoneNumbers": ["work": "+1-202-555-0199", "mobile": "+1-202-555-0102"],
+            "emailAddresses": ["home": 3],
+        ])
+        XCTAssertEqual(edited, ["phoneNumbers"])
+        XCTAssertEqual(
+            contact.phoneNumbers.map(\.label),
+            [CNLabelPhoneNumberiPhone, CNLabelWork, CNLabelPhoneNumberMobile]
+        )
+        XCTAssertEqual(contact.phoneNumbers[1].value.stringValue, "+1-202-555-0199")
+
+        _ = contact.populate(from: ["phoneNumbers": ["iPhone": ""], "emailAddresses": ["home": "b@example.com"]])
+        XCTAssertEqual(contact.phoneNumbers.map(\.label), [CNLabelWork, CNLabelPhoneNumberMobile])
+        XCTAssertEqual(contact.emailAddresses.map { $0.value as String }, ["b@example.com"])
+    }
+
     /// An update waits for the one before it, including the part that Contacts.app saves.
     func testUpdatesRunOneAtATime() async {
         let updates = SerialOperations()

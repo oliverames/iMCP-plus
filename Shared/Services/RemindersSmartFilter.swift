@@ -832,10 +832,8 @@ enum RemindersSmartFilter {
         }
         guard boolValue(value) == nil, let number = value as? NSNumber else { return nil }
         let double = number.doubleValue
-        guard double.isFinite, double.rounded() == double, double >= Double(Int.min), double <= Double(Int.max) else {
-            return nil
-        }
-        return Int(double)
+        // Double(Int.max) rounds up to 2^63, which doesn't fit in an Int.
+        return Int(exactly: double)
     }
 
     private static func isMarker(_ dict: [String: Any], _ key: String) -> Bool {

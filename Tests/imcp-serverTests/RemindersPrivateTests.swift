@@ -1409,14 +1409,20 @@ final class RemindersPrivateTests: XCTestCase {
         let names = (listed.result["templates"] as? [[String: Any]])?.compactMap { $0["name"] as? String }
         XCTAssertEqual(names, ["Packing"])
         for template in ["secret plan", "Unknown"] {
-            await assertRefused(
-                "reminders_templates",
-                ["action": "apply", "template": template],
-                gate: gate(),
-                reply: templatesReply,
-                code: "list_not_shared"
-            )
+            for action in ["apply", "get"] {
+                await assertRefused(
+                    "reminders_templates",
+                    ["action": action, "template": template],
+                    gate: gate(),
+                    reply: templatesReply,
+                    code: "list_not_shared"
+                )
+            }
         }
+        let filtered = gate().filter([
+            "template": ["id": g1, "sourceListId": lHidden], "reminders": [["title": "Secret step"]],
+        ])
+        XCTAssertFalse(String(describing: filtered).contains("Secret step"))
         await assertRefused(
             "reminders_templates",
             ["action": "delete", "template_id": g1],
@@ -1517,6 +1523,16 @@ final class RemindersPrivateTests: XCTestCase {
             reply: groupsReply,
             code: "group_holds_unshared_lists"
         )
+        // ReminderKit finds a group whatever the case of its identifier.
+        for id in [g1.lowercased(), g1.uppercased()] {
+            await assertRefused(
+                "reminders_groups",
+                ["action": "delete", "group_id": id],
+                gate: gate(),
+                reply: groupsReply,
+                code: "group_holds_unshared_lists"
+            )
+        }
         let open = try await runGated(
             "reminders_groups",
             ["action": "delete", "group": "Open"],

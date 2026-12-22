@@ -221,18 +221,31 @@ final class CalendarService: Service {
                 }
             }
 
-            // Create base predicate for date range and calendars
-            let predicate = self.eventStore.predicateForEvents(
-                withStart: startDate,
-                end: endDate,
-                calendars: calendars
-            )
-
             // Fetch events. EventKit treats an empty calendar list like nil and searches
             // every calendar, so keep only events from the calendars resolved above.
             let allowed = Set(calendars.map(\.calendarIdentifier))
-            var events = self.eventStore.events(matching: predicate)
-                .filter { allowed.contains($0.calendar.calendarIdentifier) }
+            // It also cuts a range at four years, so a longer one is read in parts.
+            var events: [EKEvent] = []
+            var seen = Set<String>()
+            guard let parts = calendar.eventSearchWindows(from: startDate, to: endDate) else {
+                throw NSError(
+                    domain: "CalendarError",
+                    code: 2,
+                    userInfo: [NSLocalizedDescriptionKey: "Ask for at most 200 years of events at a time."]
+                )
+            }
+            for part in parts {
+                let predicate = self.eventStore.predicateForEvents(
+                    withStart: part.start,
+                    end: part.end,
+                    calendars: calendars
+                )
+                events += self.eventStore.events(matching: predicate).filter {
+                    // An event across the edge of two parts is in both.
+                    allowed.contains($0.calendar.calendarIdentifier)
+                        && seen.insert("\($0.calendarItemIdentifier) \($0.startDate.timeIntervalSince1970)").inserted
+                }
+            }
 
             // Apply additional filters
             if !filters.includeAllDay {

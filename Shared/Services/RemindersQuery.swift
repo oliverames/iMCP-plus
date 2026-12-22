@@ -17,6 +17,21 @@ struct RemindersInputError: Error, LocalizedError, Equatable {
 }
 
 enum RemindersQuery {
+    /// The longest start of `rows` whose text is within `limit` characters, and at least one row.
+    /// The text only gets longer with each row, so this searches by halves.
+    static func longestPrefix<Row>(of rows: [Row], limit: Int, render: ([Row]) -> String) -> (count: Int, text: String)
+    {
+        let all = render(rows)
+        guard all.count > limit, rows.count > 1 else { return (rows.count, all) }
+        var fits = 1
+        var tooLong = rows.count
+        while tooLong - fits > 1 {
+            let middle = (fits + tooLong) / 2
+            if render(Array(rows.prefix(middle))).count > limit { tooLong = middle } else { fits = middle }
+        }
+        return (fits, render(Array(rows.prefix(fits))))
+    }
+
     // MARK: - Due dates
 
     struct ParsedDue: Equatable {

@@ -13,6 +13,20 @@ final class CalendarSelectionTests: XCTestCase {
     private let birthdays = Fake(selectionIdentifier: "id-birthdays", selectionTitle: "Birthdays")
     private var all: [Fake] { [work, home, birthdays] }
 
+    func testLongRangesAreReadInParts() throws {
+        let calendar = Calendar(identifier: .gregorian)
+        let start = Date(timeIntervalSince1970: 0)
+        func end(_ years: Int) -> Date { calendar.date(byAdding: .year, value: years, to: start)! }
+        XCTAssertEqual(calendar.eventSearchWindows(from: start, to: end(1))?.count, 1)
+        XCTAssertEqual(calendar.eventSearchWindows(from: start, to: start)?.count, 1)
+        let parts = try XCTUnwrap(calendar.eventSearchWindows(from: start, to: end(10)))
+        XCTAssertEqual(parts.count, 4)
+        XCTAssertEqual(parts.first?.start, start)
+        XCTAssertEqual(parts.last?.end, end(10))
+        for (part, next) in zip(parts, parts.dropFirst()) { XCTAssertEqual(part.end, next.start) }
+        XCTAssertNil(calendar.eventSearchWindows(from: start, to: end(500)))
+    }
+
     func testOwnershipFailureIsDistinctFromReadOnlyAccess() {
         var selection = CalendarSelection()
         selection.defaultWriteAccess = .createdByIMCP

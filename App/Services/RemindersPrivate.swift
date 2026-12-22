@@ -1870,7 +1870,7 @@ struct ReminderListGate {
                 throw Self.unsharedList
             }
         }
-        if request.action == "templates", mode == "apply" || mode == "delete" {
+        if request.action == "templates", mode == "apply" || mode == "delete" || mode == "get" {
             let reply = try await performer(RemindersPrivate.Request(action: "templates", args: ["mode": "list"]))
             let matches = Self.matching((reply["templates"] as? [[String: Any]]) ?? [], args, key: "template")
             if matches.contains(where: { !isShared(template: $0, in: all) }) { throw Self.unsharedList }
@@ -1895,9 +1895,12 @@ struct ReminderListGate {
     ) async throws {
         let reply = try await performer(RemindersPrivate.Request(action: "groups", args: ["mode": "list"]))
         let name = (request.args["group"] as? String)?.lowercased()
-        let id = request.args["group_id"] as? String
+        let id = (request.args["group_id"] as? String)?.lowercased()
         for group in (reply["groups"] as? [[String: Any]]) ?? [] {
-            guard (group["id"] as? String) == id || (group["name"] as? String)?.lowercased() == name else { continue }
+            let matches =
+                (id != nil && (group["id"] as? String)?.lowercased() == id)
+                || (name != nil && (group["name"] as? String)?.lowercased() == name)
+            guard matches else { continue }
             let members = (group["lists"] as? [[String: Any]]) ?? []
             if members.contains(where: { !selection.isSelected(($0["id"] as? String) ?? "") }) {
                 throw RemindersInputError(
@@ -1966,6 +1969,7 @@ struct ReminderListGate {
             !isShared(listID: listID, in: all)
         {
             out["template"] = NSNull()
+            out.removeValue(forKey: "reminders")
         }
         return out
     }

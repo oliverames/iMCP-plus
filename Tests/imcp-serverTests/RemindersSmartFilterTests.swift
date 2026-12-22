@@ -214,6 +214,11 @@ final class RemindersSmartFilterTests: XCTestCase {
                 "direction must be"
             ),
             (
+                "date relative magnitude past Int",
+                ["date": ["relativeRange": ["direction": "inNext", "magnitude": 9.223372036854775808e18, "units": "day"]]],
+                "magnitude must be"
+            ),
+            (
                 "date relative zero magnitude",
                 ["date": ["relativeRange": ["direction": "inNext", "magnitude": 0, "units": "day"]]],
                 "magnitude must be"

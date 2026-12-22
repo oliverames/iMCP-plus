@@ -1038,8 +1038,8 @@ final class RemindersService: Service {
             let isMove = targetList != nil && targetList!.calendarIdentifier != reminder.calendar?.calendarIdentifier
             var needsClone = false
             if isMove, RemindersPrivate.isEnabled() {
-                let hasSubtasks = await self.subtaskCount(of: identifier) > 0
-                let destinationShared = await self.destinationIsShared(targetList!)
+                let hasSubtasks = try await self.subtaskCount(of: identifier) > 0
+                let destinationShared = try await self.destinationIsShared(targetList!)
                 needsClone = hasSubtasks || destinationShared
             }
             if needsClone {
@@ -2681,7 +2681,15 @@ final class RemindersService: Service {
                     fields: ["tags"],
                     performer: performer
                 )
-                current = found.rows?[reminderID.lowercased()]?.tags ?? []
+                // Writing replaces every tag, so without the current ones the others would be lost.
+                guard let details = found.rows?[reminderID.lowercased()] else {
+                    throw RemindersInputError(
+                        code: "tags_unreadable",
+                        message: "The reminder's current tags couldn't be read, so none were changed."
+                            + (found.note.map { " \($0)" } ?? "")
+                    )
+                }
+                current = details.tags
             }
             if hasAdd {
                 var merged = current
@@ -3271,10 +3279,18 @@ final class RemindersService: Service {
         return false
     }
 
-    /// How many subtasks a reminder has, when ReminderKit can say.
-    private func subtaskCount(of identifier: String) async -> Int {
+    /// How many subtasks a reminder has. A move that didn't know of them would leave them behind, so it throws
+    /// when ReminderKit can't say.
+    private func subtaskCount(of identifier: String) async throws -> Int {
         let found = await RemindersPrivate.details(ids: [identifier], fields: ["subtasks"])
-        return found.rows?[identifier.lowercased()]?.subtaskIds?.count ?? 0
+        guard let details = found.rows?[identifier.lowercased()] else {
+            throw RemindersInputError(
+                code: "subtasks_unreadable",
+                message: "The reminder's subtasks couldn't be read, so it wasn't moved."
+                    + (found.note.map { " \($0)" } ?? "")
+            )
+        }
+        return details.subtaskIds?.count ?? 0
     }
 
     /// The fields a clone move compares, as text lines: what ReminderKit and EventKit
@@ -3418,16 +3434,15 @@ final class RemindersService: Service {
         return result
     }
 
-    /// Whether a destination list is shared with other people, when ReminderKit can say.
-    private func destinationIsShared(_ calendar: EKCalendar) async -> Bool {
-        guard RemindersPrivate.isEnabled(),
-            let reply = try? await RemindersPrivate.perform(
-                RemindersPrivate.Request(
-                    action: "lists.info",
-                    args: ["list_id": calendar.calendarIdentifier]
-                )
+    /// Whether a destination list is shared with other people. Throws when ReminderKit can't say.
+    private func destinationIsShared(_ calendar: EKCalendar) async throws -> Bool {
+        guard RemindersPrivate.isEnabled() else { return false }
+        let reply = try await RemindersPrivate.perform(
+            RemindersPrivate.Request(
+                action: "lists.info",
+                args: ["list_id": calendar.calendarIdentifier]
             )
-        else { return false }
+        )
         func isShared(_ dict: [String: Any]) -> Bool {
             if let sharing = dict["sharing"] as? [String: Any] {
                 if let count = sharing["shareeCount"] as? Int, count > 0 { return true }
@@ -4108,7 +4123,8 @@ final class RemindersService: Service {
         }
         try await requireAccess()
 
-        let fetched = try await fetch(eventStore.predicateForReminders(in: lists))
+        // With no list to look in, EventKit would search every list.
+        let fetched = lists.isEmpty ? [] : try await fetch(eventStore.predicateForReminders(in: lists))
         let visible = fetched.filter { includeCompleted || !$0.isCompleted }
         let records = try await completeRecords(visible, limit: visible.count)
         let byID = Dictionary(
@@ -4166,7 +4182,7 @@ final class RemindersService: Service {
             row["listId"] = reminder.calendar?.calendarIdentifier ?? ""
             put("notes", fields["notes"])
             put("url", fields["url"])
-            put("dueDate", fields["due"])
+            put("dueDate", fields["dueDate"])
             put("displayDate", fields["displayDate"])
             put("allDay", fields["allDay"])
             put("priority", fields["priority"])
@@ -4176,7 +4192,8 @@ final class RemindersService: Service {
             put("urgent", fields["urgent"])
             put("tags", fields["tags"])
             put("links", fields["links"])
-            put("section", fields["section"])
+            // An import takes a section by its name.
+            put("section", fields["section"]?.objectValue?["name"])
             put("assignment", fields["assignment"])
             put("earlyReminder", fields["earlyReminder"])
             put("earlyReminders", fields["earlyReminders"])
@@ -4217,13 +4234,10 @@ final class RemindersService: Service {
                     ?? Data("{}".utf8)
                 return String(decoding: data, as: UTF8.self)
             }
-            var rendered = render(rows)
-            while rendered.count > 512_000, rows.count > 1 {
-                rows.removeLast()
-                truncated = true
-                rendered = render(rows)
-            }
-            content = rendered
+            let kept = RemindersQuery.longestPrefix(of: rows, limit: 512_000, render: render)
+            truncated = kept.count < rows.count
+            rows = Array(rows.prefix(kept.count))
+            content = kept.text
         } else {
             func render(_ subset: [[String: Any]]) -> String {
                 var lines = ["id,title,list,completed,flagged,urgent,priority,due_date,notes,url,tags"]
@@ -4247,13 +4261,10 @@ final class RemindersService: Service {
                 }
                 return lines.joined(separator: "\n")
             }
-            var rendered = render(rows)
-            while rendered.count > 512_000, rows.count > 1 {
-                rows.removeLast()
-                truncated = true
-                rendered = render(rows)
-            }
-            content = rendered
+            let kept = RemindersQuery.longestPrefix(of: rows, limit: 512_000, render: render)
+            truncated = kept.count < rows.count
+            rows = Array(rows.prefix(kept.count))
+            content = kept.text
         }
         return Value.object([
             "format": .string(format),
@@ -4445,7 +4456,8 @@ final class RemindersService: Service {
         try Self.rejectUnknownKeys(arguments, allowed: ["list", "list_id"])
         let lists = try scopedLists(arguments)
         try await requireAccess()
-        let reminders = try await fetch(eventStore.predicateForReminders(in: lists))
+        // With no list to look in, EventKit would search every list.
+        let reminders = lists.isEmpty ? [] : try await fetch(eventStore.predicateForReminders(in: lists))
         let now = Date()
         let calendar = Calendar.current
         let active = reminders.filter { !$0.isCompleted }

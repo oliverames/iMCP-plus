@@ -2,6 +2,18 @@ import Foundation
 import XCTest
 
 final class RemindersQueryTests: XCTestCase {
+    func testAnExportKeepsAsManyRowsAsFit() {
+        let rows = Array(repeating: "abc", count: 1000)
+        func kept(_ limit: Int, of rows: [String]) -> Int {
+            RemindersQuery.longestPrefix(of: rows, limit: limit) { $0.joined(separator: ",") }.count
+        }
+        XCTAssertEqual(kept(4000, of: rows), 1000)
+        XCTAssertEqual(kept(3998, of: rows), 999)
+        XCTAssertEqual(kept(11, of: rows), 3)
+        XCTAssertEqual(kept(1, of: rows), 1, "One row is always kept.")
+        XCTAssertEqual(kept(1, of: []), 0)
+    }
+
     private var calendar: Calendar {
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = TimeZone(identifier: "America/New_York")!
