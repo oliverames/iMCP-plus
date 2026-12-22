@@ -1286,6 +1286,17 @@ final class ServerController: ObservableObject {
                 self?.objectWillChange.send()
             }
             .store(in: &cloudflareCancellables)
+        hub.onMacNotification = { title, text, node in
+            let content = UNMutableNotificationContent()
+            content.title = title
+            content.body = text
+            content.userInfo = [ConnectionNotificationContent.settingsPaneInfoKey: SettingsPane.remoteAccess.rawValue]
+            // One identifier for each Mac, so that "is back" takes the place of "is offline".
+            let request = UNNotificationRequest(identifier: "hub-mac-\(node)", content: content, trigger: nil)
+            UNUserNotificationCenter.current().add(request) { error in
+                if let error { log.error("Failed to send notification: \(error.localizedDescription)") }
+            }
+        }
         hub.settingsWillChange
             .sink { [weak self] _ in
                 self?.objectWillChange.send()

@@ -153,6 +153,60 @@ final class ConnectionNotificationTests: XCTestCase {
         )
     }
 
+    /// Looks every minute up to `end`, like the syncs do, and returns what was said and when.
+    private func watch(
+        _ watch: inout MacOfflineWatch,
+        minutes: ClosedRange<Int>,
+        seen: Date,
+        chosen: Set<String> = ["mac"],
+        paused: Set<String> = []
+    ) -> [Int: [MacOfflineWatch.Change]] {
+        var said: [Int: [MacOfflineWatch.Change]] = [:]
+        for minute in minutes {
+            let changes = watch.look(
+                at: ["mac": seen],
+                chosen: chosen,
+                paused: paused,
+                now: t0 + Double(minute) * 60
+            )
+            if !changes.isEmpty { said[minute] = changes }
+        }
+        return said
+    }
+
+    func test_aMacThatStopsAnsweringIsReportedOnceAndSoIsItsReturn() throws {
+        var w = MacOfflineWatch()
+        for minute in 0 ... 60 {
+            let now = t0 + Double(minute) * 60
+            XCTAssertEqual(w.look(at: ["mac": now], chosen: ["mac"], paused: [], now: now), [])
+        }
+        let last = t0 + 3600
+        XCTAssertEqual(watch(&w, minutes: 61 ... 74, seen: last), [:])
+        XCTAssertEqual(watch(&w, minutes: 75 ... 200, seen: last), [75: [.offline("mac", since: last)]])
+        let back = t0 + 201 * 60
+        XCTAssertEqual(watch(&w, minutes: 201 ... 210, seen: back), [201: [.back("mac")]])
+    }
+
+    func test_nothingIsSaidInTheFirstFifteenMinutesAfterLaunchOrWake() throws {
+        var w = MacOfflineWatch()
+        let old = t0 - 86_400
+        XCTAssertEqual(watch(&w, minutes: 0 ... 14, seen: old), [:])
+        // Asleep for two hours, then awake with the same old news.
+        XCTAssertEqual(watch(&w, minutes: 134 ... 148, seen: old), [:])
+        XCTAssertEqual(watch(&w, minutes: 149 ... 160, seen: old), [149: [.offline("mac", since: old)]])
+    }
+
+    func test_pausedMacsAndMacsNotChosenAreNeverReported() throws {
+        var w = MacOfflineWatch()
+        let old = t0 - 86_400
+        XCTAssertEqual(watch(&w, minutes: 0 ... 60, seen: old, paused: ["mac"]), [:])
+        XCTAssertEqual(watch(&w, minutes: 61 ... 120, seen: old, chosen: []), [:])
+        // Chosen while it is offline, it is reported; its return after a pause isn't.
+        XCTAssertEqual(watch(&w, minutes: 121 ... 122, seen: old), [121: [.offline("mac", since: old)]])
+        XCTAssertEqual(watch(&w, minutes: 123 ... 124, seen: old, paused: ["mac"]), [:])
+        XCTAssertEqual(watch(&w, minutes: 125 ... 126, seen: t0 + 125 * 60), [:])
+    }
+
     func test_mutedAppsPersistAndUndo() throws {
         let defaults = try XCTUnwrap(TestDefaults.suite(named: "ConnectionNotificationTests-\(UUID())"))
         var muted = MutedConnectionApps.load(defaults)

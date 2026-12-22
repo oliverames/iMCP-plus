@@ -76,6 +76,53 @@ struct ConnectionNotificationCoalescer: Sendable {
     }
 }
 
+/// Decides when to say that one of the owner's other Macs went offline, and that it is back.
+///
+/// It is asked after each sync that worked, because only then does this Mac know when the others were last seen.
+struct MacOfflineWatch: Sendable {
+    enum Change: Equatable, Sendable {
+        case offline(String, since: Date)
+        case back(String)
+    }
+
+    /// The `UserDefaults` key for the Macs to tell the owner about. Each Mac has its own, because the owner wants
+    /// the notifications on the Mac they use.
+    static let defaultsKey = "macsReportedOffline"
+    /// How long a Mac must be unseen, and how long this Mac must have been looking.
+    static let limit: TimeInterval = 15 * 60
+    /// A longer time without a look means that this Mac slept or was offline. What it then hears first about the
+    /// others can be old, so it looks for ``limit`` again before it says anything.
+    static let longestGap: TimeInterval = 5 * 60
+
+    private var lookingSince: Date?
+    private var lastLook: Date?
+    private var offline: Set<String> = []
+
+    /// `lastSeen` holds the other Macs, `chosen` the ones that the owner wants to hear about.
+    mutating func look(
+        at lastSeen: [String: Date],
+        chosen: Set<String>,
+        paused: Set<String>,
+        now: Date
+    ) -> [Change] {
+        if lastLook.map({ now.timeIntervalSince($0) > Self.longestGap }) ?? true { lookingSince = now }
+        lastLook = now
+        let watched = lastSeen.filter { chosen.contains($0.key) && !paused.contains($0.key) }
+        offline.formIntersection(watched.keys)
+        let isReady = lookingSince.map { now.timeIntervalSince($0) >= Self.limit } ?? false
+
+        var changes: [Change] = []
+        for (node, seen) in watched.sorted(by: { $0.key < $1.key }) {
+            if now.timeIntervalSince(seen) < Self.limit {
+                if offline.remove(node) != nil { changes.append(.back(node)) }
+            } else if isReady, offline.insert(node).inserted {
+                changes.append(.offline(node, since: seen))
+            }
+        }
+        return changes
+    }
+}
+
 /// What iMCP knows about a connection when it announces it.
 struct ConnectionNotificationInfo: Equatable, Sendable {
     enum Route: Equatable, Sendable {
@@ -143,6 +190,8 @@ struct ConnectionNotificationContent: Equatable, Sendable {
     static let settingsActionIdentifier = "client-connection.settings"
     static let clientKeyInfoKey = "clientKey"
     static let clientTitleInfoKey = "clientTitle"
+    /// The Settings pane that a notification opens, when it isn't the clients.
+    static let settingsPaneInfoKey = "settingsPane"
 
     init(_ info: ConnectionNotificationInfo) {
         let name = Self.friendlyName(info.clientName, isSigned: info.isSigned)

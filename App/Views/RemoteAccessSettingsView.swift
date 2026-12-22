@@ -1,6 +1,7 @@
 import AppKit
 import SwiftUI
 import UniformTypeIdentifiers
+import UserNotifications
 
 /// The Remote Access tab: how AI apps and your devices reach this Mac from outside.
 /// It shares the Setup Assistant's choices and checklists.
@@ -557,6 +558,21 @@ private struct HubSettingsSection: View {
                     Button("Move Down") { Task { await hub.move(node, by: 1) } }
                         .disabled(index == count - 1)
                     if !isThisMac {
+                        Divider()
+                        Toggle(
+                            "Tell me when this Mac goes offline",
+                            isOn: Binding(
+                                get: { hub.macsReportedOffline.contains(node) },
+                                set: { reports in
+                                    hub.setReportsOffline(node, reports)
+                                    guard reports else { return }
+                                    Task {
+                                        _ = try? await UNUserNotificationCenter.current()
+                                            .requestAuthorization(options: [.alert, .sound, .badge])
+                                    }
+                                }
+                            )
+                        )
                         Divider()
                         Button("Forget…", role: .destructive) { forgetting = node }
                     }

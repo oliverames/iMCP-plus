@@ -1127,6 +1127,12 @@ final class HubController: ObservableObject {
     /// The signing keys this Mac pinned for the other Macs.
     @Published private(set) var trustStore: HubTrustStore
 
+    /// The Macs that the owner wants to hear about when they go offline. Kept on this Mac only.
+    @Published private(set) var macsReportedOffline: Set<String>
+    /// Called with the title and text of a notification about another Mac, and that Mac's name in the hub.
+    var onMacNotification: ((_ title: String, _ text: String, _ node: String) -> Void)?
+    private var offlineWatch = MacOfflineWatch()
+
     /// Fires for what Settings shows outside its hub section, which watches this controller itself. When this Mac
     /// last synced and when each other Mac was last seen change with every sync, so they aren't part of it.
     var settingsWillChange: AnyPublisher<Void, Never> {
@@ -1251,6 +1257,7 @@ final class HubController: ObservableObject {
         self.signingKey =
             defaults === UserDefaults.standard ? HubSigningKeyStore.loadOrCreate() : Curve25519.Signing.PrivateKey()
         self.trustStore = HubTrustStore.load(from: defaults)
+        self.macsReportedOffline = Set(defaults.stringArray(forKey: MacOfflineWatch.defaultsKey) ?? [])
         self.key = storedKey
         self.hasKey = storedKey != nil
         self.identity = HubIdentity.resolve(defaults: defaults, computerName: computerName)
@@ -1537,6 +1544,7 @@ final class HubController: ObservableObject {
         next.sources.removeAll { $0 == node }
         if !next.paused.contains(node) { next.paused.append(node) }
         next.nicknames[node] = nil
+        if macsReportedOffline.contains(node) { setReportsOffline(node, false) }
         await save(next)
         if let client {
             do {
@@ -1756,6 +1764,38 @@ final class HubController: ObservableObject {
         .sorted { $0.node < $1.node }
         update(\.peers, to: seen)
         saveState()
+        reportOfflineMacs()
+    }
+
+    func setReportsOffline(_ node: String, _ reports: Bool) {
+        if reports { macsReportedOffline.insert(node) } else { macsReportedOffline.remove(node) }
+        defaults.set(macsReportedOffline.sorted(), forKey: MacOfflineWatch.defaultsKey)
+    }
+
+    private func reportOfflineMacs() {
+        let lastSeen = peers.reduce(into: [String: Date]()) { $0[$1.node] = $1.lastSeen }
+        let now = Date()
+        for change in offlineWatch.look(
+            at: lastSeen,
+            chosen: macsReportedOffline,
+            paused: Set(macs.paused),
+            now: now
+        ) {
+            switch change {
+            case .offline(let node, let since):
+                let time = since.formatted(
+                    date: Calendar.current.isDate(since, inSameDayAs: now) ? .omitted : .abbreviated,
+                    time: .shortened
+                )
+                onMacNotification?(
+                    "\(macs.name(for: node)) is offline",
+                    "It hasn't answered since \(time). iMCP+ may be closed there, or the Mac may be asleep.",
+                    node
+                )
+            case .back(let node):
+                onMacNotification?("\(macs.name(for: node)) is back", "iMCP+ on that Mac answers again.", node)
+            }
+        }
     }
 
     // MARK: Trust
