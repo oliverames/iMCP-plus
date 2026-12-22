@@ -778,10 +778,12 @@ extension MusicService {
         for trackID in snapshot.playlist(id)?.trackIDs ?? [] {
             if let catalogID = snapshot.tracks[trackID]?.catalogID { counts[catalogID, default: 0] += 1 }
         }
-        let (sending, waiting) = await MusicCatalogAdd.InFlightSongs.shared.split(
+        let jobID = MusicCatalogAdd.Jobs.newID()
+        let (sending, waiting) = await MusicCatalogAdd.InFlightSongs.shared.reserve(
             catalogIDs,
             playlistID: id,
-            counts: counts
+            counts: counts,
+            jobID: jobID
         )
         let notSentAgain = waiting.map { MusicCatalogAdd.InFlight.value(catalogID: $0.0, entry: $0.1) }
         guard !sending.isEmpty else {
@@ -791,10 +793,10 @@ extension MusicService {
         }
 
         let job = await MusicCatalogAdd.Jobs.shared.start(
+            id: jobID,
             playlistID: id,
             songs: sending.map { MusicCatalogAdd.Song(catalogID: $0) }
         )
-        await MusicCatalogAdd.InFlightSongs.shared.sent(sending, playlistID: id, counts: counts, jobID: job.id)
         // Songs sent right after a script edit wait for iCloud to have the edit, which can take minutes,
         // so they go out as a job.
         let waitsForSync = await MusicCatalogAdd.PlaylistEdits.shared.recentEdit(id) != nil
@@ -834,8 +836,6 @@ extension MusicService {
 
     private func runPlaylistAdd(job jobID: String, wait: Duration) async {
         guard let playlistID = await MusicCatalogAdd.Jobs.shared.job(jobID)?.playlistID else { return }
-        // The songs that Apple Music was asked to add, whether or not it answered.
-        var sent = Set<String>()
         await runJob(jobID) { progress in
             let clock = ContinuousClock()
             var mark = clock.now
@@ -865,23 +865,23 @@ extension MusicService {
             let sending = progress.songs.filter { $0.error == nil }.map(\.catalogID)
             do {
                 try await MusicCloudLibrary.appendToPlaylist(sending, cloudPlaylistID: cloudID) { songs in
-                    try self.requireWritesAllowed()
-                    sent.formUnion(songs)
+                    try progress.requests.willSend(songs) { try self.requireWritesAllowed() }
                 }
-            } catch let stop as MusicPlaylistWriteError where stop == .writesTurnedOff && !sent.isEmpty {
-                // Some are on their way, so the job goes on to report those.
-                for index in progress.songs.indices where progress.songs[index].error == nil {
-                    guard !sent.contains(progress.songs[index].catalogID) else { continue }
-                    progress.songs[index].error = stop.localizedDescription
-                }
-            } catch
-                where !canEdit && !(error is CancellationError)
-                && (error as? MusicPlaylistWriteError) != .writesTurnedOff
-            {
-                // Apple Music marks a shared playlist as not editable, so its own answer settles it.
-                throw MusicPlaylistWriteError.notEditable(
-                    "\(MusicCloudLibrary.notEditableMessage(playlist.name)) Apple Music's answer: \(ToolErrorText.message(for: error))"
+                progress.requests.finished()
+            } catch {
+                let refused = MusicCloudLibrary.isRefusal(error, canEdit: canEdit)
+                progress.requests.stop(
+                    &progress.songs,
+                    error: "Not added: \(ToolErrorText.message(for: error))",
+                    refused: refused
                 )
+                // Some are on their way, or may be, so the job goes on to report those.
+                if !progress.songs.contains(where: \.isAwaited) {
+                    guard refused, !canEdit else { throw error }
+                    throw MusicPlaylistWriteError.notEditable(
+                        "\(MusicCloudLibrary.notEditableMessage(playlist.name)) Apple Music's answer: \(ToolErrorText.message(for: error))"
+                    )
+                }
             }
             progress.timing["sendSeconds"] = mark.seconds
             await progress.save(nil)
@@ -892,12 +892,13 @@ extension MusicService {
             // are here, such a song gets a short while more, not the whole wait.
             let present = Set(before.compactMap { snapshot.tracks[$0]?.catalogID })
             var othersArrived: ContinuousClock.Instant?
+            let awaitedCount = progress.songs.count(where: \.isAwaited)
             while true {
                 try await Task.sleep(for: .seconds(2))
                 snapshot = try await MusicLibraryIndex.read()
                 let after = snapshot.playlist(playlistID)?.trackIDs ?? []
                 let entries = MusicCatalogAdd.newEntries(before: before, after: after)
-                let final = entries.count >= sent.count || clock.now >= deadline
+                let final = entries.count >= awaitedCount || clock.now >= deadline
                 MusicCatalogAdd.assign(
                     &progress.songs,
                     entries: entries,
@@ -933,10 +934,10 @@ extension MusicService {
                 if final || !progress.songs.contains(where: \.isAwaited) { break }
             }
         }
-        // A song that was never sent isn't on its way, so adding it again must send it.
+        // A song that wasn't sent, or that Apple Music refused, isn't on its way, so adding it again must send it.
         let songs = await MusicCatalogAdd.Jobs.shared.job(jobID)?.songs ?? []
         await MusicCatalogAdd.InFlightSongs.shared.arrived(
-            songs.map(\.catalogID).filter { !sent.contains($0) },
+            songs.filter { $0.error != nil }.map(\.catalogID),
             playlistID: playlistID
         )
     }
@@ -979,6 +980,7 @@ extension MusicService {
         let jobID: String
         var songs: [MusicCatalogAdd.Song]
         var timing: [String: Double] = [:]
+        var requests = MusicCatalogAdd.Requests()
 
         init(jobID: String, songs: [MusicCatalogAdd.Song]) {
             self.jobID = jobID
@@ -1009,6 +1011,11 @@ extension MusicService {
             try await AppLauncher.shared.withApp(Self.bundleID) { try await work(progress) }
         } catch {
             failure = error.localizedDescription
+            progress.requests.stop(
+                &progress.songs,
+                error: "Not added: \(error.localizedDescription)",
+                refused: false
+            )
         }
         progress.timing["totalSeconds"] = started.seconds
         let (songs, timing) = (progress.songs, progress.timing)
@@ -1036,6 +1043,7 @@ extension MusicService {
         if let folder { parent = try await cloudFolderID(folder, in: snapshot) }
         try requireWritesAllowed()
         var canUseAppleMusic = false
+        var isAsked = false
         do {
             try await authorizeCatalogAccess()
             canUseAppleMusic = true
@@ -1043,11 +1051,19 @@ extension MusicService {
                 name: name,
                 description: description ?? "",
                 parent: parent
+            ) {
+                try self.requireWritesAllowed()
+                isAsked = true
+            }
+        } catch  where isAsked && !MusicCloudLibrary.isRefusal(error) {
+            // The answer can be lost after the playlist was made, so making another one here could leave two.
+            throw MusicPlaylistWriteError.unconfirmed(
+                "Apple Music didn't confirm the new playlist (\(error.localizedDescription)). Look for \"\(name)\" with music_playlists_list in a minute, and create it again only if it isn't there."
             )
         } catch  where canUseAppleMusic {
-            // The answer can be lost after the playlist was made, so making another one here could leave two.
+            guard isAsked else { throw error }
             throw MusicPlaylistWriteError.failed(
-                "Apple Music didn't confirm the new playlist (\(error.localizedDescription)). Look for \"\(name)\" with music_playlists_list in a minute, and create it again only if it isn't there."
+                "Apple Music didn't make the playlist, so nothing was created: \(ToolErrorText.message(for: error))"
             )
         } catch {
             notes.append(
@@ -1056,8 +1072,8 @@ extension MusicService {
         }
         var id: String?
         if let cloudID {
-            guard let shown = try await waitForNew(kind: "user", name: name, folderID: folderID, before: before) else {
-                throw MusicPlaylistWriteError.failed(
+            guard let shown = await waitForNew(kind: "user", name: name, folderID: folderID, before: before) else {
+                throw MusicPlaylistWriteError.notShownYet(
                     "Apple Music made the playlist \"\(name)\" (cloud ID \(cloudID)), but Music hasn't shown it yet. Look for it with music_playlists_list in a minute rather than creating it again."
                 )
             }
@@ -1108,12 +1124,13 @@ extension MusicService {
                     throw MusicPlaylistWriteError.failed("Apple Music couldn't be asked about the parent folder.")
                 }
             }
-            try requireWritesAllowed()
-            isAsked = true
-            cloudID = try await MusicCloudLibrary.createFolder(name: name, parent: parent)
-        } catch  where isAsked {
+            cloudID = try await MusicCloudLibrary.createFolder(name: name, parent: parent) {
+                try self.requireWritesAllowed()
+                isAsked = true
+            }
+        } catch  where isAsked && !MusicCloudLibrary.isRefusal(error) {
             // The answer can be lost after the folder was made.
-            throw MusicPlaylistWriteError.failed(
+            throw MusicPlaylistWriteError.unconfirmed(
                 "Apple Music didn't confirm the new folder (\(error.localizedDescription)). Look for \"\(name)\" with music_folders_list in a minute, and create it again only if it isn't there."
             )
         } catch {
@@ -1122,8 +1139,8 @@ extension MusicService {
             )
         }
         let before = Set(snapshot.playlists.map(\.id))
-        guard let id = try await waitForNew(kind: "folder", name: name, folderID: parentID, before: before) else {
-            throw MusicPlaylistWriteError.failed(
+        guard let id = await waitForNew(kind: "folder", name: name, folderID: parentID, before: before) else {
+            throw MusicPlaylistWriteError.notShownYet(
                 "Apple Music made the folder \"\(name)\" (cloud ID \(cloudID)), but Music hasn't shown it yet. Look for it with music_folders_list in a minute rather than creating it again."
             )
         }
@@ -1170,14 +1187,15 @@ extension MusicService {
     }
 
     /// Waits for Music to show what Apple Music just made. Music only brings it down from iCloud while it's open.
+    /// Nil also when something stops the wait, as it is made all the same.
     private func waitForNew(
         kind: String,
         name: String,
         folderID: String?,
         before: Set<String>
-    ) async throws -> String? {
+    ) async -> String? {
         let unseen = await MusicNewItems.shared.unseenFolders(kind: kind, name: name)
-        return try await AppLauncher.shared.withApp(Self.bundleID) {
+        let shown: String? = try? await AppLauncher.shared.withApp(Self.bundleID) {
             let deadline = ContinuousClock.now + .seconds(90)
             while ContinuousClock.now < deadline {
                 try await Task.sleep(for: .seconds(2))
@@ -1191,9 +1209,10 @@ extension MusicService {
                 )
                 if let found { return found }
             }
-            await MusicNewItems.shared.gaveUp(kind: kind, name: name, folderID: folderID)
             return nil
         }
+        if shown == nil { await MusicNewItems.shared.gaveUp(kind: kind, name: name, folderID: folderID) }
+        return shown
     }
 
     /// Makes sure a playlist or folder is in a folder: it may be there already, or arrive there with the next sync.
@@ -1654,7 +1673,18 @@ extension MusicService {
                 "The playlist changed while it was being copied, so the copy was deleted and the playlist was left in its folder. Try again."
             )
         }
-        _ = try await runPlaylistScript(MusicPlaylistScripts.deletePlaylist(playlistID: playlist.id))
+        do {
+            _ = try await runPlaylistScript(
+                MusicPlaylistScripts.deletePlaylist(playlistID: playlist.id, copied: order.ids)
+            )
+        } catch let refusal as MusicPlaylistWriteError {
+            // Only a refusal says for certain that the original is still there, so only then does the copy go.
+            guard case .notEditable = refusal else { throw refusal }
+            _ = try? await runPlaylistScript(MusicPlaylistScripts.deletePlaylist(playlistID: newID))
+            throw MusicPlaylistWriteError.failed(
+                "The playlist couldn't be taken out of its folder, so the copy was deleted and it was left there: \(refusal.localizedDescription)"
+            )
+        }
         await MusicCreations.shared.forget(playlist.id)
         return newID
     }

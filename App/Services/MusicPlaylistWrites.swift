@@ -23,6 +23,10 @@ enum MusicPlaylistWriteError: LocalizedError, CustomStringConvertible, Equatable
     case failed(String)
     /// The person turned off the Music service's write switch while the call was waiting.
     case writesTurnedOff
+    /// Apple Music made a playlist or folder that Music hasn't shown yet.
+    case notShownYet(String)
+    /// Apple Music was asked to make a playlist or folder, and its answer was lost.
+    case unconfirmed(String)
 
     var description: String { localizedDescription }
 
@@ -39,7 +43,7 @@ enum MusicPlaylistWriteError: LocalizedError, CustomStringConvertible, Equatable
                 "Not authorized to send Apple events to Music. Enable iMCP+ in System Settings > Privacy & Security > Automation."
         case .scriptFailed(let message):
             return "Music could not complete the request: \(message)"
-        case .failed(let message):
+        case .failed(let message), .notShownYet(let message), .unconfirmed(let message):
             return message
         case .writesTurnedOff:
             return
@@ -368,17 +372,45 @@ enum MusicPlaylistScripts {
         on requireorder(thePlaylist, expectedIDs)
             -- Positions are only good for the order they were read from: refuse if the playlist changed since.
             tell application id "com.apple.Music"
-                set currentIDs to persistent ID of every track of thePlaylist
+                set currentIDs to {}
+                if (count of tracks of thePlaylist) > 0 then set currentIDs to persistent ID of every track of thePlaylist
             end tell
             if not my samelist(currentIDs, expectedIDs) then error "The playlist changed since it was read, so nothing was changed. Read it again and retry." number \(MusicPlaylistWrites.notEditableNumber)
         end requireorder
 
-        on copiedpositions(currentIDs, countBefore, copiedIDs)
-            -- The positions past countBefore that hold copies, highest first. Another track there was added by
-            -- someone else, on another device for one, and stays.
+        on entryidsinorder(thePlaylist, expectedIDs)
+            -- The playlist's own ID for each entry, once its tracks are known to be the expected ones. An entry keeps
+            -- its ID when a song that syncs in moves it, which a position doesn't.
+            tell application id "com.apple.Music"
+                set entryIDs to id of every track of thePlaylist
+                my requireorder(thePlaylist, expectedIDs)
+                set entryIDsAfter to id of every track of thePlaylist
+            end tell
+            if not my samelist(entryIDs, entryIDsAfter) then error "The playlist changed while it was being read, so nothing was changed. Read it again and retry." number \(MusicPlaylistWrites.notEditableNumber)
+            return entryIDs
+        end entryidsinorder
+
+        on deleteentry(thePlaylist, entryID, trackID)
+            tell application id "com.apple.Music"
+                if ((persistent ID of track id entryID of thePlaylist) as text) is not (trackID as text) then error "The playlist changed while songs were being taken out, so iMCP+ stopped." number \(MusicPlaylistWrites.notEditableNumber)
+                delete track id entryID of thePlaylist
+            end tell
+        end deleteentry
+
+        on startswith(currentIDs, expectedIDs)
+            if (count of currentIDs) < (count of expectedIDs) then return false
+            if (count of expectedIDs) is 0 then return true
+            return my samelist(items 1 thru (count of expectedIDs) of currentIDs, expectedIDs)
+        end startswith
+
+        on copiedpositions(currentIDs, expectedIDs, copiedIDs)
+            -- The positions that hold copies, highest first. Another track past the original ones was added by someone
+            -- else, on another device for one, and stays. When the original tracks aren't all where they were, one of
+            -- them could pass for a copy, so nothing counts as one.
+            if not my startswith(currentIDs, expectedIDs) then return {}
             copy copiedIDs to remainingIDs
             set foundPositions to {}
-            repeat with p from (count of currentIDs) to (countBefore + 1) by -1
+            repeat with p from (count of currentIDs) to ((count of expectedIDs) + 1) by -1
                 set theID to (item p of currentIDs) as text
                 repeat with i from (count of remainingIDs) to 1 by -1
                     if ((item i of remainingIDs) as text) is theID then
@@ -398,33 +430,56 @@ enum MusicPlaylistScripts {
                 with timeout of 900 seconds
                     set thePlaylist to my findplaylist(playlistID)
                     my requireplain(thePlaylist)
-                    my requireorder(thePlaylist, expectedIDs)
+                    set entryIDs to my entryidsinorder(thePlaylist, expectedIDs)
                     set countBefore to count of expectedIDs
                     set firstPosition to fromPosition as integer
                     set replacedCount to countBefore - firstPosition + 1
                     if firstPosition < 1 or replacedCount < 1 or (count of positions) > replacedCount then error "The positions don't match the playlist." number \(MusicPlaylistWrites.notEditableNumber)
-                    set copiedIDs to {}
+                    set wantedIDs to {}
                     repeat with onePosition in positions
                         set p to (contents of onePosition) as integer
                         if p < firstPosition or p > countBefore then error "A position is outside the playlist." number \(MusicPlaylistWrites.notEditableNumber)
-                        set end of copiedIDs to (item p of expectedIDs) as text
+                        set end of wantedIDs to (item p of expectedIDs) as text
                     end repeat
-                    -- Copies go to the end, so the first countBefore positions keep their tracks while copying.
-                    repeat with onePosition in positions
-                        duplicate track ((contents of onePosition) as integer) of thePlaylist to thePlaylist
-                    end repeat
-                    set currentIDs to persistent ID of every track of thePlaylist
-                    if not my samelist(currentIDs, expectedIDs & copiedIDs) then
-                        -- Take back only the copies made here, never a track that arrived meanwhile.
-                        repeat with onePosition in my copiedpositions(currentIDs, countBefore, copiedIDs)
-                            set p to contents of onePosition
-                            if ((persistent ID of track p of thePlaylist) as text) is ((item p of currentIDs) as text) then delete track p of thePlaylist
+                    -- Copies go to the end. Any failure here shows in the check below.
+                    set copiedIDs to {}
+                    try
+                        repeat with onePosition in positions
+                            set p to (contents of onePosition) as integer
+                            duplicate (track id (item p of entryIDs) of thePlaylist) to thePlaylist
+                            set end of copiedIDs to (item p of expectedIDs) as text
                         end repeat
-                        error "The playlist changed while its tracks were being copied, or Music didn't copy every track. The copies were taken back and the original tracks left in place. Read it again and retry." number \(MusicPlaylistWrites.notEditableNumber)
+                    end try
+                    set isCopied to true
+                    try
+                        set entryIDs to my entryidsinorder(thePlaylist, expectedIDs & wantedIDs)
+                    on error
+                        set isCopied to false
+                    end try
+                    if not isCopied then
+                        -- Take back only the copies made here, never an original or a track that arrived meanwhile.
+                        set isTakenBack to false
+                        try
+                            set currentIDs to persistent ID of every track of thePlaylist
+                            set entryIDs to my entryidsinorder(thePlaylist, currentIDs)
+                            if my startswith(currentIDs, expectedIDs) then
+                                repeat with onePosition in my copiedpositions(currentIDs, expectedIDs, copiedIDs)
+                                    set p to contents of onePosition
+                                    my deleteentry(thePlaylist, item p of entryIDs, item p of currentIDs)
+                                end repeat
+                                set isTakenBack to true
+                            end if
+                        end try
+                        if isTakenBack then error "The playlist changed while its tracks were being copied, or Music didn't copy every track. The copies were taken back and the original tracks left in place. Read it again and retry." number \(MusicPlaylistWrites.notEditableNumber)
+                        error "The playlist changed while its tracks were being copied, so iMCP+ stopped. No original track was removed, but some tracks can now be in it twice, with the copies near the end. Read it, and ask the user before you take any out." number \(MusicPlaylistWrites.notEditableNumber)
                     end if
-                    repeat replacedCount times
-                        delete track firstPosition of thePlaylist
-                    end repeat
+                    try
+                        repeat with p from countBefore to firstPosition by -1
+                            my deleteentry(thePlaylist, item p of entryIDs, item p of expectedIDs)
+                        end repeat
+                    on error
+                        error "The new order was copied to the end of the playlist, but iMCP+ stopped while taking out the old entries, because the playlist changed or Music didn't answer. No song is lost, but some are in it twice. Read it, and ask the user before you take any out." number \(MusicPlaylistWrites.notEditableNumber)
+                    end try
                     return {(name of thePlaylist) as text, countBefore, count of tracks of thePlaylist}
                 end timeout
             end tell
@@ -434,11 +489,11 @@ enum MusicPlaylistScripts {
             tell application id "com.apple.Music"
                 set thePlaylist to my findplaylist(playlistID)
                 my requireplain(thePlaylist)
-                my requireorder(thePlaylist, expectedIDs)
-                set countBefore to count of tracks of thePlaylist
-                -- Positions arrive highest first, so each delete leaves the others in place.
+                set entryIDs to my entryidsinorder(thePlaylist, expectedIDs)
+                set countBefore to count of expectedIDs
                 repeat with onePosition in positions
-                    delete track ((contents of onePosition) as integer) of thePlaylist
+                    set p to (contents of onePosition) as integer
+                    my deleteentry(thePlaylist, item p of entryIDs, item p of expectedIDs)
                 end repeat
                 return {(name of thePlaylist) as text, countBefore, count of tracks of thePlaylist}
             end tell
@@ -459,7 +514,15 @@ enum MusicPlaylistScripts {
             end tell
         end updateplaylist
 
+        on sametext(someText, otherText)
+            if someText is missing value then return false
+            considering case
+                return (someText as text) is (otherText as text)
+            end considering
+        end sametext
+
         -- Makes a change that iCloud gets and takes it back, so that it is the one lost if the connection died.
+        -- A name or description that someone changed in between stays as they left it.
         on wakecloud(playlistID)
             tell application id "com.apple.Music"
                 set thePlaylist to my findplaylist(playlistID)
@@ -467,13 +530,13 @@ enum MusicPlaylistScripts {
                     set theName to (name of thePlaylist) as text
                     set name of thePlaylist to theName & " "
                     delay 2
-                    set name of thePlaylist to theName
+                    if my sametext(name of thePlaylist, theName & " ") then set name of thePlaylist to theName
                 else if (class of thePlaylist) is user playlist and (special kind of thePlaylist) is none and not (smart of thePlaylist) then
                     set theText to description of thePlaylist
                     if theText is missing value then set theText to ""
                     set description of thePlaylist to theText & " "
                     delay 2
-                    set description of thePlaylist to theText
+                    if my sametext(description of thePlaylist, theText & " ") then set description of thePlaylist to theText
                 end if
             end tell
         end wakecloud
@@ -494,9 +557,10 @@ enum MusicPlaylistScripts {
             end tell
         end moveintofolder
 
-        on deleteplaylist(playlistID)
+        on deleteplaylist(playlistID, isCopied, expectedIDs)
             tell application id "com.apple.Music"
                 set thePlaylist to my findplaylist(playlistID)
+                if isCopied then my requireorder(thePlaylist, expectedIDs)
                 if (special kind of thePlaylist) is not folder then
                     if (class of thePlaylist) is not user playlist or (special kind of thePlaylist) is not none then
                         error "Only your own playlists and folders can be deleted." number \(MusicPlaylistWrites.notEditableNumber)
@@ -615,11 +679,15 @@ enum MusicPlaylistScripts {
             "deleteplaylist",
         ]
         guard changes.contains(call.name), case .string(let id)? = call.parameters.first else { return nil }
+        // An add without library tracks only checks the playlist before Apple Music gets the catalog songs.
+        if call.name == "addtracks", call.parameters.dropFirst().first == .strings([]) { return nil }
         return id
     }
 
-    static func deletePlaylist(playlistID: String) -> NSAppleScript.Subroutine {
-        .init("deleteplaylist", [.string(playlistID)])
+    /// `copied` is the track IDs that another playlist now holds in place of this one; the script refuses to delete
+    /// a playlist that no longer has just those.
+    static func deletePlaylist(playlistID: String, copied: [String]? = nil) -> NSAppleScript.Subroutine {
+        .init("deleteplaylist", [.string(playlistID), .boolean(copied != nil), .strings(copied ?? [])])
     }
 
     static func removeFromLibrary(trackIDs: [String]) -> NSAppleScript.Subroutine {
@@ -657,6 +725,8 @@ enum MusicCatalogAdd {
         var alreadyInLibrary = false
         /// The playlist had the song, and Music didn't add a second copy.
         var alreadyInPlaylist = false
+        /// Apple Music was asked to add the song, and its answer was lost.
+        var isUnconfirmed = false
         var error: String?
 
         /// Whether the song still has to appear in Music.
@@ -689,7 +759,10 @@ enum MusicCatalogAdd {
             } else if isAwaited {
                 object["status"] = "pending"
                 object["pending"] = true
-                if finished {
+                if isUnconfirmed {
+                    object["note"] =
+                        "Apple Music didn't confirm that it took this song, and Music hasn't shown it. It may still arrive, so read the playlist in a few minutes before you add it again."
+                } else if finished {
                     object["note"] = "Apple Music took the song, but Music hasn't shown it yet. Read again later."
                 }
             } else {
@@ -771,6 +844,38 @@ enum MusicCatalogAdd {
         }
     }
 
+    /// What became of the requests of one add, which go one after the other.
+    struct Requests {
+        /// Songs in requests that Apple Music answered.
+        private(set) var taken = Set<String>()
+        /// The songs of the last request, until it is answered.
+        private(set) var unanswered = Set<String>()
+
+        /// Notes that the last request was answered, then the next one if `check` lets it go.
+        mutating func willSend(_ songs: [String], check: () throws -> Void) rethrows {
+            finished()
+            try check()
+            unanswered = Set(songs)
+        }
+
+        mutating func finished() {
+            taken.formUnion(unanswered)
+            unanswered = []
+        }
+
+        /// Marks the songs of an add that `error` stopped: those that never went out have failed, and so have those
+        /// of the last request when Apple Music `refused` it. Without an answer, they can still arrive.
+        func stop(_ songs: inout [Song], error: String, refused: Bool) {
+            for index in songs.indices where songs[index].isAwaited && !taken.contains(songs[index].catalogID) {
+                if refused || !unanswered.contains(songs[index].catalogID) {
+                    songs[index].error = error
+                } else {
+                    songs[index].isUnconfirmed = true
+                }
+            }
+        }
+    }
+
     /// One job: a large call's songs, kept while the app runs.
     struct Job: Sendable {
         let id: String
@@ -803,6 +908,7 @@ enum MusicCatalogAdd {
                 "catalog": .array(
                     songs.filter {
                         $0.error != nil || $0.shownCatalogID != nil || $0.alreadyInPlaylist
+                            || ($0.isUnconfirmed && $0.isAwaited)
                             || ($0.inLibraryBefore != nil && $0.inLibrary != nil && $0.inLibraryBefore != $0.inLibrary
                                 && playlistID != nil)
                             || (isFinished && $0.isAwaited)
@@ -823,6 +929,9 @@ enum MusicCatalogAdd {
             if !isFinished {
                 object["note"] =
                     "Still working. Call the same tool again with only jobID to see how far it is."
+            } else if songs.contains(where: { $0.isAwaited && $0.isUnconfirmed }) {
+                object["note"] =
+                    "Music hasn't shown the pending songs yet, and Apple Music didn't confirm all of them; see catalog. Read the playlist in a few minutes before you add any of them again."
             } else if songs.contains(where: \.isAwaited) {
                 object["note"] =
                     "Apple Music took the pending songs, but Music hasn't shown them yet. Read again later."
@@ -889,8 +998,9 @@ enum MusicCatalogAdd {
         static let shared = InFlightSongs()
         private var ledger = InFlight()
 
-        /// Splits catalog IDs into those to send and the earlier sends still on their way.
-        func split(_ catalogIDs: [String], playlistID: String, counts: [String: Int]) -> (
+        /// Splits catalog IDs into those for this job to send and the earlier sends still on their way, and marks the
+        /// first as sent in the same step, so that two calls at once can't both send a song.
+        func reserve(_ catalogIDs: [String], playlistID: String, counts: [String: Int], jobID: String) -> (
             send: [String], waiting: [(String, InFlight.Entry)]
         ) {
             var send: [String] = []
@@ -906,11 +1016,7 @@ enum MusicCatalogAdd {
                     send.append(catalogID)
                 }
             }
-            return (send, waiting)
-        }
-
-        func sent(_ catalogIDs: [String], playlistID: String, counts: [String: Int], jobID: String) {
-            for catalogID in catalogIDs {
+            for catalogID in send {
                 ledger.sent(
                     playlistID: playlistID,
                     catalogID: catalogID,
@@ -918,8 +1024,10 @@ enum MusicCatalogAdd {
                     jobID: jobID
                 )
             }
+            return (send, waiting)
         }
 
+        /// Forgets songs that arrived, or that were never sent.
         func arrived(_ catalogIDs: [String], playlistID: String) {
             for catalogID in catalogIDs { ledger.arrived(playlistID: playlistID, catalogID: catalogID) }
         }
@@ -959,9 +1067,11 @@ enum MusicCatalogAdd {
         private var order: [String] = []
         private let limit = 50
 
-        func start(playlistID: String?, songs: [Song]) -> Job {
+        static func newID() -> String { String(UUID().uuidString.prefix(8)).lowercased() }
+
+        func start(id: String = newID(), playlistID: String?, songs: [Song]) -> Job {
             let job = Job(
-                id: String(UUID().uuidString.prefix(8)).lowercased(),
+                id: id,
                 playlistID: playlistID,
                 songs: songs,
                 startedAt: Date()
