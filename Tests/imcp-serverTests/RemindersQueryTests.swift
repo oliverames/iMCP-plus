@@ -1,7 +1,27 @@
 import Foundation
+import MCP
 import XCTest
 
 final class RemindersQueryTests: XCTestCase {
+    func testListNamesThatMatchNothingAreReported() {
+        XCTAssertEqual(
+            RemindersService.unmatchedNames(["groceries", "Weekly 513"], titles: ["Groceries", "🗓️ Weekly 513"]),
+            ["Weekly 513"]
+        )
+        let created = RemindersService.addingListNotFound(
+            "Weekly 513",
+            used: "Reminders",
+            into: .object(["identifier": .string("A")])
+        )
+        XCTAssertEqual(
+            created,
+            .object([
+                "identifier": .string("A"),
+                "listNotFound": .object(["requested": .string("Weekly 513"), "used": .string("Reminders")]),
+            ])
+        )
+    }
+
     func testAnExportKeepsAsManyRowsAsFit() {
         let rows = Array(repeating: "abc", count: 1000)
         func kept(_ limit: Int, of rows: [String]) -> Int {

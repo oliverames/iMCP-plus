@@ -24,6 +24,7 @@ These tools read and change the user's Apple Reminders on their Mac. Each tool's
 ## Capture quickly
 
 - Call `reminders_create` once per item, in the list the user named or, without one, in Reminders' default list. Add a field only when the user gave it.
+- If the result has `listNotFound`, the list the user named doesn't exist and the reminder went to the default list: tell them, and move it with `reminders_update` if they name another.
 - Keep the `identifier` it returns for follow-ups.
 
 ## Triage overdue items
@@ -35,7 +36,7 @@ These tools read and change the user's Apple Reminders on their Mac. Each tool's
 ## Find things
 
 - `reminders_search` finds text in titles, notes, URLs, and saved links, in pages: while `hasMore` is true, call again with `offset` set to `nextOffset`.
-- `reminders_fetch` with a list shows that list's reminders. `reminders_lists_get` gives a list's sections. `reminders_get` gives one reminder in full, with its subtasks and their own fields.
+- `reminders_fetch` with a list shows that list's reminders. `listsNotFound` in the result names any lists that don't exist, so say those were not checked. `reminders_lists_get` gives a list's sections. `reminders_get` gives one reminder in full, with its subtasks and their own fields.
 - `reminders_recently_deleted` also comes in pages the same way.
 
 ## Private Reminders features

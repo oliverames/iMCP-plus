@@ -570,7 +570,7 @@ final class RemindersService: Service {
                     ),
                     "lists": .array(
                         description:
-                            "Names of reminder lists to fetch from; if empty, fetches from all lists",
+                            "Names of reminder lists to fetch from, as reminders_lists gives them; if empty, fetches from all lists. The call fails when none of them exists, and listsNotFound names the missing ones when only some do.",
                         items: .string()
                     ),
                     "query": .string(
@@ -599,12 +599,22 @@ final class RemindersService: Service {
 
             // A name that matches only lists that aren't shared is an error.
             var reminderLists = self.sharedLists()
+            var notes: [String: Value] = [:]
             if !filters.lists.isEmpty {
                 var seen = Set<String>()
                 reminderLists = try self.listSelectionStore.selection.resolve(
                     names: filters.lists,
                     in: self.eventStore.calendars(for: .reminder)
                 ).filter { seen.insert($0.calendarIdentifier).inserted }
+                let unmatched = Self.unmatchedNames(filters.lists, titles: reminderLists.map(\.title))
+                if reminderLists.isEmpty {
+                    let names = unmatched.map { "\"\($0)\"" }.joined(separator: " or ")
+                    throw RemindersInputError(
+                        code: "list_not_found",
+                        message: "No reminder list is named \(names). reminders_lists gives their exact names."
+                    )
+                }
+                if !unmatched.isEmpty { notes["listsNotFound"] = .array(unmatched.map { .string($0) }) }
             }
             // With no list to look in, EventKit would search every list.
             guard !reminderLists.isEmpty else { return JSONLDGraph([Value]()) }
@@ -659,7 +669,7 @@ final class RemindersService: Service {
                 limit: Self.fetchEnrichLimit,
                 base: { try self.payload(for: $0, isListItem: true) }
             )
-            return JSONLDGraph(records.items)
+            return JSONLDGraph(records.items, properties: notes)
         }
 
         Tool(
@@ -673,7 +683,7 @@ final class RemindersService: Service {
                         // strict about unmatched names.
                         "list": .string(
                             description:
-                                "Reminder list name, or the identifier of one of several lists sharing a name. An unmatched name uses the default list."
+                                "Reminder list name, or the identifier of one of several lists sharing a name. An unmatched name uses the default list, and the result says so in listNotFound."
                         )
                     ] as OrderedDictionary,
                     uniquingKeysWith: { _, new in new }
@@ -715,6 +725,7 @@ final class RemindersService: Service {
             // Set calendar (list), defaulting to the default list when the
             // provided name does not match an existing list.
             var calendar = self.eventStore.defaultCalendarForNewReminders()
+            var listNotFound: String?
             switch (arguments["list"], arguments["list_id"]) {
             case (nil, nil): break
             case (.some, .some):
@@ -723,7 +734,11 @@ final class RemindersService: Service {
                     message: "Pass list or list_id, not both."
                 )
             case (.some(.string(let listName)), nil):
-                calendar = try self.listIfPresent(named: listName) ?? calendar
+                if let named = try self.listIfPresent(named: listName) {
+                    calendar = named
+                } else {
+                    listNotFound = listName
+                }
             case (nil, .some(.string(let listID))):
                 calendar = try self.list(["identifier": .string(listID)])
             default:
@@ -773,6 +788,9 @@ final class RemindersService: Service {
             try self.eventStore.save(reminder, commit: true)
 
             var created = try self.payload(for: reminder)
+            if let listNotFound {
+                created = Self.addingListNotFound(listNotFound, used: calendar?.title ?? "", into: created)
+            }
             created = await self.finishPrivateFields(privateFields, reminder: reminder, into: created)
             self.finishJournal(journal, result: created)
             return created
@@ -2467,6 +2485,19 @@ final class RemindersService: Service {
             if !out.contains(link) { out.append(link) }
         }
         return out
+    }
+
+    /// The names that match no title, as list names are matched: without regard to case.
+    static func unmatchedNames(_ names: [String], titles: [String]) -> [String] {
+        let known = Set(titles.map { $0.lowercased() })
+        return names.filter { !known.contains($0.lowercased()) }
+    }
+
+    /// A create result that says the list it was asked for doesn't exist, and which one was used.
+    static func addingListNotFound(_ requested: String, used: String, into payload: Value) -> Value {
+        guard case .object(var fields) = payload else { return payload }
+        fields["listNotFound"] = .object(["requested": .string(requested), "used": .string(used)])
+        return .object(fields)
     }
 
     /// A title as it was written, or an error when it is missing or blank. Reminders keeps a blank title,
