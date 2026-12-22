@@ -262,7 +262,7 @@ Then follow the instructions for your AI app:
 
 Download `iMCP.zip` from [GitHub Releases](https://github.com/oliverames/iMCP-plus/releases/latest), unzip it, and move `iMCP.app` to Applications.
 The app file is still named `iMCP.app`, so the paths in the client settings below don't change.
-The public download includes iMCP+ Helper in the app, without the HomeKit entitlement (see [iMCP+ Helper](#imcp-helper)). The Notes and Mail tools are native in every build; the engines they replaced are retired.
+The public download includes iMCP+ Helper in the app, without the HomeKit entitlement (see [iMCP+ Helper](#imcp-helper)). The Notes and Mail tools are native in every build.
 On first launch, a setup assistant walks you through turning on services, connecting an AI app, remote access, and pairing an iPhone or iPad.
 You can also [build it from source](#quick-start) with your own Apple Developer team.
 
@@ -1512,7 +1512,7 @@ so tags, tables, links, and checklists stay; its `blocks` keep styles, formattin
 TopoText plans and checks the edits, and Notes' own editor applies them; `dryRun` previews them and
 works while changes are off; `requireNonSystemPaper` refuses to edit a Quick Note
 (a system Paper note), checked when the edit is planned and again when it is written;
-`operations` takes the Notes engine's edit operations, with exact match counts, selectors by style, runs
+`operations` takes edit operations instead of edits, with exact match counts, selectors by style, runs
 (with a text color), quotes, and dividers, tables, files, and link cards, which can also take the place of an
 attachment or table; `scopeGuard` refuses the edit when a named note or folder has moved or is inside a forbidden folder;
 `format_text` also sets or removes a link on text; `set_cell`,
@@ -1803,10 +1803,7 @@ The Notes and Mail tools are native in every build, and no engines are bundled.
 Reminders has no engine: the app does that work itself with EventKit and ReminderKit,
 ported from [RemCTL](https://github.com/viticci/remctl) (MIT, see `App/THIRD-PARTY-NOTICES.md`).
 
-The Notes and Mail engines used to be assembled from local files outside this repository.
-Every tool they offered is covered by a native tool now, and its old name is retired:
-a call to one is refused with the native tools that replace it.
-No build embeds engines now.
+A call to one of the retired engine tool names is refused with the native tools that replace it.
 In the public download the helper still runs Terminal tools and the Voice Memos rename,
 and its Home tools explain the missing entitlement.
 
@@ -1857,9 +1854,8 @@ A program given by name is looked for in
 and the system folders, which are also the program's `PATH`.
 The path found when you add the tool is the one that runs;
 add the tool again if the program moves.
-Builds from before this change could save a tool per command, from a typed command template;
-on first launch, tools of one program are folded into the one that takes any arguments,
-and a tool still made from a template runs only its command.
+On first launch, saved tools of one program are folded into the one that takes any arguments,
+and a tool made from a command template runs only its command.
 
 Output past 100 KB is cut, nothing can be typed into the program,
 and a program that exits with an error returns its output as a tool error.
