@@ -4025,6 +4025,7 @@ final class RemindersService: Service {
             )
         }
         try RemindersSmartFilter.validate(filter)
+        try RemindersSmartFilter.requireEvaluable(filter)
 
         let (rows, note) = try await smartFilterRecords()
         let now = Date()
@@ -4112,6 +4113,7 @@ final class RemindersService: Service {
             filter = raw
         }
         try RemindersSmartFilter.validate(filter)
+        try RemindersSmartFilter.requireEvaluable(filter)
         try await requireAccess()
 
         let (rows, note) = try await smartFilterRecords()

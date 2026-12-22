@@ -435,6 +435,20 @@ enum RemindersSmartFilter {
         }
     }
 
+    /// Throws when the filter, though valid, has a condition that can't be evaluated here, such as being in a car.
+    /// `matching` would answer with no reminders, which reads as an empty smart list.
+    static func requireEvaluable(_ filter: [String: Any]) throws {
+        let unknown = filter.filter { $0.key != "operation" && parseFamily($0.key, $0.value) == nil }.keys.sorted()
+        guard !unknown.isEmpty else { return }
+        let isCar = unknown == ["location"] && dictionary(filter["location"])?["vehicle"] != nil
+        let rule = isCar ? "a car rule" : "a rule (\(unknown.joined(separator: ", ")))"
+        throw RemindersInputError(
+            code: "unsupported_condition",
+            message:
+                "This filter uses \(rule) that iMCP+ can't evaluate. Reminders shows the matches of a saved smart list."
+        )
+    }
+
     // MARK: - Parsing a filter for evaluation
 
     private static let supportedPriorities: Set<String> = ["none", "low", "medium", "high"]

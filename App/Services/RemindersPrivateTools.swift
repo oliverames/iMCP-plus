@@ -410,7 +410,7 @@ enum RemindersPrivateTools {
             name: "reminders_smart_list_items",
             title: "Smart List Contents",
             description:
-                "The reminders in a custom smart list: the complete records its filter matches, by due date, in pages (limit and offset, with nextOffset while hasMore). Pass smart_list or smart_list_id. The filter is evaluated over the reminders iMCP+ can see; with Private Reminders features off only EventKit fields are matched and the reply says so in privateNote.",
+                "The reminders in a custom smart list: the complete records its filter matches, by due date, in pages (limit and offset, with nextOffset while hasMore). Pass smart_list or smart_list_id. The filter is evaluated over the reminders iMCP+ can see; with Private Reminders features off only EventKit fields are matched and the reply says so in privateNote. A smart list with a car rule is refused, since iMCP+ can't evaluate it. The result can't tell which of the smart list's sections a reminder is in.",
             properties: [
                 "smart_list": .string(description: "Custom smart list name"),
                 "smart_list_id": .string(description: "Custom smart list identifier, from reminders_smart_lists"),
@@ -428,7 +428,7 @@ enum RemindersPrivateTools {
             name: "reminders_smart_filter_preview",
             title: "Preview Smart List Filter",
             description:
-                "Preview a smart-list filter without saving anything: pass filter in Reminders' own smart-list format, or tags for a tags filter, and get how many visible reminders it matches plus the first few complete records. An invalid filter is refused with the reason. With Private Reminders features off only EventKit fields are matched and the reply says so in privateNote.",
+                "Preview a smart-list filter without saving anything: pass filter in Reminders' own smart-list format, or tags for a tags filter, and get how many visible reminders it matches plus the first few complete records. An invalid filter, or one with a car rule, is refused with the reason. With Private Reminders features off only EventKit fields are matched and the reply says so in privateNote.",
             properties: [
                 "filter": .object(description: "Raw smart-list filter payload", properties: [:]),
                 "tags": .array(description: "Match reminders with any of these tags", items: .string()),

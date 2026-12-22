@@ -590,7 +590,16 @@ final class RemindersSmartFilterTests: XCTestCase {
         XCTAssertTrue(matches(leavingHome, alarmed(41.9, 12.5, "leaving")))
         XCTAssertFalse(matches(leavingHome, alarmed(41.9, 12.5, "arriving")))
 
-        // A car-trigger filter is valid to store but this evaluator cannot apply it, as in RemCTL.
+        // A car-trigger filter is valid to store but this evaluator cannot apply it, as in RemCTL,
+        // so the tools refuse it rather than answer with no reminders.
+        for vehicle in ["connected", "disconnected"] {
+            XCTAssertThrowsError(
+                try RemindersSmartFilter.requireEvaluable(["flagged": true, "location": ["vehicle": vehicle]])
+            ) { error in
+                XCTAssertEqual((error as? RemindersInputError)?.code, "unsupported_condition")
+            }
+        }
+        XCTAssertNoThrow(try RemindersSmartFilter.requireEvaluable(arrivingHome))
         XCTAssertFalse(matches(["location": ["vehicle": "connected"]], alarmed(41.9, 12.5, "arriving")))
         XCTAssertFalse(matches(["location": ["vehicle": "disconnected"]], record()))
     }
