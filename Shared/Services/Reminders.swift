@@ -4515,7 +4515,8 @@ final class RemindersService: Service {
         var index: Int
         var item: Value
         var ignored: [String] = []
-        var subtaskCount = 0
+        /// The places in the file of the subtask rows nested in `item`, which are the last of its subtasks.
+        var subtaskIndexes: [Int] = []
     }
 
     /// The entries of an import in the form that reminders_create takes. An export writes subtasks as rows of
@@ -4526,7 +4527,7 @@ final class RemindersService: Service {
         let parents = Set(entries.compactMap { text($0, "parentID") == nil ? text($0, "id") : nil })
         var rows: [ImportRow] = []
         var rowOfID: [String: Int] = [:]
-        var children: [(item: [String: Value], parentID: String)] = []
+        var children: [(index: Int, item: [String: Value], parentID: String)] = []
         for (index, entry) in entries.enumerated() {
             guard let object = entry.objectValue else {
                 rows.append(ImportRow(index: index, item: entry))
@@ -4534,7 +4535,7 @@ final class RemindersService: Service {
             }
             let parentID = text(entry, "parentID")
             if nestsSubtasks, let parentID, parents.contains(parentID) {
-                children.append((object, parentID))
+                children.append((index, object, parentID))
                 continue
             }
             if parentID == nil, let id = text(entry, "id") { rowOfID[id] = rows.count }
@@ -4553,7 +4554,7 @@ final class RemindersService: Service {
             item["subtasks"] = .array((item["subtasks"]?.arrayValue ?? []) + [.object(subtask)])
             rows[row].item = .object(item)
             rows[row].ignored += ignored
-            rows[row].subtaskCount += 1
+            rows[row].subtaskIndexes.append(child.index)
         }
         return rows
     }
@@ -4752,6 +4753,34 @@ final class RemindersService: Service {
         }
     }
 
+    /// The subtasks of an import row that can't be read, each named by its title and its own place in the file,
+    /// and the row's entry with only the subtasks that can.
+    static func subtaskErrors(
+        in row: ImportRow,
+        resolver: (String) async -> [String]? = { await RemindersPrivate.resolveAddresses($0) }
+    ) async -> (errors: [[String: Any]], readable: [String: Value]) {
+        var entry = row.item.objectValue ?? [:]
+        guard let subtasks = entry["subtasks"]?.arrayValue else { return ([], entry) }
+        var errors: [[String: Any]] = []
+        var readable: [Value] = []
+        let nestedStart = subtasks.count - row.subtaskIndexes.count
+        for (position, subtask) in subtasks.enumerated() {
+            do {
+                _ = try await parseSubtasks(.array([subtask]), limit: 1, resolver: resolver)
+                readable.append(subtask)
+            } catch {
+                let message = (error as? RemindersInputError)?.message ?? error.localizedDescription
+                let title = subtask.objectValue?["title"]?.stringValue.map { "Subtask \"\($0)\": " } ?? ""
+                errors.append([
+                    "index": position < nestedStart ? row.index : row.subtaskIndexes[position - nestedStart],
+                    "message": title + message,
+                ])
+            }
+        }
+        entry["subtasks"] = .array(readable)
+        return (errors, entry)
+    }
+
     /// Why an import was refused, naming the first items that can't be imported.
     static func importFailure(_ errors: [[String: Any]], total: Int) -> RemindersInputError {
         let named = errors.prefix(10).map { error -> String in
@@ -4760,10 +4789,12 @@ final class RemindersService: Service {
             return message.hasPrefix(prefix) ? message : prefix + message
         }
         let rest = errors.count > named.count ? " And \(errors.count - named.count) more." : ""
+        // One item can have several bad subtasks.
+        let count = Set(errors.map { $0["index"] as? Int }).count
         return RemindersInputError(
             code: "invalid_import",
             message:
-                "Nothing was imported. \(errors.count) of \(total) items have a problem: \(named.joined(separator: " "))\(rest)"
+                "Nothing was imported. \(count) of \(total) items have a problem: \(named.joined(separator: " "))\(rest)"
         )
     }
 
@@ -4813,10 +4844,21 @@ final class RemindersService: Service {
             do {
                 items.append(try await validatedImportItem(object, index: index))
             } catch {
-                let message = (error as? RemindersInputError)?.message ?? error.localizedDescription
-                errors.append(["index": index, "message": message])
+                func note(_ error: Error) {
+                    let message = (error as? RemindersInputError)?.message ?? error.localizedDescription
+                    errors.append(["index": index, "message": message])
+                }
+                // The first bad subtask hides the others and what the reminder itself has wrong.
+                let subtasks = await Self.subtaskErrors(in: row)
+                errors += subtasks.errors
+                if subtasks.errors.isEmpty {
+                    note(error)
+                } else {
+                    do { _ = try await validatedImportItem(subtasks.readable, index: index) } catch { note(error) }
+                }
             }
         }
+        errors.sort { ($0["index"] as? Int ?? 0) < ($1["index"] as? Int ?? 0) }
         if !errors.isEmpty {
             guard dryRun else { throw Self.importFailure(errors, total: rawItems.count) }
             return Value.object([
@@ -4828,11 +4870,13 @@ final class RemindersService: Service {
                 "errors": .array(errors.map { (try? Value(jsonObject: $0)) ?? .null }),
             ])
         }
+        // Subtasks count as well, whether they are rows of the file or written inside their reminder.
+        let subtaskTotal = items.reduce(0) { $0 + $1.fields.subtasks.count }
         if dryRun {
             return noting([
                 "status": .string("valid"),
-                "count": .int(rawItems.count),
-                "subtasks": .int(rows.reduce(0) { $0 + $1.subtaskCount }),
+                "count": .int(items.count + subtaskTotal),
+                "subtasks": .int(subtaskTotal),
                 "created": .int(0),
             ])
         }
@@ -4868,7 +4912,8 @@ final class RemindersService: Service {
         }
         let result = noting([
             "status": .string(createErrors.isEmpty ? "completed" : "partial"),
-            "total": .int(rawItems.count),
+            "total": .int(items.count + subtaskTotal),
+            "subtasks": .int(subtaskTotal),
             "created": .int(createdIds.count),
             "createdIds": .array(createdIds.map { .string($0) }),
             "errors": .array(createErrors.map { (try? Value(jsonObject: $0)) ?? .null }),

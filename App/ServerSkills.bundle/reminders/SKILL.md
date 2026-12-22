@@ -65,7 +65,7 @@ A write can save part of the change and then fail. The result then carries `part
 3. `subtasks` in the result gives the `identifier` of every subtask that was created, finished or not. A subtask it or the read lists already exists: change it with `reminders_update` on that subtask's own `identifier`. Never send it again in `subtasks`, because every item there adds a new subtask.
 4. Tell the user what was saved and what was not.
 
-`reminders_import` reports this as `status` `partial`, with the failed items in `errors` and what was made in `createdIds`. Import only the items that are missing, never the whole file again. An import with an item that can't be read is refused before anything is created; `dry_run` lists every such item.
+`reminders_import` reports this as `status` `partial`, with the failed items in `errors` and what was made in `createdIds`. Import only the items that are missing, never the whole file again. An import with an item that can't be read is refused before anything is created; `dry_run` lists every such item, and names a bad subtask by its title and its own row. `count`, `total`, and `created` include subtasks, and `subtasks` says how many of them there are.
 
 A long export comes in parts: while `truncated` is true, call again with `offset` set to `nextOffset`, and join the parts before an import so subtasks stay with their reminders.
 
