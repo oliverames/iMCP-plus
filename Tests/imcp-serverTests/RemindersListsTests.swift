@@ -1161,6 +1161,18 @@ final class RemindersListsTests: XCTestCase {
         }
     }
 
+    func testCreatedSubtasksAreNamedByIdentifier() throws {
+        let result = RemindersService.addingSubtasks(
+            [(identifier: id1, title: "Milk"), (identifier: id2, title: "Milk")],
+            into: .object(["title": .string("Shop"), "partial": .object([:])])
+        ).objectValue
+        XCTAssertEqual(
+            result?["subtasks"]?.arrayValue?.map { $0.objectValue?["identifier"] },
+            [.string(id1), .string(id2)]
+        )
+        XCTAssertNotNil(result?["partial"])
+    }
+
     func testPrivateMessagingResolution() async throws {
         let lookup: RemindersPrivate.MessagingLookup = { _ in
             [.init(identifier: "c1", name: "Ada Lovelace", phones: ["+1 555 0100"], emails: [])]

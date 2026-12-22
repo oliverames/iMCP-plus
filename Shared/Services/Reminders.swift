@@ -3224,24 +3224,43 @@ final class RemindersService: Service {
         return .object(fields)
     }
 
+    /// A payload with the subtasks that a call created, in order, so each can be changed by its own identifier.
+    static func addingSubtasks(_ created: [(identifier: String, title: String)], into payload: Value) -> Value {
+        guard !created.isEmpty, case .object(var fields) = payload else { return payload }
+        fields["subtasks"] = .array(
+            created.map {
+                .object([
+                    "identifier": .string($0.identifier),
+                    "title": .string($0.title),
+                    "deepLink": .string(RemindersDeepLink.link(for: $0.identifier)),
+                ])
+            }
+        )
+        return .object(fields)
+    }
+
     /// Creates subtasks under a saved parent: titles first in one bridge save, then each
-    /// subtask's EventKit fields and private fields. Stops at the first failure and reports it.
+    /// subtask's EventKit fields and private fields. Stops at the first failure and reports it,
+    /// with every subtask that was created, finished or not.
     private func applySubtasks(
         _ specs: [SubtaskFields],
         parentID: String
-    ) async throws -> (applied: Int, partial: [String: Any]?) {
-        guard !specs.isEmpty else { return (0, nil) }
+    ) async throws -> (created: [(identifier: String, title: String)], partial: [String: Any]?) {
+        guard !specs.isEmpty else { return ([], nil) }
         let created = try await RemindersPrivate.run(
             tool: RemindersPrivate.subtaskCreateTool,
             arguments: ["parent_id": parentID, "titles": specs.map(\.title)],
             listGate: .open
         )
         let children = created["subtasks"] as? [[String: Any]] ?? []
+        let rows = zip(children, specs).compactMap { child, spec in
+            (child["id"] as? String).map { (identifier: $0, title: spec.title) }
+        }
         var completed: [String] = []
         for (index, spec) in specs.enumerated() {
             guard index < children.count, let childID = children[index]["id"] as? String else {
                 return (
-                    completed.count,
+                    rows,
                     [
                         "failed": "subtask:\(spec.title)",
                         "error": "The subtask was not created under the reminder.",
@@ -3274,12 +3293,12 @@ final class RemindersService: Service {
             } catch {
                 let reason = (error as? RemindersInputError)?.message ?? "\(error)"
                 return (
-                    completed.count,
+                    rows,
                     ["failed": "subtask:\(spec.title)", "error": reason, "completed": completed]
                 )
             }
         }
-        return (completed.count, nil)
+        return (rows, nil)
     }
 
     /// Whether Reminders categorized the reminder as a grocery item within a few seconds.
@@ -3424,6 +3443,7 @@ final class RemindersService: Service {
         if !fields.subtasks.isEmpty {
             do {
                 let applied = try await applySubtasks(fields.subtasks, parentID: identifier)
+                result = Self.addingSubtasks(applied.created, into: result)
                 if let partial = applied.partial {
                     let failed = partial["failed"] as? String ?? "subtasks"
                     let error = partial["error"] as? String ?? "A subtask could not be finished."

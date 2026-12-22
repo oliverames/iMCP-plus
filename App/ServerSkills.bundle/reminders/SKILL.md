@@ -59,7 +59,7 @@ A write can save part of the change and then fail. The result then carries `part
 
 1. Read it with `reminders_get` and compare it with what the user asked for.
 2. Add only what is missing, with `reminders_update` on its `identifier`.
-3. A subtask the read lists already exists: change it with `reminders_update` on that subtask's own `identifier`. Never send it again in `subtasks`, because every item there adds a new subtask.
+3. `subtasks` in the result gives the `identifier` of every subtask that was created, finished or not. A subtask it or the read lists already exists: change it with `reminders_update` on that subtask's own `identifier`. Never send it again in `subtasks`, because every item there adds a new subtask.
 4. Tell the user what was saved and what was not.
 
 ## Move reminders
