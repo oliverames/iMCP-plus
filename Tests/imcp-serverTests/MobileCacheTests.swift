@@ -505,6 +505,51 @@ final class MobileServiceOfflineTests: XCTestCase {
         XCTAssertNotNil(phoneFirst)
         await service.stop()
     }
+
+    /// The phone doesn't know this Mac's hidden calendars or its private Reminders fields,
+    /// so an iOS-first order doesn't send it those calls.
+    func testCallsThePhoneCantLimitStayOnThisMac() async throws {
+        let suiteName = "tests-\(UUID().uuidString)"
+        let defaults = TestDefaults.suite(named: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let (service, directory, link) = try makeRoutedService(
+            defaults: defaults,
+            statusJSON: #"{"services":{"calendar":{"enabled":true},"reminders":{"enabled":true}}}"#
+        )
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let attached = await service.attach(link)
+        XCTAssertTrue(attached)
+        func routes(_ name: String) async -> Bool {
+            let tool = Tool(name: name, description: "", inputSchema: .object(properties: [:]), annotations: .init()) {
+                _ in Value.null
+            }
+            return await service.routedTool(tool) != nil
+        }
+
+        let calendars = CalendarSelectionStore(defaults: defaults)
+        var routed = await routes("events_fetch")
+        XCTAssertTrue(routed)
+        calendars.selection = CalendarSelection(deselected: ["hidden"])
+        routed = await routes("events_fetch")
+        XCTAssertFalse(routed, "A hidden calendar must not be readable through the phone.")
+        var limited = CalendarSelection()
+        limited.writeAccess = ["work": .readOnly]
+        calendars.selection = limited
+        routed = await routes("events_create")
+        XCTAssertFalse(routed, "A read-only calendar must not be changed through the phone.")
+
+        routed = await routes("reminders_create")
+        XCTAssertFalse(routed, "The phone refuses tags and links, which this Mac's tool offers.")
+        defaults.set(false, forKey: RemindersPrivate.settingKey)
+        routed = await routes("reminders_create")
+        XCTAssertTrue(routed)
+        var lists = CalendarSelectionStore.reminderLists
+        lists.defaults = defaults
+        lists.selection = CalendarSelection(deselected: ["hidden"])
+        routed = await routes("reminders_create")
+        XCTAssertFalse(routed, "A hidden list must not be reachable through the phone.")
+        await service.stop()
+    }
 }
 
 /// A phone connection for routed-tool tests: answers the status, sync and contacts calls the
