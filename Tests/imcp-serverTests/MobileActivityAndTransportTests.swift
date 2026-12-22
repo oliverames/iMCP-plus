@@ -691,7 +691,7 @@ final class MobileActivityAndTransportTests: XCTestCase {
         let certURL = directory.appendingPathComponent("cloudflared/cert.pem")
         DevBootstrap.seedMacDefaultsAndCertIfNeeded(defaults: defaults, containerCertURL: certURL)
 
-        if DevBootstrap.isConfigured {
+        if let pairing = DevBootstrap.macPairing {
             XCTAssertEqual(defaults.string(forKey: "cloudflareTunnelHostname"), DevBootstrap.cloudflareHostname)
             XCTAssertEqual(defaults.string(forKey: MobileService.cloudflareURLKey), DevBootstrap.cloudflareMobileURL)
             // Approve automatically stays off for new installs (AGENTS.md).
@@ -699,30 +699,21 @@ final class MobileActivityAndTransportTests: XCTestCase {
             if let certData = DevBootstrap.cloudflareCertData {
                 XCTAssertTrue(FileManager.default.fileExists(atPath: certURL.path))
                 XCTAssertNoThrow(try CloudflareAccount.parseCertPEM(data: certData))
+
+                try FileManager.default.removeItem(at: certURL)
+                defaults.set(true, forKey: DevBootstrap.macCloudflareSignedOutKey)
+                DevBootstrap.seedMacDefaultsAndCertIfNeeded(defaults: defaults, containerCertURL: certURL)
+                XCTAssertFalse(FileManager.default.fileExists(atPath: certURL.path))
             }
 
             // Explicit unpairing prevents re-seeding on later launches.
             let pairingStore = MobileMemoryPairings()
-            DevBootstrap.seedMacPairingIfNeeded(
-                defaults: defaults,
-                existingDeviceIDs: { pairingStore.devices().map(\.id) },
-                existingKey: { pairingStore.key(for: $0) },
-                save: { id, name, key in
-                    try pairingStore.save(MobileDevice(id: id, name: name, pairedAt: Date()), key: key)
-                }
-            )
+            DevBootstrap.seedMacPairingIfNeeded(pairing, in: pairingStore, defaults: defaults)
             XCTAssertEqual(pairingStore.devices().map(\.id), [DevBootstrap.deviceID])
 
             pairingStore.remove(DevBootstrap.deviceID)
             DevBootstrap.markMacDeviceUnpaired(DevBootstrap.deviceID, defaults: defaults)
-            DevBootstrap.seedMacPairingIfNeeded(
-                defaults: defaults,
-                existingDeviceIDs: { pairingStore.devices().map(\.id) },
-                existingKey: { pairingStore.key(for: $0) },
-                save: { id, name, key in
-                    try pairingStore.save(MobileDevice(id: id, name: name, pairedAt: Date()), key: key)
-                }
-            )
+            DevBootstrap.seedMacPairingIfNeeded(pairing, in: pairingStore, defaults: defaults)
             XCTAssertTrue(pairingStore.devices().isEmpty)
         }
     }

@@ -234,8 +234,7 @@ final class PhoneConnection: ObservableObject {
 
     private func restartIfNeeded() {
         guard credentials != nil, loop != nil else { return }
-        stop()
-        start()
+        redial()
     }
 
     // MARK: - Configuration
@@ -282,8 +281,7 @@ final class PhoneConnection: ObservableObject {
     /// Returns an error message, or nil when the phone connected.
     func refreshConfiguration(limit: Duration = .seconds(10)) async -> String? {
         guard credentials != nil else { return "This device isn't paired with a Mac." }
-        stop()
-        start()
+        redial()
         let deadline = ContinuousClock.now.advanced(by: limit)
         while ContinuousClock.now < deadline {
             if phase == .connected { return nil }
@@ -591,8 +589,14 @@ final class PhoneConnection: ObservableObject {
         // The Mac treats two connections from one device as a conflict, so the current one
         // closes while the new pairing is tried.
         stop()
+        // `stop()` ended the network watch, and only coming back to the front starts it again.
+        func watchNetworkInForeground() {
+            if leftForeground == nil { watchNetwork() }
+        }
         func restorePrevious() {
-            if previous != nil { start() }
+            guard previous != nil else { return }
+            start()
+            watchNetworkInForeground()
         }
         let device = credentials?.device ?? UUID().uuidString
         let candidates = transportMode.candidates(for: code)
@@ -642,6 +646,7 @@ final class PhoneConnection: ObservableObject {
             self.loop = nil
             self.start()
         }
+        watchNetworkInForeground()
     }
 
     /// Forgets the Mac, asks it to forget this phone if it's reachable,

@@ -60,6 +60,16 @@ iMCP+ serves its own guides through the MCP Skills extension, one folder for eac
 - Clients get them only over MCP 2026-07-28, which has no sessions. Remote access answers it in `RemoteAccessServer.answerStateless`. On a local connection, `ApprovalTransport` asks for approval on the first request and holds the rest until the decision, because the SDK looks up a handler before its admission check.
 - Keep `skill://` paths. Changing a skill's files makes a client ask the person about it again.
 
+## Lost Mac or iPhone
+
+Settings alone stop an honest device, not someone who reads the keys out of it: every bootstrap build carries the hub key, the Cloudflare credentials and the built-in phone key.
+
+1. **Stop it now.** For a Mac: on a remaining Mac that isn't paused itself, Settings > Remote Access > **Forget**. It stays paused, so the hub sends it nothing. For an iPhone: Settings > iPhone & iPad > **Unpair**. The other Mac follows at its next sync; check there too, since builds before 2026-12-22 kept the built-in phone.
+2. **Replace the secrets.** In the Cloudflare dashboard, delete a lost Mac's own tunnel and revoke the API token behind the cert. In the 1Password "iMCP Dev Bootstrap" item, replace `failover_secret`, the Cloudflare tunnel token and cert, and the phone key. For a lost iPhone, the phone key is enough unless its build could have been unpacked.
+3. **Rebuild and reinstall.** Run `Scripts/generate-bootstrap-secrets.sh`, then install on both Macs and the iPhone. Each Mac takes the new hub key and the new built-in phone key at launch. An iPhone keeps the key it has saved, so one that still used the old built-in key is refused: pair it with a code. A phone that was paired with a code keeps working. A Mac keeps its saved Cloudflare account, so for a new cert run `defaults write com.amesconsulting.imcp.mac devBootstrap.replaceCloudflareAccount -bool true` while iMCP+ is closed.
+4. **Give the Worker the new hub key.** From `../imcp-hub`, set `HUB_TOKEN` to the new `failover_secret` (command in its README). Until the Macs and the Worker agree, the hub refuses them.
+5. **End its sign-ins.** For a lost Mac, revoke every app in Settings > AI Apps and connect them again, because the Macs share those grants.
+
 ## Build, verify, install, release, and upstream PRs
 
 - **Bootstrap secrets:** Gitignored `Shared/Mobile/GeneratedBootstrapSecrets.swift` is required (`Scripts/generate-bootstrap-secrets.sh` creates it).

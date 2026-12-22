@@ -1,3 +1,5 @@
+import AppKit
+import Combine
 import CryptoKit
 import Foundation
 import MCP
@@ -846,7 +848,11 @@ private final class FakeHub: @unchecked Sendable {
     private var signingKeys: [String: String] = [:]
     private var macs: [String: Any]?
     private(set) var tokens: [String] = []
+    private var leavingMarks: [Bool] = []
     var now: Double = 1_000_000
+
+    /// Whether each sync so far said that its Mac is leaving.
+    var leaving: [Bool] { lock.withLock { leavingMarks } }
 
     /// The Mac whose change the hub holds for `key`.
     func node(of key: String) -> String? { lock.withLock { settings[key]?["node"] as? String } }
@@ -916,6 +922,7 @@ private final class FakeHub: @unchecked Sendable {
 
     private func sync(_ body: [String: Any], token: String?) -> [String: Any] {
         tokens.append(token ?? "")
+        leavingMarks.append(body["leaving"] as? Bool ?? false)
         now += 1
         let node = body["node"] as? String ?? ""
         seen[node] = now
@@ -973,13 +980,16 @@ final class HubControllerTests: XCTestCase {
         hub: FakeHub,
         oauth: OAuthAuthority,
         resources: Set<String>? = nil,
-        autoTrusted: Set<String> = ["mac-a", "mac-b", "mac-c", "mac-d"]
+        autoTrusted: Set<String> = ["mac-a", "mac-b", "mac-c", "mac-d"],
+        restarting saved: UserDefaults? = nil,
+        syncTiming: HubController.SyncTiming = .init(),
+        workspaceNotifications: NotificationCenter = NotificationCenter()
     ) throws -> (
         HubController, UserDefaults
     ) {
         let suite = "HubControllerTests-\(node)-\(UUID().uuidString)"
-        suites.append(suite)
-        let defaults = try XCTUnwrap(TestDefaults.suite(named: suite))
+        if saved == nil { suites.append(suite) }
+        let defaults = try saved ?? XCTUnwrap(TestDefaults.suite(named: suite))
         defaults.set(node, forKey: HubIdentity.DefaultsKey.ownNode)
         defaults.set("imcp.test", forKey: HubIdentity.DefaultsKey.nodeDomain)
         defaults.set(role.rawValue, forKey: HubIdentity.DefaultsKey.role)
@@ -998,7 +1008,9 @@ final class HubControllerTests: XCTestCase {
             computerName: node,
             calendarNames: { [:] },
             publicResources: resources.map { set in { set } },
-            autoTrustedNodes: autoTrusted
+            autoTrustedNodes: autoTrusted,
+            syncTiming: syncTiming,
+            workspaceNotifications: workspaceNotifications
         )
         controller.useKey(Data(repeating: 4, count: 32))
         return (controller, defaults)
@@ -1183,17 +1195,24 @@ final class HubControllerTests: XCTestCase {
     func testAPhonePairedWithOneMacReachesTheOtherSealed() async throws {
         let hub = FakeHub()
         let resource = "https://mac.example.com/mcp"
-        func mac(_ node: String, _ role: HubRole) throws -> HubController {
+        func mac(
+            _ node: String,
+            _ role: HubRole,
+            restarting saved: UserDefaults? = nil
+        ) throws -> (HubController, UserDefaults) {
             try makeMac(
                 node,
                 role: role,
                 hub: hub,
                 oauth: OAuthAuthority(storage: InMemoryOAuthGrantStorage()),
-                resources: [resource]
-            ).0
+                resources: [resource],
+                restarting: saved
+            )
         }
-        let macA = try mac("mac-a", .primary)
-        let macB = try mac("mac-b", .fallback)
+        let (macA, _) = try mac("mac-a", .primary)
+        let (macB, defaultsB) = try mac("mac-b", .fallback)
+        let signingKeyB = Curve25519.Signing.PrivateKey()
+        macB.useSigningKey(signingKeyB)
         let key = Data((0 ..< 32).map { UInt8($0) })
         let paired = HubPairings(
             devices: [
@@ -1222,6 +1241,14 @@ final class HubControllerTests: XCTestCase {
         XCTAssertEqual(hub.grantsJSON(of: "mac-a"), relayed)
         await macB.syncNow()
         XCTAssertEqual(received.count, 1)
+
+        // After an update B reads the same snapshot once more, for what the earlier build skipped.
+        let (updatedB, _) = try mac("mac-b", .fallback, restarting: defaultsB)
+        updatedB.useSigningKey(signingKeyB)
+        updatedB.onPairings = { received.append($0) }
+        await updatedB.syncNow()
+        await updatedB.syncNow()
+        XCTAssertEqual(received, [paired, paired])
     }
 
     func testSealedPairingsOpenOnlyForTheMacTheyWereSealedTo() throws {
@@ -1698,6 +1725,137 @@ final class HubControllerTests: XCTestCase {
         await macB.syncNow()
         XCTAssertEqual(macB.macs.name(for: "mac-b"), "Office")
         XCTAssertEqual(macB.macs.name(for: "mac-a"), "mac-a")
+    }
+
+    func testAForgottenMacThatKeepsSyncingStaysPausedUntilResumed() async throws {
+        let hub = FakeHub()
+        let (macA, _) = try makeMac(
+            "mac-a",
+            role: .primary,
+            hub: hub,
+            oauth: OAuthAuthority(storage: InMemoryOAuthGrantStorage())
+        )
+        let (macB, _) = try makeMac(
+            "mac-b",
+            role: .fallback,
+            hub: hub,
+            oauth: OAuthAuthority(storage: InMemoryOAuthGrantStorage())
+        )
+        await macA.syncNow()
+        await macB.syncNow()
+        await macA.setSourceOrder(["mac-b", "mac-a", "ios"])
+
+        await macA.forget("mac-b")
+        await macB.syncNow()
+        await macA.syncNow()
+        XCTAssertEqual(macA.macs.order, ["mac-a"])
+        XCTAssertEqual(macA.macs.paused, ["mac-b"])
+        XCTAssertNil(macA.trustStore.pins["mac-b"])
+
+        await macA.setPaused("mac-b", false)
+        XCTAssertEqual(macA.macs.paused, [])
+    }
+
+    func testASyncThatBringsNothingNewWritesAndPublishesNothing() async throws {
+        let hub = FakeHub()
+        let (mac, defaults) = try makeMac(
+            "mac-a",
+            role: .primary,
+            hub: hub,
+            oauth: OAuthAuthority(storage: InMemoryOAuthGrantStorage())
+        )
+        let (other, _) = try makeMac(
+            "mac-b",
+            role: .fallback,
+            hub: hub,
+            oauth: OAuthAuthority(storage: InMemoryOAuthGrantStorage())
+        )
+        await other.syncNow()
+        await mac.syncNow()
+        await mac.syncNow()
+
+        XCTAssertNotNil(defaults.data(forKey: HubSettingsState.defaultsKey))
+        defaults.removeObject(forKey: HubSettingsState.defaultsKey)
+        var published = 0
+        var forwarded = 0
+        let sinks = [
+            mac.objectWillChange.sink { published += 1 },
+            mac.settingsWillChange.sink { forwarded += 1 },
+        ]
+        await mac.syncNow()
+        XCTAssertNil(defaults.data(forKey: HubSettingsState.defaultsKey))
+        XCTAssertEqual(published, 1, "only the time of the last sync changed")
+        XCTAssertEqual(forwarded, 0)
+
+        // The other Mac was seen again, which only the hub section shows.
+        await other.syncNow()
+        await mac.syncNow()
+        XCTAssertEqual(forwarded, 0)
+        await mac.rename("mac-b", to: "Office")
+        XCTAssertGreaterThan(forwarded, 0)
+        sinks.forEach { $0.cancel() }
+    }
+
+    // MARK: Sleep
+
+    private func waitForSyncs(_ hub: FakeHub, _ condition: ([Bool]) -> Bool) async throws {
+        for _ in 0 ..< 500 where !condition(hub.leaving) { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertTrue(condition(hub.leaving), "\(hub.leaving)")
+    }
+
+    func testASleepingMacSaysSoOnceAndSyncsAgainOnlyWhenItWakes() async throws {
+        let hub = FakeHub()
+        let center = NotificationCenter()
+        let (mac, _) = try makeMac(
+            "mac-a",
+            role: .primary,
+            hub: hub,
+            oauth: OAuthAuthority(storage: InMemoryOAuthGrantStorage()),
+            syncTiming: .init(interval: .milliseconds(20)),
+            workspaceNotifications: center
+        )
+        mac.start()
+        defer { mac.stop() }
+        try await waitForSyncs(hub) { $0.count >= 2 && !$0.contains(true) }
+
+        center.post(name: NSWorkspace.willSleepNotification, object: nil)
+        try await waitForSyncs(hub) { $0.last == true }
+        let asleep = hub.leaving.count
+        try await Task.sleep(for: .milliseconds(200))
+        XCTAssertEqual(hub.leaving.count, asleep)
+        XCTAssertEqual(hub.leaving.filter { $0 }.count, 1)
+
+        center.post(name: NSWorkspace.didWakeNotification, object: nil)
+        try await waitForSyncs(hub) { $0.count >= asleep + 2 && $0.last == false }
+    }
+
+    func testAMacThatStaysAwakeSyncsAgainWithoutAWakeNotice() async throws {
+        let hub = FakeHub()
+        let center = NotificationCenter()
+        let (mac, _) = try makeMac(
+            "mac-a",
+            role: .primary,
+            hub: hub,
+            oauth: OAuthAuthority(storage: InMemoryOAuthGrantStorage()),
+            syncTiming: .init(interval: .milliseconds(20), awakeBeforeResuming: .milliseconds(200)),
+            workspaceNotifications: center
+        )
+        mac.start()
+        defer { mac.stop() }
+        try await waitForSyncs(hub) { !$0.isEmpty }
+        center.post(name: NSWorkspace.willSleepNotification, object: nil)
+        try await waitForSyncs(hub) { $0.contains(true) && $0.last == false }
+    }
+
+    func testShortWakesDoNotAddUpToBeingAwake() {
+        var streak = AwakeStreak()
+        for _ in 0 ..< 100 {
+            streak.add(elapsed: .seconds(10), awake: .seconds(10))
+            streak.add(elapsed: .seconds(120), awake: .seconds(10))
+        }
+        XCTAssertEqual(streak.length, .zero)
+        for _ in 0 ..< 3 { streak.add(elapsed: .seconds(10), awake: .seconds(10)) }
+        XCTAssertEqual(streak.length, .seconds(30))
     }
 
     // MARK: Joining and leaving

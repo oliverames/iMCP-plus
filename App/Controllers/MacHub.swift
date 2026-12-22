@@ -1,3 +1,4 @@
+import AppKit
 import Combine
 import CryptoKit
 import EventKit
@@ -219,6 +220,8 @@ struct HubPairings: Codable, Equatable, Sendable {
     var devices: [Device] = []
     /// When each unpaired device was unpaired, so that another Mac doesn't bring it back.
     var removed: [String: Date] = [:]
+    /// Fingerprints of the built-in keys that were unpaired. Missing from builds that don't know them.
+    var unpairedKeys: [String]? = nil
 }
 
 /// Seals pairings from one Mac to another. They travel in the signed grant snapshot through the hub, which can read
@@ -776,6 +779,22 @@ struct HubSyncRequest: Encodable, Sendable {
     var signingKey: String?
     /// The mobile domains this Mac's paired phone serves, for the hub's routing. Omitted when there are none.
     var mobileDomains: [String]? = nil
+    /// False while this Mac's `cloudflared` isn't connected, so its sessions may move. Omitted when unknown, which
+    /// counts as ready.
+    var tunnelReady: Bool? = nil
+    /// True once this Mac is going to sleep, so the hub counts it as gone at once.
+    var leaving: Bool? = nil
+}
+
+/// How long a Mac has been awake without a break. macOS wakes a sleeping Mac for some seconds at a time, up to dozens
+/// of times an hour, and tells apps nothing about it. Awake time alone would add those up.
+struct AwakeStreak {
+    private(set) var length: Duration = .zero
+
+    /// Adds a stretch of `elapsed` time, of which the Mac was awake for `awake`.
+    mutating func add(elapsed: Duration, awake: Duration) {
+        length = elapsed - awake > .seconds(1) ? .zero : length + awake
+    }
 }
 
 struct HubPeer: Decodable, Equatable, Sendable {
@@ -1081,7 +1100,12 @@ final class HubController: ObservableObject {
         set { defaults.set(Int(newValue), forKey: Self.acceptedArrangementUpdatedAtDefaultsKey) }
     }
 
-    static let syncInterval: Duration = .seconds(10)
+    struct SyncTiming: Sendable {
+        var interval: Duration = .seconds(10)
+        /// After it was told that the Mac goes to sleep, the loop starts again by itself once the Mac has been awake
+        /// this long without a break, in case the notice of a wake never came.
+        var awakeBeforeResuming: Duration = .seconds(300)
+    }
 
     /// What to tell a remote client about this Mac's answer, or nil when there is nothing to tell.
     func answerNote(isWrite: Bool, failed: Bool) -> String? {
@@ -1102,6 +1126,39 @@ final class HubController: ObservableObject {
     }
     /// The signing keys this Mac pinned for the other Macs.
     @Published private(set) var trustStore: HubTrustStore
+
+    /// The Macs that the owner wants to hear about when they go offline. Kept on this Mac only.
+    @Published private(set) var macsReportedOffline: Set<String>
+    /// Called with the title and text of a notification about another Mac, and that Mac's name in the hub.
+    var onMacNotification: ((_ title: String, _ text: String, _ node: String) -> Void)?
+    private var offlineWatch = MacOfflineWatch()
+
+    /// Fires for what Settings shows outside its hub section, which watches this controller itself. When this Mac
+    /// last synced and when each other Mac was last seen change with every sync, so they aren't part of it.
+    var settingsWillChange: AnyPublisher<Void, Never> {
+        let peers = $peers.map { peers in
+            peers.map { peer in
+                var peer = peer
+                peer.lastSeen = nil
+                return peer
+            }
+        }
+        return Publishers.MergeMany(
+            $identity.removeDuplicates().dropFirst().map { _ in }.eraseToAnyPublisher(),
+            $hasKey.removeDuplicates().dropFirst().map { _ in }.eraseToAnyPublisher(),
+            $serving.removeDuplicates().dropFirst().map { _ in }.eraseToAnyPublisher(),
+            peers.removeDuplicates().dropFirst().map { _ in }.eraseToAnyPublisher(),
+            $lastError.removeDuplicates().dropFirst().map { _ in }.eraseToAnyPublisher(),
+            $macs.removeDuplicates().dropFirst().map { _ in }.eraseToAnyPublisher(),
+            $trustStore.removeDuplicates().dropFirst().map { _ in }.eraseToAnyPublisher()
+        )
+        .eraseToAnyPublisher()
+    }
+
+    /// Publishes a value only if it changed, because most syncs bring back what is already here.
+    private func update<Value: Equatable>(_ path: ReferenceWritableKeyPath<HubController, Value>, to value: Value) {
+        if self[keyPath: path] != value { self[keyPath: path] = value }
+    }
 
     /// Called with the keys of shared settings that were written here, so that the server picks them up.
     var onSettingsApplied: ((Set<String>) -> Void)?
@@ -1127,9 +1184,16 @@ final class HubController: ObservableObject {
     private let publicResources: (@MainActor () -> Set<String>)?
     private var key: Data?
     private var state: HubSettingsState
+    /// What `state` was when it was last written to the defaults.
+    private var savedState: HubSettingsState?
     private var lastUploadedGrantsHash: String?
     private var knownGrants: [String: String] = [:]
     private var loop: Task<Void, Never>?
+    private let syncTiming: SyncTiming
+    private let workspaceNotifications: NotificationCenter
+    private var sleepObservers: [any NSObjectProtocol] = []
+    /// Set from the notice that the Mac goes to sleep until it is awake for good.
+    private var isGoingToSleep = false
     private var isSyncing = false
     private var startedSyncs = 0
     private var finishedSyncs = 0
@@ -1156,8 +1220,12 @@ final class HubController: ObservableObject {
         computerName: String? = LocalHostName.localizedName,
         calendarNames: @escaping @MainActor () -> [String: CalendarNames] = { CalendarPortability.currentNames() },
         publicResources: (@MainActor () -> Set<String>)? = nil,
-        autoTrustedNodes: Set<String>? = nil
+        autoTrustedNodes: Set<String>? = nil,
+        syncTiming: SyncTiming = SyncTiming(),
+        workspaceNotifications: NotificationCenter = NSWorkspace.shared.notificationCenter
     ) {
+        self.syncTiming = syncTiming
+        self.workspaceNotifications = workspaceNotifications
         self.autoTrustedNodes = autoTrustedNodes ?? HubController.bootstrapNodes
         self.publicResources = publicResources
         self.tunnel = tunnel
@@ -1189,13 +1257,20 @@ final class HubController: ObservableObject {
         self.signingKey =
             defaults === UserDefaults.standard ? HubSigningKeyStore.loadOrCreate() : Curve25519.Signing.PrivateKey()
         self.trustStore = HubTrustStore.load(from: defaults)
+        self.macsReportedOffline = Set(defaults.stringArray(forKey: MacOfflineWatch.defaultsKey) ?? [])
         self.key = storedKey
         self.hasKey = storedKey != nil
         self.identity = HubIdentity.resolve(defaults: defaults, computerName: computerName)
-        self.state =
+        self.savedState =
             defaults.data(forKey: HubSettingsState.defaultsKey)
-            .flatMap { try? JSONDecoder().decode(HubSettingsState.self, from: $0) } ?? HubSettingsState()
+            .flatMap { try? JSONDecoder().decode(HubSettingsState.self, from: $0) }
+        self.state = savedState ?? HubSettingsState()
         tunnel.configureHub(nodeHostname: identity?.nodeHost)
+        observeSleep()
+    }
+
+    deinit {
+        for observer in sleepObservers { workspaceNotifications.removeObserver(observer) }
     }
 
     /// For tests: a key that isn't in the Keychain.
@@ -1299,6 +1374,7 @@ final class HubController: ObservableObject {
         lastError = nil
         // What was sent to and taken from this hub says nothing about the next one.
         state = HubSettingsState()
+        savedState = nil
         lastUploadedGrantsHash = nil
         knownGrants = [:]
         settingRetries = [:]
@@ -1315,12 +1391,51 @@ final class HubController: ObservableObject {
     /// Starts the sync loop. Called once the server is up.
     func start() {
         guard loop == nil else { return }
-        loop = Task { [weak self] in
+        loop = Task { [weak self, interval = syncTiming.interval] in
+            var streak = AwakeStreak()
+            var last = (ContinuousClock.now, SuspendingClock.now)
             while !Task.isCancelled {
-                await self?.syncNow()
-                try? await Task.sleep(for: Self.syncInterval)
+                let now = (ContinuousClock.now, SuspendingClock.now)
+                streak.add(elapsed: now.0 - last.0, awake: now.1 - last.1)
+                last = now
+                if self?.isGoingToSleep != true { streak = AwakeStreak() }
+                await self?.syncUnlessAsleep(awakeFor: streak.length)
+                try? await Task.sleep(for: interval)
             }
         }
+    }
+
+    private func syncUnlessAsleep(awakeFor: Duration) async {
+        if isGoingToSleep {
+            guard awakeFor >= syncTiming.awakeBeforeResuming else { return }
+            log.notice("The Mac stayed awake without a notice, syncing with the hub again")
+            isGoingToSleep = false
+        }
+        await syncNow()
+    }
+
+    /// Tells the hub that this Mac goes to sleep, and holds the loop until it wakes for good. In the short wakes
+    /// between, a heartbeat would pull sessions back to a Mac that is asleep again seconds later.
+    private func observeSleep() {
+        func observe(_ name: Notification.Name, _ action: @escaping @MainActor (HubController) -> Void) {
+            sleepObservers.append(
+                workspaceNotifications.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                    MainActor.assumeIsolated {
+                        if let self { action(self) }
+                    }
+                }
+            )
+        }
+        observe(NSWorkspace.willSleepNotification) { $0.setGoingToSleep(true) }
+        observe(NSWorkspace.didWakeNotification) { $0.setGoingToSleep(false) }
+    }
+
+    /// The last sync is best effort: the Mac may be asleep before it is sent.
+    private func setGoingToSleep(_ goingToSleep: Bool) {
+        guard isGoingToSleep != goingToSleep else { return }
+        isGoingToSleep = goingToSleep
+        guard loop != nil else { return }
+        Task { await syncFresh() }
     }
 
     func stop() {
@@ -1419,15 +1534,17 @@ final class HubController: ObservableObject {
         return true
     }
 
-    /// Drops another Mac from the hub, and this Mac's trust in its key. It joins again at its next sync if it is
-    /// still running. The signed arrangement without it goes first, so the hub can't relay it back in.
+    /// Drops another Mac from the hub, and this Mac's trust in its key. If it is still running, its next sync lists
+    /// it again, so it stays paused until the owner resumes it: the hub sends it nothing and ends its sessions.
+    /// The signed arrangement goes first, so the hub can't relay it back in.
     func forget(_ node: String) async {
         guard node != identity?.node else { return }
         var next = macs
         next.order.removeAll { $0 == node }
         next.sources.removeAll { $0 == node }
-        next.paused.removeAll { $0 == node }
+        if !next.paused.contains(node) { next.paused.append(node) }
         next.nicknames[node] = nil
+        if macsReportedOffline.contains(node) { setReportsOffline(node, false) }
         await save(next)
         if let client {
             do {
@@ -1578,7 +1695,9 @@ final class HubController: ObservableObject {
             grantsIssuedAt: grantsIssuedAt,
             knownGrants: knownGrants,
             signingKey: signingPublicKey,
-            mobileDomains: providedDomains.isEmpty ? nil : providedDomains
+            mobileDomains: providedDomains.isEmpty ? nil : providedDomains,
+            tunnelReady: tunnel.isTunnelReady,
+            leaving: isGoingToSleep ? true : nil
         )
         let client = HubClient(host: identity.hubHost, token: HubKeyStore.token(for: key), transport: transport)
         let response: HubSyncResponse
@@ -1592,9 +1711,9 @@ final class HubController: ObservableObject {
         }
         // The owner can leave the hub while it answers.
         guard self.identity?.hubHost == identity.hubHost else { return }
-        lastError = nil
+        update(\.lastError, to: nil)
         lastSync = Date()
-        serving = response.serving
+        update(\.serving, to: response.serving)
         pinOnFirstUse(response.peers)
         if let remoteMacs = response.macs { applyRemoteMacs(remoteMacs) }
         if resigns { defaults.set(true, forKey: Self.resignedDefaultsKey) }
@@ -1633,7 +1752,7 @@ final class HubController: ObservableObject {
         let shared = receivedPairings
         receivedPairings = []
         for pairings in shared { await onPairings?(pairings) }
-        peers = response.peers.map {
+        let seen = response.peers.map {
             PeerStatus(
                 node: $0.node,
                 lastSeen: $0.lastSeen.map { Date(timeIntervalSince1970: $0 / 1000) },
@@ -1643,23 +1762,58 @@ final class HubController: ObservableObject {
             )
         }
         .sorted { $0.node < $1.node }
+        update(\.peers, to: seen)
         saveState()
+        reportOfflineMacs()
+    }
+
+    func setReportsOffline(_ node: String, _ reports: Bool) {
+        if reports { macsReportedOffline.insert(node) } else { macsReportedOffline.remove(node) }
+        defaults.set(macsReportedOffline.sorted(), forKey: MacOfflineWatch.defaultsKey)
+    }
+
+    private func reportOfflineMacs() {
+        let lastSeen = peers.reduce(into: [String: Date]()) { $0[$1.node] = $1.lastSeen }
+        let now = Date()
+        for change in offlineWatch.look(
+            at: lastSeen,
+            chosen: macsReportedOffline,
+            paused: Set(macs.paused),
+            now: now
+        ) {
+            switch change {
+            case .offline(let node, let since):
+                let time = since.formatted(
+                    date: Calendar.current.isDate(since, inSameDayAs: now) ? .omitted : .abbreviated,
+                    time: .shortened
+                )
+                onMacNotification?(
+                    "\(macs.name(for: node)) is offline",
+                    "It hasn't answered since \(time). iMCP+ may be closed there, or the Mac may be asleep.",
+                    node
+                )
+            case .back(let node):
+                onMacNotification?("\(macs.name(for: node)) is back", "iMCP+ on that Mac answers again.", node)
+            }
+        }
     }
 
     // MARK: Trust
 
     /// Pins the key of each of the owner's bootstrap Macs that has no pin yet.
     private func pinOnFirstUse(_ peers: [HubPeer]) {
-        var changed = false
+        // On a copy, because a mutating call on the published store publishes it even when nothing changes.
+        var store = trustStore
         for peer in peers where peer.node != identity?.node {
-            guard let key = peer.signingKey, trustStore.pinOnFirstUse(peer.node, key: key, allowed: autoTrustedNodes)
+            guard let key = peer.signingKey, store.pinOnFirstUse(peer.node, key: key, allowed: autoTrustedNodes)
             else { continue }
-            changed = true
             log.notice(
                 "Trusted \(peer.node, privacy: .public)'s signing key \(HubSigning.fingerprint(key), privacy: .public) on first use"
             )
         }
-        if changed { trustStore.save(to: defaults) }
+        guard store != trustStore else { return }
+        trustStore = store
+        trustStore.save(to: defaults)
     }
 
     /// The key to check `node`'s signatures with, or `nil` if this Mac doesn't trust it.
@@ -1701,7 +1855,7 @@ final class HubController: ObservableObject {
                 return
             }
             refusedArranger = nil
-            macs = remote
+            update(\.macs, to: remote)
             if incomingStamp > lastAcceptedArrangementUpdatedAt {
                 lastAcceptedArrangementUpdatedAt = incomingStamp
             }
@@ -1710,7 +1864,7 @@ final class HubController: ObservableObject {
         }
         refusedArranger = remote.signer
         if remote.signer == nil, remote.sig == nil, !hasAppliedSignedArrangement {
-            macs = remote
+            update(\.macs, to: remote)
             return
         }
         if firstReport("macs:\(remote.signer ?? "unsigned")@\(remote.updatedAt ?? 0)") {
@@ -1840,9 +1994,11 @@ final class HubController: ObservableObject {
     }
 
     private func saveState() {
+        guard state != savedState else { return }
         do {
             let data = try JSONEncoder().encode(state)
             defaults.set(data, forKey: HubSettingsState.defaultsKey)
+            savedState = state
         } catch {
             log.error(
                 "Couldn't encode the hub settings state, so sync watermarks won't persist: \(error.localizedDescription, privacy: .private)"
@@ -1860,7 +2016,8 @@ final class HubController: ObservableObject {
         let trusted = keys.filter { $0.key != node && trustStore.pins[$0.key] != nil }
         guard !trusted.isEmpty else { return }
         let pairings = await pairingsProvider()
-        guard !pairings.devices.isEmpty || !pairings.removed.isEmpty else { return }
+        guard !pairings.devices.isEmpty || !pairings.removed.isEmpty || pairings.unpairedKeys != nil
+        else { return }
         snapshot.pairings = Dictionary(
             uniqueKeysWithValues: trusted.compactMap { peer, key in
                 HubPairingSeal.seal(pairings, from: node, to: peer, with: own, publicKey: key).map { (peer, $0) }
@@ -1937,6 +2094,13 @@ final class HubController: ObservableObject {
             // snapshot sent again is harmless.
             let last = trustStore.acceptedGrants[peer.node]
             if let last, issuedAt == last.issuedAt, hash == last.hash {
+                // Its pairings are read once more after a launch: the build that took the snapshot may have
+                // skipped some.
+                if knownGrants[peer.node] == nil,
+                    let snapshot = try? decoder.decode(OAuthPeerSnapshot.self, from: Data(json.utf8))
+                {
+                    takePairings(from: snapshot, node: peer.node)
+                }
                 knownGrants[peer.node] = hash
                 continue
             }

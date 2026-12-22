@@ -222,6 +222,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         let info = response.notification.request.content.userInfo
         let key = info[ConnectionNotificationContent.clientKeyInfoKey] as? String
         let name = info[ConnectionNotificationContent.clientTitleInfoKey] as? String
+        let pane = info[ConnectionNotificationContent.settingsPaneInfoKey] as? String
         await MainActor.run {
             switch action {
             case .mute:
@@ -230,7 +231,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
                 muted.mute(key, name: name ?? key)
                 muted.save()
             case .showSettings:
-                UserDefaults.standard.set(SettingsPane.clients.rawValue, forKey: "settingsPane")
+                UserDefaults.standard.set(pane ?? SettingsPane.clients.rawValue, forKey: "settingsPane")
                 SettingsWindowController.shared.show()
             case .none:
                 break
