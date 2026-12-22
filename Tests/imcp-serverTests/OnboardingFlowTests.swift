@@ -183,9 +183,15 @@ final class OnboardingEndTests: XCTestCase {
             var progress = OnboardingProgress()
             progress.hasServices = services
             progress.hasConnectedApp = app
-            XCTAssertFalse(DoneSummary(progress).isReady)
+            XCTAssertFalse(DoneSummary(progress, isAnyServiceOn: services).isReady)
         }
-        XCTAssertTrue(DoneSummary(OnboardingProgress(hasServices: true, hasConnectedApp: true)).isReady)
+        XCTAssertTrue(
+            DoneSummary(OnboardingProgress(hasServices: true, hasConnectedApp: true), isAnyServiceOn: true).isReady
+        )
+        // Maps and Utilities alone aren't a finished Services step, but they are on.
+        let summary = DoneSummary(OnboardingProgress(), isAnyServiceOn: true)
+        XCTAssertFalse(summary.isReady)
+        XCTAssertFalse(summary.subtitle.contains("No service is on"), summary.subtitle)
     }
 
     func testACodeThatRanOutIsToldApartFromOneThatWasUsed() {

@@ -184,13 +184,14 @@ struct DoneSummary: Equatable, Sendable {
     let title: String
     let subtitle: String
 
-    init(_ progress: OnboardingProgress) {
-        isReady = progress.hasServices && progress.hasConnectedApp
+    /// `isAnyServiceOn` counts Maps and Utilities too, which are on from the start, as the list under it does.
+    init(_ progress: OnboardingProgress, isAnyServiceOn: Bool) {
+        isReady = isAnyServiceOn && progress.hasConnectedApp
         title = isReady ? "iMCP+ is ready" : "Almost ready"
         subtitle =
             if isReady {
                 "Your AI apps can use what you turned on. iMCP+ lives in the menu bar."
-            } else if !progress.hasServices {
+            } else if !isAnyServiceOn {
                 "No service is on, so AI apps have nothing to use yet."
             } else {
                 "No AI app is connected yet, so nothing can use what you turned on."

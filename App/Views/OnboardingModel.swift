@@ -93,7 +93,8 @@ final class OnboardingModel: ObservableObject {
                 $0.name != "Maps" && $0.name != "Utilities" && $0.binding.wrappedValue
             },
             hasConnectedApp: isClaudeDesktopConfigured || isClaudeCodeConfigured
-                || !serverController.oauthConnections.grants.isEmpty,
+                || !serverController.oauthConnections.grants.isEmpty || !serverController.trustedClients.isEmpty
+                || !serverController.accessTokens.isEmpty,
             hasRemoteAccess: isRemoteAccessReady,
             hasPairedDevice: !pairedDevices.isEmpty
         )

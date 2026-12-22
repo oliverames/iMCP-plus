@@ -601,7 +601,7 @@ struct DoneScreen: View {
 
     var body: some View {
         let progress = model.progress
-        let summary = DoneSummary(progress)
+        let summary = DoneSummary(progress, isAnyServiceOn: !model.servicesOn.isEmpty)
         VStack(spacing: OnboardingSpacing.large) {
             DrawnStatusMark(kind: summary.isReady ? .success : .attention)
             ScreenTitle(title: summary.title, subtitle: summary.subtitle, large: true)
@@ -650,7 +650,7 @@ struct DoneScreen: View {
         let hasCloud = !serverController.oauthConnections.grants.isEmpty
         if hasLocal && hasCloud { return "Local and cloud AI apps are connected" }
         if hasLocal { return "Claude is set up on this Mac" }
-        return "Cloud AI app connected"
+        return hasCloud ? "Cloud AI app connected" : "Another AI app has access"
     }
 
     private func summaryRow(_ text: String, isDone: Bool) -> some View {
