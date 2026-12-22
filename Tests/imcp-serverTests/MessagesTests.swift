@@ -78,7 +78,8 @@ final class MessagesTests: XCTestCase {
             .init(
                 recipient: "Book Club (+15551234567, jane@example.com)",
                 conversationID: "any;+;chat123456",
-                service: "iMessage"
+                service: "iMessage",
+                participantCount: 2
             )
         )
     }
@@ -1241,7 +1242,7 @@ final class MessagesTests: XCTestCase {
         XCTAssertEqual(confirmation.action, "Send Message")
         XCTAssertEqual(confirmation.clientName, "Evil To: +15559999999")
         XCTAssertEqual(confirmation.body, text, "the body is exactly what is sent")
-        let to = try XCTUnwrap(confirmation.details.first { $0.label == "To" }).value
+        let to = try XCTUnwrap(confirmation.details.first { $0.label == "To (40 people)" }).value
         for handle in handles {
             XCTAssertTrue(to.contains(handle), "\(handle) is missing from \(to)")
         }

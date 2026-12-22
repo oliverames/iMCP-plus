@@ -2572,6 +2572,10 @@ extension MessageService {
         let recipient: String
         let conversationID: String?
         let service: String
+        var participantCount = 1
+
+        /// Says how many people a group has, since a long list scrolls.
+        var recipientLabel: String { participantCount > 1 ? "To (\(participantCount) people)" : "To" }
     }
 
     /// A conversation's details from chat.db.
@@ -2604,7 +2608,12 @@ extension MessageService {
             if !name.isEmpty {
                 recipient = "\(name) (\(participants))"
             }
-            return SendTarget(recipient: recipient, conversationID: id, service: service)
+            return SendTarget(
+                recipient: recipient,
+                conversationID: id,
+                service: service,
+                participantCount: chat.participants.count
+            )
         }
     }
 
@@ -2618,7 +2627,7 @@ extension MessageService {
         clientName: String?
     ) -> OutboundConfirmationRequest {
         var details: [OutboundConfirmationRequest.Detail] = [
-            .init(label: "To", value: target.recipient, maxLength: 4000)
+            .init(label: target.recipientLabel, value: target.recipient, maxLength: 4000)
         ]
         if let conversationID = target.conversationID {
             details.append(.init(label: "Conversation", value: conversationID, isIdentifier: true, maxLength: 200))
@@ -2869,7 +2878,7 @@ extension MessageService {
         clientName: String?
     ) -> OutboundConfirmationRequest {
         var details: [OutboundConfirmationRequest.Detail] = [
-            .init(label: "To", value: target.recipient, maxLength: 4000)
+            .init(label: target.recipientLabel, value: target.recipient, maxLength: 4000)
         ]
         if let conversationID = target.conversationID {
             details.append(.init(label: "Conversation", value: conversationID, isIdentifier: true, maxLength: 200))
