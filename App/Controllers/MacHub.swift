@@ -219,6 +219,8 @@ struct HubPairings: Codable, Equatable, Sendable {
     var devices: [Device] = []
     /// When each unpaired device was unpaired, so that another Mac doesn't bring it back.
     var removed: [String: Date] = [:]
+    /// Fingerprints of the built-in keys that were unpaired. Missing from builds that don't know them.
+    var unpairedKeys: [String]? = nil
 }
 
 /// Seals pairings from one Mac to another. They travel in the signed grant snapshot through the hub, which can read
@@ -1860,7 +1862,8 @@ final class HubController: ObservableObject {
         let trusted = keys.filter { $0.key != node && trustStore.pins[$0.key] != nil }
         guard !trusted.isEmpty else { return }
         let pairings = await pairingsProvider()
-        guard !pairings.devices.isEmpty || !pairings.removed.isEmpty else { return }
+        guard !pairings.devices.isEmpty || !pairings.removed.isEmpty || pairings.unpairedKeys != nil
+        else { return }
         snapshot.pairings = Dictionary(
             uniqueKeysWithValues: trusted.compactMap { peer, key in
                 HubPairingSeal.seal(pairings, from: node, to: peer, with: own, publicKey: key).map { (peer, $0) }
@@ -1937,6 +1940,13 @@ final class HubController: ObservableObject {
             // snapshot sent again is harmless.
             let last = trustStore.acceptedGrants[peer.node]
             if let last, issuedAt == last.issuedAt, hash == last.hash {
+                // Its pairings are read once more after a launch: the build that took the snapshot may have
+                // skipped some.
+                if knownGrants[peer.node] == nil,
+                    let snapshot = try? decoder.decode(OAuthPeerSnapshot.self, from: Data(json.utf8))
+                {
+                    takePairings(from: snapshot, node: peer.node)
+                }
                 knownGrants[peer.node] = hash
                 continue
             }

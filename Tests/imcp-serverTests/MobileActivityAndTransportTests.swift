@@ -691,7 +691,7 @@ final class MobileActivityAndTransportTests: XCTestCase {
         let certURL = directory.appendingPathComponent("cloudflared/cert.pem")
         DevBootstrap.seedMacDefaultsAndCertIfNeeded(defaults: defaults, containerCertURL: certURL)
 
-        if DevBootstrap.isConfigured {
+        if let pairing = DevBootstrap.macPairing {
             XCTAssertEqual(defaults.string(forKey: "cloudflareTunnelHostname"), DevBootstrap.cloudflareHostname)
             XCTAssertEqual(defaults.string(forKey: MobileService.cloudflareURLKey), DevBootstrap.cloudflareMobileURL)
             // Approve automatically stays off for new installs (AGENTS.md).
@@ -703,26 +703,12 @@ final class MobileActivityAndTransportTests: XCTestCase {
 
             // Explicit unpairing prevents re-seeding on later launches.
             let pairingStore = MobileMemoryPairings()
-            DevBootstrap.seedMacPairingIfNeeded(
-                defaults: defaults,
-                existingDeviceIDs: { pairingStore.devices().map(\.id) },
-                existingKey: { pairingStore.key(for: $0) },
-                save: { id, name, key in
-                    try pairingStore.save(MobileDevice(id: id, name: name, pairedAt: Date()), key: key)
-                }
-            )
+            DevBootstrap.seedMacPairingIfNeeded(pairing, in: pairingStore, defaults: defaults)
             XCTAssertEqual(pairingStore.devices().map(\.id), [DevBootstrap.deviceID])
 
             pairingStore.remove(DevBootstrap.deviceID)
             DevBootstrap.markMacDeviceUnpaired(DevBootstrap.deviceID, defaults: defaults)
-            DevBootstrap.seedMacPairingIfNeeded(
-                defaults: defaults,
-                existingDeviceIDs: { pairingStore.devices().map(\.id) },
-                existingKey: { pairingStore.key(for: $0) },
-                save: { id, name, key in
-                    try pairingStore.save(MobileDevice(id: id, name: name, pairedAt: Date()), key: key)
-                }
-            )
+            DevBootstrap.seedMacPairingIfNeeded(pairing, in: pairingStore, defaults: defaults)
             XCTAssertTrue(pairingStore.devices().isEmpty)
         }
     }

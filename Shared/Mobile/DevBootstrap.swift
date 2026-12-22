@@ -415,19 +415,65 @@ enum DevBootstrap {
             }
         }
 
-        /// Seeds the pre-paired `(deviceID, deviceName, key)` into the Mac's pairing store if absent and not unpaired.
+        /// The phone that this build pairs by itself, or `nil` without a bootstrap.
+        static var macPairing: BuiltInPairing? {
+            guard isConfigured, let key = deviceKey else { return nil }
+            return BuiltInPairing(id: deviceID, name: deviceName, key: key)
+        }
+
+        /// Gives the Mac the built-in pairing unless its key was unpaired, and replaces the key that an earlier
+        /// build put there. A phone that scanned a code can use the same device ID with a key of its own, which
+        /// is never touched.
         static func seedMacPairingIfNeeded(
-            defaults: UserDefaults = .standard,
-            existingDeviceIDs: () -> [String],
-            existingKey: (String) -> SymmetricKey?,
-            save: (String, String, SymmetricKey) throws -> Void
+            _ pairing: BuiltInPairing,
+            in store: any MobilePairingStore,
+            defaults: UserDefaults = .standard
         ) {
-            guard isConfigured, let key = deviceKey else { return }
-            guard !isMacDeviceUnpaired(deviceID, defaults: defaults) else { return }
-            if existingDeviceIDs().contains(deviceID), existingKey(deviceID) != nil {
-                return
+            // A record that can't be read may hold an unpairing.
+            guard let saved = try? store.builtInRecord() else { return }
+            var record = saved
+            // Builds before the record marked only the device.
+            if record.unpaired.isEmpty, isMacDeviceUnpaired(pairing.id, defaults: defaults) {
+                record.unpaired.insert(pairing.fingerprint)
             }
-            try? save(deviceID, deviceName, key)
+            let existing = store.key(for: pairing.id).map(BuiltInPairing.fingerprint(of:))
+            let isListed = store.devices().contains { $0.id == pairing.id }
+            if record.unpaired.contains(pairing.fingerprint) {
+                if existing == pairing.fingerprint { store.remove(pairing.id) }
+            } else if existing == pairing.fingerprint, isListed {
+                record.seeded = pairing.fingerprint
+            } else if existing == nil || existing == pairing.fingerprint || existing == record.seeded {
+                let device = MobileDevice(id: pairing.id, name: pairing.name, pairedAt: Date())
+                if (try? store.save(device, key: pairing.key)) != nil { record.seeded = pairing.fingerprint }
+            }
+            if record != saved { try? store.saveBuiltInRecord(record) }
         }
     #endif
 }
+
+#if os(macOS)
+    /// The phone pairing that a bootstrap build carries, which every bootstrap Mac makes for itself.
+    struct BuiltInPairing: Sendable {
+        var id: String
+        var name: String
+        var key: SymmetricKey
+
+        var fingerprint: String { Self.fingerprint(of: key) }
+
+        /// Names a key without giving it away.
+        static func fingerprint(of key: SymmetricKey) -> String {
+            var hash = SHA256()
+            hash.update(data: Data("imcp-built-in-key-v1".utf8))
+            key.withUnsafeBytes { hash.update(bufferPointer: $0) }
+            return hash.finalize().prefix(16).map { String(format: "%02x", $0) }.joined()
+        }
+    }
+
+    /// What happened to the built-in keys on this Mac, by fingerprint.
+    struct BuiltInPairingRecord: Codable, Equatable, Sendable {
+        /// The built-in key that this Mac saved last.
+        var seeded: String?
+        /// Built-in keys that were unpaired. They are never paired again; a build with a new key is.
+        var unpaired: Set<String> = []
+    }
+#endif

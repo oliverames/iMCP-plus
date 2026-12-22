@@ -203,6 +203,7 @@ actor MobileService: MobileBackend {
     private var cache: MobileCache?
     private var activityStore: MobileActivityStore?
     private let pairings: any MobilePairingStore
+    private let builtIn: BuiltInPairing?
     private let defaults: UserDefaults
     private let ledger: MobileConfigurationLedger
     private let reconnectGrace: Duration
@@ -240,6 +241,7 @@ actor MobileService: MobileBackend {
     static let pairingLifetime: TimeInterval = 600
 
     /// - Parameters:
+    ///   - builtIn: The pairing that this build carries. The app's own store uses the bootstrap's.
     ///   - codeLifetime: How long a pairing code works.
     ///   - isEnabled: Whether a mobile service is on.
     ///     While none is, the Mac listens only for a pairing code.
@@ -247,6 +249,7 @@ actor MobileService: MobileBackend {
         cache: MobileCache? = nil,
         activityStore: MobileActivityStore? = nil,
         pairings: any MobilePairingStore = MobileKeychainPairings(),
+        builtIn: BuiltInPairing? = nil,
         defaults: UserDefaults = .standard,
         reconnectGrace: Duration = .seconds(5),
         livenessTimeout: Duration = .seconds(3),
@@ -268,14 +271,10 @@ actor MobileService: MobileBackend {
         self.pollInterval = pollInterval
         self.codeLifetime = codeLifetime
         self.isEnabled = isEnabled
-        if pairings is MobileKeychainPairings, !MobileKeychain.isTesting {
-            DevBootstrap.seedMacPairingIfNeeded(
-                existingDeviceIDs: { pairings.devices().map(\.id) },
-                existingKey: { pairings.key(for: $0) },
-                save: { id, name, key in
-                    try pairings.save(MobileDevice(id: id, name: name, pairedAt: Date()), key: key)
-                }
-            )
+        let usesAppStore = pairings is MobileKeychainPairings && !MobileKeychain.isTesting
+        self.builtIn = builtIn ?? (usesAppStore ? DevBootstrap.macPairing : nil)
+        if let builtIn = self.builtIn {
+            DevBootstrap.seedMacPairingIfNeeded(builtIn, in: pairings, defaults: defaults)
         }
     }
 
@@ -823,12 +822,18 @@ actor MobileService: MobileBackend {
     /// When no paired device remains,
     /// also deletes the Mac's copy of mobile data.
     ///
-    /// `date` is when it was unpaired, which another Mac sends when the device was unpaired there.
-    func unpair(_ device: String, at date: Date = Date()) async {
+    /// `date` is when it was unpaired, which another Mac sends when the device was unpaired there,
+    /// with the built-in keys that were unpaired with it. Without them, this build's own is.
+    func unpair(_ device: String, at date: Date = Date(), builtInKeys: [String]? = nil) async {
         pairings.remove(device)
         recordRemoval(of: device, at: date)
-        if pairings is MobileKeychainPairings {
-            DevBootstrap.markMacDeviceUnpaired(device)
+        if pairings is MobileKeychainPairings || builtIn?.id == device {
+            DevBootstrap.markMacDeviceUnpaired(device, defaults: defaults)
+        }
+        if let builtIn, builtIn.id == device {
+            retireBuiltInKeys(
+                builtInKeys ?? [builtIn.fingerprint, (try? pairings.builtInRecord())?.seeded].compactMap { $0 }
+            )
         }
         ledger.forget(device)
         await activityStore?.resetAcknowledgement(for: device)
@@ -871,7 +876,9 @@ actor MobileService: MobileBackend {
     /// The pairings and removals that the owner's other Macs take, so that a phone paired with one Mac is known to
     /// whichever Mac answers. The built-in pairing is left out: every Mac that has it makes its own.
     func sharedPairings() -> HubPairings {
-        let devices = pairings.devices().filter { $0.id != DevBootstrap.deviceID }
+        let builtInKey = storedBuiltInKey
+        let unpairedKeys = (try? pairings.builtInRecord())?.unpaired.sorted() ?? []
+        let devices = pairings.devices().filter { builtInKey == nil || $0.id != builtIn?.id }
             .compactMap { device in
                 pairings.key(for: device.id).map { key in
                     HubPairings.Device(
@@ -883,30 +890,76 @@ actor MobileService: MobileBackend {
                 }
             }
             .sorted { $0.id < $1.id }
-        return HubPairings(devices: devices, removed: removals())
+        return HubPairings(
+            devices: devices,
+            removed: removals(),
+            unpairedKeys: unpairedKeys.isEmpty ? nil : unpairedKeys
+        )
+    }
+
+    /// The fingerprint of the built-in key while the built-in device still uses it. `nil` once a phone scanned a
+    /// code under the same device ID, which gave it a key of its own.
+    private var storedBuiltInKey: String? {
+        guard let builtIn, let key = pairings.key(for: builtIn.id) else { return nil }
+        let stored = BuiltInPairing.fingerprint(of: key)
+        return stored == builtIn.fingerprint || stored == (try? pairings.builtInRecord())?.seeded ? stored : nil
+    }
+
+    private func retireBuiltInKeys(_ keys: [String]) {
+        do {
+            var record = try pairings.builtInRecord()
+            guard !record.unpaired.isSuperset(of: keys) else { return }
+            record.unpaired.formUnion(keys)
+            try pairings.saveBuiltInRecord(record)
+        } catch {
+            log.error("Couldn't record an unpaired built-in key: \(error.localizedDescription, privacy: .public)")
+        }
     }
 
     /// Takes another Mac's pairings: the latest pairing or removal of each device wins.
     func mergeSharedPairings(_ shared: HubPairings) async {
+        if let builtIn {
+            // Each Mac stamps its built-in pairing when it makes it, so its date says nothing. The key decides.
+            // A build from before the keys were sent means the one it had.
+            if let stored = storedBuiltInKey,
+                shared.unpairedKeys?.contains(stored) ?? (shared.removed[builtIn.id] != nil)
+            {
+                log.notice("The built-in pairing was unpaired on another Mac")
+                await unpair(
+                    builtIn.id,
+                    at: shared.removed[builtIn.id] ?? Date(),
+                    builtInKeys: shared.unpairedKeys ?? [stored]
+                )
+            } else if let keys = shared.unpairedKeys {
+                retireBuiltInKeys(keys)
+            }
+        }
         let removed = removals()
-        for (id, date) in shared.removed where id != DevBootstrap.deviceID {
+        for (id, date) in shared.removed {
             // A date can change in its last digits on the way through JSON, so only a real difference counts.
             guard date.timeIntervalSince(removed[id] ?? .distantPast) > 1 else { continue }
             if let mine = pairings.devices().first(where: { $0.id == id }) {
                 guard mine.pairedAt < date else { continue }
                 log.notice("\(mine.name, privacy: .public) was unpaired on another Mac")
-                await unpair(id, at: date)
+                await unpair(id, at: date, builtInKeys: shared.unpairedKeys)
             } else {
                 recordRemoval(of: id, at: date)
             }
         }
         let known = removals()
         var changed = false
-        for device in shared.devices.prefix(HubPairings.maximumDevices) where device.id != DevBootstrap.deviceID {
+        for device in shared.devices.prefix(HubPairings.maximumDevices) {
             guard device.key.count == 32, device.pairedAt > known[device.id] ?? .distantPast else { continue }
             let mine = pairings.devices().first { $0.id == device.id }
             let sameKey = pairings.key(for: device.id)?.withUnsafeBytes { Data($0) } == device.key
-            if let mine, sameKey || mine.pairedAt >= device.pairedAt { continue }
+            // The key a phone got by scanning a code comes before the built-in one under the same ID.
+            let isBuiltInHere = device.id == builtIn?.id && storedBuiltInKey != nil
+            if let mine, sameKey || (!isBuiltInHere && mine.pairedAt >= device.pairedAt) { continue }
+            if let builtIn, device.id == builtIn.id {
+                let theirs = BuiltInPairing.fingerprint(of: SymmetricKey(data: device.key))
+                let unpaired = (try? pairings.builtInRecord())?.unpaired ?? []
+                if theirs == builtIn.fingerprint || unpaired.contains(theirs) { continue }
+            }
             do {
                 try pairings.save(
                     MobileDevice(id: device.id, name: device.name, pairedAt: device.pairedAt),
@@ -2248,6 +2301,8 @@ protocol MobilePairingStore: AnyObject, Sendable {
     func key(for device: String) -> SymmetricKey?
     func save(_ device: MobileDevice, key: SymmetricKey) throws
     func remove(_ device: String)
+    func builtInRecord() throws -> BuiltInPairingRecord
+    func saveBuiltInRecord(_ record: BuiltInPairingRecord) throws
 }
 
 /// Keeps the device list in user defaults and each device key in the Keychain.
@@ -2277,6 +2332,16 @@ final class MobileKeychainPairings: MobilePairingStore, @unchecked Sendable {
     func remove(_ device: String) {
         MobileKeychain.delete("device-\(device)")
         lock.withLock { store(load().filter { $0.id != device }) }
+    }
+
+    // Beside the device keys, so that a recreated container doesn't forget an unpairing.
+    func builtInRecord() throws -> BuiltInPairingRecord {
+        guard let data = try MobileKeychain.read("built-in-pairing") else { return BuiltInPairingRecord() }
+        return try JSONDecoder().decode(BuiltInPairingRecord.self, from: data)
+    }
+
+    func saveBuiltInRecord(_ record: BuiltInPairingRecord) throws {
+        try MobileKeychain.write("built-in-pairing", JSONEncoder().encode(record))
     }
 
     private func load() -> [MobileDevice] {

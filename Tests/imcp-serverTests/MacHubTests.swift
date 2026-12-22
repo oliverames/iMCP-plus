@@ -973,13 +973,14 @@ final class HubControllerTests: XCTestCase {
         hub: FakeHub,
         oauth: OAuthAuthority,
         resources: Set<String>? = nil,
-        autoTrusted: Set<String> = ["mac-a", "mac-b", "mac-c", "mac-d"]
+        autoTrusted: Set<String> = ["mac-a", "mac-b", "mac-c", "mac-d"],
+        restarting saved: UserDefaults? = nil
     ) throws -> (
         HubController, UserDefaults
     ) {
         let suite = "HubControllerTests-\(node)-\(UUID().uuidString)"
-        suites.append(suite)
-        let defaults = try XCTUnwrap(TestDefaults.suite(named: suite))
+        if saved == nil { suites.append(suite) }
+        let defaults = try saved ?? XCTUnwrap(TestDefaults.suite(named: suite))
         defaults.set(node, forKey: HubIdentity.DefaultsKey.ownNode)
         defaults.set("imcp.test", forKey: HubIdentity.DefaultsKey.nodeDomain)
         defaults.set(role.rawValue, forKey: HubIdentity.DefaultsKey.role)
@@ -1183,17 +1184,24 @@ final class HubControllerTests: XCTestCase {
     func testAPhonePairedWithOneMacReachesTheOtherSealed() async throws {
         let hub = FakeHub()
         let resource = "https://mac.example.com/mcp"
-        func mac(_ node: String, _ role: HubRole) throws -> HubController {
+        func mac(
+            _ node: String,
+            _ role: HubRole,
+            restarting saved: UserDefaults? = nil
+        ) throws -> (HubController, UserDefaults) {
             try makeMac(
                 node,
                 role: role,
                 hub: hub,
                 oauth: OAuthAuthority(storage: InMemoryOAuthGrantStorage()),
-                resources: [resource]
-            ).0
+                resources: [resource],
+                restarting: saved
+            )
         }
-        let macA = try mac("mac-a", .primary)
-        let macB = try mac("mac-b", .fallback)
+        let (macA, _) = try mac("mac-a", .primary)
+        let (macB, defaultsB) = try mac("mac-b", .fallback)
+        let signingKeyB = Curve25519.Signing.PrivateKey()
+        macB.useSigningKey(signingKeyB)
         let key = Data((0 ..< 32).map { UInt8($0) })
         let paired = HubPairings(
             devices: [
@@ -1222,6 +1230,14 @@ final class HubControllerTests: XCTestCase {
         XCTAssertEqual(hub.grantsJSON(of: "mac-a"), relayed)
         await macB.syncNow()
         XCTAssertEqual(received.count, 1)
+
+        // After an update B reads the same snapshot once more, for what the earlier build skipped.
+        let (updatedB, _) = try mac("mac-b", .fallback, restarting: defaultsB)
+        updatedB.useSigningKey(signingKeyB)
+        updatedB.onPairings = { received.append($0) }
+        await updatedB.syncNow()
+        await updatedB.syncNow()
+        XCTAssertEqual(received, [paired, paired])
     }
 
     func testSealedPairingsOpenOnlyForTheMacTheyWereSealedTo() throws {
