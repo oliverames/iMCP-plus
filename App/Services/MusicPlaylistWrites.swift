@@ -721,6 +721,8 @@ enum MusicCatalogAdd {
         var alreadyInLibrary = false
         /// The playlist had the song, and Music didn't add a second copy.
         var alreadyInPlaylist = false
+        /// Apple Music was asked to add the song, and its answer was lost.
+        var isUnconfirmed = false
         var error: String?
 
         /// Whether the song still has to appear in Music.
@@ -753,7 +755,10 @@ enum MusicCatalogAdd {
             } else if isAwaited {
                 object["status"] = "pending"
                 object["pending"] = true
-                if finished {
+                if isUnconfirmed {
+                    object["note"] =
+                        "Apple Music didn't confirm that it took this song, and Music hasn't shown it. It may still arrive, so read the playlist in a few minutes before you add it again."
+                } else if finished {
                     object["note"] = "Apple Music took the song, but Music hasn't shown it yet. Read again later."
                 }
             } else {
@@ -835,6 +840,38 @@ enum MusicCatalogAdd {
         }
     }
 
+    /// What became of the requests of one add, which go one after the other.
+    struct Requests {
+        /// Songs in requests that Apple Music answered.
+        private(set) var taken = Set<String>()
+        /// The songs of the last request, until it is answered.
+        private(set) var unanswered = Set<String>()
+
+        /// Notes that the last request was answered, then the next one if `check` lets it go.
+        mutating func willSend(_ songs: [String], check: () throws -> Void) rethrows {
+            finished()
+            try check()
+            unanswered = Set(songs)
+        }
+
+        mutating func finished() {
+            taken.formUnion(unanswered)
+            unanswered = []
+        }
+
+        /// Marks the songs of an add that `error` stopped: those that never went out have failed, and so have those
+        /// of the last request when Apple Music `refused` it. Without an answer, they can still arrive.
+        func stop(_ songs: inout [Song], error: String, refused: Bool) {
+            for index in songs.indices where songs[index].isAwaited && !taken.contains(songs[index].catalogID) {
+                if refused || !unanswered.contains(songs[index].catalogID) {
+                    songs[index].error = error
+                } else {
+                    songs[index].isUnconfirmed = true
+                }
+            }
+        }
+    }
+
     /// One job: a large call's songs, kept while the app runs.
     struct Job: Sendable {
         let id: String
@@ -867,6 +904,7 @@ enum MusicCatalogAdd {
                 "catalog": .array(
                     songs.filter {
                         $0.error != nil || $0.shownCatalogID != nil || $0.alreadyInPlaylist
+                            || ($0.isUnconfirmed && $0.isAwaited)
                             || ($0.inLibraryBefore != nil && $0.inLibrary != nil && $0.inLibraryBefore != $0.inLibrary
                                 && playlistID != nil)
                             || (isFinished && $0.isAwaited)
@@ -887,6 +925,9 @@ enum MusicCatalogAdd {
             if !isFinished {
                 object["note"] =
                     "Still working. Call the same tool again with only jobID to see how far it is."
+            } else if songs.contains(where: { $0.isAwaited && $0.isUnconfirmed }) {
+                object["note"] =
+                    "Music hasn't shown the pending songs yet, and Apple Music didn't confirm all of them; see catalog. Read the playlist in a few minutes before you add any of them again."
             } else if songs.contains(where: \.isAwaited) {
                 object["note"] =
                     "Apple Music took the pending songs, but Music hasn't shown them yet. Read again later."
@@ -953,8 +994,9 @@ enum MusicCatalogAdd {
         static let shared = InFlightSongs()
         private var ledger = InFlight()
 
-        /// Splits catalog IDs into those to send and the earlier sends still on their way.
-        func split(_ catalogIDs: [String], playlistID: String, counts: [String: Int]) -> (
+        /// Splits catalog IDs into those for this job to send and the earlier sends still on their way, and marks the
+        /// first as sent in the same step, so that two calls at once can't both send a song.
+        func reserve(_ catalogIDs: [String], playlistID: String, counts: [String: Int], jobID: String) -> (
             send: [String], waiting: [(String, InFlight.Entry)]
         ) {
             var send: [String] = []
@@ -970,11 +1012,7 @@ enum MusicCatalogAdd {
                     send.append(catalogID)
                 }
             }
-            return (send, waiting)
-        }
-
-        func sent(_ catalogIDs: [String], playlistID: String, counts: [String: Int], jobID: String) {
-            for catalogID in catalogIDs {
+            for catalogID in send {
                 ledger.sent(
                     playlistID: playlistID,
                     catalogID: catalogID,
@@ -982,8 +1020,10 @@ enum MusicCatalogAdd {
                     jobID: jobID
                 )
             }
+            return (send, waiting)
         }
 
+        /// Forgets songs that arrived, or that were never sent.
         func arrived(_ catalogIDs: [String], playlistID: String) {
             for catalogID in catalogIDs { ledger.arrived(playlistID: playlistID, catalogID: catalogID) }
         }
@@ -1023,9 +1063,11 @@ enum MusicCatalogAdd {
         private var order: [String] = []
         private let limit = 50
 
-        func start(playlistID: String?, songs: [Song]) -> Job {
+        static func newID() -> String { String(UUID().uuidString.prefix(8)).lowercased() }
+
+        func start(id: String = newID(), playlistID: String?, songs: [Song]) -> Job {
             let job = Job(
-                id: String(UUID().uuidString.prefix(8)).lowercased(),
+                id: id,
                 playlistID: playlistID,
                 songs: songs,
                 startedAt: Date()

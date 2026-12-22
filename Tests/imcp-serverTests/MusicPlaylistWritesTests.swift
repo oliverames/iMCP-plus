@@ -602,6 +602,27 @@ final class MusicPlaylistWritesTests: XCTestCase {
         XCTAssertEqual(value.objectValue?["jobID"], "abcd1234")
     }
 
+    /// Two adds of the same songs at the same moment: one sends them, and the other hears which job does.
+    func testTwoAddsAtOnceSendASongOnce() async {
+        let songs = MusicCatalogAdd.InFlightSongs()
+        let ids = ["1", "2", "3"]
+        let results = await withTaskGroup(of: (job: String, send: [String], waiting: [String: String]).self) { group in
+            for job in ["a", "b"] {
+                group.addTask {
+                    let split = await songs.reserve(ids, playlistID: "P", counts: [:], jobID: job)
+                    let waiting = split.waiting.map { ($0.0, $0.1.jobID) }
+                    return (job, split.send, Dictionary(uniqueKeysWithValues: waiting))
+                }
+            }
+            return await group.reduce(into: []) { $0.append($1) }
+        }
+        let sender = results.first { !$0.send.isEmpty }
+        let other = results.first { $0.send.isEmpty }
+        XCTAssertEqual(sender?.send, ids)
+        XCTAssertEqual(sender?.waiting, [:])
+        XCTAssertEqual(other?.waiting, ["1": sender?.job, "2": sender?.job, "3": sender?.job].compactMapValues { $0 })
+    }
+
     /// A job's answer lists no song on its way, which used to end the replacement with an error (#102).
     func testAReplacementWaitsForASongThatARunningJobAdds() throws {
         let job = MusicCatalogAdd.Job(
@@ -776,22 +797,61 @@ final class MusicPlaylistWritesTests: XCTestCase {
         XCTAssertEqual(exact.song["trackID"], "T")
     }
 
+    /// A GET goes out before each request, and the switch can be turned off while it is under way.
     func testTurningWritesOffStopsTheRequestsNotYetSent() async {
         let ids = (0 ..< 60).map(String.init)
-        var asked = 0
-        var sent: [String] = []
+        var areWritesOn = true
+        var methods: [String] = []
+        var requests = MusicCatalogAdd.Requests()
         do {
-            try await MusicCloudLibrary.inRequests(ids) { _ in
-                asked += 1
-                if asked == 2 { throw MusicPlaylistWriteError.writesTurnedOff }
-            } send: {
-                sent += $0
+            try await MusicCloudLibrary.appendToPlaylist(ids, cloudPlaylistID: "p.1") { songs in
+                try requests.willSend(songs) {
+                    if !areWritesOn { throw MusicPlaylistWriteError.writesTurnedOff }
+                }
+            } load: { request in
+                methods.append(request.httpMethod ?? "")
+                if methods.count == 3 { areWritesOn = false }
+                return Data()
             }
             XCTFail("The stop must reach the caller.")
         } catch {
             XCTAssertEqual(error as? MusicPlaylistWriteError, .writesTurnedOff)
         }
-        XCTAssertEqual(sent, Array(ids.prefix(25)))
+        XCTAssertEqual(methods, ["GET", "POST", "GET"])
+        XCTAssertEqual(requests.taken, Set(ids.prefix(25)))
+        XCTAssertEqual(requests.unanswered, [])
+    }
+
+    /// When a later request fails, its songs and the ones after it aren't reported as taken by Apple Music.
+    func testSongsThatWereNeverSentAreReportedAsFailed() async {
+        func add(_ count: Int, failingWith failure: URLError.Code) async -> [MusicCatalogAdd.Song] {
+            var songs = (0 ..< count).map { MusicCatalogAdd.Song(catalogID: String($0)) }
+            var requests = MusicCatalogAdd.Requests()
+            var posts = 0
+            do {
+                try await MusicCloudLibrary.appendToPlaylist(songs.map(\.catalogID), cloudPlaylistID: "p.1") {
+                    requests.willSend($0) {}
+                } load: { request in
+                    if request.httpMethod == "POST" { posts += 1 }
+                    if posts == 2 { throw URLError(failure) }
+                    return Data()
+                }
+                XCTFail("The failure must reach the caller.")
+            } catch {
+                requests.stop(&songs, error: "no", refused: MusicCloudLibrary.isRefusal(error))
+            }
+            return songs
+        }
+        let unsent = await add(30, failingWith: .notConnectedToInternet)
+        XCTAssertEqual(unsent.map { $0.error == nil }, (0 ..< 30).map { $0 < 25 })
+        XCTAssertTrue(unsent.prefix(25).allSatisfy(\.isAwaited))
+
+        // Without an answer, the second request's songs can still arrive. The third request never went out.
+        let lost = await add(60, failingWith: .networkConnectionLost)
+        XCTAssertEqual(lost.map(\.isUnconfirmed), (0 ..< 60).map { (25 ..< 50).contains($0) })
+        XCTAssertEqual(lost.map(\.isAwaited), (0 ..< 60).map { $0 < 50 })
+        let note = lost[25].value(finished: true).objectValue?["note"]?.stringValue
+        XCTAssertEqual(note?.contains("didn't confirm"), true)
     }
 
     func testOnlyReadingScriptsRunWithoutTheWriteSwitch() {

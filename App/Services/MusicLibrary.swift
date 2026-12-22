@@ -550,7 +550,19 @@ enum MusicCloudLibrary {
         return (playlists, object["next"] as? String)
     }
 
-    private static func request(_ path: String, method: String = "GET", body: Data? = nil) async throws -> Data {
+    /// Sends one request and returns the data of its answer.
+    typealias Load = (URLRequest) async throws -> Data
+
+    static let load: Load = { try await MusicDataRequest(urlRequest: $0).response().data }
+
+    /// `willSend` runs right before a request that changes something goes out, and stops it by throwing.
+    private static func request(
+        _ path: String,
+        method: String = "GET",
+        body: Data? = nil,
+        willSend: () throws -> Void = {},
+        load: Load = load
+    ) async throws -> Data {
         guard let url = URL(string: "https://api.music.apple.com" + path) else {
             throw MusicPlaylistWriteError.scriptFailed("bad Apple Music request")
         }
@@ -564,9 +576,17 @@ enum MusicCloudLibrary {
             // A connection that sat idle can be dead without either end knowing, on a phone's hotspot for one.
             // The system sends a GET again on a new connection, but not a change, which is lost. So a GET goes first.
             let check = URLRequest(url: URL(string: "https://api.music.apple.com/v1/me/storefront")!)
-            _ = try? await MusicDataRequest(urlRequest: check).response()
+            _ = try? await load(check)
+            // The GET can take a while, so the check comes after it.
+            try willSend()
         }
-        return try await MusicDataRequest(urlRequest: request).response().data
+        return try await load(request)
+    }
+
+    /// Whether an error means that Apple Music did nothing: it refused the request, or never got it. A playlist that it
+    /// marks as not editable is one it won't change, so any error it answers with settles it.
+    static func isRefusal(_ error: any Error, canEdit: Bool = true) -> Bool {
+        MusicService.libraryAddOutcome(error: error).0 == .failed || (!canEdit && error is MusicDataRequest.Error)
     }
 
     /// Every library playlist, the ones inside folders too: the playlists endpoint lists only the top level,
@@ -764,29 +784,18 @@ enum MusicCloudLibrary {
     static func appendToPlaylist(
         _ catalogIDs: [String],
         cloudPlaylistID: String,
-        willSend: ([String]) throws -> Void
+        willSend: ([String]) throws -> Void,
+        load: Load = load
     ) async throws {
-        try await inRequests(catalogIDs, willSend: willSend) { chunk in
-            let body = try JSONSerialization.data(withJSONObject: [
-                "data": chunk.map { ["id": $0, "type": "songs"] }
-            ])
+        for start in stride(from: 0, to: catalogIDs.count, by: 25) {
+            let songs = Array(catalogIDs[start ..< min(start + 25, catalogIDs.count)])
             _ = try await request(
                 "/v1/me/library/playlists/\(cloudPlaylistID)/tracks",
                 method: "POST",
-                body: body
+                body: try JSONSerialization.data(withJSONObject: ["data": songs.map { ["id": $0, "type": "songs"] }]),
+                willSend: { try willSend(songs) },
+                load: load
             )
-        }
-    }
-
-    static func inRequests(
-        _ catalogIDs: [String],
-        willSend: ([String]) throws -> Void,
-        send: ([String]) async throws -> Void
-    ) async throws {
-        for start in stride(from: 0, to: catalogIDs.count, by: 25) {
-            let chunk = Array(catalogIDs[start ..< min(start + 25, catalogIDs.count)])
-            try willSend(chunk)
-            try await send(chunk)
         }
     }
 
