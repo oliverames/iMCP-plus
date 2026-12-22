@@ -509,6 +509,33 @@ final class MobileServiceOfflineTests: XCTestCase {
         await service.stop()
     }
 
+    /// The phone would save the alarm without its address and report success.
+    func testAnEmailAlarmStaysOnThisMac() async throws {
+        let suiteName = "tests-\(UUID().uuidString)"
+        let defaults = TestDefaults.suite(named: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let (service, directory, link) = try makeRoutedService(
+            defaults: defaults,
+            statusJSON: #"{"services":{"calendar":{"enabled":true}}}"#
+        )
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let attached = await service.attach(link)
+        XCTAssertTrue(attached)
+        let tool = Tool(
+            name: "events_create",
+            description: "",
+            inputSchema: .object(properties: [:]),
+            annotations: .init()
+        ) { _ in Value.string("Mac") }
+        let maybeRouted = await service.routedTool(tool)
+        let routed = try XCTUnwrap(maybeRouted)
+        let alarm: Value = ["minutes": 5, "emailAddress": "a@example.com"]
+        let result = try await routed(["alarms": [alarm]])
+        XCTAssertEqual(result, "Mac")
+        XCTAssertFalse(link.calls.contains { $0.tool == "events_create" })
+        await service.stop()
+    }
+
     /// The phone doesn't know this Mac's hidden calendars or its private Reminders fields,
     /// so an iOS-first order doesn't send it those calls.
     func testCallsThePhoneCantLimitStayOnThisMac() async throws {

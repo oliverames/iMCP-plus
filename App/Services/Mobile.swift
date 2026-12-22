@@ -2004,7 +2004,9 @@ actor MobileService: MobileBackend {
                 annotations: matched.annotations,
                 meta: matched.meta
             ) { input in
-                try await self.sendRouted(matched, input)
+                // The phone would drop an alarm's email address, and only the Mac asks the person about it.
+                guard EmailAlarms(input).addresses.isEmpty else { return try await matched(input) }
+                return try await self.sendRouted(matched, input)
             }
         }
         if matched.name == "location_current", let payload = await cachedLocationPayload() {
