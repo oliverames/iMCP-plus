@@ -1455,6 +1455,26 @@ actor RemoteAccessServer {
     }
 
     /// Answers a public request, and says whether its caller presented a good token.
+    /// The answer to a request that crossed the internet unencrypted.
+    /// Only a plain page visit is sent on to HTTPS. For anything else, a redirect would hide the mistake.
+    private static func plainHTTPResponse(to message: HTTPRequestMessage, host: String) -> ServedResponse {
+        if ["GET", "HEAD"].contains(message.method), message.path.hasPrefix("/"),
+            !["Authorization", "Cookie", "Upgrade"].contains(where: { message.header($0) != nil })
+        {
+            let query = message.query.isEmpty ? "" : "?\(message.query)"
+            return .raw(status: 308, headers: ["Location": "https://\(host)\(message.path)\(query)"], body: Data())
+        }
+        return .mcp(
+            .error(
+                statusCode: 403,
+                .invalidRequest(
+                    "Use https:// in this address, not http://. "
+                        + "If you sent an access token, replace it in iMCP+, because it wasn't encrypted."
+                )
+            )
+        )
+    }
+
     private func servePublic(
         _ message: HTTPRequestMessage,
         on connection: UUID? = nil
@@ -1462,6 +1482,13 @@ actor RemoteAccessServer {
         let hosts = publicHosts
         guard !hosts.isEmpty else { return (.mcp(Self.unavailableResponse), false) }
         let validator = FunnelPolicy.originValidator(hosts: hosts)
+
+        // Cloudflare says how the sender connected. Funnel serves only HTTPS and sends no such header.
+        if message.header("X-Forwarded-Proto") == "http",
+            let host = FunnelPolicy.matchedHost(in: message.header("Host"), allowedHosts: hosts), isCloudflareHost(host)
+        {
+            return (Self.plainHTTPResponse(to: message, host: host), false)
+        }
 
         // The icon needs no token, but still needs a host that iMCP serves.
         if PublicSite.handles(path: message.path) {

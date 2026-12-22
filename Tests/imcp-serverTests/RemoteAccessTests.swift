@@ -1956,6 +1956,53 @@ final class RemoteAccessAuthorizationTests: XCTestCase {
         await server.stop()
     }
 
+    func testPlainHTTPThroughCloudflareIsRefusedEvenWithAGoodToken() async throws {
+        let (store, secret) = try makeStore(publicAccess: true)
+        let local = FakeLocalListener()
+        let node = FakeTailnetNode(state: .running(me), peers: [:])
+        let server = makeFunnelServer(store: store, node: node, local: local)
+        let host = "imcp.amesvt.com"
+        await server.configure(
+            .init(isEnabled: false, port: 4627, hostname: "mac-imcp", cloudflareHostname: host)
+        )
+        try await waitUntil { await server.publicLoopbackPort == 54321 }
+        func send(_ method: String, _ path: String, scheme: String, token: String? = nil) async -> ServedResponse {
+            let body =
+                #"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"test","version":"1"}}}"#
+            var headers = ["Host": host, "X-Forwarded-Proto": scheme, "Accept": "application/json, text/event-stream"]
+            headers["Content-Type"] = "application/json"
+            headers["Authorization"] = token.map { "Bearer \($0)" }
+            return await server.respondPublic(
+                to: HTTPRequestMessage(
+                    method: method,
+                    path: path,
+                    query: method == "GET" ? "a=1" : "",
+                    headers: headers,
+                    body: method == "POST" ? Data(body.utf8) : Data(),
+                    keepAlive: false
+                )
+            )
+        }
+        func isRefused(_ response: ServedResponse) -> Bool {
+            guard case .mcp(let answer) = response else { return false }
+            return answer.statusCode == 403 && answer.headers[HTTPHeaderName.sessionID] == nil
+        }
+
+        let plain = await send("POST", "/mcp", scheme: "http", token: secret)
+        XCTAssertTrue(isRefused(plain))
+        let refresh = await send("POST", "/token", scheme: "http")
+        XCTAssertTrue(isRefused(refresh))
+        let listening = await send("GET", "/mcp", scheme: "http", token: secret)
+        XCTAssertTrue(isRefused(listening))
+        guard case .raw(308, let headers, _) = await send("GET", "/authorize", scheme: "http") else {
+            return XCTFail("A page visit should be sent to HTTPS.")
+        }
+        XCTAssertEqual(headers["Location"], "https://\(host)/authorize?a=1")
+        let encrypted = await send("POST", "/mcp", scheme: "https", token: secret)
+        XCTAssertEqual(encrypted.statusCode, 200)
+        await server.stop()
+    }
+
     func testBadTokensAreCountedPerCloudflareSender() async throws {
         let node = FakeTailnetNode(state: .running(me), peers: [:])
         let (store, _) = try makeStore()

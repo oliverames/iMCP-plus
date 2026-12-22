@@ -210,6 +210,7 @@ enum HTTPResponseEncoder {
         case 201: "Created"
         case 202: "Accepted"
         case 302: "Found"
+        case 308: "Permanent Redirect"
         case 400: "Bad Request"
         case 401: "Unauthorized"
         case 403: "Forbidden"
