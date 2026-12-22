@@ -250,6 +250,52 @@ final class MusicPlaylistWritesTests: XCTestCase {
         XCTAssertNil(value.objectValue?["alreadyCreated"])
     }
 
+    /// Apple Music made it, and Music didn't show it in time. The same call must not make a second one.
+    func testACreateThatMusicNeverShowedIsNotMadeAgain() async throws {
+        actor Shown {
+            var id: String?
+            func set(_ id: String?) { self.id = id }
+        }
+        let shown = Shown()
+        let creations = MusicCreations(patience: .seconds(5), defaults: defaults) { _, _ in await shown.id }
+        let request = MusicCreations.Request(kind: "playlist", name: "Mix", folderID: nil)
+        let first = try await creations.create(request) { throw MusicPlaylistWriteError.notShownYet("cloud ID p.1") }
+        XCTAssertEqual(first.objectValue?["status"], "pending")
+        try await Task.sleep(for: .milliseconds(50))
+        let again: @Sendable () async throws -> Value = {
+            XCTFail("A second playlist was made.")
+            return [:]
+        }
+        // Past the two minutes that one whose fate isn't known gets.
+        let later = try await creations.create(request, now: Date() + 300, make: again)
+        XCTAssertEqual(later.objectValue?["status"], "pending")
+        await shown.set("ID1")
+        let found = try await creations.create(request, now: Date() + 300, make: again)
+        XCTAssertEqual(found.objectValue?["id"], "ID1")
+        // Once it was found and is gone again, the person deleted it.
+        await shown.set(nil)
+        let fresh = try await creations.create(request, now: Date() + 300) { ["id": "ID2"] }
+        XCTAssertEqual(fresh.objectValue?["id"], "ID2")
+    }
+
+    /// The answer was lost, so it may have been made: look for it first, and make it only once it had time to show.
+    func testACreateWithoutAnAnswerIsLookedForFirst() async throws {
+        let creations = MusicCreations(patience: .seconds(5), defaults: defaults) { _, _ in nil }
+        let request = MusicCreations.Request(kind: "playlist", name: "Mix", folderID: nil)
+        do {
+            _ = try await creations.create(request) { throw MusicPlaylistWriteError.unconfirmed("timed out") }
+            XCTFail("The failure must reach the caller.")
+        } catch {}
+        try await Task.sleep(for: .milliseconds(50))
+        let soon = try await creations.create(request) {
+            XCTFail("A second playlist was made.")
+            return [:]
+        }
+        XCTAssertEqual(soon.objectValue?["status"], "pending")
+        let later = try await creations.create(request, now: Date() + 200) { ["id": "ID2"] }
+        XCTAssertEqual(later.objectValue?["id"], "ID2")
+    }
+
     func testADryRunTokenWorksOnceAndExpires() async {
         let tokens = MusicLibraryRemoval.Tokens()
         let listed = MusicLibraryRemoval.Listed(trackIDs: ["A", "B"], onlyInPlaylists: true)

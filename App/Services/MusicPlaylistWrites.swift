@@ -23,6 +23,10 @@ enum MusicPlaylistWriteError: LocalizedError, CustomStringConvertible, Equatable
     case failed(String)
     /// The person turned off the Music service's write switch while the call was waiting.
     case writesTurnedOff
+    /// Apple Music made a playlist or folder that Music hasn't shown yet.
+    case notShownYet(String)
+    /// Apple Music was asked to make a playlist or folder, and its answer was lost.
+    case unconfirmed(String)
 
     var description: String { localizedDescription }
 
@@ -39,7 +43,7 @@ enum MusicPlaylistWriteError: LocalizedError, CustomStringConvertible, Equatable
                 "Not authorized to send Apple events to Music. Enable iMCP+ in System Settings > Privacy & Security > Automation."
         case .scriptFailed(let message):
             return "Music could not complete the request: \(message)"
-        case .failed(let message):
+        case .failed(let message), .notShownYet(let message), .unconfirmed(let message):
             return message
         case .writesTurnedOff:
             return

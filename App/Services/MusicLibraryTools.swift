@@ -1043,6 +1043,7 @@ extension MusicService {
         if let folder { parent = try await cloudFolderID(folder, in: snapshot) }
         try requireWritesAllowed()
         var canUseAppleMusic = false
+        var isAsked = false
         do {
             try await authorizeCatalogAccess()
             canUseAppleMusic = true
@@ -1050,11 +1051,19 @@ extension MusicService {
                 name: name,
                 description: description ?? "",
                 parent: parent
+            ) {
+                try self.requireWritesAllowed()
+                isAsked = true
+            }
+        } catch  where isAsked && !MusicCloudLibrary.isRefusal(error) {
+            // The answer can be lost after the playlist was made, so making another one here could leave two.
+            throw MusicPlaylistWriteError.unconfirmed(
+                "Apple Music didn't confirm the new playlist (\(error.localizedDescription)). Look for \"\(name)\" with music_playlists_list in a minute, and create it again only if it isn't there."
             )
         } catch  where canUseAppleMusic {
-            // The answer can be lost after the playlist was made, so making another one here could leave two.
+            guard isAsked else { throw error }
             throw MusicPlaylistWriteError.failed(
-                "Apple Music didn't confirm the new playlist (\(error.localizedDescription)). Look for \"\(name)\" with music_playlists_list in a minute, and create it again only if it isn't there."
+                "Apple Music didn't make the playlist, so nothing was created: \(ToolErrorText.message(for: error))"
             )
         } catch {
             notes.append(
@@ -1063,8 +1072,8 @@ extension MusicService {
         }
         var id: String?
         if let cloudID {
-            guard let shown = try await waitForNew(kind: "user", name: name, folderID: folderID, before: before) else {
-                throw MusicPlaylistWriteError.failed(
+            guard let shown = await waitForNew(kind: "user", name: name, folderID: folderID, before: before) else {
+                throw MusicPlaylistWriteError.notShownYet(
                     "Apple Music made the playlist \"\(name)\" (cloud ID \(cloudID)), but Music hasn't shown it yet. Look for it with music_playlists_list in a minute rather than creating it again."
                 )
             }
@@ -1115,12 +1124,13 @@ extension MusicService {
                     throw MusicPlaylistWriteError.failed("Apple Music couldn't be asked about the parent folder.")
                 }
             }
-            try requireWritesAllowed()
-            isAsked = true
-            cloudID = try await MusicCloudLibrary.createFolder(name: name, parent: parent)
-        } catch  where isAsked {
+            cloudID = try await MusicCloudLibrary.createFolder(name: name, parent: parent) {
+                try self.requireWritesAllowed()
+                isAsked = true
+            }
+        } catch  where isAsked && !MusicCloudLibrary.isRefusal(error) {
             // The answer can be lost after the folder was made.
-            throw MusicPlaylistWriteError.failed(
+            throw MusicPlaylistWriteError.unconfirmed(
                 "Apple Music didn't confirm the new folder (\(error.localizedDescription)). Look for \"\(name)\" with music_folders_list in a minute, and create it again only if it isn't there."
             )
         } catch {
@@ -1129,8 +1139,8 @@ extension MusicService {
             )
         }
         let before = Set(snapshot.playlists.map(\.id))
-        guard let id = try await waitForNew(kind: "folder", name: name, folderID: parentID, before: before) else {
-            throw MusicPlaylistWriteError.failed(
+        guard let id = await waitForNew(kind: "folder", name: name, folderID: parentID, before: before) else {
+            throw MusicPlaylistWriteError.notShownYet(
                 "Apple Music made the folder \"\(name)\" (cloud ID \(cloudID)), but Music hasn't shown it yet. Look for it with music_folders_list in a minute rather than creating it again."
             )
         }
@@ -1177,14 +1187,15 @@ extension MusicService {
     }
 
     /// Waits for Music to show what Apple Music just made. Music only brings it down from iCloud while it's open.
+    /// Nil also when something stops the wait, as it is made all the same.
     private func waitForNew(
         kind: String,
         name: String,
         folderID: String?,
         before: Set<String>
-    ) async throws -> String? {
+    ) async -> String? {
         let unseen = await MusicNewItems.shared.unseenFolders(kind: kind, name: name)
-        return try await AppLauncher.shared.withApp(Self.bundleID) {
+        let shown: String? = try? await AppLauncher.shared.withApp(Self.bundleID) {
             let deadline = ContinuousClock.now + .seconds(90)
             while ContinuousClock.now < deadline {
                 try await Task.sleep(for: .seconds(2))
@@ -1198,9 +1209,10 @@ extension MusicService {
                 )
                 if let found { return found }
             }
-            await MusicNewItems.shared.gaveUp(kind: kind, name: name, folderID: folderID)
             return nil
         }
+        if shown == nil { await MusicNewItems.shared.gaveUp(kind: kind, name: name, folderID: folderID) }
+        return shown
     }
 
     /// Makes sure a playlist or folder is in a folder: it may be there already, or arrive there with the next sync.

@@ -215,6 +215,8 @@ actor MusicCreations {
         var request: Request
         var started: Date
         var id: String?
+        /// Apple Music made it, though Music hadn't shown it when its work ended.
+        var isMade: Bool?
     }
 
     private static let defaultsKey = "musicRecentCreations"
@@ -288,17 +290,21 @@ actor MusicCreations {
             forget(id)
         }
         let earlier = again ? nil : entries[request]
-        // Made before iMCP restarted: the work is gone, but what it made may be there.
+        // The work is gone, because iMCP+ restarted or Music never showed its result, but what it made may be there.
         if earlier == nil, !again, let record = records(now: now).first(where: { $0.request == request }) {
             if let id = try await find(request, record.started) {
+                update(request) { $0.id = id }
                 return [
                     "id": .string(id), "name": .string(request.name), "kind": .string(request.kind),
                     "parentID": request.folderID.map(Value.string) ?? .null, "alreadyCreated": true,
                     "note": .string(Self.note(request)),
                 ] as Value
             }
-            // Music takes up to a minute or two to show it. After that, it was never made or is gone.
-            if record.id == nil, now.timeIntervalSince(record.started) < 120 { return Self.pending(request) }
+            // Music takes up to a minute or two to show it. After that, unless Apple Music said that it made it, it was
+            // never made or is gone.
+            if record.id == nil, record.isMade == true || now.timeIntervalSince(record.started) < 120 {
+                return Self.pending(request)
+            }
         }
         let work: Task<Value, any Error>
         if let earlier {
@@ -317,9 +323,13 @@ actor MusicCreations {
             entries[request] = Entry(started: now, work: work)
             Task { await self.settle(request, work) }
         }
-        guard var object = try await Self.value(of: work, within: patience)?.objectValue else {
-            return Self.pending(request)
+        let value: Value?
+        do {
+            value = try await Self.value(of: work, within: patience)
+        } catch MusicPlaylistWriteError.notShownYet {
+            value = nil
         }
+        guard var object = value?.objectValue else { return Self.pending(request) }
         if earlier != nil {
             object["alreadyCreated"] = true
             object["note"] = .string(
@@ -335,7 +345,14 @@ actor MusicCreations {
         save(records(now: Date()).filter { $0.id != id })
     }
 
-    /// Keeps the new ID, or drops a creation that failed so that it can be tried again.
+    private func update(_ request: Request, _ change: (inout Record) -> Void) {
+        var records = records(now: Date())
+        for index in records.indices where records[index].request == request { change(&records[index]) }
+        save(records)
+    }
+
+    /// Keeps the new ID, or drops a creation that failed so that it can be tried again. The record of one that Apple
+    /// Music made, or may have made, stays, so that the same call looks for it instead of making a second one.
     private func settle(_ request: Request, _ work: Task<Value, any Error>) async {
         let result = await work.result
         guard entries[request]?.work == work else { return }
@@ -343,9 +360,12 @@ actor MusicCreations {
         case .success(let value):
             let id = value.objectValue?["id"]?.stringValue
             entries[request]?.id = id
-            var records = records(now: Date())
-            for index in records.indices where records[index].request == request { records[index].id = id }
-            save(records)
+            update(request) { $0.id = id }
+        case .failure(MusicPlaylistWriteError.notShownYet):
+            entries[request] = nil
+            update(request) { $0.isMade = true }
+        case .failure(MusicPlaylistWriteError.unconfirmed):
+            entries[request] = nil
         case .failure:
             entries[request] = nil
             save(records(now: Date()).filter { $0.request != request })
@@ -679,11 +699,12 @@ enum MusicCloudLibrary {
     }
 
     /// Creates a folder in the cloud library and returns its cloud ID. Music shows it some seconds later.
-    static func createFolder(name: String, parent: String?) async throws -> String {
+    static func createFolder(name: String, parent: String?, willSend: () throws -> Void) async throws -> String {
         let data = try await request(
             "/v1/me/library/playlist-folders",
             method: "POST",
-            body: try creationBody(name: name, parent: parent)
+            body: try creationBody(name: name, parent: parent),
+            willSend: willSend
         )
         guard let id = parseFolders(data).first?.id else {
             throw MusicPlaylistWriteError.failed("Apple Music didn't return the new folder's ID.")
@@ -749,11 +770,17 @@ enum MusicCloudLibrary {
     }
 
     /// Creates an empty playlist in the cloud library and returns its cloud ID. Music shows it some seconds later.
-    static func createPlaylist(name: String, description: String, parent: String?) async throws -> String {
+    static func createPlaylist(
+        name: String,
+        description: String,
+        parent: String?,
+        willSend: () throws -> Void
+    ) async throws -> String {
         let data = try await request(
             "/v1/me/library/playlists",
             method: "POST",
-            body: try creationBody(name: name, description: description, parent: parent)
+            body: try creationBody(name: name, description: description, parent: parent),
+            willSend: willSend
         )
         guard let id = parsePlaylists(data).playlists.first?.id else {
             throw MusicPlaylistWriteError.failed("Apple Music didn't return the new playlist's ID.")
