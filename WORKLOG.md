@@ -1,3 +1,30 @@
+## 2026-12-22 - Review of connections, security, tools, Reminders and the interface
+
+**What changed**
+
+- **Hub (Worker `38259de0`, deployed)**: a session ends only when another Mac has answered in its place, and a Mac that comes back is used again after 90 settled seconds. A change that may already have reached a Mac is never sent twice. Requests with a token over plain http are refused, and page visits are redirected to https. A Mac that answers 503 on `/mobile` is skipped for the next one.
+- **Remote access**: sessions stay open when the Tailscale node changes, and a client restored after a restart gets a new stream instead of a 400. A full Mac answers 503 with Retry-After. Open streams of signed-in apps no longer crowd out the iPhone. The Mac tells the hub when its tunnel is down (`tunnelReady`) and when it sleeps (`leaving`). The tunnel starts from its last saved setup when Cloudflare's API is down.
+- **Security**: Funnel is turned on only when the tailnet policy doesn't forbid it. The pasted Tailscale token is removed after use. Unpairing the built-in iPhone reaches every Mac. AGENTS.md says what to do about a lost Mac or iPhone.
+- **Reminders**: compared with remctl 2.10.4. New are plain rules for smart lists, icons, list links, manual order, paging, `modified_since`, details in Recently Deleted, and an import that brings back subtasks, start dates and alarms. Smart lists that name a hidden list are out of reach, and a refused call can be corrected and sent again.
+- **Music**: reorder, replace and remove duplicates go by each entry's own ID, so a song that syncs in partway can't cost an original. Descriptions edited in the same moment are kept.
+- **Tools**: confirmations say what a change means and who a message goes to. The changes switch is checked again after an approval. An event alarm that emails someone asks first. A Terminal run whose caller stopped waiting can still be read.
+- **Interface**: Settings and setup say why a service didn't turn on, with the button that fixes it. The Notes page works from the keyboard and asks before it drops unsaved text. On the iPhone, an approval sheet closes only when the answer counted.
+
+**Checks**
+
+All 2,884 `imcp-serverTests` passed on the combined branch before the last small merge (a shorter `notes_edit` description, checked by 1,362 tests on its own branch). The Mac and iPhone apps build. The hub's 88 tests pass, and the live hub was probed after the deploy.
+
+An independent review of each part found a crash on the second request over a reused signed-in connection, and that the hub could send a change twice. Both are fixed and have tests.
+
+Not tried: writes to real Reminders or Music, real sleep and wake, a real Cloudflare outage, the new offline notification, and the new iPhone screens.
+
+**Good to know**
+
+- `RunAllTests` can answer "The result bundle could not be opened as it is incomplete" although the run finished. `xcrun xcresulttool get test-results summary --path <newest .xcresult>` reads it.
+- ReminderKit forwards some methods to `REMReminderStorage`, so a missing selector has to be looked up there too.
+- Install a build with a new built-in iPhone key on both Macs before the key is replaced.
+- An ad hoc copy for `--snapshot-settings` falls back to the login Keychain and makes macOS ask about it. Settings captures should run without Keychain access.
+
 ## 2026-12-22 - Gemini reconnects after its connection was removed
 
 **What changed**: Adding iMCP+ to Gemini again after removing it failed with "Couldn't complete request. Try again. (1162)". Gemini's first `tools/list` after the new sign-in carried the session ID of the removed connection. iMCP+ answered 404, as MCP says, but Gemini doesn't start a new session then: it asked for another sign-in, got a token and sent nothing more. A Gemini sign-in now gets a new session under the ID it sends, with its own permissions, when no other grant or token holds that ID. Other apps still get the 404.
