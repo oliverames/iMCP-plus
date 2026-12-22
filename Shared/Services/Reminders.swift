@@ -698,13 +698,7 @@ final class RemindersService: Service {
             }
             self.showListColors()
 
-            guard case .string(let title) = arguments["title"] else {
-                throw NSError(
-                    domain: "RemindersError",
-                    code: 2,
-                    userInfo: [NSLocalizedDescriptionKey: "Reminder title is required"]
-                )
-            }
+            let title = try Self.requiredTitle(arguments["title"], of: "reminder")
 
             // inputSchema is advertised, not enforced: `completed` belongs to
             // the update schema only, and a create that carried it would
@@ -929,6 +923,7 @@ final class RemindersService: Service {
                     "clear_messaging_contact", "expected_modified_at",
                 ])
             )
+            if let title = arguments["title"] { _ = try Self.requiredTitle(title, of: "reminder") }
 
             let arguments = try Self.applyingAlarmSugar(arguments, isUpdate: true)
             let journal = try self.journalContext(tool: "reminders_update", arguments: arguments)
@@ -1297,13 +1292,7 @@ final class RemindersService: Service {
             }
             self.showListColors()
 
-            guard case .string(let title) = arguments["title"], !title.isEmpty else {
-                throw NSError(
-                    domain: "RemindersError",
-                    code: 2,
-                    userInfo: [NSLocalizedDescriptionKey: "List title is required"]
-                )
-            }
+            let title = try Self.requiredTitle(arguments["title"], of: "list")
             try Self.rejectUnknownKeys(
                 arguments,
                 allowed: Set(["title", "color", "operation_id"]).union(
@@ -1426,13 +1415,7 @@ final class RemindersService: Service {
                 )
             }
 
-            guard case .string(let title) = arguments["title"], !title.isEmpty else {
-                throw NSError(
-                    domain: "RemindersError",
-                    code: 2,
-                    userInfo: [NSLocalizedDescriptionKey: "New list title is required"]
-                )
-            }
+            let title = try Self.requiredTitle(arguments["title"], of: "list")
 
             list.title = title
 
@@ -2112,16 +2095,7 @@ final class RemindersService: Service {
             }
             let journal = try self.journalContext(tool: "reminders_lists_update", arguments: arguments)
             if let replay = journal.replay { return replay }
-            var newTitle: String?
-            switch arguments["title"] {
-            case nil: break
-            case .string(let title) where !title.isEmpty: newTitle = title
-            default:
-                throw RemindersInputError(
-                    code: "invalid_title",
-                    message: "title must be a non-empty string."
-                )
-            }
+            let newTitle = try arguments["title"].map { try Self.requiredTitle($0, of: "list") }
             let newColor = try Self.colorChange(arguments["color"])
             if let replay = try self.reserveJournal(journal) { return replay }
             let previousTitle = list.title
@@ -2515,6 +2489,20 @@ final class RemindersService: Service {
             if !out.contains(link) { out.append(link) }
         }
         return out
+    }
+
+    /// A title as it was written, or an error when it is missing or blank. Reminders keeps a blank title,
+    /// and the reminder or list then can't be told apart in the app.
+    static func requiredTitle(_ value: Value?, of kind: String) throws -> String {
+        guard case .string(let title) = value,
+            !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        else {
+            throw RemindersInputError(
+                code: "invalid_title",
+                message: "A \(kind) needs a title that isn't blank. Nothing was changed."
+            )
+        }
+        return title
     }
 
     /// Folds the alarm and location sugar arguments into `alarms` (create) or `location_alarm` (update).
@@ -4906,17 +4894,7 @@ final class RemindersService: Service {
     /// unsaved mutations in its shared store, so an error halfway through
     /// would otherwise be committed by the next successful save.
     private func apply(_ arguments: [String: Value], to reminder: EKReminder) async throws {
-        let newTitle: PropertyChange<String>
-        switch arguments["title"] {
-        case nil: newTitle = .absent
-        case .some(.string(let title)): newTitle = .set(title)
-        case .some:
-            throw NSError(
-                domain: "RemindersError",
-                code: 2,
-                userInfo: [NSLocalizedDescriptionKey: "Title must be a string."]
-            )
-        }
+        let newTitle = try arguments["title"].map { try Self.requiredTitle($0, of: "reminder") }
 
         let newNotes = try Self.stringChange(arguments["notes"], description: "notes")
         let newURL = try Self.urlChange(arguments["url"])
@@ -5099,7 +5077,7 @@ final class RemindersService: Service {
             }
         }
 
-        if case .set(let title) = newTitle { reminder.title = title }
+        if let newTitle { reminder.title = newTitle }
 
         switch newNotes {
         case .set(let notes): reminder.notes = notes

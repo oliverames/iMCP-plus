@@ -768,6 +768,15 @@ final class RemindersListsTests: XCTestCase {
         }
     }
 
+    func testABlankTitleIsRefused() throws {
+        for blank: Value? in [nil, .null, .string(""), .string(" \n\t"), .int(3)] {
+            XCTAssertThrowsError(try RemindersService.requiredTitle(blank, of: "list")) { error in
+                XCTAssertEqual((error as? RemindersInputError)?.code, "invalid_title")
+            }
+        }
+        XCTAssertEqual(try RemindersService.requiredTitle(.string(" Milk "), of: "reminder"), " Milk ")
+    }
+
     func testAlarmSugarFoldsIntoAlarms() throws {
         let single = try RemindersService.applyingAlarmSugar(["alarm": .string("15m")], isUpdate: false)
         XCTAssertEqual(single["alarms"], .array([.string("15m")]))
