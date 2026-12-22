@@ -162,11 +162,13 @@ struct ClientsSettingsView: View {
             }
         case .cloud:
             let grant = grant(for: client)
+            let hub = serverController.hub
             let status = CloudAppStatus(
                 isApproved: grant != nil,
                 hasAddress: hasAddress,
-                isInHub: serverController.hub.identity != nil,
-                isHubServing: serverController.hub.serving != nil
+                isInHub: hub.identity != nil,
+                // This Mac's own address counts in hasAddress.
+                isHubServing: hub.serving != nil && hub.serving != hub.identity?.node
             )
             HStack(spacing: 6) {
                 switch status {
