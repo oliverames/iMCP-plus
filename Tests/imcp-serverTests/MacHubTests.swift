@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import CryptoKit
 import Foundation
 import MCP
@@ -1753,6 +1754,46 @@ final class HubControllerTests: XCTestCase {
 
         await macA.setPaused("mac-b", false)
         XCTAssertEqual(macA.macs.paused, [])
+    }
+
+    func testASyncThatBringsNothingNewWritesAndPublishesNothing() async throws {
+        let hub = FakeHub()
+        let (mac, defaults) = try makeMac(
+            "mac-a",
+            role: .primary,
+            hub: hub,
+            oauth: OAuthAuthority(storage: InMemoryOAuthGrantStorage())
+        )
+        let (other, _) = try makeMac(
+            "mac-b",
+            role: .fallback,
+            hub: hub,
+            oauth: OAuthAuthority(storage: InMemoryOAuthGrantStorage())
+        )
+        await other.syncNow()
+        await mac.syncNow()
+        await mac.syncNow()
+
+        XCTAssertNotNil(defaults.data(forKey: HubSettingsState.defaultsKey))
+        defaults.removeObject(forKey: HubSettingsState.defaultsKey)
+        var published = 0
+        var forwarded = 0
+        let sinks = [
+            mac.objectWillChange.sink { published += 1 },
+            mac.settingsWillChange.sink { forwarded += 1 },
+        ]
+        await mac.syncNow()
+        XCTAssertNil(defaults.data(forKey: HubSettingsState.defaultsKey))
+        XCTAssertEqual(published, 1, "only the time of the last sync changed")
+        XCTAssertEqual(forwarded, 0)
+
+        // The other Mac was seen again, which only the hub section shows.
+        await other.syncNow()
+        await mac.syncNow()
+        XCTAssertEqual(forwarded, 0)
+        await mac.rename("mac-b", to: "Office")
+        XCTAssertGreaterThan(forwarded, 0)
+        sinks.forEach { $0.cancel() }
     }
 
     // MARK: Sleep

@@ -1286,7 +1286,7 @@ final class ServerController: ObservableObject {
                 self?.objectWillChange.send()
             }
             .store(in: &cloudflareCancellables)
-        hub.objectWillChange
+        hub.settingsWillChange
             .sink { [weak self] _ in
                 self?.objectWillChange.send()
             }

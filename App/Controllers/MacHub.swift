@@ -1127,6 +1127,33 @@ final class HubController: ObservableObject {
     /// The signing keys this Mac pinned for the other Macs.
     @Published private(set) var trustStore: HubTrustStore
 
+    /// Fires for what Settings shows outside its hub section, which watches this controller itself. When this Mac
+    /// last synced and when each other Mac was last seen change with every sync, so they aren't part of it.
+    var settingsWillChange: AnyPublisher<Void, Never> {
+        let peers = $peers.map { peers in
+            peers.map { peer in
+                var peer = peer
+                peer.lastSeen = nil
+                return peer
+            }
+        }
+        return Publishers.MergeMany(
+            $identity.removeDuplicates().dropFirst().map { _ in }.eraseToAnyPublisher(),
+            $hasKey.removeDuplicates().dropFirst().map { _ in }.eraseToAnyPublisher(),
+            $serving.removeDuplicates().dropFirst().map { _ in }.eraseToAnyPublisher(),
+            peers.removeDuplicates().dropFirst().map { _ in }.eraseToAnyPublisher(),
+            $lastError.removeDuplicates().dropFirst().map { _ in }.eraseToAnyPublisher(),
+            $macs.removeDuplicates().dropFirst().map { _ in }.eraseToAnyPublisher(),
+            $trustStore.removeDuplicates().dropFirst().map { _ in }.eraseToAnyPublisher()
+        )
+        .eraseToAnyPublisher()
+    }
+
+    /// Publishes a value only if it changed, because most syncs bring back what is already here.
+    private func update<Value: Equatable>(_ path: ReferenceWritableKeyPath<HubController, Value>, to value: Value) {
+        if self[keyPath: path] != value { self[keyPath: path] = value }
+    }
+
     /// Called with the keys of shared settings that were written here, so that the server picks them up.
     var onSettingsApplied: ((Set<String>) -> Void)?
 
@@ -1151,6 +1178,8 @@ final class HubController: ObservableObject {
     private let publicResources: (@MainActor () -> Set<String>)?
     private var key: Data?
     private var state: HubSettingsState
+    /// What `state` was when it was last written to the defaults.
+    private var savedState: HubSettingsState?
     private var lastUploadedGrantsHash: String?
     private var knownGrants: [String: String] = [:]
     private var loop: Task<Void, Never>?
@@ -1225,9 +1254,10 @@ final class HubController: ObservableObject {
         self.key = storedKey
         self.hasKey = storedKey != nil
         self.identity = HubIdentity.resolve(defaults: defaults, computerName: computerName)
-        self.state =
+        self.savedState =
             defaults.data(forKey: HubSettingsState.defaultsKey)
-            .flatMap { try? JSONDecoder().decode(HubSettingsState.self, from: $0) } ?? HubSettingsState()
+            .flatMap { try? JSONDecoder().decode(HubSettingsState.self, from: $0) }
+        self.state = savedState ?? HubSettingsState()
         tunnel.configureHub(nodeHostname: identity?.nodeHost)
         observeSleep()
     }
@@ -1337,6 +1367,7 @@ final class HubController: ObservableObject {
         lastError = nil
         // What was sent to and taken from this hub says nothing about the next one.
         state = HubSettingsState()
+        savedState = nil
         lastUploadedGrantsHash = nil
         knownGrants = [:]
         settingRetries = [:]
@@ -1672,9 +1703,9 @@ final class HubController: ObservableObject {
         }
         // The owner can leave the hub while it answers.
         guard self.identity?.hubHost == identity.hubHost else { return }
-        lastError = nil
+        update(\.lastError, to: nil)
         lastSync = Date()
-        serving = response.serving
+        update(\.serving, to: response.serving)
         pinOnFirstUse(response.peers)
         if let remoteMacs = response.macs { applyRemoteMacs(remoteMacs) }
         if resigns { defaults.set(true, forKey: Self.resignedDefaultsKey) }
@@ -1713,7 +1744,7 @@ final class HubController: ObservableObject {
         let shared = receivedPairings
         receivedPairings = []
         for pairings in shared { await onPairings?(pairings) }
-        peers = response.peers.map {
+        let seen = response.peers.map {
             PeerStatus(
                 node: $0.node,
                 lastSeen: $0.lastSeen.map { Date(timeIntervalSince1970: $0 / 1000) },
@@ -1723,6 +1754,7 @@ final class HubController: ObservableObject {
             )
         }
         .sorted { $0.node < $1.node }
+        update(\.peers, to: seen)
         saveState()
     }
 
@@ -1730,16 +1762,18 @@ final class HubController: ObservableObject {
 
     /// Pins the key of each of the owner's bootstrap Macs that has no pin yet.
     private func pinOnFirstUse(_ peers: [HubPeer]) {
-        var changed = false
+        // On a copy, because a mutating call on the published store publishes it even when nothing changes.
+        var store = trustStore
         for peer in peers where peer.node != identity?.node {
-            guard let key = peer.signingKey, trustStore.pinOnFirstUse(peer.node, key: key, allowed: autoTrustedNodes)
+            guard let key = peer.signingKey, store.pinOnFirstUse(peer.node, key: key, allowed: autoTrustedNodes)
             else { continue }
-            changed = true
             log.notice(
                 "Trusted \(peer.node, privacy: .public)'s signing key \(HubSigning.fingerprint(key), privacy: .public) on first use"
             )
         }
-        if changed { trustStore.save(to: defaults) }
+        guard store != trustStore else { return }
+        trustStore = store
+        trustStore.save(to: defaults)
     }
 
     /// The key to check `node`'s signatures with, or `nil` if this Mac doesn't trust it.
@@ -1781,7 +1815,7 @@ final class HubController: ObservableObject {
                 return
             }
             refusedArranger = nil
-            macs = remote
+            update(\.macs, to: remote)
             if incomingStamp > lastAcceptedArrangementUpdatedAt {
                 lastAcceptedArrangementUpdatedAt = incomingStamp
             }
@@ -1790,7 +1824,7 @@ final class HubController: ObservableObject {
         }
         refusedArranger = remote.signer
         if remote.signer == nil, remote.sig == nil, !hasAppliedSignedArrangement {
-            macs = remote
+            update(\.macs, to: remote)
             return
         }
         if firstReport("macs:\(remote.signer ?? "unsigned")@\(remote.updatedAt ?? 0)") {
@@ -1920,9 +1954,11 @@ final class HubController: ObservableObject {
     }
 
     private func saveState() {
+        guard state != savedState else { return }
         do {
             let data = try JSONEncoder().encode(state)
             defaults.set(data, forKey: HubSettingsState.defaultsKey)
+            savedState = state
         } catch {
             log.error(
                 "Couldn't encode the hub settings state, so sync watermarks won't persist: \(error.localizedDescription, privacy: .private)"
