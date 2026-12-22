@@ -29,6 +29,9 @@ The Mac and iPhone apps, `imcp-server`, the helper and the hub Worker were read 
 - Calendar reads long ranges in three-year parts, because EventKit cuts a longer range short without saying so.
 - Music reports which songs a partly failed change did. Safari search ignores case in every alphabet. Automation permission checks have a time limit (#122).
 - The iPhone's listener starts again after it fails.
+- A remote call without a session that takes over 20 s answers as an event stream, so Cloudflare doesn't give up on it (#131).
+- A Mac that was off for days no longer signs its clients out. Each sign-in keeps the first bytes of its last 1,024 older refresh tokens' digests to recognize the older copy; one it can't place still ends (#132).
+- Each paired device keeps its own link to a Mac, and calls go to the one that connected last. The phone keeps activity positions for each Mac, and keeps its own Mac's routes when the hub sends it to another (#133).
 - A Mac that joins the hub no longer replaces the others' settings with its own before the owner trusts them, and can't edit an arrangement it hasn't accepted. Leaving a hub forgets what was exchanged with it.
 - Hub: a tool call that changes something is never sent to a second Mac. Names such as `music_playlist_add_tracks` and `files_set_tags` used to pass as reads. A body without credentials is kept only up to 1 MB, any other up to 8 MB.
 
