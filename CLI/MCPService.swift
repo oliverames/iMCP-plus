@@ -50,7 +50,7 @@ actor MCPService: Service {
             sleep: { seconds in
                 do {
                     try await cancelWhenGracefulShutdown { try await Task.sleep(for: .seconds(seconds)) }
-                } catch where Task.isShuttingDownGracefully {}
+                } catch  where Task.isShuttingDownGracefully {}
             },
             shouldGiveUp: {
                 if let since = lostConnection.since { return ContinuousClock.now - since > Self.reconnectLimit }

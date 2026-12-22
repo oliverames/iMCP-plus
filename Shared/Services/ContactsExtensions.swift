@@ -98,37 +98,49 @@ extension CNMutableContact {
         // Phone numbers, email addresses and postal addresses change by label, so that an update that gives one
         // doesn't delete the others.
         if case let .object(phoneNumbers) = arguments["phoneNumbers"],
-            let merged = Self.merging(phoneNumbers, into: self.phoneNumbers, { value in
-                guard case let .string(text) = value else { return .ignored }
-                return text.isEmpty ? .removed : .set(CNPhoneNumber(stringValue: text))
-            })
+            let merged = Self.merging(
+                phoneNumbers,
+                into: self.phoneNumbers,
+                { value in
+                    guard case let .string(text) = value else { return .ignored }
+                    return text.isEmpty ? .removed : .set(CNPhoneNumber(stringValue: text))
+                }
+            )
         {
             self.phoneNumbers = merged
             edited.insert("phoneNumbers")
         }
 
         if case let .object(emailAddresses) = arguments["emailAddresses"],
-            let merged = Self.merging(emailAddresses, into: self.emailAddresses, { value in
-                guard case let .string(text) = value else { return .ignored }
-                return text.isEmpty ? .removed : .set(text as NSString)
-            })
+            let merged = Self.merging(
+                emailAddresses,
+                into: self.emailAddresses,
+                { value in
+                    guard case let .string(text) = value else { return .ignored }
+                    return text.isEmpty ? .removed : .set(text as NSString)
+                }
+            )
         {
             self.emailAddresses = merged
             edited.insert("emailAddresses")
         }
 
         if case let .object(postalAddresses) = arguments["postalAddresses"],
-            let merged = Self.merging(postalAddresses, into: self.postalAddresses, { value in
-                guard case let .object(parts) = value else { return .ignored }
-                guard !parts.isEmpty else { return .removed }
-                let address = CNMutablePostalAddress()
-                if case let .string(street) = parts["street"] { address.street = street }
-                if case let .string(city) = parts["city"] { address.city = city }
-                if case let .string(state) = parts["state"] { address.state = state }
-                if case let .string(postalCode) = parts["postalCode"] { address.postalCode = postalCode }
-                if case let .string(country) = parts["country"] { address.country = country }
-                return .set(address)
-            })
+            let merged = Self.merging(
+                postalAddresses,
+                into: self.postalAddresses,
+                { value in
+                    guard case let .object(parts) = value else { return .ignored }
+                    guard !parts.isEmpty else { return .removed }
+                    let address = CNMutablePostalAddress()
+                    if case let .string(street) = parts["street"] { address.street = street }
+                    if case let .string(city) = parts["city"] { address.city = city }
+                    if case let .string(state) = parts["state"] { address.state = state }
+                    if case let .string(postalCode) = parts["postalCode"] { address.postalCode = postalCode }
+                    if case let .string(country) = parts["country"] { address.country = country }
+                    return .set(address)
+                }
+            )
         {
             self.postalAddresses = merged
             edited.insert("postalAddresses")

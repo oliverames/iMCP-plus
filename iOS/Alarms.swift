@@ -275,7 +275,9 @@ struct AlarmsPhoneService: PhoneService {
         case .notDetermined: state = "notDetermined"
         @unknown default: state = "unknown"
         }
-        var object: [String: Value] = ["authorization": .string(state), "alarms": (try? Self.alarms()).map { .int($0.count) } ?? .null]
+        var object: [String: Value] = [
+            "authorization": .string(state), "alarms": (try? Self.alarms()).map { .int($0.count) } ?? .null,
+        ]
         if manager.authorizationState == .denied {
             object["note"] = "Alarms are off for iMCP+. Allow them in Settings > Apps > iMCP+."
         }

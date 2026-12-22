@@ -651,7 +651,9 @@ actor MobileService: MobileBackend {
             return
         }
         failed.cancel()
-        log.error("The listener for iPhone and iPad connections failed: \(error.localizedDescription, privacy: .public)")
+        log.error(
+            "The listener for iPhone and iPad connections failed: \(error.localizedDescription, privacy: .public)"
+        )
         listenerRetry?.cancel()
         listenerRetry = Task { [weak self] in
             var delay: Duration = .seconds(5)

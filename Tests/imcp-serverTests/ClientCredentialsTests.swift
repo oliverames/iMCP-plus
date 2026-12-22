@@ -415,7 +415,11 @@ final class ClientCredentialsTests: XCTestCase {
 
         // So does one on an interpreter that a team signed.
         let signed = ["a", "b"].map {
-            PairingClientKey.key(identifier: "python3", team: "BMM5U3QVKW", commandLine: ["python3", "/Users/me/\($0).py"])
+            PairingClientKey.key(
+                identifier: "python3",
+                team: "BMM5U3QVKW",
+                commandLine: ["python3", "/Users/me/\($0).py"]
+            )
         }
         XCTAssertNotEqual(signed[0], signed[1])
         XCTAssertNil(PairingClientKey.key(identifier: "python3", team: "BMM5U3QVKW", commandLine: nil))
