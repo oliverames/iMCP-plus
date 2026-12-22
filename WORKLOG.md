@@ -16,6 +16,8 @@ All 2,884 `imcp-serverTests` pass on the combined branch, and the Mac and iPhone
 
 An independent review of each part found a crash on the second request over a reused signed-in connection, and that the hub could send a change twice. Both are fixed and have tests.
 
+**Installed**: build 123 on the MacBook Pro and home-server, from identical copies. Both tunnels connected and the iPhone reconnected to the MacBook Pro over the internet. Reminders reports all 170 ReminderKit classes and selectors present on macOS 27.4. At its first sync, home-server dropped the built-in iPhone pairing that had been unpaired on another Mac on December 18; the phone paired with a code stayed.
+
 Not tried: writes to real Reminders or Music, real sleep and wake, a real Cloudflare outage, the new offline notification, and the new iPhone screens.
 
 **Good to know**
