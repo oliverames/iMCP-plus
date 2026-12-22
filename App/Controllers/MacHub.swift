@@ -1421,14 +1421,15 @@ final class HubController: ObservableObject {
         return true
     }
 
-    /// Drops another Mac from the hub, and this Mac's trust in its key. It joins again at its next sync if it is
-    /// still running. The signed arrangement without it goes first, so the hub can't relay it back in.
+    /// Drops another Mac from the hub, and this Mac's trust in its key. If it is still running, its next sync lists
+    /// it again, so it stays paused until the owner resumes it: the hub sends it nothing and ends its sessions.
+    /// The signed arrangement goes first, so the hub can't relay it back in.
     func forget(_ node: String) async {
         guard node != identity?.node else { return }
         var next = macs
         next.order.removeAll { $0 == node }
         next.sources.removeAll { $0 == node }
-        next.paused.removeAll { $0 == node }
+        if !next.paused.contains(node) { next.paused.append(node) }
         next.nicknames[node] = nil
         await save(next)
         if let client {

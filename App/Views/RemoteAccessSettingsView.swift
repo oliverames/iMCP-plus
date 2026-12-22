@@ -495,7 +495,7 @@ private struct HubSettingsSection: View {
             } message: {
                 Text(
                     "The hub stops sending it requests and drops its approvals, and this Mac stops trusting its key. "
-                        + "If it is still running, it joins again."
+                        + "If it is still running, it stays paused until you resume it."
                 )
             }
             .alert(

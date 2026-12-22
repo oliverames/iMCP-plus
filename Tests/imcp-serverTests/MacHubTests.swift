@@ -1716,6 +1716,35 @@ final class HubControllerTests: XCTestCase {
         XCTAssertEqual(macB.macs.name(for: "mac-a"), "mac-a")
     }
 
+    func testAForgottenMacThatKeepsSyncingStaysPausedUntilResumed() async throws {
+        let hub = FakeHub()
+        let (macA, _) = try makeMac(
+            "mac-a",
+            role: .primary,
+            hub: hub,
+            oauth: OAuthAuthority(storage: InMemoryOAuthGrantStorage())
+        )
+        let (macB, _) = try makeMac(
+            "mac-b",
+            role: .fallback,
+            hub: hub,
+            oauth: OAuthAuthority(storage: InMemoryOAuthGrantStorage())
+        )
+        await macA.syncNow()
+        await macB.syncNow()
+        await macA.setSourceOrder(["mac-b", "mac-a", "ios"])
+
+        await macA.forget("mac-b")
+        await macB.syncNow()
+        await macA.syncNow()
+        XCTAssertEqual(macA.macs.order, ["mac-a"])
+        XCTAssertEqual(macA.macs.paused, ["mac-b"])
+        XCTAssertNil(macA.trustStore.pins["mac-b"])
+
+        await macA.setPaused("mac-b", false)
+        XCTAssertEqual(macA.macs.paused, [])
+    }
+
     // MARK: Joining and leaving
 
     func testJoinWithACodeThenLeave() async throws {
