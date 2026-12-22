@@ -404,6 +404,7 @@ actor RemoteAccessServer {
     /// The tasks that serve connections that came through the public loopback listener.
     private var funnelConnections: [UUID: Task<Void, Never>] = [:]
     private var funnelListener: (any LocalForwardListener)?
+    private var startingPublicListener: Task<any LocalForwardListener, any Swift.Error>?
     /// The node's public name, while Tailscale Funnel is on.
     private var tailscaleFunnelHost: String?
     /// The public hostname served through Cloudflare Tunnel, while Cloudflare Tunnel is on.
@@ -784,6 +785,15 @@ actor RemoteAccessServer {
         if let existing = funnelListener {
             return existing
         }
+        // Cloudflare and Funnel can ask at the same time, and must share one listener.
+        if let startingPublicListener { return try await startingPublicListener.value }
+        let starting = Task { try await openPublicLoopbackListener() }
+        startingPublicListener = starting
+        defer { startingPublicListener = nil }
+        return try await starting.value
+    }
+
+    private func openPublicLoopbackListener() async throws -> any LocalForwardListener {
         let local = try await makeLocalListener()
         publicGeneration += 1
         let currentPublic = publicGeneration

@@ -1145,6 +1145,8 @@ final class HubController: ObservableObject {
     static let maximumSettingRetries = 10
     /// Skipped settings and grant snapshots already logged, so a refused one isn't logged every sync.
     private var reportedSkips: Set<String> = []
+    /// The signer of the hub's arrangement when this Mac didn't take it.
+    private var refusedArranger: String?
 
     init(
         tunnel: CloudflareTunnelController,
@@ -1295,6 +1297,19 @@ final class HubController: ObservableObject {
         lastSync = nil
         macs = HubMacs()
         lastError = nil
+        // What was sent to and taken from this hub says nothing about the next one.
+        state = HubSettingsState()
+        lastUploadedGrantsHash = nil
+        knownGrants = [:]
+        settingRetries = [:]
+        reportedSkips = []
+        refusedArranger = nil
+        for name in [
+            HubSettingsState.defaultsKey, Self.resignedDefaultsKey, Self.appliedSignedArrangementDefaultsKey,
+            Self.acceptedArrangementUpdatedAtDefaultsKey,
+        ] {
+            defaults.removeObject(forKey: name)
+        }
     }
 
     /// Starts the sync loop. Called once the server is up.
@@ -1353,6 +1368,7 @@ final class HubController: ObservableObject {
     /// Sets the server order everywhere: the synced preference the phone and routing read,
     /// and the arrangement (Macs only) the hub routes requests by.
     func setSourceOrder(_ order: [String]) async {
+        if untrustedArranger != nil { return await save(macs) }
         defaults.set(order, forKey: SyncedSettings.serverOrderKey)
         var next = macs
         next.order = order.filter { $0 != "ios" }
@@ -1434,8 +1450,19 @@ final class HubController: ObservableObject {
         return HubClient(host: identity.hubHost, token: HubKeyStore.token(for: key), transport: transport)
     }
 
+    /// The Mac whose arrangement this one refused because its owner hasn't trusted that Mac here.
+    /// An edit made without it would replace the order, the pauses and the nicknames that it set.
+    var untrustedArranger: PeerStatus? {
+        guard let refusedArranger else { return nil }
+        return peers.first { $0.signingKey == refusedArranger && $0.trust != .trusted }
+    }
+
     private func save(_ next: HubMacs) async {
         guard let client else { return }
+        if let arranger = untrustedArranger {
+            lastError = "Trust \(arranger.node) first. It arranged the Macs, and a change here would undo that."
+            return
+        }
         let before = macs
         var stamped = next
         let updatedAt = Int64((Date().timeIntervalSince1970 * 1000).rounded())
@@ -1558,10 +1585,13 @@ final class HubController: ObservableObject {
         do {
             response = try await client.sync(request)
         } catch {
+            guard self.identity?.hubHost == identity.hubHost else { return }
             lastError = error.localizedDescription
             log.notice("Hub sync failed: \(error.localizedDescription, privacy: .public)")
             return
         }
+        // The owner can leave the hub while it answers.
+        guard self.identity?.hubHost == identity.hubHost else { return }
         lastError = nil
         lastSync = Date()
         serving = response.serving
@@ -1596,6 +1626,7 @@ final class HubController: ObservableObject {
                 verifyingKeys[node]
             }
         }.value
+        guard self.identity?.hubHost == identity.hubHost else { return }
         settleSentChanges(changes, response: response.settings, verified: verified, node: identity.node, now: received)
         applySettings(response.settings, verified: verified, names: names)
         mergeGrants(from: response.peers)
@@ -1669,6 +1700,7 @@ final class HubController: ObservableObject {
                 }
                 return
             }
+            refusedArranger = nil
             macs = remote
             if incomingStamp > lastAcceptedArrangementUpdatedAt {
                 lastAcceptedArrangementUpdatedAt = incomingStamp
@@ -1676,6 +1708,7 @@ final class HubController: ObservableObject {
             if !hasAppliedSignedArrangement { hasAppliedSignedArrangement = true }
             return
         }
+        refusedArranger = remote.signer
         if remote.signer == nil, remote.sig == nil, !hasAppliedSignedArrangement {
             macs = remote
             return
@@ -1742,7 +1775,10 @@ final class HubController: ObservableObject {
             if let entry = response[change.key] {
                 took = entry.node == node && entry.updatedAt == change.updatedAt && entry.value == change.value
             }
-            guard !took, verified[change.key] == nil, change.sig != nil else {
+            // A value from before this Mac joined never replaces one that another Mac signed, trusted yet or not.
+            // Once the owner trusts that Mac, its value is newer than this stamp and is taken.
+            let isEarlierChoice = change.updatedAt <= 1 && response[change.key]?.sig != nil
+            guard !took, !isEarlierChoice, verified[change.key] == nil, change.sig != nil else {
                 settingRetries[change.key] = nil
                 reportedSkips.remove("unsent:\(change.key)")
                 sent.append(change.key)

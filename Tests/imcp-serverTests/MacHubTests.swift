@@ -1582,6 +1582,46 @@ final class HubControllerTests: XCTestCase {
 
     // MARK: Signed arrangements
 
+    func testAMacThatJustJoinedKeepsTheOthersSettingsAndArrangement() async throws {
+        let hub = FakeHub()
+        let (office, defaultsOffice) = try makeMac(
+            "office",
+            role: .primary,
+            hub: hub,
+            oauth: OAuthAuthority(storage: InMemoryOAuthGrantStorage())
+        )
+        let (macB, defaultsB) = try makeMac(
+            "mac-b",
+            role: .fallback,
+            hub: hub,
+            oauth: OAuthAuthority(storage: InMemoryOAuthGrantStorage()),
+            autoTrusted: []
+        )
+        defaultsB.set(false, forKey: "calendarEnabled")
+        defaultsOffice.set(true, forKey: "calendarEnabled")
+        await office.syncNow()
+        await office.rename("mac-b", to: "Studio")
+
+        // It doesn't trust the other Mac yet, so it can take nothing, and must replace nothing either.
+        for _ in 0 ..< 3 { await macB.syncNow() }
+        XCTAssertEqual(hub.node(of: "calendarEnabled"), "office")
+        await macB.rename("office", to: "Mine")
+        XCTAssertEqual(macB.untrustedArranger?.node, "office")
+        XCTAssertTrue(macB.lastError?.contains("Trust office first") == true, macB.lastError ?? "nil")
+        await office.syncNow()
+        XCTAssertEqual(office.macs.name(for: "mac-b"), "Studio")
+
+        await macB.trust("office", expectedKey: try XCTUnwrap(office.signingPublicKey))
+        await macB.syncNow()
+        XCTAssertTrue(defaultsB.bool(forKey: "calendarEnabled"))
+        XCTAssertEqual(macB.macs.name(for: "mac-b"), "Studio")
+        XCTAssertNil(macB.untrustedArranger)
+
+        macB.leaveHub()
+        XCTAssertFalse(macB.hasAppliedSignedArrangement)
+        XCTAssertNil(defaultsB.data(forKey: HubSettingsState.defaultsKey))
+    }
+
     func testUnsignedArrangementIsTakenUntilASignedOneApplies() async throws {
         let hub = FakeHub()
         let (macB, _) = try makeMac(
