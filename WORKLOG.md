@@ -12,7 +12,7 @@
 
 **Checks**
 
-All 2,884 `imcp-serverTests` passed on the combined branch before the last small merge (a shorter `notes_edit` description, checked by 1,362 tests on its own branch). The Mac and iPhone apps build. The hub's 88 tests pass, and the live hub was probed after the deploy.
+All 2,884 `imcp-serverTests` pass on the combined branch, and the Mac and iPhone apps build. A separate reader compared the merges with both sides and found nothing lost. The main Settings screens, the menu and the Setup Assistant were looked at in light and dark. The hub's 88 tests pass, and the live hub was probed after the deploy.
 
 An independent review of each part found a crash on the second request over a reused signed-in connection, and that the hub could send a change twice. Both are fixed and have tests.
 
