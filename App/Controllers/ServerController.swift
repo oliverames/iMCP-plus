@@ -443,9 +443,9 @@ final class ServerController: ObservableObject {
     /// The apps that the owner approved through OAuth, for Settings.
     let oauthConnections = OAuthConnectionsModel()
     /// Manages Cloudflare Tunnel login, API provisioning, and `cloudflared` process lifecycle.
-    let cloudflareTunnel = CloudflareTunnelController()
+    let cloudflareTunnel = CloudflareTunnelController(defaults: connectionDefaults)
     /// The hub Worker at the shared address: this Mac's heartbeats, shared settings and shared OAuth grants.
-    private(set) lazy var hub = HubController(tunnel: cloudflareTunnel)
+    private(set) lazy var hub = HubController(tunnel: cloudflareTunnel, defaults: Self.connectionDefaults)
     private var cloudflareCancellables: Set<AnyCancellable> = []
     /// Applies remote access settings in the order that they change.
     private var remoteAccessConfigurationTask: Task<Void, Never>?
@@ -455,6 +455,9 @@ final class ServerController: ObservableObject {
     private(set) lazy var permissionCheck = PermissionCheckModel { [weak self] in
         PermissionRequirement.all(for: self?.computedServiceConfigs ?? [])
     }
+
+    /// Why each service that the person last tried to turn on is still off.
+    @Published private(set) var enableFailures: [String: ServiceEnableFailure] = [:]
 
     var computedServiceConfigs: [ServiceConfig] {
         ServiceRegistry.configureServices(
@@ -605,34 +608,47 @@ final class ServerController: ObservableObject {
         Task { await networkManager.updateServiceBindings(self.currentServiceBindings) }
     }
 
-    /// Turns a service on or off. Home access is only asked for with Allow,
-    /// so turning Home on without it opens the Home settings, unless the caller shows Allow itself.
-    func setService(_ config: ServiceConfig, enabled: Bool, showsHomeSettings: Bool = true) {
+    /// Turns a service on or off. A service that can't turn on opens its settings, which say why,
+    /// unless the caller shows `enableFailures` itself.
+    func setService(_ config: ServiceConfig, enabled: Bool, opensSettingsOnFailure: Bool = true) {
         Task {
-            await setServiceAndWait(config, enabled: enabled, showsHomeSettings: showsHomeSettings)
+            await setServiceAndWait(config, enabled: enabled, opensSettingsOnFailure: opensSettingsOnFailure)
         }
     }
 
     /// Turns a service on or off and waits for activation and binding updates to finish.
     /// Onboarding uses this to activate multiple services sequentially so macOS permission prompts don't collide.
-    func setServiceAndWait(_ config: ServiceConfig, enabled: Bool, showsHomeSettings: Bool = true) async {
+    func setServiceAndWait(_ config: ServiceConfig, enabled: Bool, opensSettingsOnFailure: Bool = true) async {
         objectWillChange.send()
         config.binding.wrappedValue = enabled
+        enableFailures[config.id] = nil
 
         if enabled, await !config.isActivated {
-            do {
-                if config.service is HomeService {
-                    if try await !HomeService.shared.activateAskingUser() {
-                        self.objectWillChange.send()
-                        config.binding.wrappedValue = false
+            var isWaitingForLoginItems = false
+            let result = await ServiceEnableFailure.activating(
+                serviceID: config.id,
+                name: config.name,
+                refusal: { ServiceEnableFailure.refusal(for: config.service, after: $0) },
+                activate: {
+                    if config.service is HomeService {
+                        if try await !HomeService.shared.activateAskingUser() {
+                            isWaitingForLoginItems = true
+                            throw HomeService.SetupError.needsApproval
+                        }
+                    } else {
+                        try await config.service.activate()
                     }
-                } else {
-                    try await config.service.activate()
                 }
-            } catch {
+            )
+            if !result.isOn {
                 self.objectWillChange.send()
                 config.binding.wrappedValue = false
-                if showsHomeSettings, (error as? HomeService.SetupError)?.needsHomeAccess == true {
+            }
+            if let failure = result.failure {
+                enableFailures[config.id] = failure
+                AccessibilityNotification.Announcement(failure.message).post()
+                // Home already opened Login Items, which this must not cover.
+                if opensSettingsOnFailure, !isWaitingForLoginItems {
                     UserDefaults.standard.set(
                         SettingsPane.service(config.id).rawValue,
                         forKey: "settingsPane"
@@ -748,6 +764,11 @@ final class ServerController: ObservableObject {
         ServiceRegistry.services.flatMap(\.tools)
     }
 
+    /// The tokens and grants whose last fetched tool list isn't the current one.
+    func outdatedToolLists() async -> Set<UUID> {
+        await networkManager.outdatedToolLists()
+    }
+
     /// Each service's tools, in Settings order, with Utilities last.
     var toolGroups: [ToolGroup] {
         var groups = computedServiceConfigs.map { ToolGroup(name: $0.name, tools: $0.service.tools) }
@@ -843,12 +864,24 @@ final class ServerController: ObservableObject {
         }
     }
 
+    /// An Xcode preview runs beside the installed app and shares its defaults and keychain,
+    /// so it never joins the hub or changes the tunnel's sign-in.
+    static let isPreview = ProcessInfo.processInfo.environment["XCODE_RUNNING_FOR_PREVIEWS"] == "1"
+
+    private static var connectionDefaults: UserDefaults {
+        #if DEBUG
+            if isPreview, let defaults = UserDefaults(suiteName: "previews") { return defaults }
+        #endif
+        return .standard
+    }
+
     /// Debug captures of Settings draw the views only, so nothing connects to the network.
     static var isCapturingSettings: Bool {
         #if DEBUG
-            ProcessInfo.processInfo.arguments.contains {
-                $0.hasPrefix("--snapshot-settings=") || $0.hasPrefix("--snapshot-onboarding")
-            }
+            isPreview
+                || ProcessInfo.processInfo.arguments.contains {
+                    $0.hasPrefix("--snapshot-settings=") || $0.hasPrefix("--snapshot-onboarding")
+                }
         #else
             false
         #endif
@@ -1315,7 +1348,8 @@ final class ServerController: ObservableObject {
         Task { await HomeService.shared.carryOverHomeAccess(isHomeOn: isHomeOn) }
 
         // No client can still read the image files that an earlier launch wrote.
-        PhotosService.removeAllReferenceFiles()
+        // A capture runs beside the app, whose clients can.
+        if !Self.isCapturingSettings { PhotosService.removeAllReferenceFiles() }
 
         // A tool that a client adds shows in Settings and in clients' lists at once.
         TerminalService.shared.onToolsChanged = { [weak self] in
@@ -2025,6 +2059,11 @@ actor ServerNetworkManager {
     func preferredPublicHost() async -> String? {
         await remoteAccessIfStarted?.preferredPublicHost
     }
+
+    func outdatedToolLists() async -> Set<UUID> {
+        await remoteAccessIfStarted?.outdatedToolLists() ?? []
+    }
+
     /// The HTTP server for clients on other devices, created when first needed.
     var remoteAccess: RemoteAccessServer {
         if let remoteAccessIfStarted { return remoteAccessIfStarted }
@@ -2671,17 +2710,23 @@ actor ServerNetworkManager {
             let start = ContinuousClock.now
             let resolvedClient = clientNameProvider?() ?? client.name ?? "Unknown client"
             let services = await self.services
-            let matchedService = services.first { $0.tools.contains { $0.name == params.name } }
-            let matchedTool = matchedService?.tools.first { $0.name == params.name }
+            // A service builds its tools each time it is asked, so they are looked up once. Services can share
+            // a tool, such as mobile_status, and the first one that is on answers.
+            let matches = services.compactMap { service in
+                service.tools.first { $0.name == params.name }.map { (service: service, tool: $0) }
+            }
+            let matchedService = matches.first?.service
+            let matchedTool = matches.first?.tool
             // What the call is classified, confirmed and run with: the arguments as the tool's schema reads them.
             let callArguments = matchedTool?.decodingJSONText(in: params.arguments ?? [:]) ?? params.arguments ?? [:]
             let defaultServiceName = matchedService.map(Self.serviceDisplayName) ?? "Unknown"
-            let defaultIsWrite = matchedTool?.isWrite ?? false
             // A Siri call the arguments make a read (a dry run, a workspace preview) is a read
             // even though the tool can change things, so it needs no Siri-writes allowance and
             // no signed confirmation: the client's policy is asked about it as a reader.
             let effectiveIsWrite =
                 matchedTool.map { workspaceCallIsWrite($0, arguments: callArguments) } ?? false
+            // What Activity records and a card shows as a change.
+            let changed = matchedTool.map { callMakesChange($0, arguments: callArguments) } ?? false
             let effectiveAllowed: (@Sendable (Tool) async -> Bool)?
             if confirmWrite != nil, !effectiveIsWrite, let allowed = isToolAllowed {
                 effectiveAllowed = { tool in
@@ -2695,7 +2740,6 @@ actor ServerNetworkManager {
             func record(
                 _ outcome: MobileActivityEvent.Outcome,
                 serviceName: String = defaultServiceName,
-                isWrite: Bool = defaultIsWrite,
                 detail: String? = nil
             ) async {
                 let elapsed = ContinuousClock.now - start
@@ -2710,7 +2754,7 @@ actor ServerNetworkManager {
                     serviceName: serviceName,
                     toolName: params.name,
                     toolTitle: matchedTool?.annotations.title,
-                    isWrite: isWrite,
+                    isWrite: changed,
                     outcome: outcome,
                     detail: detail,
                     durationMs: ms
@@ -2723,7 +2767,7 @@ actor ServerNetworkManager {
                 "Tool call received from \(connectionID), client \(clientLabel, privacy: .public) \(clientName, privacy: .private(mask: .hash)): \(toolName, privacy: .public)"
             )
             // People read the title; a model may also need the name to call or turn on.
-            let toolTitle = services.lazy.flatMap(\.tools).first { $0.name == params.name }?.annotations.title
+            let toolTitle = matchedTool?.annotations.title
             let toolLabel = toolTitle.map { "\"\($0)\" (\(params.name))" } ?? params.name
 
             guard RunningCalls.shared.begin() else {
@@ -2787,8 +2831,7 @@ actor ServerNetworkManager {
             }
 
             if let effectiveAllowed {
-                let tool = services.lazy.flatMap(\.tools).first { $0.name == params.name }
-                guard let tool, await effectiveAllowed(tool) else {
+                guard let matchedTool, await effectiveAllowed(matchedTool) else {
                     log.notice("Tool call rejected: \(params.name) isn't allowed for this client")
                     await record(
                         .denied,
@@ -2858,36 +2901,25 @@ actor ServerNetworkManager {
                     return await policy(tool.isWrite ? ToolCallApproval.reading(tool) : tool)
                 }
                 dispatcherOffered = Set(offered.map(\.name))
+            } else if params.name == "messages_draft" {
+                // Its card's Send button calls another tool, which this client may not have.
+                dispatcherOffered = await self.offeredNativeToolNames(isToolAllowed: isToolAllowed)
             } else {
                 dispatcherOffered = nil
             }
 
-            for service in services {
+            for (service, tool) in matches {
                 let serviceId = String(describing: type(of: service))
                 let serviceName = Self.serviceDisplayName(service)
-                let serviceTool = service.tools.first { $0.name == params.name }
 
                 // Read binding on the actor for consistency.
                 if let isServiceEnabled = await self.serviceBindings[serviceId]?.wrappedValue,
                     isServiceEnabled
                 {
-                    guard let tool = service.tools.first(where: { $0.name == params.name }) else {
-                        continue
-                    }
                     // A routed tool runs on the paired phone instead, when the phone serves its domain.
                     let effectiveTool = await MobileService.shared.routedTool(tool) ?? tool
 
                     let viewData = ToolViewDataBox()
-                    // A read action of a tool that also writes, a preview and a dry run aren't drawn as a change.
-                    let arguments = callArguments
-                    let changed =
-                        workspaceCallIsWrite(tool, arguments: arguments)
-                        && !(tool.name.hasPrefix("reminders_")
-                            && !RemindersPrivate.isWrite(
-                                tool: tool.name,
-                                arguments: (try? NotesPrivateArguments.plain(arguments)) ?? [:]
-                            ))
-                        && !AppWidget.asksForDryRun(arguments)
                     do {
                         let value = try await ToolCallContext.$viewData.withValue(viewData) {
                             try await ToolCallContext.withCall(
@@ -2917,11 +2949,7 @@ actor ServerNetworkManager {
                         log.notice(
                             "Tool \(toolName, privacy: .public) executed successfully for \(connectionID), client \(clientLabel, privacy: .public) \(clientName, privacy: .private(mask: .hash))"
                         )
-                        await record(
-                            .succeeded,
-                            serviceName: serviceName,
-                            isWrite: serviceTool?.isWrite ?? defaultIsWrite
-                        )
+                        await record(.succeeded, serviceName: serviceName)
                         switch value.binaryValue {
                         case (let mimeType, let data)? where mimeType.hasPrefix("audio/"):
                             return CallTool.Result(
@@ -2986,7 +3014,6 @@ actor ServerNetworkManager {
                         await record(
                             outcome,
                             serviceName: serviceName,
-                            isWrite: serviceTool?.isWrite ?? defaultIsWrite,
                             detail: error.localizedDescription
                         )
                         var message = "Error: \(ToolErrorText.message(for: error))"
@@ -3220,18 +3247,31 @@ actor ServerNetworkManager {
     extension ServerController {
         /// Screenshots only: shows a Tailscale state without starting the node or joining any network.
         func debugShowTailscale(_ scenario: String) {
+            var endpoint = RemoteAccessServer.Endpoint(
+                url: "http://imcp-mac.example.ts.net:4627/mcp",
+                dnsName: "imcp-mac.example.ts.net",
+                ipv4Address: "100.64.0.2"
+            )
             switch scenario {
             case "connected":
-                remoteAccessState = .running(
-                    RemoteAccessServer.Endpoint(
-                        url: "http://imcp-mac.example.ts.net:4627/mcp",
-                        dnsName: "imcp-mac.example.ts.net",
-                        ipv4Address: "100.64.0.2"
-                    )
+                remoteAccessState = .running(endpoint)
+            case "funnelfailed":
+                endpoint.funnel = .failed(
+                    "Funnel isn't turned on for your tailnet. To turn it on, visit https://login.tailscale.com/f/funnel?node=example"
                 )
+                remoteAccessState = .running(endpoint)
+            case "failed":
+                remoteAccessState = .failed("The node couldn't reach the control server at controlplane.tailscale.com.")
+            case "starting":
+                remoteAccessState = .starting
             default:
                 remoteAccessState = .needsLogin(URL(string: "https://login.tailscale.com/a/example"))
             }
+        }
+
+        /// Previews only: shows a service that macOS refused.
+        func debugShowEnableFailure(_ failure: ServiceEnableFailure) {
+            enableFailures[failure.serviceID] = failure
         }
     }
 #endif

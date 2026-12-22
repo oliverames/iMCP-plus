@@ -1,6 +1,7 @@
 import Foundation
 import MCP
 import XCTest
+import os
 
 /// These tests use a private `UserDefaults` suite and fake services; they change no real data.
 final class ServiceWritesTests: XCTestCase {
@@ -487,6 +488,116 @@ final class ServiceWritesTests: XCTestCase {
             XCTAssertEqual(error as? WritesDisabledError, WritesDisabledError(tool: "scenes_execute"))
         }
         XCTAssertEqual(sent.value, 0)
+    }
+
+    func testAMessageStopsWhenWritesAreTurnedOffWhileTheWindowIsOpen() async throws {
+        let writes = WritesSwitch()
+        do {
+            _ = try await MessageService.send(
+                .init(destination: .recipient("+15551234567", .iMessage), text: "Hi"),
+                identity: .init(conversation: "handle:+15551234567", service: "iMessage", text: "Hi"),
+                confirmation: OutboundConfirmationRequest(action: "Send Message", clientName: nil, details: []),
+                confirmer: ApproveAfter { writes.isOn = false },
+                areWritesEnabled: { writes.isOn },
+                deliver: { _ in
+                    XCTFail("An approved message was sent after writes were turned off")
+                    return nil
+                },
+                locate: { _, _ in nil }
+            )
+            XCTFail("An approved message went ahead after writes were turned off")
+        } catch {
+            XCTAssertEqual(error as? WritesDisabledError, WritesDisabledError(tool: "messages_send"))
+        }
+    }
+
+    func testAnAttachmentStopsWhenWritesAreTurnedOffWhileTheWindowIsOpen() async throws {
+        let name = "ServiceWritesTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(TestDefaults.suite(named: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        ServiceWrites.setEnabled(true, serviceID: "MessageService", defaults: defaults)
+        nonisolated(unsafe) let shared = defaults
+        let service = MessageService(
+            confirmer: ApproveAfter {
+                ServiceWrites.setEnabled(false, serviceID: "MessageService", defaults: shared)
+            },
+            defaults: defaults,
+            automationCheck: {},
+            // Sending needs the staged file, so this error keeps a failing test from sending anything.
+            stager: .init(stage: { _, _ in throw MessageService.SendError.stagingFailed("staged") }, remove: { _ in })
+        )
+        do {
+            _ = try await service.call(
+                tool: "messages_send_attachment",
+                with: ["recipient": "+15551234567", "name": "a.txt", "base64": "YQ=="],
+                defaults: defaults
+            )
+            XCTFail("An approved attachment went ahead after writes were turned off")
+        } catch {
+            XCTAssertEqual(error as? WritesDisabledError, WritesDisabledError(tool: "messages_send_attachment"))
+        }
+    }
+
+    /// An email alarm can send the event to someone else, so the person sees every address. Other alarms don't ask.
+    func testAnEmailAlarmIsApprovedFirst() async throws {
+        struct Declining: OutboundConfirming {
+            let asked: OSAllocatedUnfairLock<[OutboundConfirmationRequest]>
+            func confirm(_ request: OutboundConfirmationRequest) async -> OutboundConfirmationAnswer {
+                asked.withLock { $0.append(request) }
+                return .declined
+            }
+        }
+        let asked = OSAllocatedUnfairLock<[OutboundConfirmationRequest]>(initialState: [])
+        func approve(_ items: [EmailAlarms]) async throws {
+            try await CalendarService.shared.approveEmailAlarms(
+                of: items,
+                label: "Event",
+                tool: "events_create",
+                action: "Create Event",
+                confirmer: Declining(asked: asked)
+            )
+        }
+        let email: Value = ["minutes": 0, "emailAddress": "a@example.com"]
+        try await approve([EmailAlarms([:]), EmailAlarms(["alarms": [["minutes": 5]]])])
+        // An address that the alarms already have needs no answer.
+        try await approve([EmailAlarms(["alarms": [email]], current: ["A@example.com"])])
+        XCTAssertTrue(asked.withLock { $0.isEmpty })
+        XCTAssertEqual(EmailAlarms(["alarm": email]).addresses, ["a@example.com"])
+        XCTAssertEqual(EmailAlarms(["location_alarm": email]).addresses, ["a@example.com"])
+        do {
+            // Only what is emailed is shown, and only once.
+            try await approve([
+                EmailAlarms(["alarms": [["minutes": 5], email]], title: "Lunch", notes: "Bring cash"),
+                EmailAlarms(["title": "Dinner", "alarms": [["minutes": 5]]]),
+                EmailAlarms(["title": "Tea", "alarms": [email]]),
+            ])
+            XCTFail("A declined email alarm went ahead")
+        } catch is OutboundConfirmationError {}
+        let request = try XCTUnwrap(asked.withLock { $0.first })
+        XCTAssertEqual(request.details.map(\.value), ["a@example.com", "Lunch, Tea"])
+        XCTAssertEqual(request.body, "Bring cash")
+    }
+
+    func testAListInvitationStopsWhenWritesAreTurnedOffWhileTheWindowIsOpen() async throws {
+        let writes = WritesSwitch()
+        do {
+            _ = try await RemindersPrivate.shareWithApproval(
+                .init(
+                    action: RemindersPrivate.sharingAction,
+                    args: ["mode": "invite", "list": "Trip", "address": "a@example.com"]
+                ),
+                performer: { request in
+                    XCTAssertEqual(request.action, RemindersPrivate.sharingPreviewAction)
+                    return [:]
+                },
+                confirmer: ApproveAfter { writes.isOn = false },
+                areWritesEnabled: { writes.isOn },
+                clientName: nil
+            )
+            XCTFail("An approved invitation went ahead after writes were turned off")
+        } catch {
+            XCTAssertEqual(error as? WritesDisabledError, WritesDisabledError(tool: "reminders_list_sharing"))
+        }
     }
 
     /// The setting is read after the connection is back, immediately before the change is sent.
@@ -1046,6 +1157,20 @@ final class ListedToolsShapeTests: XCTestCase {
                 )
             }
         }
+    }
+
+    /// Every client's model carries the whole list, so a description says what the tool does and what it needs,
+    /// and its guide has the rest. The workspace page's own tool stays out of the model's sight.
+    func testDescriptionsStayShortAndTheWorkspaceToolIsForItsPage() async throws {
+        let tools = await offered(writesDefaults: writesOn, isToolAllowed: nil)
+        // notes_edit describes each of its edits.
+        let longer = ["notes_edit": 7400]
+        for tool in tools {
+            XCTAssertLessThanOrEqual(tool.description.utf8.count, longer[tool.name] ?? 2600, tool.name)
+        }
+        let mutate = try XCTUnwrap(tools.first { $0.name == NotesWorkspaceMutateTools.toolName })
+        let listing = try AppWidget.listing(of: mutate, mode: .changes)
+        XCTAssertEqual(listing.meta?.fields["ui"]?.objectValue?["visibility"], ["app"])
     }
 
     /// A renamed tool would drop out of the default cards without a trace. Weather and Maps aren't built into this target.

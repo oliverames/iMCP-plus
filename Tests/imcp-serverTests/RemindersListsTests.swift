@@ -1266,7 +1266,9 @@ final class RemindersListsTests: XCTestCase {
                 "id": .string("PARENT"), "isSubtask": .bool(false), "title": .string("Fly"),
                 "dueDate": .string("2026-12-24T09:00:00"), "startDate": .string("2026-12-20"),
                 "completed": .bool(true), "assignment": .object(["status": .int(1)]),
-                "messagingContact": .object(["emails": .array([.string("a@example.com")])]),
+                "messagingContact": .object([
+                    "phones": .array([.string("1-800-FLOWERS")]), "emails": .array([.string("a@example.com")]),
+                ]),
                 "alarms": .array([
                     .object(["type": .string("relative"), "minutes": .int(30), "label": .string("30 minutes before")]),
                     .object([
@@ -1282,8 +1284,11 @@ final class RemindersListsTests: XCTestCase {
         XCTAssertEqual(rows.map(\.index), [1, 2])
         let parent = try XCTUnwrap(rows[0].item.objectValue)
         XCTAssertEqual(parent["start"], .string("2026-12-20"))
-        XCTAssertEqual(parent["messaging_contact"], .array([.string("a@example.com")]))
-        XCTAssertEqual(rows[0].subtaskCount, 1)
+        // A number that isn't plain digits is kept as it is, not looked up as a name.
+        let messaging = try await fields(["messaging_contact": try XCTUnwrap(parent["messaging_contact"])]).messaging
+        XCTAssertEqual(messaging?.phones, ["1-800-FLOWERS"])
+        XCTAssertEqual(messaging?.emails, ["a@example.com"])
+        XCTAssertEqual(rows[0].subtaskIndexes, [0])
         XCTAssertEqual(rows[0].ignored.sorted(), ["alarms", "assignment", "completed", "section"])
         XCTAssertEqual(rows[1].ignored, ["parentID"])
 
@@ -1306,6 +1311,32 @@ final class RemindersListsTests: XCTestCase {
         let flat = RemindersService.importRows(entries, nestsSubtasks: false)
         XCTAssertEqual(flat.map(\.index), [0, 1, 2])
         XCTAssertTrue(flat[0].ignored.contains("parentID"))
+    }
+
+    func testEveryBadSubtaskOfAnImportIsNamedByItsOwnRow() async throws {
+        func row(_ fields: [String: Value]) -> Value {
+            .object(fields.merging(["parentID": .string("P")]) { $1 })
+        }
+        let entries: [Value] = [
+            .object([
+                "id": .string("P"), "title": .string("Trip"),
+                "subtasks": .array([.object(["title": .string("Own"), "due": .string("nonsense")])]),
+            ]),
+            row(["title": .string("Good")]),
+            row(["title": .string("Repeats"), "recurrence": .string("daily")]),
+            row(["title": .string("Early"), "early_reminder": .string("1h")]),
+        ]
+        let nested = try XCTUnwrap(RemindersService.importRows(entries, nestsSubtasks: true).first)
+        let found = await RemindersService.subtaskErrors(in: nested) { _ in nil }
+        XCTAssertEqual(found.errors.map { $0["index"] as? Int }, [0, 2, 3])
+        let messages = found.errors.compactMap { $0["message"] as? String }
+        XCTAssertTrue(messages[1].hasPrefix("Subtask \"Repeats\": "), messages[1])
+        XCTAssertEqual(
+            found.readable["subtasks"]?.arrayValue?.map { $0.objectValue?["title"] },
+            [.string("Good")]
+        )
+        let failure = RemindersService.importFailure(found.errors + [["index": 3, "message": "Bad date."]], total: 4)
+        XCTAssertTrue(failure.message.hasPrefix("Nothing was imported. 3 of 4 items"), failure.message)
     }
 
     func testARefusedImportNamesItsBadItems() {

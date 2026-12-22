@@ -37,6 +37,11 @@ final class HelperOverviewTests: XCTestCase {
         XCTAssertEqual(Set(HelperUse.all.map(\.serviceID)).count, HelperUse.all.count)
     }
 
+    /// Playback and tags have another way to work, so turning the helper off takes no tools from them.
+    func testMusicAndFilesUseTheHelperWithoutNeedingIt() {
+        XCTAssertEqual(HelperUse.all.filter(\.isOptional).map(\.serviceID), ["MusicService", "FilesService"])
+    }
+
     func testStatusFollowsRegistrationThenTheAnswer() {
         XCTAssertEqual(HelperStatus(state: .notBundled, answer: .answered), .notBundled)
         XCTAssertEqual(HelperStatus(state: .notRegistered, answer: .unknown), .notRegistered)

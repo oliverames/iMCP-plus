@@ -2310,6 +2310,9 @@ actor RemoteAccessServer {
             } catch {
                 log.debug("Couldn't notify a remote session of a tool list change: \(error)")
             }
+            // The prompts and skills on offer follow the tools.
+            try? await server.notify(PromptListChangedNotification.message())
+            try? await server.notify(ResourceListChangedNotification.message())
         }
     }
 
@@ -2320,6 +2323,17 @@ actor RemoteAccessServer {
     /// The digest of the list each token or grant last fetched, keyed by its id.
     private var fetchedToolLists: [String: String] {
         toolListDefaults.dictionary(forKey: Self.fetchedToolListsKey) as? [String: String] ?? [:]
+    }
+
+    /// The tokens and grants whose last fetched tool list isn't the current one.
+    /// The others may still use an older copy, which iMCP can't see.
+    func outdatedToolLists() async -> Set<UUID> {
+        var outdated: Set<UUID> = []
+        for (key, fetched) in fetchedToolLists {
+            guard let id = UUID(uuidString: key), let digest = await toolListDigest?(id) else { continue }
+            if digest != fetched { outdated.insert(id) }
+        }
+        return outdated
     }
 
     /// The reply to `tools/list`, which notes that the client has the list with `digest` once it was sent.

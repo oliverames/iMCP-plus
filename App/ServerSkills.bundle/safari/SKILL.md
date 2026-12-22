@@ -21,5 +21,6 @@ description: Search the user's Safari bookmarks, history, Reading List and open 
 - Search history with a few words from the title or address, and with dates if the user remembers them.
 - `safari_close_tab` takes the window, the position and the address from `safari_tabs_list`. List the tabs right before, because positions change. If the tab shows another page now, nothing closes.
 - Private windows can't be told apart from others in the list. Don't repeat what you see there without a reason.
+- If the tools that open, close or save pages aren't listed, "Allow tools that make changes" for Safari or this client's access is off. The `access` skill says which one it is.
 - Bookmarks can be read but not changed.
 - These tools don't read or click inside a page.

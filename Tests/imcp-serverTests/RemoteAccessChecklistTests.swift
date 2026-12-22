@@ -192,3 +192,49 @@ final class CloudflareChecklistTests: XCTestCase {
         )
     }
 }
+
+/// What the menu and AI Apps say when a way in fails.
+final class RemoteAccessProblemTests: XCTestCase {
+    private func problem(
+        tunnel: CloudflareTunnelController.State = .off,
+        isTunnelOn: Bool = false,
+        tailscale: RemoteAccessServer.State = .off,
+        isTailscaleOn: Bool = true,
+        isFunnelOn: Bool = true
+    ) -> RemoteAccessProblem? {
+        RemoteAccessProblem.find(
+            isTunnelOn: isTunnelOn,
+            tunnel: tunnel,
+            isTailscaleOn: isTailscaleOn,
+            isFunnelOn: isFunnelOn,
+            tailscale: tailscale
+        )
+    }
+
+    func testOnlyAWayThatIsTurnedOnAndFailedIsAProblem() {
+        XCTAssertEqual(problem(tunnel: .failed("no route"), isTunnelOn: true)?.reason, "no route")
+        XCTAssertNil(problem(tunnel: .failed("no route"), isTunnelOn: false))
+        XCTAssertEqual(problem(tailscale: .failed("bad state"))?.provider, "Tailscale")
+        XCTAssertNil(problem(tailscale: .failed("bad state"), isTailscaleOn: false))
+        XCTAssertNil(problem(tailscale: .starting))
+
+        var endpoint = RemoteAccessServer.Endpoint(url: "http://mac.ts.net/mcp", ipv4Address: "100.64.0.2")
+        XCTAssertNil(problem(tailscale: .running(endpoint)))
+        endpoint.funnel = .failed("not allowed")
+        XCTAssertEqual(problem(tailscale: .running(endpoint))?.reason, "not allowed")
+        XCTAssertNil(problem(tailscale: .running(endpoint), isFunnelOn: false))
+    }
+
+    func testAnApprovedAppIsConnectedOnlyWhenSomethingAnswersItsAddress() {
+        func status(_ isApproved: Bool, _ hasAddress: Bool, hub: Bool = false, serving: Bool = false) -> CloudAppStatus
+        {
+            CloudAppStatus(isApproved: isApproved, hasAddress: hasAddress, isInHub: hub, isHubServing: serving)
+        }
+        XCTAssertEqual(status(true, true), .connected)
+        XCTAssertEqual(status(true, false), .unreachable)
+        XCTAssertEqual(status(true, false, hub: true, serving: true), .connected, "another Mac answers")
+        XCTAssertEqual(status(true, false, hub: true), .approved)
+        XCTAssertEqual(status(false, true), .notConnected)
+        XCTAssertEqual(status(false, false), .needsAddress)
+    }
+}

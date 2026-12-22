@@ -1,12 +1,8 @@
 name: CI
 
+# Checks run on the Mac with Scripts/check.sh, which Scripts/release.sh local also starts with.
 on:
-    push:
-        branches: ["main"]
-        paths-ignore: ["**/*.md", "docs/**", "research/**", "LICENSE"]
-    pull_request:
-        branches: ["main"]
-        paths-ignore: ["**/*.md", "docs/**", "research/**", "LICENSE"]
+    workflow_dispatch:
 
 permissions:
     contents: read

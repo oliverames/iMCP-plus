@@ -52,6 +52,57 @@ enum TailscaleEnablementLink {
     }
 }
 
+/// A way into this Mac that is turned on and failed, with the reason.
+struct RemoteAccessProblem: Equatable, Sendable {
+    let provider: String
+    let reason: String
+
+    static func find(
+        isTunnelOn: Bool,
+        tunnel: CloudflareTunnelController.State,
+        isTailscaleOn: Bool,
+        isFunnelOn: Bool,
+        tailscale: RemoteAccessServer.State
+    ) -> RemoteAccessProblem? {
+        if isTunnelOn, case .failed(let reason) = tunnel {
+            return RemoteAccessProblem(provider: "Cloudflare Tunnel", reason: reason)
+        }
+        guard isTailscaleOn else { return nil }
+        switch tailscale {
+        case .failed(let reason):
+            return RemoteAccessProblem(provider: "Tailscale", reason: reason)
+        case .running(let endpoint):
+            guard isFunnelOn, case .failed(let reason) = endpoint.funnel else { return nil }
+            return RemoteAccessProblem(provider: "Tailscale Funnel", reason: reason)
+        default:
+            return nil
+        }
+    }
+}
+
+/// What an AI app on the web's row says about its connection.
+enum CloudAppStatus: Equatable, Sendable {
+    case connected
+    /// Approved, but whether a Mac in the hub answers isn't known.
+    case approved
+    /// Approved, but nothing answers at its address.
+    case unreachable
+    case notConnected
+    case needsAddress
+
+    /// - Parameters:
+    ///   - isInHub: Whether this Mac shares the hub's address, where another Mac can answer.
+    ///   - isHubServing: Whether the hub says that a Mac answers now.
+    init(isApproved: Bool, hasAddress: Bool, isInHub: Bool, isHubServing: Bool) {
+        let isReachable = hasAddress || (isInHub && isHubServing)
+        if isApproved {
+            self = isReachable ? .connected : isInHub ? .approved : .unreachable
+        } else {
+            self = isReachable || isInHub ? .notConnected : .needsAddress
+        }
+    }
+}
+
 /// The Tailscale lines of the Remote Access step, from the node's live state.
 enum TailscaleChecklist {
     enum Node: Equatable, Sendable {

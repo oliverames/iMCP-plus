@@ -28,6 +28,7 @@ description: Read, create, change and delete events in Apple Calendar with iMCP+
 - Two calendars can have the same title. Pass `calendarIdentifier` from `calendars_list` to choose one.
 - `writeAccess` in `calendars_list` says what can change: every event, only events that iMCP+ created, or nothing.
 - `events_update` keeps what you leave out. To move an event and keep its length, pass both `start` and `end`. Null clears the title, location, notes, URL or alarms.
+- An alarm with an `emailAddress` can send the event to that address, so the user approves it in a window on the Mac. Add one only when they ask for it.
 - Read the same dates again with `events_fetch` to confirm.
 
 ## Repeating events

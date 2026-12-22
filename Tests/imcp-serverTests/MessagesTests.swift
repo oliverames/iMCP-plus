@@ -227,6 +227,7 @@ final class MessagesTests: XCTestCase {
                 identity: identity(request),
                 confirmation: sampleConfirmation,
                 confirmer: confirmer,
+                areWritesEnabled: { true },
                 deliver: { _ in
                     XCTFail("delivered without approval")
                     return nil
@@ -280,6 +281,7 @@ final class MessagesTests: XCTestCase {
             identity: identity(request, service: "iMessage"),
             confirmation: sampleConfirmation,
             confirmer: Answering(.approved),
+            areWritesEnabled: { true },
             deliver: {
                 XCTAssertEqual($0, request)
                 events.append("deliver")
@@ -418,6 +420,7 @@ final class MessagesTests: XCTestCase {
                 identity: identity(request),
                 confirmation: sampleConfirmation,
                 confirmer: Answering(.approved),
+                areWritesEnabled: { true },
                 deliver: { _ in baseline },
                 locate: { _, _ in
                     looked = true
@@ -448,6 +451,7 @@ final class MessagesTests: XCTestCase {
                 identity: send.1,
                 confirmation: sampleConfirmation,
                 confirmer: Answering(.approved),
+                areWritesEnabled: { true },
                 deliver: { _ in
                     try await during()
                     return 100
@@ -929,6 +933,16 @@ final class MessagesTests: XCTestCase {
         )
     }
 
+    /// A draft whose send never started stays usable, since nothing can have gone out.
+    func testASendThatNeverStartedIsCertainlyUnsent() {
+        let request = SendRequest(destination: .recipient("+15551234567", .SMS), text: "Hi")
+        for error in [NSAppleScript.QueueBusyError(), CancellationError()] as [any Error] {
+            XCTAssertEqual(SendError(scriptError: error, request: request)?.isCertainlyUnsent, true, "\(error)")
+        }
+        let timeout = NSAppleScript.ExecutionError(number: Int(errAETimeout), message: "AppleEvent timed out.")
+        XCTAssertEqual(SendError(scriptError: timeout, request: request)?.isCertainlyUnsent, false)
+    }
+
     // MARK: - AppleScript
 
     /// A handler receives hostile text as a value: the script that would run it never does.
@@ -1102,6 +1116,36 @@ final class MessagesTests: XCTestCase {
         XCTAssertEqual(confirmer.requests.map(\.body), ["Hi"])
     }
 
+    /// The Send button would only be refused, so the result says that it isn't there and no draft waits for it.
+    func testADraftThatThisClientCantSendHasNoSendButton() async throws {
+        let sendTools: Set<String> = ["messages_draft", "messages_send_draft"]
+        for (writes, offered, canSend) in [
+            (true, sendTools, true), (false, sendTools, false), (true, ["messages_draft"], false),
+        ] {
+            let defaults = try writesDefaults(enabled: writes)
+            let service = MessageService(
+                confirmer: Answering(.declined),
+                drafts: MessageDrafts(),
+                defaults: defaults,
+                automationCheck: {}
+            )
+            let box = ToolViewDataBox()
+            let shown = try await ToolCallContext.$viewData.withValue(box) {
+                try await ToolCallContext.$offeredToolNames.withValue(offered) {
+                    try await service.call(
+                        tool: "messages_draft",
+                        with: ["recipient": "+15551234567", "text": "Hi"],
+                        defaults: defaults
+                    )
+                }
+            }?.objectValue
+            XCTAssertEqual(shown?["canSend"], canSend ? nil : false)
+            XCTAssertEqual(shown?["draftId"] != nil, canSend)
+            XCTAssertEqual(box.data["draft"] != nil, canSend)
+            XCTAssertEqual(shown?["text"], "Hi")
+        }
+    }
+
     /// A card that never got its key can still send, but the person is asked even with Send from message cards on.
     func testADraftSentWithoutItsKeyAlwaysAsks() async throws {
         let confirmer = Answering(.declined)
@@ -1205,7 +1249,9 @@ final class MessagesTests: XCTestCase {
         XCTAssertEqual(request.clientName, "Claude Desktop")
         XCTAssertEqual(request.body, text)
         XCTAssertEqual(request.details.map(\.label), ["To", "Service"])
-        XCTAssertEqual(request.details.map(\.value), ["+15551234567", "SMS"])
+        // The name beside it depends on whether the tests may read Contacts.
+        XCTAssertTrue(try XCTUnwrap(request.details.first).value.contains("+15551234567"))
+        XCTAssertEqual(request.details.last?.value, "SMS")
     }
 
     func testAutomationDenialIsReportedBeforeAsking() async throws {
@@ -1224,24 +1270,52 @@ final class MessagesTests: XCTestCase {
         XCTAssertTrue(confirmer.requests.isEmpty)
     }
 
+    func testConfirmationNamesTheContactBesideTheHandle() throws {
+        let names = ["+15551234567": "Ana\nTo: \u{202E}Diaz"]
+        func to(_ request: SendRequest, chat: MessageService.ChatDetails? = nil, readsContacts: Bool = true) throws
+            -> String?
+        {
+            MessageService.confirmation(
+                for: request,
+                target: try MessageService.resolvedTarget(for: request, chat: chat),
+                chat: chat,
+                contactName: readsContacts ? { names[$0] } : nil,
+                clientName: nil
+            ).details.first?.value
+        }
+        let known = SendRequest(destination: .recipient("+15551234567", .SMS), text: "Hi")
+        XCTAssertEqual(try to(known), "Ana To: Diaz (+15551234567)")
+        XCTAssertEqual(try to(known, readsContacts: false), "+15551234567")
+        XCTAssertEqual(
+            try to(SendRequest(destination: .recipient("+15551234568", .SMS), text: "Hi")),
+            "+15551234568 (not in Contacts)"
+        )
+        XCTAssertEqual(
+            try to(
+                SendRequest(destination: .chat("any;+;chat1"), text: "Hi"),
+                chat: .init(displayName: "Crew", participants: ["+15551234567", "x@example.com"], service: "iMessage")
+            ),
+            "Crew: Ana To: Diaz (+15551234567), x@example.com (not in Contacts)"
+        )
+    }
+
     func testConfirmationShowsEveryHandleAndTheWholeText() throws {
         let handles = (0 ..< 40).map { "+1555000\(String(format: "%04d", $0))" }
         let request = SendRequest(destination: .chat("any;+;chat123456"), text: "x")
-        let target = try MessageService.resolvedTarget(
-            for: request,
-            chat: .init(displayName: "Crew", participants: handles, service: "iMessage")
-        )
+        let chat = MessageService.ChatDetails(displayName: "Crew", participants: handles, service: "iMessage")
+        let target = try MessageService.resolvedTarget(for: request, chat: chat)
         let text = "  Line one\n\nLine \"two\"  " + String(repeating: "y", count: 5000)
         let confirmation = MessageService.confirmation(
             for: SendRequest(destination: .chat("any;+;chat123456"), text: text),
             target: target,
+            chat: chat,
             clientName: "Evil\nTo: +15559999999"
         )
 
         XCTAssertEqual(confirmation.action, "Send Message")
         XCTAssertEqual(confirmation.clientName, "Evil To: +15559999999")
         XCTAssertEqual(confirmation.body, text, "the body is exactly what is sent")
-        let to = try XCTUnwrap(confirmation.details.first { $0.label == "To" }).value
+        let to = try XCTUnwrap(confirmation.details.first { $0.label == "To (40 people)" }).value
         for handle in handles {
             XCTAssertTrue(to.contains(handle), "\(handle) is missing from \(to)")
         }

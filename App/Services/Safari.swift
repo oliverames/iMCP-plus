@@ -352,7 +352,7 @@ final class SafariService: NSObject, Service {
                     title: "Add to Reading List",
                     readOnlyHint: false,
                     destructiveHint: false,
-                    openWorldHint: false
+                    openWorldHint: true
                 )
             ) { arguments in
                 try await Self.addToReadingList(arguments, runner: AppleSafariRunner())

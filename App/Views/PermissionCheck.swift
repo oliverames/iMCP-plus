@@ -4,6 +4,8 @@ import Observation
 /// Something that a service needs before its tools work: a folder grant or a macOS permission.
 struct PermissionRequirement: Identifiable {
     let id: String
+    /// The service that needs it, which can need several things.
+    let serviceID: String
     /// The service or permission, as Settings names it.
     let name: String
     /// What is missing, said under the name.
@@ -35,6 +37,11 @@ final class PermissionCheckModel {
 
     init(requirements: @escaping @MainActor () -> [PermissionRequirement]) {
         self.requirements = requirements
+    }
+
+    /// What one service is missing. Empty until the first check.
+    func missing(for serviceID: String) -> [PermissionRequirement] {
+        (missing ?? []).filter { $0.serviceID == serviceID }
     }
 
     enum Action: Equatable {
@@ -86,5 +93,56 @@ final class PermissionCheckModel {
         }
         refused.formIntersection(found.map(\.id))
         missing = found
+    }
+}
+
+/// Why a service that the person turned on went back to off.
+struct ServiceEnableFailure: Equatable, Identifiable {
+    /// What macOS blocks, and where the person can allow it.
+    struct Refusal: Equatable {
+        let subject: String
+        let settingsURL: URL
+    }
+
+    let serviceID: String
+    let message: String
+    /// The pane of System Settings that can allow it, or nil when macOS didn't refuse anything.
+    var settingsURL: URL?
+
+    var id: String { serviceID }
+
+    /// Runs a service's `activate`. A service that fails goes back to off, with a reason unless the person said no.
+    /// `refusal` is read after the failure, because macOS may have asked in between.
+    static func activating(
+        serviceID: String,
+        name: String,
+        refusal: (any Error) -> Refusal?,
+        activate: () async throws -> Void
+    ) async -> (isOn: Bool, failure: ServiceEnableFailure?) {
+        do {
+            try await activate()
+            return (true, nil)
+        } catch {
+            if error is CancellationError || (error as? any DeclinableError)?.isDeclined == true {
+                return (false, nil)
+            }
+            guard let refusal = refusal(error) else {
+                return (
+                    false,
+                    ServiceEnableFailure(
+                        serviceID: serviceID,
+                        message: "\(name) didn’t turn on. \(error.localizedDescription)"
+                    )
+                )
+            }
+            return (
+                false,
+                ServiceEnableFailure(
+                    serviceID: serviceID,
+                    message: "macOS blocked access to \(refusal.subject). Allow iMCP+ in System Settings.",
+                    settingsURL: refusal.settingsURL
+                )
+            )
+        }
     }
 }

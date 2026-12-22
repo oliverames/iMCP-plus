@@ -78,6 +78,8 @@ struct HelperUse: Equatable, Identifiable {
     let purpose: String
     /// The engine that adds the service's tools, if the helper runs one for it.
     var engine: HelperEngine?
+    /// Whether the service's tools still work without the helper, only less well.
+    var isOptional = false
 
     var id: String { serviceID }
 
@@ -90,6 +92,8 @@ struct HelperUse: Equatable, Identifiable {
         HelperUse(serviceID: "MessageService", purpose: "Gets files and images ready to send"),
         HelperUse(serviceID: "VoiceMemosService", purpose: "Renames recordings"),
         HelperUse(serviceID: "ShortcutsService", purpose: "Signs new shortcuts so Shortcuts can add them"),
+        HelperUse(serviceID: "MusicService", purpose: "Optional. Controls playback.", isOptional: true),
+        HelperUse(serviceID: "FilesService", purpose: "Optional. Reads Finder’s tag colors.", isOptional: true),
     ]
 
     /// The use for a service, if it has one.
@@ -99,6 +103,11 @@ struct HelperUse: Equatable, Identifiable {
 }
 
 enum HelperOverview {
+    /// What turning the helper off does to the services that need it.
+    static func turnOffMessage(names: [String]) -> String {
+        "iMCP+ Helper stops. \(ListFormatter.localizedString(byJoining: names)) lose some or all of their tools until you turn it on again."
+    }
+
     /// How many of a service's tools the engine runs: only the engine's own tools,
     /// not iMCP's tools that go with them.
     static func engineToolCount(serviceTools: [String], engineTools: Set<String>) -> Int {

@@ -1817,7 +1817,7 @@ enum NotesOrganizeTools {
                             ["id": .string(reference.text), "ok": false, "error": .string(error.localizedDescription)]
                         )
                         if isUnclear(error) {
-                            results += references[(index + 1)...].map { skippedItem($0.text) }
+                            results += references[(index + 1)...].map { skippedItem($0.text, after: error) }
                             break
                         }
                     }
@@ -2049,7 +2049,7 @@ enum NotesOrganizeTools {
                             ["id": .string(reference.text), "ok": false, "error": .string(error.localizedDescription)]
                         )
                         if isUnclear(error) {
-                            results += references[(index + 1)...].map { skippedItem($0.text) }
+                            results += references[(index + 1)...].map { skippedItem($0.text, after: error) }
                             break
                         }
                     }
@@ -2992,19 +2992,20 @@ enum NotesOrganizeTools {
     }
 
     /// Whether a batch should stop after this error: a failure raised once the change was sent, so Notes may have made
-    /// it or an attachment check found a problem, or a cancellation. Any other error is a refusal made before anything
-    /// changed, which stops only its own note.
+    /// it or an attachment check found a problem, a cancellation, or a script that didn't get its turn, which would hold
+    /// up every later note for as long. Any other error is a refusal made before anything changed, which stops only its
+    /// own note.
     static func isUnclear(_ error: Error) -> Bool {
-        error is NotesUnclearOutcome || error is CancellationError
+        error is NotesUnclearOutcome || error is CancellationError || error is NSAppleScript.QueueBusyError
     }
 
-    /// A batch item that was not attempted because an earlier item's outcome was unclear.
-    static func skippedItem(_ id: String) -> Value {
-        [
-            "id": .string(id), "ok": false, "skipped": true,
-            "error":
-                "Not attempted, because the outcome of an earlier note is unclear. Check that note, then run the batch again for the rest.",
-        ]
+    /// A batch item that was not attempted because of an earlier item's `error`.
+    static func skippedItem(_ id: String, after error: any Error) -> Value {
+        let reason =
+            error is NSAppleScript.QueueBusyError
+            ? "Not attempted, because a script for another request is still running. Run the batch again for this note in a minute."
+            : "Not attempted, because the outcome of an earlier note is unclear. Check that note, then run the batch again for the rest."
+        return ["id": .string(id), "ok": false, "skipped": true, "error": .string(reason)]
     }
 
     /// The result of an update or append that went through `notes_edit`: its own result, the route, and both ids.

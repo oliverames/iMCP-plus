@@ -17,6 +17,7 @@ struct OutboundConfirmationView: View {
                 .resizable()
                 .aspectRatio(contentMode: .fit)
                 .frame(width: 64, height: 64)
+                .accessibilityHidden(true)
 
             Text("\(request.action)?")
                 .font(.title2)
@@ -31,18 +32,24 @@ struct OutboundConfirmationView: View {
             }
             .fixedSize(horizontal: false, vertical: true)
 
-            Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 8, verticalSpacing: 6) {
-                ForEach(Array(request.details.enumerated()), id: \.offset) { _, detail in
-                    GridRow {
-                        Text("\(detail.label):")
-                            .foregroundColor(.secondary)
-                        Text(detail.value)
-                            .font(detail.isIdentifier ? .caption.monospaced() : .body)
-                            .textSelection(.enabled)
-                            .fixedSize(horizontal: false, vertical: true)
+            // A long list of recipients scrolls, so the buttons stay on screen.
+            ScrollView {
+                Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 8, verticalSpacing: 6) {
+                    ForEach(Array(request.details.enumerated()), id: \.offset) { _, detail in
+                        GridRow {
+                            Text("\(detail.label):")
+                                .foregroundStyle(.secondary)
+                            Text(detail.value)
+                                .font(detail.isIdentifier ? .caption.monospaced() : .body)
+                                .textSelection(.enabled)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
                     }
                 }
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
+            .frame(maxHeight: 200)
+            .fixedSize(horizontal: false, vertical: true)
 
             if let body = request.body {
                 ScrollView {
@@ -65,7 +72,7 @@ struct OutboundConfirmationView: View {
                 "Click \(request.action) to confirm within \(OutboundConfirmation.timeout.components.seconds) seconds. Otherwise, nothing happens."
             )
             .font(.caption)
-            .foregroundColor(.secondary)
+            .foregroundStyle(.secondary)
             .fixedSize(horizontal: false, vertical: true)
 
             // Omit a shortcut for approving, so an accidental Return can't approve.

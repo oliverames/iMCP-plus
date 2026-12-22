@@ -28,8 +28,11 @@ final class MusicService: Service {
     static let bundleID = "com.apple.Music"
 
     /// Whether Music is playing, which keeps Music open after iMCP opened it to play something.
-    /// It never opens Music.
-    static let isPlaying: AppLauncher.BusyCheck = {
+    /// It never opens Music. When another script holds the queue there is no answer, and Music stays open.
+    static let isPlaying: AppLauncher.BusyCheck = { (try? await playsNow()) ?? true }
+
+    /// Throws only when another script holds the queue for too long, because then nothing says whether Music plays.
+    private static func playsNow() async throws -> Bool {
         let script = """
             if application id "com.apple.Music" is running then
                 with timeout of 5 seconds
@@ -38,7 +41,13 @@ final class MusicService: Service {
             end if
             return false
             """
-        return (try? await NSAppleScript.execute(script))?.booleanValue ?? false
+        do {
+            return try await NSAppleScript.execute(script).booleanValue
+        } catch let error as NSAppleScript.QueueBusyError {
+            throw error
+        } catch {
+            return false
+        }
     }
 
     var isActivated: Bool {
@@ -565,7 +574,7 @@ extension MusicService {
         switch action {
         case .play: command = .play
         case .pause: command = .pause
-        case .playpause: command = await Self.isPlaying() ? .pause : .play
+        case .playpause: command = try await Self.playsNow() ? .pause : .play
         case .next: command = .next
         case .previous: command = .previous
         case .seek: command = .seek

@@ -3411,13 +3411,17 @@ final class NotesService: NSObject, Service, NSOpenSavePanelDelegate {
 
     // The server reports a tool's error by interpolating it,
     // so each error type describes itself with its readable message.
-    private enum DatabaseAccessError: LocalizedError, CustomStringConvertible {
+    private enum DatabaseAccessError: LocalizedError, CustomStringConvertible, DeclinableError {
         case noBookmarkFound
         case securityScopeAccessFailed
         case userDeclinedAccess
         case invalidFolderSelected
         case accessNotGranted
         case grantUnusable
+
+        var isDeclined: Bool {
+            if case .userDeclinedAccess = self { true } else { false }
+        }
 
         var description: String { localizedDescription }
 

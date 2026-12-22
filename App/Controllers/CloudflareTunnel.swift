@@ -1706,11 +1706,13 @@ final class CloudflareTunnelController: ObservableObject {
         }
     }
 
-    func refreshZones(afterSignIn: Bool = false) async {
+    /// Returns whether Cloudflare answered.
+    @discardableResult
+    func refreshZones(afterSignIn: Bool = false) async -> Bool {
         guard let account else {
             zones = []
             state = .off
-            return
+            return false
         }
         // A tunnel that runs keeps its status during a background refresh, and isn't started again after it.
         // With a new account it is set up again.
@@ -1719,16 +1721,18 @@ final class CloudflareTunnelController: ObservableObject {
         do {
             let discovered = try await client.discoverZones(preferredZoneID: account.zoneID)
             applyDiscoveredZones(discovered)
-            guard afterSignIn || processHandle == nil else { return }
+            guard afterSignIn || processHandle == nil else { return true }
             state = .ready
             if isEnabled, let port = currentLoopbackPort {
                 await connect(localPort: port)
             }
+            return true
         } catch {
             log.error("Cloudflare zone discovery failed: \(error.localizedDescription, privacy: .public)")
-            guard afterSignIn || processHandle == nil else { return }
+            guard afterSignIn || processHandle == nil else { return false }
             state = .failed(error.localizedDescription)
             retryAfterFailure()
+            return false
         }
     }
 

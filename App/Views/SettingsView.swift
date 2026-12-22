@@ -13,6 +13,7 @@ struct SettingsView: View {
     // Settings reopens to the pane that was open last.
     @AppStorage("settingsPane") private var pane = SettingsPane.general
     @State private var columnVisibility = NavigationSplitViewVisibility.all
+    @Environment(\.accessibilityDifferentiateWithoutColor) private var differentiateWithoutColor
 
     var body: some View {
         let configs = serverController.computedServiceConfigs
@@ -34,13 +35,28 @@ struct SettingsView: View {
 
                 Section("Services") {
                     ForEach(configs) { config in
+                        let isOn = config.binding.wrappedValue
+                        let needsAccess = isOn && !serverController.permissionCheck.missing(for: config.id).isEmpty
                         Label {
-                            Text(config.name)
+                            HStack {
+                                Text(config.name)
+                                Spacer(minLength: 0)
+                                if needsAccess {
+                                    Image(systemName: "exclamationmark.triangle.fill")
+                                        .foregroundStyle(.orange)
+                                        .help("\(config.name) needs access")
+                                } else if isOn, differentiateWithoutColor {
+                                    Image(systemName: "checkmark")
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
                         } icon: {
                             // The colored circles fill the same box as the app tabs' symbols above them.
-                            ServiceIcon(config: config, isOn: config.binding.wrappedValue, size: 24)
+                            ServiceIcon(config: config, isOn: isOn, size: 24)
                         }
-                        .accessibilityValue(config.binding.wrappedValue ? "On" : "Off")
+                        .accessibilityElement(children: .ignore)
+                        .accessibilityLabel(config.name)
+                        .accessibilityValue(needsAccess ? "On, needs access" : isOn ? "On" : "Off")
                         .tag(SettingsPane.service(config.id))
                     }
                 }
@@ -74,6 +90,7 @@ struct SettingsView: View {
                 }
             }
         }
+        .task { await serverController.permissionCheck.check() }
         .navigationSplitViewStyle(.prominentDetail)
         .toolbarBackground(.bar, for: .windowToolbar)
         .toolbarBackgroundVisibility(.visible, for: .windowToolbar)
@@ -104,7 +121,8 @@ struct GeneralSettingsView: View {
     @State private var mutedApps = MutedConnectionApps.load()
     var isMenuBarExtraInserted: Bool
     var updater: SPUUpdater?
-    @State private var launchAtLogin = SMAppService.mainApp.status == .enabled
+    @State private var loginItemStatus = SMAppService.mainApp.status
+    @State private var loginItemError: String?
 
     private var version: String {
         let info = Bundle.main.infoDictionary
@@ -136,21 +154,27 @@ struct GeneralSettingsView: View {
                     }
                 }
 
-                Toggle(isOn: $launchAtLogin) {
+                Toggle(
+                    isOn: Binding(
+                        // An item that waits for approval is registered, so it reads as on.
+                        get: { loginItemStatus == .enabled || loginItemStatus == .requiresApproval },
+                        set: setLaunchAtLogin
+                    )
+                ) {
                     RowLabel(title: "Launch at login") {
                         SettingsIcon(symbol: "sunrise.fill", color: .orange)
                     }
                 }
-                .onChange(of: launchAtLogin) { _, enabled in
-                    do {
-                        if enabled {
-                            try SMAppService.mainApp.register()
-                        } else {
-                            try SMAppService.mainApp.unregister()
-                        }
-                    } catch {
-                        launchAtLogin = SMAppService.mainApp.status == .enabled
+                if loginItemStatus == .requiresApproval {
+                    LabeledContent {
+                        Button("Open Login Items") { SMAppService.openSystemSettingsLoginItems() }
+                    } label: {
+                        Label("Allow iMCP+ in Login Items", systemImage: "exclamationmark.triangle.fill")
+                            .foregroundStyle(.orange)
                     }
+                } else if let loginItemError {
+                    Label(loginItemError, systemImage: "exclamationmark.triangle.fill")
+                        .foregroundStyle(.red)
                 }
             }
 
@@ -281,8 +305,29 @@ struct GeneralSettingsView: View {
         }
         .formStyle(.grouped)
         .navigationTitle("General")
-        .onAppear {
-            launchAtLogin = SMAppService.mainApp.status == .enabled
+        .onAppear { refreshLoginItem() }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            refreshLoginItem()
         }
+    }
+
+    private func refreshLoginItem() {
+        loginItemStatus = SMAppService.mainApp.status
+        // The person can have turned it on in System Settings since it failed here.
+        if loginItemStatus == .enabled { loginItemError = nil }
+    }
+
+    private func setLaunchAtLogin(_ isOn: Bool) {
+        loginItemError = nil
+        do {
+            if isOn {
+                try SMAppService.mainApp.register()
+            } else {
+                try SMAppService.mainApp.unregister()
+            }
+        } catch {
+            loginItemError = error.localizedDescription
+        }
+        loginItemStatus = SMAppService.mainApp.status
     }
 }

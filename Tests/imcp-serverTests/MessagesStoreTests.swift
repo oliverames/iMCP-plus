@@ -617,7 +617,9 @@ final class MessagesStoreTests: XCTestCase {
         let request = try XCTUnwrap(confirmer.requests.first)
         XCTAssertEqual(confirmer.requests.count, 1)
         XCTAssertEqual(request.details.map(\.label), ["To", "Service", "File", "Type", "Size"])
-        XCTAssertEqual(request.details.map(\.value).prefix(4), ["+15551234567", "iMessage", "photo.jpg", "image/jpeg"])
+        // The name beside it depends on whether the tests may read Contacts.
+        XCTAssertTrue(try XCTUnwrap(request.details.first).value.contains("+15551234567"))
+        XCTAssertEqual(request.details.map(\.value)[1 ... 3], ["iMessage", "photo.jpg", "image/jpeg"])
     }
 
     // MARK: - More reads

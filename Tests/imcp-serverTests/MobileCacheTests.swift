@@ -1,5 +1,6 @@
 import CryptoKit
 import XCTest
+import os
 
 final class MobileCacheTests: XCTestCase {
     private var directory: URL!
@@ -400,7 +401,8 @@ final class MobileServiceOfflineTests: XCTestCase {
 
     private func makeRoutedService(
         defaults: UserDefaults,
-        statusJSON: String = #"{"services":{"contacts":{"enabled":true},"location":{"enabled":true}}}"#
+        statusJSON: String = #"{"services":{"contacts":{"enabled":true},"location":{"enabled":true}}}"#,
+        canReadReminders: @escaping @Sendable () -> Bool = { true }
     ) throws -> (MobileService, URL, RoutedFakeLink) {
         let directory = FileManager.default.temporaryDirectory
             .appendingPathComponent(UUID().uuidString, isDirectory: true)
@@ -418,7 +420,8 @@ final class MobileServiceOfflineTests: XCTestCase {
             defaults: defaults,
             reconnectGrace: .milliseconds(50),
             advertise: false,
-            pollInterval: .seconds(60)
+            pollInterval: .seconds(60),
+            canReadReminders: canReadReminders
         )
         return (service, directory, RoutedFakeLink(device: device, statusJSON: statusJSON))
     }
@@ -503,6 +506,87 @@ final class MobileServiceOfflineTests: XCTestCase {
         defaults.set(["ios", "test-mac"], forKey: SyncedSettings.serverOrderKey)
         let phoneFirst = await service.routedTool(tool)
         XCTAssertNotNil(phoneFirst)
+        await service.stop()
+    }
+
+    /// The phone would save the alarm without its address and report success.
+    func testAnEmailAlarmStaysOnThisMac() async throws {
+        let suiteName = "tests-\(UUID().uuidString)"
+        let defaults = TestDefaults.suite(named: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let (service, directory, link) = try makeRoutedService(
+            defaults: defaults,
+            statusJSON: #"{"services":{"calendar":{"enabled":true}}}"#
+        )
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let attached = await service.attach(link)
+        XCTAssertTrue(attached)
+        let tool = Tool(
+            name: "events_create",
+            description: "",
+            inputSchema: .object(properties: [:]),
+            annotations: .init()
+        ) { _ in Value.string("Mac") }
+        let maybeRouted = await service.routedTool(tool)
+        let routed = try XCTUnwrap(maybeRouted)
+        let alarm: Value = ["minutes": 5, "emailAddress": "a@example.com"]
+        let result = try await routed(["alarms": [alarm]])
+        XCTAssertEqual(result, "Mac")
+        XCTAssertFalse(link.calls.contains { $0.tool == "events_create" })
+        await service.stop()
+    }
+
+    /// The phone doesn't know this Mac's hidden calendars or its private Reminders fields,
+    /// so an iOS-first order doesn't send it those calls.
+    func testCallsThePhoneCantLimitStayOnThisMac() async throws {
+        let suiteName = "tests-\(UUID().uuidString)"
+        let defaults = TestDefaults.suite(named: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let canReadReminders = OSAllocatedUnfairLock(initialState: false)
+        let (service, directory, link) = try makeRoutedService(
+            defaults: defaults,
+            statusJSON: #"{"services":{"calendar":{"enabled":true},"reminders":{"enabled":true}}}"#,
+            canReadReminders: { canReadReminders.withLock { $0 } }
+        )
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let attached = await service.attach(link)
+        XCTAssertTrue(attached)
+        func routes(_ name: String) async -> Bool {
+            let tool = Tool(name: name, description: "", inputSchema: .object(properties: [:]), annotations: .init()) {
+                _ in Value.null
+            }
+            return await service.routedTool(tool) != nil
+        }
+
+        let calendars = CalendarSelectionStore(defaults: defaults)
+        var routed = await routes("events_fetch")
+        XCTAssertTrue(routed)
+        calendars.selection = CalendarSelection(deselected: ["hidden"])
+        routed = await routes("events_fetch")
+        XCTAssertFalse(routed, "A hidden calendar must not be readable through the phone.")
+        var limited = CalendarSelection()
+        limited.writeAccess = ["work": .readOnly]
+        calendars.selection = limited
+        routed = await routes("events_create")
+        XCTAssertFalse(routed, "A read-only calendar must not be changed through the phone.")
+
+        routed = await routes("reminders_create")
+        XCTAssertTrue(routed, "Without access to Reminders here, only the phone can answer.")
+        var domains = await service.liveDomains()
+        XCTAssertEqual(domains, ["reminders"])
+        canReadReminders.withLock { $0 = true }
+        domains = await service.liveDomains()
+        XCTAssertEqual(domains, [], "The hub must not prefer this Mac for a phone it won't ask.")
+        routed = await routes("reminders_create")
+        XCTAssertFalse(routed, "The phone refuses tags and links, which this Mac's tool offers.")
+        defaults.set(false, forKey: RemindersPrivate.settingKey)
+        routed = await routes("reminders_create")
+        XCTAssertTrue(routed)
+        var lists = CalendarSelectionStore.reminderLists
+        lists.defaults = defaults
+        lists.selection = CalendarSelection(deselected: ["hidden"])
+        routed = await routes("reminders_create")
+        XCTAssertFalse(routed, "A hidden list must not be reachable through the phone.")
         await service.stop()
     }
 }

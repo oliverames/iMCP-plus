@@ -895,6 +895,7 @@ local_release() {
   use_notary_credentials
   build_check
   require_clean_tree
+  CHECK_BASE="$(git describe --tags --abbrev=0)" "${SCRIPT_DIR}/check.sh"
   bump_version
   archive_app
   export_app

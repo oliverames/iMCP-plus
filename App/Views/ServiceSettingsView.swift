@@ -8,6 +8,8 @@ struct ServiceSettingsView: View {
     @ObservedObject var serverController: ServerController
     let config: ServiceConfig
 
+    @State private var toolFilter = ""
+
     var body: some View {
         let isOn = config.binding.wrappedValue
 
@@ -28,6 +30,15 @@ struct ServiceSettingsView: View {
                         .toggleStyle(.switch)
                         .controlSize(.regular)
                         .labelsHidden()
+                }
+                if let failure = serverController.enableFailures[config.id] {
+                    ServiceEnableFailureRow(failure: failure)
+                }
+                // Home and Files show what they miss in their own sections below.
+                if isOn, !(config.service is HomeService), !(config.service is FilesService) {
+                    ForEach(serverController.permissionCheck.missing(for: config.id)) { requirement in
+                        MissingPermissionRow(model: serverController.permissionCheck, requirement: requirement)
+                    }
                 }
             }
 
@@ -99,7 +110,15 @@ struct ServiceSettingsView: View {
                 TerminalToolsSection(serverController: serverController, isOn: isOn)
             }
 
-            let sections = ServiceToolSections(tools: isTerminal ? [] : config.service.tools)
+            let tools = isTerminal ? [] : config.service.tools
+            let shownTools = tools.matching(toolFilter)
+            let sections = ServiceToolSections(tools: shownTools)
+
+            if tools.count > ToolFilter.threshold {
+                Section {
+                    ToolFilterField(filter: $toolFilter, hasMatches: !shownTools.isEmpty)
+                }
+            }
 
             if !sections.readTools.isEmpty {
                 Section {
@@ -121,7 +140,8 @@ struct ServiceSettingsView: View {
                 .animation(.default, value: isOn)
             }
 
-            if !sections.writeTools.isEmpty {
+            // The switch in its header stays while the filter hides the tools.
+            if tools.contains(where: \.isWrite) {
                 WritesSection(
                     serverController: serverController,
                     service: config.service,
@@ -132,6 +152,11 @@ struct ServiceSettingsView: View {
         }
         .formStyle(.grouped)
         .navigationTitle(config.name)
+        .task { await serverController.permissionCheck.check() }
+        // Coming back from System Settings is when an answer can have changed.
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            Task { await serverController.permissionCheck.check() }
+        }
     }
 
     // Delegate to ServerController so toggling activates the service (permission
@@ -192,9 +217,7 @@ private struct ToolRow: View {
             NSSound.beep()
             return
         }
-        let pasteboard = NSPasteboard.general
-        pasteboard.clearContents()
-        pasteboard.setString(json, forType: .string)
+        copyToSettingsPasteboard(json)
     }
 
     private var binding: Binding<Bool> {
@@ -408,7 +431,7 @@ private struct NotesDownloadsSection: View {
             Text("Downloads")
         } footer: {
             Text(
-                "notes_export_to_downloads and notes_save_attachment with inDownloads write new files to your Downloads folder, never replacing one. Without this grant they refuse and write nothing."
+                "Lets AI apps save exported notes and attachments to your Downloads folder. They never replace a file. Without access, those tools stop with a message."
             )
         }
         .task { reload() }
@@ -490,7 +513,7 @@ private struct MailFolderSection: View {
                 }
             }
             Button(grantButtonTitle, action: grantFolder)
-                .help("Grant read-only access to ~/Library/Mail for native Mail reads.")
+                .help("Your Mail folder is ~/Library/Mail.")
             if hasGrant {
                 Button("Remove Mail Access", role: .destructive) {
                     grant.removeGrant()
@@ -506,7 +529,7 @@ private struct MailFolderSection: View {
             Text("Mail Folder")
         } footer: {
             Text(
-                "Native Mail reads run under this read-only grant of ~/Library/Mail. Writes and rule toggles go through Mail scripting."
+                "Lets AI apps read the mail stored on this Mac. iMCP+ can’t change files in this folder. It asks Mail to make changes."
             )
         }
         .task { reload() }
@@ -524,7 +547,7 @@ private struct MailFolderSection: View {
         panel.canCreateDirectories = false
         panel.allowsMultipleSelection = false
         panel.prompt = "Grant Access"
-        panel.message = "Select your Mail folder (~/Library/Mail) to grant read-only access for native Mail reads."
+        panel.message = "Choose your Mail folder (~/Library/Mail) so AI apps can read your mail."
         let expected = grant.expectedFolder
         panel.directoryURL =
             FileManager.default.fileExists(atPath: expected.path) ? expected : expected.deletingLastPathComponent()
@@ -583,7 +606,7 @@ private struct MailAccountsSection: View {
             Text("Mail Accounts")
         } footer: {
             Text(
-                "mail_accounts_list reads full account records (names, types, addresses and special-mailbox settings) from ~/Library/Accounts/Accounts4.sqlite, read-only, and mailbox roles use the same settings. Without this grant those records are not read and the tools name the gap."
+                "Lets AI apps see your mail accounts’ names and addresses, and which mailbox is Sent, Trash, or Junk. Without access, they see a basic list of accounts."
             )
         }
         .task { reload() }
@@ -714,6 +737,11 @@ private struct CalendarSelectionSection: View {
     struct Kind {
         var header: String
         var empty: String
+        /// What the section says instead while iMCP+ can't see any.
+        var blocked: String
+        var notAsked: String
+        var entityType: EKEntityType
+        var privacyPane: String
         var footer: String
         var newToggle: String
         /// Whether each item has its own write access, as calendars do.
@@ -722,6 +750,10 @@ private struct CalendarSelectionSection: View {
         static let calendars = Kind(
             header: "Calendars",
             empty: "No calendars",
+            blocked: "iMCP+ can’t see your calendars",
+            notAsked: "Turn on Calendar to choose calendars",
+            entityType: .event,
+            privacyPane: "Privacy_Calendars",
             footer:
                 "Choose what AI apps can change in each shared calendar. iMCP+ remembers events it creates on this Mac. With “Created by iMCP+”, apps can’t edit or delete recurring events. Those changes require “All Events”.",
             newToggle: "Show new calendars automatically",
@@ -730,9 +762,26 @@ private struct CalendarSelectionSection: View {
         static let reminderLists = Kind(
             header: "Reminder Lists",
             empty: "No reminder lists",
+            blocked: "iMCP+ can’t see your reminder lists",
+            notAsked: "Turn on Reminders to choose lists",
+            entityType: .reminder,
+            privacyPane: "Privacy_Reminders",
             footer: "AI apps can only see and change reminders in the lists that you choose.",
             newToggle: "Show new lists automatically"
         )
+
+        /// Whether macOS refuses to show any. Write-only access can add events, but not list calendars.
+        var isBlocked: Bool {
+            switch EKEventStore.authorizationStatus(for: entityType) {
+            case .denied, .restricted, .writeOnly: true
+            default: false
+            }
+        }
+
+        var emptyText: String {
+            if isBlocked { return blocked }
+            return EKEventStore.authorizationStatus(for: entityType) == .notDetermined ? notAsked : empty
+        }
     }
 
     /// Whether the service these calendars belong to is on.
@@ -750,12 +799,24 @@ private struct CalendarSelectionSection: View {
     private static let calendarIndent: CGFloat = 18
 
     var body: some View {
+        // While the service is on, its header has the same button. While it's off, this section is disabled.
+        if !isOn, kind.isBlocked {
+            Section {
+                LabeledContent {
+                    Button("Open Settings") {
+                        _ = NSWorkspace.shared.open(PermissionRequirement.privacyURL(kind.privacyPane))
+                    }
+                    .accessibilityLabel("Open System Settings")
+                } label: {
+                    Text(kind.blocked)
+                    Text("Allow full access in System Settings.")
+                }
+            }
+        }
         Group {
             Section {
                 if accounts.isEmpty {
-                    // There are no accounts to show before iMCP has access,
-                    // or when the Mac has none.
-                    Text(kind.empty)
+                    Text(kind.emptyText)
                         .foregroundStyle(.secondary)
                 }
 

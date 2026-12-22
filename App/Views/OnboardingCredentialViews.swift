@@ -198,7 +198,7 @@ struct TailscaleAutoEnable: View {
             Text("Nothing else in your policy changes. If someone edits it first, iMCP+ saves nothing.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
-            ExpandableRow(isExpanded: $showsExactChange) {
+            ExpandableRow(name: "Exact change", isExpanded: $showsExactChange) {
                 Text("Show the exact change")
             } content: {
                 Text("nodeAttrs, new entry:\n" + plan.entryText)

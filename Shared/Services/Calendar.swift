@@ -363,7 +363,8 @@ final class CalendarService: Service {
                                             enum: Sound.allCases.map { .string($0.rawValue) }
                                         ),
                                         "emailAddress": .string(
-                                            description: "Email address to send notification to"
+                                            description:
+                                                "Email address to send notification to. The user approves it on the Mac"
                                         ),
                                     ],
                                     required: ["minutes"],
@@ -385,7 +386,8 @@ final class CalendarService: Service {
                                             enum: Sound.allCases.map { .string($0.rawValue) }
                                         ),
                                         "emailAddress": .string(
-                                            description: "Email address to send notification to"
+                                            description:
+                                                "Email address to send notification to. The user approves it on the Mac"
                                         ),
                                     ],
                                     required: ["type", "datetime"],
@@ -420,7 +422,8 @@ final class CalendarService: Service {
                                             enum: Sound.allCases.map { .string($0.rawValue) }
                                         ),
                                         "emailAddress": .string(
-                                            description: "Email address to send notification to"
+                                            description:
+                                                "Email address to send notification to. The user approves it on the Mac"
                                         ),
                                     ],
                                     required: ["type", "locationTitle", "latitude", "longitude"],
@@ -461,7 +464,8 @@ final class CalendarService: Service {
                 )
             }
 
-            return try await self.runWrite {
+            // Built and checked in full first, so the person isn't asked about an event that can't be saved.
+            let event = try await self.runWrite {
                 // Create new event
                 let event = EKEvent(eventStore: store)
 
@@ -638,6 +642,25 @@ final class CalendarService: Service {
                 if let recurrenceRule = try Self.recurrenceRule(from: arguments["recurrence"]) {
                     event.recurrenceRules = [recurrenceRule]
                 }
+                return event
+            }
+
+            #if os(macOS)
+                try await self.approveEmailAlarms(
+                    of: [EmailAlarms(arguments)],
+                    label: "Event",
+                    tool: "events_create",
+                    action: "Create Event"
+                )
+            #endif
+
+            return try await self.runWrite {
+                // The person can hide or limit the calendar while the window is open.
+                try self.calendarSelectionStore.selection.requireWrite(
+                    event.calendar,
+                    editable: event.calendar?.allowsContentModifications == true,
+                    creating: true
+                )
 
                 // Save the event
                 try store.save(event, span: .thisEvent)
@@ -878,7 +901,8 @@ final class CalendarService: Service {
                                             enum: Sound.allCases.map { .string($0.rawValue) }
                                         ),
                                         "emailAddress": .string(
-                                            description: "Email address to send notification to"
+                                            description:
+                                                "Email address to send notification to. The user approves it on the Mac"
                                         ),
                                     ],
                                     required: ["minutes"],
@@ -900,7 +924,8 @@ final class CalendarService: Service {
                                             enum: Sound.allCases.map { .string($0.rawValue) }
                                         ),
                                         "emailAddress": .string(
-                                            description: "Email address to send notification to"
+                                            description:
+                                                "Email address to send notification to. The user approves it on the Mac"
                                         ),
                                     ],
                                     required: ["type", "datetime"],
@@ -935,7 +960,8 @@ final class CalendarService: Service {
                                             enum: Sound.allCases.map { .string($0.rawValue) }
                                         ),
                                         "emailAddress": .string(
-                                            description: "Email address to send notification to"
+                                            description:
+                                                "Email address to send notification to. The user approves it on the Mac"
                                         ),
                                     ],
                                     required: ["type", "locationTitle", "latitude", "longitude"],
@@ -1314,7 +1340,26 @@ final class CalendarService: Service {
                 )
             }
 
+            #if os(macOS)
+                try await self.approveEmailAlarms(
+                    of: [EmailAlarms(arguments, title: event.title, notes: event.notes)],
+                    label: "Event",
+                    tool: "events_update",
+                    action: "Update Event"
+                )
+            #endif
+
             return try await self.runWrite {
+                // The person can hide or limit a calendar while the window is open.
+                try self.requireWrite(event)
+                if let targetCalendar {
+                    try self.calendarSelectionStore.selection.requireWrite(
+                        targetCalendar,
+                        editable: targetCalendar.allowsContentModifications,
+                        owned: self.createdEvents.contains(oldKey)
+                    )
+                }
+
                 if case .string(let title) = arguments["title"] {
                     event.title = title
                 } else if case .null = arguments["title"] {
@@ -1762,3 +1807,57 @@ extension CalendarService {
         }
     }
 }
+
+/// What one event or reminder would send with the email alarms that a call gives it.
+struct EmailAlarms {
+    let title: String?
+    let notes: String?
+    let addresses: [String]
+
+    /// Reads the alarms in every argument that takes one. `title` and `notes` are those the item has now,
+    /// for a call that leaves them out, and `current` the addresses its alarms already have.
+    init(_ arguments: [String: Value], title: String? = nil, notes: String? = nil, current: [String] = []) {
+        self.title = arguments["title"].map(\.stringValue) ?? title
+        self.notes = arguments["notes"].map(\.stringValue) ?? notes
+        let alarms =
+            (arguments["alarms"]?.arrayValue ?? [])
+            + ["alarm", "location_alarm"].compactMap { arguments[$0] }
+        addresses = alarms.compactMap { $0.objectValue?["emailAddress"]?.stringValue }.filter { address in
+            !address.isEmpty && !current.contains { $0.caseInsensitiveCompare(address) == .orderedSame }
+        }
+    }
+}
+
+#if os(macOS)
+    extension Service {
+        /// An email alarm can send its event or reminder to any address that the call names, so the person
+        /// approves it first, as for anything else that reaches another person. A call without one isn't asked about.
+        func approveEmailAlarms(
+            of items: [EmailAlarms],
+            label: String,
+            tool: String,
+            action: String,
+            confirmer: any OutboundConfirming = MacOutboundConfirmer(),
+            defaults: UserDefaults = .standard
+        ) async throws {
+            let items = items.filter { !$0.addresses.isEmpty }
+            guard !items.isEmpty else { return }
+            var addresses: [String] = []
+            for address in items.flatMap(\.addresses) where !addresses.contains(address) { addresses.append(address) }
+            let notes = items.compactMap(\.notes).filter { !$0.isEmpty }
+            let request = OutboundConfirmationRequest(
+                action: action,
+                clientName: ToolCallContext.clientName,
+                details: [
+                    .init(label: "Email alarm to", value: addresses.joined(separator: ", "), maxLength: 4000),
+                    .init(label: label, value: items.compactMap(\.title).joined(separator: ", "), maxLength: 4000),
+                ],
+                body: notes.isEmpty ? nil : notes.joined(separator: "\n\n")
+            )
+            try await confirmer.approve(request) {
+                // The person can turn the setting off while the window is open.
+                guard areWritesEnabled(defaults: defaults) else { throw WritesDisabledError(tool: tool) }
+            }
+        }
+    }
+#endif

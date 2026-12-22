@@ -20,6 +20,8 @@ final class PhoneApprovals: NSObject, ObservableObject, UNUserNotificationCenter
     private static let denyAction = "deny"
 
     @Published private(set) var requests: [RemoteApprovalRequest] = []
+    /// Whether iOS lets the app show notifications, or nil until it has said.
+    @Published private(set) var notificationStatus: UNAuthorizationStatus?
 
     let inbox = ApprovalInbox()
     private let log = Logger(subsystem: "co.dododo.iMCP.iOS", category: "approvals")
@@ -43,8 +45,14 @@ final class PhoneApprovals: NSObject, ObservableObject, UNUserNotificationCenter
         ])
     }
 
-    func requestNotificationPermission() {
-        UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { _, _ in }
+    /// Asks once. After the first answer iOS doesn't ask again, and only Settings changes it.
+    func requestNotificationPermission() async {
+        _ = try? await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound])
+        await refreshNotificationStatus()
+    }
+
+    func refreshNotificationStatus() async {
+        notificationStatus = await UNUserNotificationCenter.current().notificationSettings().authorizationStatus
     }
 
     /// Handles the Mac's `approval_sync` call.
@@ -64,11 +72,14 @@ final class PhoneApprovals: NSObject, ObservableObject, UNUserNotificationCenter
     }
 
     /// Records the person's answer from the app, with the code typed for a sign-in.
-    func answer(_ id: String, _ decision: RemoteApprovalDecision, code: String? = nil) {
-        inbox.answer(id, decision, code: code)
+    /// Returns false if the request is no longer open, so nothing was approved.
+    @discardableResult
+    func answer(_ id: String, _ decision: RemoteApprovalDecision, code: String? = nil) -> Bool {
+        let accepted = inbox.answer(id, decision, code: code)
         refresh()
         let ids = [Self.notificationID(id)]
         UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: ids)
+        return accepted
     }
 
     /// Drops requests that expired while the app was open.
@@ -164,13 +175,14 @@ extension PhoneBackend {
 /// The approvals waiting for an answer, at the top of the Mac tab.
 struct ApprovalsSection: View {
     @ObservedObject var approvals: PhoneApprovals
-    @State private var confirming: RemoteApprovalRequest?
+    /// Opens the review. The screen shows it, because this section leaves the list with its last request.
+    let review: (RemoteApprovalRequest) -> Void
 
     var body: some View {
         if !approvals.requests.isEmpty {
             Section {
                 ForEach(approvals.requests) { request in
-                    ApprovalRow(request: request, onApprove: { confirming = request }) {
+                    ApprovalRow(request: request, onApprove: { review(request) }) {
                         approvals.answer(request.id, .deny)
                     }
                 }
@@ -179,10 +191,26 @@ struct ApprovalsSection: View {
             } footer: {
                 Text("The first answer from here or the Mac counts. A request nobody answers is denied.")
             }
-            .sheet(item: $confirming) { request in
-                ApprovalConfirmation(request: request) { approvals.answer(request.id, $0, code: $1) }
+        }
+    }
+}
+
+/// Says that requests show only in the open app, with a way to change that.
+struct NotificationsOffNote: View {
+    @Environment(\.openURL) private var openURL
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Label(
+                "Notifications are off. You'll only see requests while iMCP+ is open.",
+                systemImage: "bell.slash"
+            )
+            .font(.subheadline)
+            Button("Open Settings") {
+                if let url = URL(string: UIApplication.openNotificationSettingsURLString) { openURL(url) }
             }
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 
@@ -223,6 +251,7 @@ private struct ApprovalRow: View {
 
 private struct ApprovalDetails: View {
     let request: RemoteApprovalRequest
+    var isOpen = true
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -232,9 +261,11 @@ private struct ApprovalDetails: View {
                     Text(request.title)
                         .font(.headline)
                         .fixedSize(horizontal: false, vertical: true)
-                    Text("Expires \(request.expiresAt, style: .relative)")
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
+                    if isOpen {
+                        Text("Expires \(request.expiresAt, style: .relative)")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                    }
                 }
             }
             ForEach(request.details, id: \.self) {
@@ -256,24 +287,32 @@ private struct ApprovalDetails: View {
 /// Approving asks once more, showing the whole request, one request at a time.
 /// A sign-in (an OAuth request) also needs the six-digit code from the browser that started it: the Mac checks
 /// it, and the phone never receives it, so a sign-in someone else started can't be approved from here.
-private struct ApprovalConfirmation: View {
+struct ApprovalConfirmation: View {
     let request: RemoteApprovalRequest
-    /// The decision, and the typed code for a sign-in.
-    let onApprove: (RemoteApprovalDecision, String?) -> Void
+    @ObservedObject var approvals: PhoneApprovals
     @Environment(\.dismiss) private var dismiss
     @State private var canApprove = false
     @State private var code = ""
+    @State private var wasApproved = false
 
     private var needsCode: Bool { request.kind == .oauth }
     private var codeIsComplete: Bool { code.count == 6 }
-    private var approveEnabled: Bool { canApprove && (!needsCode || codeIsComplete) }
+    /// The request can expire, or be answered on the Mac, while it is on screen.
+    private var isOpen: Bool { wasApproved || approvals.requests.contains { $0.id == request.id } }
+    private var approveEnabled: Bool { isOpen && canApprove && (!needsCode || codeIsComplete) }
     private var typedCode: String? { needsCode ? code : nil }
 
     var body: some View {
         NavigationStack {
             List {
-                ApprovalDetails(request: request).padding(.vertical, 4)
-                if needsCode {
+                if !isOpen {
+                    Label(
+                        "This request is no longer open. If you still want it, ask the AI app to try again.",
+                        systemImage: "clock.badge.xmark"
+                    )
+                }
+                ApprovalDetails(request: request, isOpen: isOpen).padding(.vertical, 4)
+                if needsCode, isOpen {
                     Section {
                         TextField("Six-digit code", text: $code)
                             .keyboardType(.numberPad)
@@ -297,22 +336,13 @@ private struct ApprovalConfirmation: View {
                     if request.offersFullAccess == true {
                         // The request lets the person choose how much to allow.
                         Menu("Approve") {
-                            Button("Allow Reading Only") {
-                                onApprove(.approve, typedCode)
-                                dismiss()
-                            }
-                            Button("Allow Full Access") {
-                                onApprove(.approveFull, typedCode)
-                                dismiss()
-                            }
+                            Button("Allow Reading Only") { approve(.approve) }
+                            Button("Allow Full Access") { approve(.approveFull) }
                         }
                         .disabled(!approveEnabled)
                     } else {
-                        Button("Approve") {
-                            onApprove(.approve, typedCode)
-                            dismiss()
-                        }
-                        .disabled(!approveEnabled)
+                        Button("Approve") { approve(.approve) }
+                            .disabled(!approveEnabled)
                     }
                 }
             }
@@ -322,5 +352,11 @@ private struct ApprovalConfirmation: View {
             }
         }
         .interactiveDismissDisabled(false)
+    }
+
+    /// Stays on screen when the answer came too late, so it never looks approved.
+    private func approve(_ decision: RemoteApprovalDecision) {
+        wasApproved = approvals.answer(request.id, decision, code: typedCode)
+        if wasApproved { dismiss() }
     }
 }

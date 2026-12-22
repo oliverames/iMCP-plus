@@ -25,6 +25,7 @@ final class OnboardingModel: ObservableObject {
     @Published private(set) var pairingCode: MobilePairingCode?
     @Published private(set) var pairingExpires: Date?
     @Published private(set) var pairingError: String?
+    @Published private(set) var pairingCodeExpired = false
     /// Re-read after Claude Desktop or Claude Code is set up.
     @Published private(set) var appsRevision = 0
     @Published private(set) var isClaudeDesktopConfigured = false
@@ -92,7 +93,8 @@ final class OnboardingModel: ObservableObject {
                 $0.name != "Maps" && $0.name != "Utilities" && $0.binding.wrappedValue
             },
             hasConnectedApp: isClaudeDesktopConfigured || isClaudeCodeConfigured
-                || !serverController.oauthConnections.grants.isEmpty,
+                || !serverController.oauthConnections.grants.isEmpty || !serverController.trustedClients.isEmpty
+                || !serverController.accessTokens.isEmpty,
             hasRemoteAccess: isRemoteAccessReady,
             hasPairedDevice: !pairedDevices.isEmpty
         )
@@ -184,7 +186,7 @@ final class OnboardingModel: ObservableObject {
             defer { self?.isActivatingRecommended = false }
             for config in toEnable {
                 guard let self, !Task.isCancelled else { return }
-                await self.serverController.setServiceAndWait(config, enabled: true, showsHomeSettings: false)
+                await self.serverController.setServiceAndWait(config, enabled: true, opensSettingsOnFailure: false)
             }
         }
     }
@@ -279,7 +281,7 @@ final class OnboardingModel: ObservableObject {
     func setService(_ config: ServiceConfig, enabled: Bool) {
         if enabled { isEnabled.wrappedValue = true }
         // The services screen has its own Allow for Home access.
-        serverController.setService(config, enabled: enabled, showsHomeSettings: false)
+        serverController.setService(config, enabled: enabled, opensSettingsOnFailure: false)
     }
 
     // MARK: iPhone and iPad
@@ -290,6 +292,7 @@ final class OnboardingModel: ObservableObject {
                 pairingCode = try await MobileService.shared.beginPairing()
                 pairingExpires = Date().addingTimeInterval(MobileService.pairingLifetime)
                 pairingError = nil
+                pairingCodeExpired = false
             } catch {
                 pairingError = error.localizedDescription
             }
@@ -317,6 +320,11 @@ final class OnboardingModel: ObservableObject {
                     self.navigator.show(.done)
                     self.pollTask = nil
                     return
+                }
+                if self.pairingCode != nil, await !MobileService.shared.isPairing {
+                    self.pairingCodeExpired = PairingCodeEnd(expires: self.pairingExpires) == .expired
+                    self.pairingCode = nil
+                    self.pairingExpires = nil
                 }
             }
         }

@@ -33,6 +33,8 @@ Please report problems that let something get around iMCP's controls, such as:
 - Using a service that you turned off,
   or reading or changing data beyond what an enabled service exposes.
 - Connecting to iMCP Helper without pairing with it.
+- Connecting a phone that isn't paired,
+  or using remote access without signing in.
 
 ## Supported Versions
 
@@ -44,6 +46,8 @@ before you report it.
 ## Scope
 
 This policy covers the code in this repository:
-the iMCP app, the `imcp-server` command-line tool, and iMCP Helper.
+the iMCP app, the iPhone and iPad app, the `imcp-server` command-line tool, iMCP Helper,
+and remote access through Cloudflare Tunnel or Tailscale Funnel.
+The server at `imcp.dev` is my own. Please don't test it; use your own setup instead.
 Please report vulnerabilities in macOS, MCP clients, or other dependencies
 to their maintainers.

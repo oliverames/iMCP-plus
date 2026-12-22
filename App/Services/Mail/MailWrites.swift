@@ -75,6 +75,7 @@ enum MailWriteError: LocalizedError, CustomStringConvertible, Equatable {
     case mailboxUnknown(String)
     case automationDenied(String)
     case mailNotRunning(String)
+    case scriptsBusy(String)
     case outcomeUnknown(String)
     case scriptFailed(String)
     case scriptFailedNumber(number: Int?, message: String)
@@ -90,10 +91,10 @@ enum MailWriteError: LocalizedError, CustomStringConvertible, Equatable {
     case draftStateUncertain(String)
 
     /// Whether Mail provably did nothing: the Apple event was not permitted,
-    /// Mail was not running, user consent was required, or the script never compiled.
+    /// Mail was not running, user consent was required, or the script never compiled or started.
     var isProvablyNothing: Bool {
         switch self {
-        case .automationDenied, .mailNotRunning, .messageNotFound:
+        case .automationDenied, .mailNotRunning, .scriptsBusy, .messageNotFound:
             return true
         case .scriptFailedNumber(let number, _):
             guard let number else { return true }
@@ -104,10 +105,10 @@ enum MailWriteError: LocalizedError, CustomStringConvertible, Equatable {
     }
 
     /// Whether a batch write should stop immediately instead of sending remaining
-    /// messages to Mail (TCC denial, consent required, Mail not running, or timeout).
+    /// messages to Mail (TCC denial, consent required, Mail not running, scripts busy, or timeout).
     var isFatalBatchError: Bool {
         switch self {
-        case .automationDenied, .mailNotRunning:
+        case .automationDenied, .mailNotRunning, .scriptsBusy:
             return true
         case .scriptFailedNumber(let number, _):
             guard let number else { return false }
@@ -147,6 +148,8 @@ enum MailWriteError: LocalizedError, CustomStringConvertible, Equatable {
             return "automation_denied: \(message)"
         case .mailNotRunning(let message):
             return "mail_not_running: \(message)"
+        case .scriptsBusy(let message):
+            return "scripts_busy: \(message)"
         case .outcomeUnknown(let message):
             return "outcome_unknown: \(message)"
         case .scriptFailed(let message):
@@ -1428,7 +1431,8 @@ enum MailRuleToggle {
         runner: any MailScriptRunning,
         writesEnabled: Bool,
         name: String,
-        enabled: Bool
+        enabled: Bool,
+        storedRules: () throws -> [Value] = { [] }
     ) async throws -> Value {
         guard writesEnabled else { throw WritesDisabledError(tool: "mail write") }
         guard !name.isEmpty else {
@@ -1446,6 +1450,14 @@ enum MailRuleToggle {
             if text == "false" { return false }
             return nil
         }
+        // Mail has already made the change, so a failure to read its files leaves the actions out.
+        func rule() -> Value {
+            let named = ((try? storedRules()) ?? []).filter { $0.objectValue?["name"]?.stringValue == name }
+            guard named.count == 1, let actions = named[0].objectValue?["actions"] else {
+                return ["name": .string(name)]
+            }
+            return ["name": .string(name), "actions": actions]
+        }
         switch fields[0] {
         case "notfound":
             throw MailWriteError.ruleNotFound("Apple Mail has no rule called \(name). Nothing was changed.")
@@ -1460,7 +1472,7 @@ enum MailRuleToggle {
                 "status": .string("ok"),
                 "changed": .bool(false),
                 "code": .string("already_there"),
-                "rule": ["name": .string(name)],
+                "rule": rule(),
                 "enabled": .bool(enabled),
                 "before": .bool(state),
                 "after": .bool(state),
@@ -1473,7 +1485,7 @@ enum MailRuleToggle {
             return [
                 "status": .string(verified ? "ok" : "partial"),
                 "changed": .bool(true),
-                "rule": ["name": .string(name)],
+                "rule": rule(),
                 "enabled": .bool(enabled),
                 "before": before.map(Value.bool) ?? .null,
                 "after": after.map(Value.bool) ?? .null,

@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 /// Whether the first-run guide has been shown.
 ///
@@ -180,21 +181,23 @@ private struct WelcomeStep: View {
     var body: some View {
         VStack(spacing: 32) {
             StepHeader(
-                symbol: "iphone.and.arrow.forward",
-                title: "iMCP+ for iPhone",
+                symbol: UIDevice.current.userInterfaceIdiom == .pad
+                    ? "ipad.and.arrow.forward" : "iphone.and.arrow.forward",
+                title: "iMCP+ for \(UIDevice.current.model)",
                 message:
-                    "Lets the AI apps you approve on your Mac use Health, Alarms, Device data, and services from this iPhone."
+                    "Lets the AI apps you approve on your Mac use Health, Alarms, Device data, and services from this \(UIDevice.current.model)."
             )
             VStack(alignment: .leading, spacing: 20) {
                 PointRow(
                     symbol: "macbook.and.iphone",
                     title: "Works through your Mac",
-                    detail: "AI apps talk to iMCP+ on your Mac. Your iPhone answers when they ask."
+                    detail: "AI apps talk to iMCP+ on your Mac. Your \(UIDevice.current.model) answers when they ask."
                 )
                 PointRow(
                     symbol: "lock.shield",
                     title: "Nothing goes through iCloud",
-                    detail: "Data goes only to the Mac you pair, encrypted with a key that stays on this iPhone."
+                    detail:
+                        "Data goes only to the Mac you pair, encrypted with a key that stays on this \(UIDevice.current.model)."
                 )
                 PointRow(
                     symbol: "switch.2",
@@ -215,7 +218,7 @@ private struct PairingStep: View {
             StepHeader(
                 symbol: "qrcode.viewfinder",
                 title: "Pair with Your Mac",
-                message: "Pairing connects this iPhone to iMCP+ on your Mac."
+                message: "Pairing connects this \(UIDevice.current.model) to iMCP+ on your Mac."
             )
             if let mac = connection.credentials?.macName {
                 Label {
@@ -247,7 +250,7 @@ private struct PairingStep: View {
                     .controlSize(.large)
             }
             Text(
-                "At home it connects over your local network. To reach your Mac from anywhere, turn on Remote Access in iMCP+ on the Mac; this iPhone picks up the address when it connects."
+                "At home it connects over your local network. To reach your Mac from anywhere, turn on Remote Access in iMCP+ on the Mac; this \(UIDevice.current.model) picks up the address when it connects."
             )
             .font(.footnote)
             .foregroundStyle(.secondary)
@@ -312,7 +315,7 @@ private struct PermissionCard: View {
                 .accessibilityLabel(
                     domain.sharedWithMac
                         ? "Turn on \(domain.title) and share it with your Mac"
-                        : "Turn on \(domain.title) on this iPhone"
+                        : "Turn on \(domain.title) on this \(UIDevice.current.model)"
                 )
             }
             if let error {
@@ -344,13 +347,12 @@ private struct PermissionCard: View {
 
 private struct ApprovalsStep: View {
     @ObservedObject var approvals: PhoneApprovals
-    @State private var notificationsRequested = false
 
     var body: some View {
         VStack(spacing: 32) {
             StepHeader(
                 symbol: "checkmark.shield",
-                title: "Approve from Your iPhone",
+                title: "Approve from Your \(UIDevice.current.model)",
                 message: "When an AI app asks for something that needs your say-so, you can answer here or on the Mac."
             )
             VStack(alignment: .leading, spacing: 20) {
@@ -368,22 +370,28 @@ private struct ApprovalsStep: View {
                 PointRow(
                     symbol: "clock.badge.xmark",
                     title: "Unanswered means denied",
-                    detail: "The first answer from this iPhone or the Mac counts."
+                    detail: "The first answer from this \(UIDevice.current.model) or the Mac counts."
                 )
             }
-            if notificationsRequested {
-                Label("Notification choice saved", systemImage: "checkmark.circle.fill")
-                    .foregroundStyle(.green)
-                    .font(.subheadline.weight(.semibold))
-            } else {
+            switch approvals.notificationStatus {
+            case nil:
+                EmptyView()
+            case .notDetermined:
                 Button("Allow Notifications") {
-                    approvals.requestNotificationPermission()
-                    notificationsRequested = true
+                    Task { await approvals.requestNotificationPermission() }
                 }
                 .buttonStyle(.glass)
                 .controlSize(.large)
+            case .denied:
+                NotificationsOffNote()
+                    .buttonStyle(.glass)
+            default:
+                Label("Notifications are on", systemImage: "checkmark.circle.fill")
+                    .foregroundStyle(.green)
+                    .font(.subheadline.weight(.semibold))
             }
         }
+        .task { await approvals.refreshNotificationStatus() }
     }
 }
 
@@ -397,7 +405,7 @@ private struct DoneStep: View {
                 title: "You're Set",
                 message: connection.credentials == nil
                     ? "Pair with a Mac from the Mac tab whenever you're ready."
-                    : "This iPhone is ready. AI apps you approve in iMCP+ on your Mac can now reach what you turned on."
+                    : "This \(UIDevice.current.model) is ready. AI apps you approve in iMCP+ on your Mac can now reach what you turned on."
             )
             Text("To see this guide again, tap the question mark on the Mac tab.")
                 .font(.footnote)

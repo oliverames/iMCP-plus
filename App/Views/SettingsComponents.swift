@@ -69,11 +69,23 @@ struct StatusBadge: View {
             case .bad: .red
             }
         }
+
+        /// The color of the text. On the badge's own tint, the system colors are too light to read in light mode.
+        func textColor(in colorScheme: ColorScheme) -> Color {
+            guard colorScheme == .light else { return color }
+            return switch self {
+            case .good: Color(red: 0.10, green: 0.42, blue: 0.18)
+            case .attention: Color(red: 0.58, green: 0.28, blue: 0)
+            case .neutral: color
+            case .bad: Color(red: 0.70, green: 0, blue: 0.05)
+            }
+        }
     }
 
     let text: String
     var kind: Kind = .neutral
     var symbol: String?
+    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
         HStack(spacing: 3) {
@@ -83,7 +95,7 @@ struct StatusBadge: View {
             Text(text)
         }
         .font(.caption.weight(.medium))
-        .foregroundStyle(kind.color)
+        .foregroundStyle(kind.textColor(in: colorScheme))
         .padding(.horizontal, 7)
         .padding(.vertical, 2)
         .background(kind.color.opacity(0.14), in: Capsule())
@@ -94,9 +106,12 @@ struct StatusBadge: View {
 /// A row that opens to show more beneath it. The arrow sits at the trailing edge, so the row's icon lines up
 /// with every other row; a `DisclosureGroup` puts its arrow at the leading edge and pushes the icon right.
 struct ExpandableRow<Label: View, Content: View>: View {
+    /// What the row is about, which VoiceOver says with the arrow.
+    let name: String
     @Binding var isExpanded: Bool
     @ViewBuilder var label: () -> Label
     @ViewBuilder var content: () -> Content
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -104,10 +119,8 @@ struct ExpandableRow<Label: View, Content: View>: View {
                 label()
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .contentShape(Rectangle())
-                    .onTapGesture { withAnimation(.easeInOut(duration: 0.15)) { isExpanded.toggle() } }
-                Button {
-                    withAnimation(.easeInOut(duration: 0.15)) { isExpanded.toggle() }
-                } label: {
+                    .onTapGesture(perform: toggle)
+                Button(action: toggle) {
                     Image(systemName: "chevron.right")
                         .font(.footnote.weight(.semibold))
                         .foregroundStyle(.secondary)
@@ -116,19 +129,27 @@ struct ExpandableRow<Label: View, Content: View>: View {
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel(isExpanded ? "Hide details" : "Show details")
+                .accessibilityLabel("\(name) details")
+                .accessibilityValue(isExpanded ? "Expanded" : "Collapsed")
             }
             if isExpanded {
                 content()
             }
         }
     }
+
+    private func toggle() {
+        withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.15)) { isExpanded.toggle() }
+    }
 }
 
 /// The label of a row: an icon, a title, and at most one short line beneath.
+/// A line that is cut off shows in full under the pointer. `subtitleLines` is for text that must be read here,
+/// such as why something failed.
 struct RowLabel<Icon: View>: View {
     let title: String
     var subtitle: String?
+    var subtitleLines = 1
     @ViewBuilder var icon: () -> Icon
 
     var body: some View {
@@ -140,9 +161,11 @@ struct RowLabel<Icon: View>: View {
                     Text(subtitle)
                         .font(.caption)
                         .foregroundStyle(.secondary)
-                        .lineLimit(1)
+                        .lineLimit(subtitleLines)
                         // An address or a path keeps both ends. A sentence keeps its start.
-                        .truncationMode(subtitle.contains("/") ? .middle : .tail)
+                        .truncationMode(subtitle.contains("/") && subtitleLines == 1 ? .middle : .tail)
+                        .fixedSize(horizontal: false, vertical: subtitleLines > 1)
+                        .help(subtitle)
                 }
             }
         }
@@ -169,10 +192,69 @@ struct EmptyRow: View {
     }
 }
 
-/// Copies text and plays the system's copy sound.
+/// The filter above a long list of tools, as in Terminal's settings.
+struct ToolFilterField: View {
+    @Binding var filter: String
+    let hasMatches: Bool
+
+    var body: some View {
+        TextField("Filter by name", text: $filter)
+            .textFieldStyle(.roundedBorder)
+            .labelsHidden()
+        if !hasMatches {
+            Text("No tool matches “\(filter)”.").foregroundStyle(.secondary)
+        }
+    }
+}
+
+extension [Tool] {
+    func matching(_ filter: String) -> [Tool] {
+        self.filter {
+            ToolFilter.matches(
+                title: $0.annotations.title ?? ToolTitle.from($0.name),
+                name: $0.name,
+                filter: filter
+            )
+        }
+    }
+}
+
+/// A button that copies text and says so for two seconds. It keeps its width, so the row doesn't move.
+struct CopyButton: View {
+    var title = "Copy"
+    /// What VoiceOver says instead of the title, when the title doesn't say what is copied.
+    var accessibilityName: String?
+    let text: String
+    @State private var copies = 0
+    @State private var isCopied = false
+
+    var body: some View {
+        Button {
+            copyToSettingsPasteboard(text)
+            copies += 1
+        } label: {
+            ZStack {
+                Text(title).opacity(isCopied ? 0 : 1)
+                Text("Copied").opacity(isCopied ? 1 : 0)
+            }
+        }
+        .accessibilityLabel(accessibilityName ?? title)
+        .task(id: copies) {
+            guard copies > 0 else { return }
+            isCopied = true
+            try? await Task.sleep(for: .seconds(2))
+            // Another press starts the two seconds again.
+            if !Task.isCancelled { isCopied = false }
+        }
+    }
+}
+
+/// Copies text, plays the system's copy sound, and tells VoiceOver.
+@MainActor
 func copyToSettingsPasteboard(_ string: String) {
     let pasteboard = NSPasteboard.general
     pasteboard.clearContents()
     pasteboard.setString(string, forType: .string)
     _ = NSSound.play(.pop)
+    AccessibilityNotification.Announcement("Copied").post()
 }

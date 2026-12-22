@@ -418,9 +418,14 @@ struct AlarmListView: View {
         if let fireAt = object["fire_at"]?.stringValue.flatMap(MobileArguments.parse) {
             parts.append(fireAt.formatted(date: .abbreviated, time: .shortened))
         } else if let hour = object["hour"]?.intValue, let minute = object["minute"]?.intValue {
-            parts.append(String(format: "%02d:%02d", hour, minute))
+            let time = DateComponents(calendar: .current, year: 2001, month: 1, day: 1, hour: hour, minute: minute).date
+            parts.append(time?.formatted(date: .omitted, time: .shortened) ?? String(format: "%02d:%02d", hour, minute))
             if let days = object["weekdays"]?.arrayValue?.compactMap(\.stringValue), !days.isEmpty {
-                parts.append(days.map { $0.prefix(3).capitalized }.joined(separator: ", "))
+                let names = Calendar.current.shortStandaloneWeekdaySymbols
+                parts.append(
+                    days.compactMap { MobileTools.weekdays.firstIndex(of: $0) }.map { names[$0] }
+                        .joined(separator: ", ")
+                )
             }
         } else if let seconds = object["duration_seconds"]?.intValue {
             parts.append(Duration.seconds(seconds).formatted(.units(allowed: [.hours, .minutes, .seconds])))

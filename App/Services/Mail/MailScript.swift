@@ -304,6 +304,8 @@ struct AppleMailScriptRunner: MailScriptRunning {
         do {
             let result = try await NSAppleScript.execute(source, calling: subroutine, in: "com.apple.mail")
             return Self.strings(of: result)
+        } catch let error as NSAppleScript.QueueBusyError {
+            throw MailWriteError.scriptsBusy(error.localizedDescription)
         } catch let error as NSAppleScript.ExecutionError {
             if error.number == Int(errAEEventNotPermitted) || error.number == -1744 {
                 throw MailWriteError.automationDenied(

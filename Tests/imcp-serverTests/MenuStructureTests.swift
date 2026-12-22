@@ -21,7 +21,7 @@ final class MenuStructureTests: XCTestCase {
         let sections = MenuStructure.make(
             isServerEnabled: false,
             services: services,
-            status: ["Remote access: Tailscale Funnel"]
+            status: [MenuStatusLine(text: "Remote access: Tailscale Funnel")]
         )
         XCTAssertEqual(sections.count, 4)
         XCTAssertEqual(sections[0], .server(isOn: false, status: []))
@@ -33,9 +33,40 @@ final class MenuStructureTests: XCTestCase {
         let sections = MenuStructure.make(
             isServerEnabled: true,
             services: services,
-            status: ["Remote access: Tailscale Funnel"]
+            status: [MenuStatusLine(text: "Remote access: Tailscale Funnel")]
         )
-        XCTAssertEqual(sections[0], .server(isOn: true, status: ["Remote access: Tailscale Funnel"]))
+        XCTAssertEqual(
+            sections[0],
+            .server(isOn: true, status: [MenuStatusLine(text: "Remote access: Tailscale Funnel")])
+        )
+    }
+
+    func testRemoteAccessLinesSayWhatIsUpWhatIsDownAndWhichMacAnswers() {
+        XCTAssertEqual(MenuStatusLine.remoteAccess(up: [], down: nil, otherMacServing: nil), [])
+        XCTAssertEqual(
+            MenuStatusLine.remoteAccess(up: [], down: "Cloudflare Tunnel", otherMacServing: nil),
+            [MenuStatusLine(text: "Remote access is down…", isProblem: true)]
+        )
+        XCTAssertEqual(
+            MenuStatusLine.remoteAccess(up: ["Tailscale Funnel"], down: "Cloudflare Tunnel", otherMacServing: "Studio"),
+            [
+                MenuStatusLine(text: "Remote access: Tailscale Funnel"),
+                MenuStatusLine(text: "Cloudflare Tunnel is down…", isProblem: true),
+                MenuStatusLine(text: "AI apps are using Studio"),
+            ]
+        )
+    }
+
+    func testAPressedActivityRowKeepsItsFlyoutWhenThePointerLeaves() {
+        var flyout = ActivityFlyoutState()
+        flyout.isOverRow = true
+        XCTAssertFalse(flyout.shouldHide)
+        flyout.isOverRow = false
+        XCTAssertTrue(flyout.shouldHide)
+        flyout.togglePin()
+        XCTAssertFalse(flyout.shouldHide)
+        flyout.togglePin()
+        XCTAssertTrue(flyout.shouldHide)
     }
 
     func testMissingAccessAddsARowAboveSettings() {

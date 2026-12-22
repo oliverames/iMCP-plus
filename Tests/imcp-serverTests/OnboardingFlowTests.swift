@@ -176,3 +176,28 @@ final class RemoteChoiceTests: XCTestCase {
         XCTAssertEqual(OnboardingNavigator(mode: .finishSetup, progress: progress, usesHub: true).step, .connectApps)
     }
 }
+
+final class OnboardingEndTests: XCTestCase {
+    func testSetupIsReadyOnlyWithAServiceAndAnApp() {
+        for (services, app) in [(false, false), (true, false), (false, true)] {
+            var progress = OnboardingProgress()
+            progress.hasServices = services
+            progress.hasConnectedApp = app
+            XCTAssertFalse(DoneSummary(progress, isAnyServiceOn: services).isReady)
+        }
+        XCTAssertTrue(
+            DoneSummary(OnboardingProgress(hasServices: true, hasConnectedApp: true), isAnyServiceOn: true).isReady
+        )
+        // Maps and Utilities alone aren't a finished Services step, but they are on.
+        let summary = DoneSummary(OnboardingProgress(), isAnyServiceOn: true)
+        XCTAssertFalse(summary.isReady)
+        XCTAssertFalse(summary.subtitle.contains("No service is on"), summary.subtitle)
+    }
+
+    func testACodeThatRanOutIsToldApartFromOneThatWasUsed() {
+        let now = Date()
+        XCTAssertEqual(PairingCodeEnd(expires: now.addingTimeInterval(-1), now: now), .expired)
+        XCTAssertEqual(PairingCodeEnd(expires: now.addingTimeInterval(1), now: now), .expired)
+        XCTAssertEqual(PairingCodeEnd(expires: now.addingTimeInterval(300), now: now), .closed)
+    }
+}

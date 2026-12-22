@@ -241,7 +241,7 @@ actor HomeService: Service, HomeBackend {
     }
 
     /// Approves one Home write that the paired iPhone will perform, with names resolved by the caller.
-    func approveHomeWrite(tool: String, input: [String: Value], names: [UUID: String]) async throws {
+    func approveHomeWrite(tool: String, input: [String: Value], names: HomeConfirmation.Names) async throws {
         try await HomeConfirmation.approve(
             try HomeConfirmation.request(
                 tool: tool,
@@ -870,19 +870,19 @@ enum HomeConfirmation {
         for input: [String: Value],
         read: (_ tool: String, _ input: [String: Value]) async throws -> Value,
         isolation: isolated (any Actor)? = #isolation
-    ) async throws -> [UUID: String] {
+    ) async throws -> Names {
         guard !identifiers(in: input).isEmpty else { return [:] }
         do {
             guard let homes = try await read("homes_list", [:]).objectValue?["homes"]?.arrayValue else {
                 throw HomeError("The answer has no list of homes.")
             }
-            var names: [UUID: String] = [:]
+            var names = Names()
             for home in homes {
                 guard let id = home.objectValue?["id"]?.stringValue else {
                     throw HomeError("The answer has a home without an identifier.")
                 }
                 let export = try await read("home_export", ["home": .string(id)])
-                names.merge(Self.names(in: export)) { first, _ in first }
+                names.merge(Self.names(in: export))
             }
             return names
         } catch let error as CancellationError {
@@ -894,13 +894,63 @@ enum HomeConfirmation {
         }
     }
 
+    /// What a home's export says about its identifiers.
+    struct Names: Equatable, ExpressibleByDictionaryLiteral {
+        fileprivate(set) var names: [UUID: String]
+        /// HomeKit's type of each characteristic, which unlike its description isn't in the system's language.
+        fileprivate(set) var characteristicTypes: [UUID: String] = [:]
+        /// The actions of each scene, as `scenes_list` gives them.
+        fileprivate(set) var sceneActions: [UUID: [Value]] = [:]
+
+        init(_ names: [UUID: String] = [:]) { self.names = names }
+
+        init(dictionaryLiteral elements: (UUID, String)...) {
+            names = Dictionary(elements) { first, _ in first }
+        }
+
+        subscript(id: UUID) -> String? { names[id] }
+
+        fileprivate mutating func merge(_ other: Names) {
+            names.merge(other.names) { first, _ in first }
+            characteristicTypes.merge(other.characteristicTypes) { first, _ in first }
+            sceneActions.merge(other.sceneActions) { first, _ in first }
+        }
+
+        /// What `value` means for a characteristic whose codes a person can't be expected to know,
+        /// such as "Unlock" for a lock's target state 0, or `nil`.
+        fileprivate func meaning(of value: Value, for characteristic: String?) -> String? {
+            let code: Int?
+            switch value {
+            case .bool(let flag): code = flag ? 1 : 0
+            case .int(let number): code = number
+            case .double(let number): code = Int(exactly: number)
+            default: code = nil
+            }
+            guard let code, let id = characteristic.flatMap(UUID.init(uuidString:)),
+                let type = characteristicTypes[id]?.uppercased()
+            else { return nil }
+            // The raw values of HMCharacteristicTypeTargetLockMechanismState, TargetDoorState,
+            // TargetSecuritySystemState and PowerState. HomeKit isn't available to the Mac app.
+            let meanings: [String]
+            switch type {
+            case "0000001E-0000-1000-8000-0026BB765291": meanings = ["Unlock", "Lock"]
+            case "00000032-0000-1000-8000-0026BB765291": meanings = ["Open", "Close"]
+            case "00000067-0000-1000-8000-0026BB765291":
+                meanings = ["Arm (home)", "Arm (away)", "Arm (night)", "Disarm"]
+            case "00000025-0000-1000-8000-0026BB765291": meanings = ["Off", "On"]
+            default: return nil
+            }
+            return meanings.indices.contains(code) ? meanings[code] : nil
+        }
+    }
+
     /// Names by identifier in a `home_export` result.
     ///
     /// Homes, rooms, zones, accessories, services, scenes, and automations have their own names.
     /// A characteristic is named by its accessory, its service, and what it is,
     /// such as "Front Door › Lock › Lock Target State".
-    static func names(in export: Value) -> [UUID: String] {
-        var names: [UUID: String] = [:]
+    static func names(in export: Value) -> Names {
+        var names = Names()
         for detail in export.objectValue?["accessories"]?.arrayValue ?? [] {
             let accessory = detail.objectValue?["accessory"]?.objectValue?["name"]?.stringValue
             for service in detail.objectValue?["services"]?.arrayValue ?? [] {
@@ -909,9 +959,14 @@ enum HomeConfirmation {
                     guard let id = characteristic.objectValue?["id"]?.stringValue.flatMap(UUID.init(uuidString:))
                     else { continue }
                     let kind = characteristic.objectValue?["description"]?.stringValue
-                    names[id] = [accessory, serviceName, kind].compactMap { $0 }.joined(separator: " › ")
+                    names.names[id] = [accessory, serviceName, kind].compactMap { $0 }.joined(separator: " › ")
+                    names.characteristicTypes[id] = characteristic.objectValue?["type"]?.stringValue
                 }
             }
+        }
+        for scene in export.objectValue?["scenes"]?.arrayValue ?? [] {
+            guard let id = scene.objectValue?["id"]?.stringValue.flatMap(UUID.init(uuidString:)) else { continue }
+            names.sceneActions[id] = scene.objectValue?["actions"]?.arrayValue
         }
         func walk(_ value: Value) {
             switch value {
@@ -919,7 +974,7 @@ enum HomeConfirmation {
                 if let id = object["id"]?.stringValue.flatMap(UUID.init(uuidString:)),
                     let name = object["name"]?.stringValue, names[id] == nil
                 {
-                    names[id] = name
+                    names.names[id] = name
                 }
                 object.values.forEach(walk)
             case .array(let items):
@@ -936,12 +991,13 @@ enum HomeConfirmation {
     ///
     /// Each argument has a row. A list or an object, such as a scene's actions, has a row that says
     /// how much there is, and the window's body, which scrolls, has a line for each part of it.
+    /// Running a scene lists the scene's own actions there too, shortened if need be.
     /// Throws when the change has too many parts, as `checkItemCount(of:)` counts them,
     /// or when a line, the body, or all of the text is too long to show in full.
     static func request(
         tool: String,
         input: [String: Value],
-        names: [UUID: String],
+        names: Names,
         clientName: String?
     ) throws -> OutboundConfirmationRequest {
         try checkItemCount(of: input)
@@ -954,10 +1010,18 @@ enum HomeConfirmation {
             case .double(let number): String(number)
             case .array(let items): items.map(describe).joined(separator: ", ")
             case .object(let object):
-                object.keys.sorted().map { "\(label(for: $0)): \(object[$0].map(describe) ?? "")" }
+                object.keys.sorted().map { "\(label(for: $0)): \(describe($0, of: object))" }
                     .joined(separator: "; ")
             case .null: "none"
             }
+        }
+        // A characteristic's value says what its code means, and always the code itself.
+        func describe(_ key: String, of object: [String: Value]) -> String {
+            guard let value = object[key] else { return "" }
+            guard key == "value",
+                let meaning = names.meaning(of: value, for: object["characteristic"]?.stringValue)
+            else { return describe(value) }
+            return "\(meaning) (\(describe(value)))"
         }
         func line(_ text: String) throws -> String {
             let line = OutboundConfirmationRequest.sanitized(text, maxLength: .max)
@@ -980,13 +1044,18 @@ enum HomeConfirmation {
             case .object(let object) where !object.isEmpty:
                 summary = "Listed below"
                 let lines = try object.keys.sorted().map {
-                    try line("\(Self.label(for: $0)): \(object[$0].map(describe) ?? "")")
+                    try line("\(Self.label(for: $0)): \(describe($0, of: object))")
                 }
                 sections.append((["\(label):"] + lines).joined(separator: "\n"))
             default:
-                summary = try line(describe(value))
+                summary = try line(describe(key, of: input))
             }
             details.append(.init(label: label, value: summary, maxLength: lineLength))
+        }
+        if tool == "scenes_execute", let id = input["scene"]?.stringValue.flatMap(UUID.init(uuidString:)),
+            let actions = names.sceneActions[id], !actions.isEmpty
+        {
+            sections.append(Self.section(forActions: actions, names: names))
         }
         let body = sections.isEmpty ? nil : sections.joined(separator: "\n\n")
         guard (body?.count ?? 0) <= bodyLength else { throw tooLong }
@@ -1002,6 +1071,42 @@ enum HomeConfirmation {
             lines.reduce(request.body?.utf8.count ?? 0, { $0 + $1.utf8.count }) <= textByteCount
         else { throw tooLong }
         return request
+    }
+
+    /// The most characters of a scene's actions that the window shows.
+    private static let sceneLength = bodyLength / 4
+
+    /// A line for each action of a scene that is about to run.
+    /// The person made or approved the scene, so what doesn't fit is counted rather than refused.
+    private static func section(forActions actions: [Value], names: Names) -> String {
+        var lines = ["What it does:"]
+        var length = 0
+        for (index, action) in actions.enumerated() {
+            let object = action.objectValue ?? [:]
+            var text = "Something that iMCP+ can't describe"
+            if object["supported"] != .bool(false), let id = object["characteristic"]?.stringValue {
+                let name = UUID(uuidString: id).flatMap { names[$0] } ?? object["accessoryName"]?.stringValue ?? id
+                let target = object["target"] ?? .null
+                let code: String
+                switch target {
+                case .string(let string): code = string
+                case .bool(let flag): code = flag ? "true" : "false"
+                case .int(let number): code = String(number)
+                case .double(let number): code = number.formatted(.number.grouping(.never))
+                default: code = "a value that iMCP+ can't show"
+                }
+                let meaning = names.meaning(of: target, for: id)
+                text = "\(name): \(meaning.map { "\($0) (\(code))" } ?? code)"
+            }
+            let line = OutboundConfirmationRequest.sanitized("\(index + 1). \(text)", maxLength: 300)
+            length += line.utf8.count
+            guard length <= sceneLength else {
+                lines.append("And \(actions.count - index) more, which don't fit here.")
+                break
+            }
+            lines.append(line)
+        }
+        return lines.joined(separator: "\n")
     }
 
     /// A label for an argument, such as "Add Rooms" for `add_rooms`.

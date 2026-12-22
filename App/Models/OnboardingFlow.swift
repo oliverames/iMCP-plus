@@ -166,6 +166,39 @@ struct OnboardingNavigator: Equatable, Sendable {
     }
 }
 
+/// Why a pairing code that was on screen no longer works.
+enum PairingCodeEnd: Equatable, Sendable {
+    case expired
+    /// A device used it, or it was cancelled.
+    case closed
+
+    /// The code's service checks the same time a moment before this does, so a few seconds early counts too.
+    init(expires: Date?, now: Date = Date()) {
+        self = expires.map { $0.timeIntervalSince(now) < 5 } == true ? .expired : .closed
+    }
+}
+
+/// What the last screen says: ready, or what is still needed before an AI app can use anything.
+struct DoneSummary: Equatable, Sendable {
+    let isReady: Bool
+    let title: String
+    let subtitle: String
+
+    /// `isAnyServiceOn` counts Maps and Utilities too, which are on from the start, as the list under it does.
+    init(_ progress: OnboardingProgress, isAnyServiceOn: Bool) {
+        isReady = isAnyServiceOn && progress.hasConnectedApp
+        title = isReady ? "iMCP+ is ready" : "Almost ready"
+        subtitle =
+            if isReady {
+                "Your AI apps can use what you turned on. iMCP+ lives in the menu bar."
+            } else if !isAnyServiceOn {
+                "No service is on, so AI apps have nothing to use yet."
+            } else {
+                "No AI app is connected yet, so nothing can use what you turned on."
+            }
+    }
+}
+
 /// How AI apps reach this Mac. Tailscale with a public address (Funnel) is the default
 /// for new setups so cloud agents work out of the box; Cloudflare is under Advanced.
 enum RemoteChoice: Int, CaseIterable, Equatable, Sendable {

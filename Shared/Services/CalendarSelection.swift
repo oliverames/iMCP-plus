@@ -119,6 +119,11 @@ struct CalendarSelection: Codable, Equatable {
     /// Where it is false, every calendar is shown, so a check can be skipped.
     var hidesAnything: Bool { !showsNewCalendars || !deselected.isEmpty }
 
+    /// Whether a calendar is hidden, or may be changed only in part or not at all.
+    var limitsAccess: Bool {
+        hidesAnything || defaultWriteAccess != .all || writeAccess.values.contains { $0 != .all }
+    }
+
     func isSelected(_ identifier: String) -> Bool {
         if selected.contains(identifier) { return true }
         if deselected.contains(identifier) { return false }

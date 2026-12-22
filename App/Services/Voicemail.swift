@@ -387,7 +387,7 @@ final class VoicemailService: NSObject, Service, NSOpenSavePanelDelegate {
 
     // MARK: - Errors
 
-    private enum DataStoreAccessError: LocalizedError {
+    private enum DataStoreAccessError: LocalizedError, DeclinableError {
         case noBookmarkFound
         case securityScopeAccessFailed
         case userDeclinedAccess
@@ -395,6 +395,10 @@ final class VoicemailService: NSObject, Service, NSOpenSavePanelDelegate {
         case accessNotGranted
         case invalidFolderSelected
         case fileNotReadable
+
+        var isDeclined: Bool {
+            if case .userDeclinedAccess = self { true } else { false }
+        }
 
         var errorDescription: String? {
             switch self {

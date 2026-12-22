@@ -16,7 +16,10 @@ final class RemindersEngineRetirementTests: XCTestCase {
             map["notes_apply_change"],
             ["notes_edit", "notes_table", "notes_link", "notes_checklist", "notes_native_tags", "notes_pin"]
         )
-        XCTAssertEqual(map["notes_workspace_mutate"], ["notes_mutate_workspace"])
+        XCTAssertEqual(
+            map["notes_workspace_mutate"],
+            ["notes_edit", "notes_create_markdown", "notes_move", "notes_delete"]
+        )
         // The escape hatches retired last, naming the native tools their commands map to
         // (sync-push --verify-folder, templated export, sync-status, tombstoned trash
         // rows, and the paragraph-link health check included).

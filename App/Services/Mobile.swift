@@ -1,4 +1,5 @@
 import CryptoKit
+import EventKit
 import Foundation
 import MCP
 import Network
@@ -212,6 +213,8 @@ actor MobileService: MobileBackend {
     private let advertise: Bool
     private let pollInterval: Duration
     private let codeLifetime: TimeInterval
+    /// Whether macOS lets iMCP+ use Reminders on this Mac.
+    private let canReadReminders: @Sendable () -> Bool
     private let isEnabled: @Sendable () -> Bool
     private var listener: NWListener?
     private var webSocketListener: NWListener?
@@ -257,6 +260,9 @@ actor MobileService: MobileBackend {
         advertise: Bool = true,
         pollInterval: Duration = .seconds(15),
         codeLifetime: TimeInterval = MobileService.pairingLifetime,
+        canReadReminders: @escaping @Sendable () -> Bool = {
+            EKEventStore.authorizationStatus(for: .reminder) == .fullAccess
+        },
         isEnabled: @escaping @Sendable () -> Bool = { true }
     ) {
         self.cache = cache
@@ -270,6 +276,7 @@ actor MobileService: MobileBackend {
         self.advertise = advertise
         self.pollInterval = pollInterval
         self.codeLifetime = codeLifetime
+        self.canReadReminders = canReadReminders
         self.isEnabled = isEnabled
         let usesAppStore = pairings is MobileKeychainPairings && !MobileKeychain.isTesting
         self.builtIn = builtIn ?? (usesAppStore ? DevBootstrap.macPairing : nil)
@@ -1705,6 +1712,11 @@ actor MobileService: MobileBackend {
         }
     }
 
+    /// Forgets the calls this Mac recorded. Phones keep what they already have.
+    func clearActivity() async throws {
+        try await openActivityStore().clear()
+    }
+
     func activityEvents() async -> [MobileActivityEvent] {
         let store: MobileActivityStore
         do {
@@ -2007,13 +2019,32 @@ actor MobileService: MobileBackend {
         (defaults.stringArray(forKey: Self.sourcePausedKey) ?? []).contains("ios")
     }
 
+    /// Whether the phone can't stand in for this Mac in `domain`, whatever the server order says.
+    /// The phone doesn't know which calendars and lists are hidden or limited here,
+    /// and it can't use the private Reminders fields that this Mac's tools offer. Without macOS access to
+    /// Reminders those tools answer nothing here, so then the phone still can.
+    private func mustRunOnThisMac(_ domain: MobileDomain) -> Bool {
+        switch domain {
+        case .calendar:
+            return CalendarSelectionStore(defaults: defaults).selection.limitsAccess
+        case .reminders:
+            var store = CalendarSelectionStore.reminderLists
+            store.defaults = defaults
+            return store.selection.limitsAccess
+                || (RemindersPrivate.isEnabled(defaults: defaults) && canReadReminders())
+        default:
+            return false
+        }
+    }
+
     /// The proxy for a tool the phone serves instead of this Mac, or nil when the Mac's own tool
-    /// should run: the phone doesn't report the tool's domain on, or (except for a cached
+    /// should run: `mustRunOnThisMac`, the phone doesn't report the tool's domain on, or (except for a cached
     /// location fix) the iPhone or iPad isn't connected.
     func routedTool(_ matched: Tool) async -> Tool? {
         guard MobileTools.isRouted(matched.name), let domain = MobileTools.domain(of: matched.name) else {
             return nil
         }
+        guard !mustRunOnThisMac(domain) else { return nil }
         guard await phoneDomainEnabled(domain) else { return nil }
         // The owner's server order decides between this Mac and the phone for the routed
         // tools. location_current stays with the phone: its fix is where the person is,
@@ -2029,7 +2060,9 @@ actor MobileService: MobileBackend {
                 annotations: matched.annotations,
                 meta: matched.meta
             ) { input in
-                try await self.sendRouted(matched, input)
+                // The phone would drop an alarm's email address, and only the Mac asks the person about it.
+                guard EmailAlarms(input).addresses.isEmpty else { return try await matched(input) }
+                return try await self.sendRouted(matched, input)
             }
         }
         if matched.name == "location_current", let payload = await cachedLocationPayload() {
@@ -2092,13 +2125,14 @@ actor MobileService: MobileBackend {
         )
     }
 
-    /// The mobile domains the connected phone reports on, for the hub's routing.
+    /// The mobile domains the connected phone reports on and this Mac would send it, for the hub's routing.
     /// Reads the cached status rather than performing a live phone RPC so a slow
     /// or offline phone can never stall the 10-second hub heartbeat.
     func liveDomains() async -> [String] {
         guard link != nil, let status = await cachedPhoneStatus() else { return [] }
         return MobileDomain.allCases.filter {
             status.objectValue?["services"]?.objectValue?[$0.rawValue]?.objectValue?["enabled"] == .bool(true)
+                && !mustRunOnThisMac($0)
         }
         .map(\.rawValue)
     }

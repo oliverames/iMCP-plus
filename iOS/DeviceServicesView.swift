@@ -70,10 +70,10 @@ struct DeviceServicesView: View {
                     }
                 }
             } header: {
-                Text("On This iPhone")
+                Text("On This \(UIDevice.current.model)")
             } footer: {
                 Text(
-                    "Your Mac already has its own contacts, calendar, reminders, Home, and location. These let an AI app reach this iPhone for them when your Macs can't answer. This iPhone's location is preferred over your Mac's."
+                    "Your Mac already has its own contacts, calendar, reminders, Home, and location. These let an AI app reach this \(UIDevice.current.model) for them when your Macs can't answer. This \(UIDevice.current.model)'s location is preferred over your Mac's."
                 )
             }
         }
@@ -196,11 +196,12 @@ struct DeviceServiceView: View {
     }
 
     private var toggleLabel: String {
-        domain.sharedWithMac ? "Share \(domain.title)" : "Turn on \(domain.title) on this iPhone"
+        domain.sharedWithMac ? "Share \(domain.title)" : "Turn on \(domain.title) on this \(UIDevice.current.model)"
     }
 
     private var confirmTitle: String {
-        domain.sharedWithMac ? "Share \(domain.title) with your Mac?" : "Turn on \(domain.title) on this iPhone?"
+        domain.sharedWithMac
+            ? "Share \(domain.title) with your Mac?" : "Turn on \(domain.title) on this \(UIDevice.current.model)?"
     }
 
     private var toggle: Binding<Bool> {

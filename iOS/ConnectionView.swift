@@ -1,3 +1,4 @@
+import AVFoundation
 import SwiftUI
 import UIKit
 
@@ -32,7 +33,7 @@ struct ConnectionView: View {
     var body: some View {
         Form {
             Section {
-                LabeledContent("Status") { MacConnectionBadge(connection: connection) }
+                BadgeRow(title: "Status") { MacConnectionBadge(connection: connection) }
                 if let detail = connection.statusDetail {
                     Text(detail).font(.subheadline).foregroundStyle(.secondary)
                 }
@@ -246,11 +247,14 @@ struct PairingView: View {
     let done: () -> Void
     @State private var link = ""
     @State private var error: String?
+    @State private var camera = PairingCamera.current
+    @Environment(\.openURL) private var openURL
 
     var body: some View {
         NavigationStack {
             Form {
-                if PairingScanner.isAvailable {
+                switch camera {
+                case .ready:
                     Section {
                         PairingScanner(active: !connection.isPairing && connection.pendingPairing == nil) { text in
                             submit(text)
@@ -269,6 +273,23 @@ struct PairingView: View {
                             "In iMCP+ on your Mac, open Settings > iPhone & iPad and click Pair a New Device, then point the camera at the code."
                         )
                     }
+                case .off:
+                    Section {
+                        Text("iMCP+ can't use the camera")
+                        Button("Open Settings") {
+                            if let url = URL(string: UIApplication.openSettingsURLString) { openURL(url) }
+                        }
+                    } footer: {
+                        Text("Turn on Camera to scan the code, or paste the pairing link below.")
+                    }
+                case .restricted:
+                    Section {
+                        Text("iMCP+ can't use the camera")
+                    } footer: {
+                        Text("This device doesn't allow it. Paste the pairing link below.")
+                    }
+                case .notAsked, .unsupported:
+                    EmptyView()
                 }
                 Section {
                     TextField("imcp://pair?…", text: $link)
@@ -280,10 +301,14 @@ struct PairingView: View {
                     Button("Pair") { submit(link) }
                         .disabled(link.isEmpty || connection.isPairing)
                 } header: {
-                    Text("Or Paste the Pairing Link")
+                    Text(camera == .ready ? "Or Paste the Pairing Link" : "Paste the Pairing Link")
                 } footer: {
                     if let error {
                         Text(error).foregroundStyle(.red)
+                    } else if camera != .ready {
+                        Text(
+                            "In iMCP+ on your Mac, open Settings > iPhone & iPad and click Pair a New Device, then copy the link it shows."
+                        )
                     }
                 }
             }
@@ -294,6 +319,11 @@ struct PairingView: View {
             }
         }
         .pairingConfirmation(connection, onPaired: done)
+        .task {
+            guard camera == .notAsked else { return }
+            _ = await AVCaptureDevice.requestAccess(for: .video)
+            camera = .current
+        }
     }
 
     /// A scanned code can come from anyone's screen or poster, so it asks first, like a link.

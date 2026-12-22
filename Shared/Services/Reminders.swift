@@ -178,7 +178,7 @@ private let reminderProperties: OrderedDictionary<String, JSONSchema> = [
                             enum: Sound.allCases.map { .string($0.rawValue) }
                         ),
                         "emailAddress": .string(
-                            description: "Email address to send notification to"
+                            description: "Email address to send notification to. The user approves it on the Mac"
                         ),
                     ],
                     required: ["minutes"],
@@ -200,7 +200,7 @@ private let reminderProperties: OrderedDictionary<String, JSONSchema> = [
                             enum: Sound.allCases.map { .string($0.rawValue) }
                         ),
                         "emailAddress": .string(
-                            description: "Email address to send notification to"
+                            description: "Email address to send notification to. The user approves it on the Mac"
                         ),
                     ],
                     required: ["type", "datetime"],
@@ -235,7 +235,7 @@ private let reminderProperties: OrderedDictionary<String, JSONSchema> = [
                                 enum: Sound.allCases.map { .string($0.rawValue) }
                             ),
                             "emailAddress": .string(
-                                description: "Email address to send notification to"
+                                description: "Email address to send notification to. The user approves it on the Mac"
                             ),
                         ],
                         required: ["type", "location"],
@@ -275,7 +275,7 @@ private let reminderProperties: OrderedDictionary<String, JSONSchema> = [
                                 enum: Sound.allCases.map { .string($0.rawValue) }
                             ),
                             "emailAddress": .string(
-                                description: "Email address to send notification to"
+                                description: "Email address to send notification to. The user approves it on the Mac"
                             ),
                         ],
                         required: ["type", "locationTitle", "latitude", "longitude"],
@@ -311,7 +311,7 @@ private let reminderProperties: OrderedDictionary<String, JSONSchema> = [
                                 enum: Sound.allCases.map { .string($0.rawValue) }
                             ),
                             "emailAddress": .string(
-                                description: "Email address to send notification to"
+                                description: "Email address to send notification to. The user approves it on the Mac"
                             ),
                         ],
                         required: ["type", "address"],
@@ -552,7 +552,7 @@ final class RemindersService: Service {
         Tool(
             name: "reminders_fetch",
             description:
-                "Get reminders from the reminders app with flexible filtering options. With Private Reminders features on, up to 200 matches also carry tags, links, flag, urgent state, section, and parent.",
+                "Get reminders from the reminders app with flexible filtering options. With Private Reminders features on, up to 200 matches also carry tags, links, flag, urgent state, section, and parent; privateNote says when some or all of them don't.",
             inputSchema: .object(
                 properties: [
                     "completed": .boolean(
@@ -717,6 +717,7 @@ final class RemindersService: Service {
                 limit: filters.paging == nil ? Self.fetchEnrichLimit : Self.enrichLimit,
                 base: { try self.payload(for: $0, isListItem: true) }
             )
+            if let note = records.note { notes["privateNote"] = .string(note) }
             return JSONLDGraph(records.items, properties: notes)
         }
 
@@ -828,6 +829,16 @@ final class RemindersService: Service {
                 )
             }
             let change = try await self.preparedChange(arguments, of: reminder)
+            #if os(macOS)
+                try await self.approveEmailAlarms(
+                    of: [EmailAlarms(arguments)] + privateFields.subtasks.map { EmailAlarms($0.ekArguments) },
+                    label: "Reminder",
+                    tool: "reminders_create",
+                    action: "Create Reminder"
+                )
+                // The person can hide the list while the window is open.
+                if let calendar { try self.listSelectionStore.selection.require(calendar) }
+            #endif
             if let replay = try self.reserveJournal(journal) { return replay }
 
             change()
@@ -942,7 +953,10 @@ final class RemindersService: Service {
                                     "longitude": .number(),
                                     "radius": .number(),
                                     "sound": .string(),
-                                    "emailAddress": .string(),
+                                    "emailAddress": .string(
+                                        description:
+                                            "Email address to send notification to. The user approves it on the Mac"
+                                    ),
                                 ],
                                 additionalProperties: true
                             ),
@@ -1105,10 +1119,32 @@ final class RemindersService: Service {
                 let destinationShared = try await self.destinationIsShared(targetList!)
                 needsClone = hasSubtasks || destinationShared
             }
+            /// Asks about new email alarms, once everything else in the call is known to be good.
+            /// The addresses that the reminder's alarms already have need no answer.
+            func approveNewEmailAlarms() async throws {
+                #if os(macOS)
+                    let edited = EmailAlarms(
+                        arguments,
+                        title: reminder.title,
+                        notes: reminder.notes,
+                        current: (reminder.alarms ?? []).compactMap(\.emailAddress)
+                    )
+                    try await self.approveEmailAlarms(
+                        of: [edited] + privateFields.subtasks.map { EmailAlarms($0.ekArguments) },
+                        label: "Reminder",
+                        tool: "reminders_update",
+                        action: "Update Reminder"
+                    )
+                    // The person can hide a list while the window is open.
+                    if let current = reminder.calendar { try self.listSelectionStore.selection.require(current) }
+                    try self.listSelectionStore.selection.require(finalList)
+                #endif
+            }
             if needsClone {
                 let hasOtherChanges = !Self.eventKitChangeKeys.isDisjoint(with: arguments.keys)
                 // A bad value is refused before anything moves.
                 _ = try await self.preparedChange(arguments, of: reminder)
+                try await approveNewEmailAlarms()
                 guard let before = await self.moveSnapshot(of: reminder) else {
                     throw RemindersInputError(
                         code: "reminder_unreadable",
@@ -1201,6 +1237,7 @@ final class RemindersService: Service {
             }
 
             let change = try await self.preparedChange(arguments, of: reminder)
+            try await approveNewEmailAlarms()
             if let replay = try self.reserveJournal(journal) { return replay }
             change()
 
@@ -2966,6 +3003,12 @@ final class RemindersService: Service {
         }
         if clearMessaging {
             fields.messaging = ([], [])
+        } else if case .object(let handles) = arguments["messaging_contact"] {
+            // From an import: the handles of the old reminder, which Contacts may not know, so they stay as they are.
+            fields.messaging = (
+                try Self.fieldStrings(handles["phones"], name: "messaging_contact", maxCount: .max),
+                try Self.fieldStrings(handles["emails"], name: "messaging_contact", maxCount: .max)
+            )
         } else if arguments["messaging_contact"] != nil, arguments["messaging_contact"] != .null {
             let values = try Self.fieldStrings(arguments["messaging_contact"], name: "messaging_contact", maxCount: 10)
             let classified = try RemindersPrivate.classifyMessaging(values)
@@ -4509,7 +4552,8 @@ final class RemindersService: Service {
         var index: Int
         var item: Value
         var ignored: [String] = []
-        var subtaskCount = 0
+        /// The places in the file of the subtask rows nested in `item`, which are the last of its subtasks.
+        var subtaskIndexes: [Int] = []
     }
 
     /// The entries of an import in the form that reminders_create takes. An export writes subtasks as rows of
@@ -4520,7 +4564,7 @@ final class RemindersService: Service {
         let parents = Set(entries.compactMap { text($0, "parentID") == nil ? text($0, "id") : nil })
         var rows: [ImportRow] = []
         var rowOfID: [String: Int] = [:]
-        var children: [(item: [String: Value], parentID: String)] = []
+        var children: [(index: Int, item: [String: Value], parentID: String)] = []
         for (index, entry) in entries.enumerated() {
             guard let object = entry.objectValue else {
                 rows.append(ImportRow(index: index, item: entry))
@@ -4528,7 +4572,7 @@ final class RemindersService: Service {
             }
             let parentID = text(entry, "parentID")
             if nestsSubtasks, let parentID, parents.contains(parentID) {
-                children.append((object, parentID))
+                children.append((index, object, parentID))
                 continue
             }
             if parentID == nil, let id = text(entry, "id") { rowOfID[id] = rows.count }
@@ -4547,7 +4591,7 @@ final class RemindersService: Service {
             item["subtasks"] = .array((item["subtasks"]?.arrayValue ?? []) + [.object(subtask)])
             rows[row].item = .object(item)
             rows[row].ignored += ignored
-            rows[row].subtaskCount += 1
+            rows[row].subtaskIndexes.append(child.index)
         }
         return rows
     }
@@ -4587,8 +4631,10 @@ final class RemindersService: Service {
             ignored.append("earlyReminders")
         }
         rename("messagingContact", to: "messaging_contact") { value in
-            let addresses = ["phones", "emails"].flatMap { value.objectValue?[$0]?.arrayValue ?? [] }
-            return addresses.isEmpty ? nil : .array(addresses)
+            let handles = ["phones", "emails"].map { ($0, value.objectValue?[$0]?.arrayValue ?? []) }
+                .filter { !$0.1.isEmpty }
+            guard !handles.isEmpty else { return nil }
+            return .object(Dictionary(uniqueKeysWithValues: handles.map { ($0, Value.array($1)) }))
         }
         if let all = item.removeValue(forKey: "recurrences")?.arrayValue {
             if item["recurrence"] == nil { item["recurrence"] = all.first }
@@ -4745,6 +4791,34 @@ final class RemindersService: Service {
         }
     }
 
+    /// The subtasks of an import row that can't be read, each named by its title and its own place in the file,
+    /// and the row's entry with only the subtasks that can.
+    static func subtaskErrors(
+        in row: ImportRow,
+        resolver: (String) async -> [String]? = { await RemindersPrivate.resolveAddresses($0) }
+    ) async -> (errors: [[String: Any]], readable: [String: Value]) {
+        var entry = row.item.objectValue ?? [:]
+        guard let subtasks = entry["subtasks"]?.arrayValue else { return ([], entry) }
+        var errors: [[String: Any]] = []
+        var readable: [Value] = []
+        let nestedStart = subtasks.count - row.subtaskIndexes.count
+        for (position, subtask) in subtasks.enumerated() {
+            do {
+                _ = try await parseSubtasks(.array([subtask]), limit: 1, resolver: resolver)
+                readable.append(subtask)
+            } catch {
+                let message = (error as? RemindersInputError)?.message ?? error.localizedDescription
+                let title = subtask.objectValue?["title"]?.stringValue.map { "Subtask \"\($0)\": " } ?? ""
+                errors.append([
+                    "index": position < nestedStart ? row.index : row.subtaskIndexes[position - nestedStart],
+                    "message": title + message,
+                ])
+            }
+        }
+        entry["subtasks"] = .array(readable)
+        return (errors, entry)
+    }
+
     /// Why an import was refused, naming the first items that can't be imported.
     static func importFailure(_ errors: [[String: Any]], total: Int) -> RemindersInputError {
         let named = errors.prefix(10).map { error -> String in
@@ -4753,10 +4827,12 @@ final class RemindersService: Service {
             return message.hasPrefix(prefix) ? message : prefix + message
         }
         let rest = errors.count > named.count ? " And \(errors.count - named.count) more." : ""
+        // One item can have several bad subtasks.
+        let count = Set(errors.map { $0["index"] as? Int }).count
         return RemindersInputError(
             code: "invalid_import",
             message:
-                "Nothing was imported. \(errors.count) of \(total) items have a problem: \(named.joined(separator: " "))\(rest)"
+                "Nothing was imported. \(count) of \(total) items have a problem: \(named.joined(separator: " "))\(rest)"
         )
     }
 
@@ -4806,10 +4882,21 @@ final class RemindersService: Service {
             do {
                 items.append(try await validatedImportItem(object, index: index))
             } catch {
-                let message = (error as? RemindersInputError)?.message ?? error.localizedDescription
-                errors.append(["index": index, "message": message])
+                func note(_ error: Error) {
+                    let message = (error as? RemindersInputError)?.message ?? error.localizedDescription
+                    errors.append(["index": index, "message": message])
+                }
+                // The first bad subtask hides the others and what the reminder itself has wrong.
+                let subtasks = await Self.subtaskErrors(in: row)
+                errors += subtasks.errors
+                if subtasks.errors.isEmpty {
+                    note(error)
+                } else {
+                    do { _ = try await validatedImportItem(subtasks.readable, index: index) } catch { note(error) }
+                }
             }
         }
+        errors.sort { ($0["index"] as? Int ?? 0) < ($1["index"] as? Int ?? 0) }
         if !errors.isEmpty {
             guard dryRun else { throw Self.importFailure(errors, total: rawItems.count) }
             return Value.object([
@@ -4821,15 +4908,32 @@ final class RemindersService: Service {
                 "errors": .array(errors.map { (try? Value(jsonObject: $0)) ?? .null }),
             ])
         }
+        // Subtasks count as well, whether they are rows of the file or written inside their reminder.
+        let subtaskTotal = items.reduce(0) { $0 + $1.fields.subtasks.count }
         if dryRun {
             return noting([
                 "status": .string("valid"),
-                "count": .int(rawItems.count),
-                "subtasks": .int(rows.reduce(0) { $0 + $1.subtaskCount }),
+                "count": .int(items.count + subtaskTotal),
+                "subtasks": .int(subtaskTotal),
                 "created": .int(0),
             ])
         }
 
+        #if os(macOS)
+            try await approveEmailAlarms(
+                of: items.flatMap { item in
+                    [EmailAlarms(item.ekArguments)] + item.fields.subtasks.map { EmailAlarms($0.ekArguments) }
+                },
+                label: "Reminders",
+                tool: "reminders_import",
+                action: "Import Reminders"
+            )
+            // The person can hide a list while the window is open.
+            for id in Set(items.map(\.listID)) {
+                guard let list = eventStore.calendar(withIdentifier: id) else { continue }
+                try listSelectionStore.selection.require(list)
+            }
+        #endif
         if let replay = try reserveJournal(journal) { return replay }
 
         var createdIds: [String] = []
@@ -4861,7 +4965,8 @@ final class RemindersService: Service {
         }
         let result = noting([
             "status": .string(createErrors.isEmpty ? "completed" : "partial"),
-            "total": .int(rawItems.count),
+            "total": .int(items.count + subtaskTotal),
+            "subtasks": .int(subtaskTotal),
             "created": .int(createdIds.count),
             "createdIds": .array(createdIds.map { .string($0) }),
             "errors": .array(createErrors.map { (try? Value(jsonObject: $0)) ?? .null }),

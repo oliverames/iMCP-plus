@@ -27,10 +27,10 @@ description: Search Apple Music, control playback, and build and tidy playlists 
 ## Build a playlist
 
 1. Call `music_playlists_list`. Music allows two playlists with one name, so check that it doesn't exist yet.
-2. Call `music_playlist_create`, and keep the ID it returns.
+2. Call `music_playlist_create`, and keep the ID it returns. If the status is `pending`, make the same call again in a minute for the ID; within 10 minutes that doesn't make a second playlist, unless the note says that Apple Music hasn't confirmed it. Then look for it with `music_playlists_list` first.
 3. Find each song with `music_catalog_search`. Check the artist, album and version, because live, remastered and karaoke versions look alike.
 4. Call `music_playlist_add_tracks` with `catalogIDs` from the search. Songs that Music already has go in `trackIDs`.
-5. Read it back with `music_playlist_tracks`. A song that is `pending` can take a while to show up, so don't add it again.
+5. Read it back with `music_playlist_tracks`. A song that is `pending` can take a while to show up, so don't add it again. A song marked `failed` wasn't added, and can be sent again.
 
 A song in a playlist is not a song in the library. Don't call `music_library_add` to build a playlist. Use it only when the user wants the song in the library.
 
@@ -47,7 +47,10 @@ A song in a playlist is not a song in the library. Don't call `music_library_add
 - `music_library_tracks` lists songs only, not music videos or podcasts, and `music_library_remove` by date selects songs only. A date has to be a full ISO 8601 date or time.
 - Only playlists that the user filled can change. Smart playlists, and those that Music manages, are refused.
 - Reordering and replacing copy the songs after the change back in, so Music shows them as added now.
+- Reordering, replacing and removing duplicates stop when they find that the playlist changed, such as when a song syncs in. No song is lost, but the error says if some are now in the playlist twice. Read it, and ask the user before you take any out.
+- Moving a playlist out of its folder stops, and keeps the original, if the playlist changed while it was copied.
 - `music_playlist_replace_track` keeps the old song when it can't tell that the new entry is the one asked for (`matchedByPlace`). Both are then in the playlist: read it, and ask the user which one goes.
+- If the tools that change playlists or the library aren't listed, "Allow tools that make changes" for Music or this client's access is off. The `access` skill says which one it is.
 - Turning off "Allow tools that make changes" stops a change that is still under way. Songs that were already sent stay.
 - Catalog songs need an Apple Music subscription with Sync Library on.
 - If the result and a later read disagree, trust the later read.

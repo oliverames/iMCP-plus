@@ -250,6 +250,56 @@ final class MusicPlaylistWritesTests: XCTestCase {
         XCTAssertNil(value.objectValue?["alreadyCreated"])
     }
 
+    /// Apple Music made it, and Music didn't show it in time. The same call must not make a second one.
+    func testACreateThatMusicNeverShowedIsNotMadeAgain() async throws {
+        actor Shown {
+            var id: String?
+            func set(_ id: String?) { self.id = id }
+        }
+        let shown = Shown()
+        let creations = MusicCreations(patience: .seconds(5), defaults: defaults) { _, _ in await shown.id }
+        let request = MusicCreations.Request(kind: "playlist", name: "Mix", folderID: nil)
+        let first = try await creations.create(request) { throw MusicPlaylistWriteError.notShownYet("cloud ID p.1") }
+        XCTAssertEqual(first.objectValue?["status"], "pending")
+        try await Task.sleep(for: .milliseconds(50))
+        let again: @Sendable () async throws -> Value = {
+            XCTFail("A second playlist was made.")
+            return [:]
+        }
+        // Past the two minutes that one whose fate isn't known gets.
+        let later = try await creations.create(request, now: Date() + 300, make: again)
+        XCTAssertEqual(later.objectValue?["status"], "pending")
+        await shown.set("ID1")
+        let found = try await creations.create(request, now: Date() + 300, make: again)
+        XCTAssertEqual(found.objectValue?["id"], "ID1")
+        // Once it was found and is gone again, the person deleted it.
+        await shown.set(nil)
+        let fresh = try await creations.create(request, now: Date() + 300) { ["id": "ID2"] }
+        XCTAssertEqual(fresh.objectValue?["id"], "ID2")
+    }
+
+    /// The answer was lost, so it may have been made: look for it first, and make it only once it had time to show.
+    func testACreateWithoutAnAnswerIsLookedForFirst() async throws {
+        let creations = MusicCreations(patience: .seconds(5), defaults: defaults) { _, _ in nil }
+        let request = MusicCreations.Request(kind: "playlist", name: "Mix", folderID: nil)
+        do {
+            _ = try await creations.create(request) { throw MusicPlaylistWriteError.unconfirmed("timed out") }
+            XCTFail("The failure must reach the caller.")
+        } catch {}
+        try await Task.sleep(for: .milliseconds(50))
+        let soon = try await creations.create(request) {
+            XCTFail("A second playlist was made.")
+            return [:]
+        }
+        XCTAssertEqual(soon.objectValue?["status"], "pending")
+        // It can be made again later, so the note doesn't promise otherwise.
+        let note = try XCTUnwrap(soon.objectValue?["note"]?.stringValue)
+        XCTAssertTrue(note.contains("music_playlists_list"), note)
+        XCTAssertFalse(note.contains("won't make a second one"), note)
+        let later = try await creations.create(request, now: Date() + 200) { ["id": "ID2"] }
+        XCTAssertEqual(later.objectValue?["id"], "ID2")
+    }
+
     func testADryRunTokenWorksOnceAndExpires() async {
         let tokens = MusicLibraryRemoval.Tokens()
         let listed = MusicLibraryRemoval.Listed(trackIDs: ["A", "B"], onlyInPlaylists: true)
@@ -602,6 +652,27 @@ final class MusicPlaylistWritesTests: XCTestCase {
         XCTAssertEqual(value.objectValue?["jobID"], "abcd1234")
     }
 
+    /// Two adds of the same songs at the same moment: one sends them, and the other hears which job does.
+    func testTwoAddsAtOnceSendASongOnce() async {
+        let songs = MusicCatalogAdd.InFlightSongs()
+        let ids = ["1", "2", "3"]
+        let results = await withTaskGroup(of: (job: String, send: [String], waiting: [String: String]).self) { group in
+            for job in ["a", "b"] {
+                group.addTask {
+                    let split = await songs.reserve(ids, playlistID: "P", counts: [:], jobID: job)
+                    let waiting = split.waiting.map { ($0.0, $0.1.jobID) }
+                    return (job, split.send, Dictionary(uniqueKeysWithValues: waiting))
+                }
+            }
+            return await group.reduce(into: []) { $0.append($1) }
+        }
+        let sender = results.first { !$0.send.isEmpty }
+        let other = results.first { $0.send.isEmpty }
+        XCTAssertEqual(sender?.send, ids)
+        XCTAssertEqual(sender?.waiting, [:])
+        XCTAssertEqual(other?.waiting, ["1": sender?.job, "2": sender?.job, "3": sender?.job].compactMapValues { $0 })
+    }
+
     /// A job's answer lists no song on its way, which used to end the replacement with an error (#102).
     func testAReplacementWaitsForASongThatARunningJobAdds() throws {
         let job = MusicCatalogAdd.Job(
@@ -698,6 +769,14 @@ final class MusicPlaylistWritesTests: XCTestCase {
             "A"
         )
         XCTAssertNil(MusicPlaylistScripts.wakeTarget(of: MusicPlaylistScripts.trackIDs(playlistID: "A")))
+        // Waking iCloud edits the playlist's description, which an add of only catalog songs has no need for.
+        XCTAssertEqual(
+            MusicPlaylistScripts.wakeTarget(of: MusicPlaylistScripts.addTracks(playlistID: "A", trackIDs: ["T"])),
+            "A"
+        )
+        XCTAssertNil(
+            MusicPlaylistScripts.wakeTarget(of: MusicPlaylistScripts.addTracks(playlistID: "A", trackIDs: []))
+        )
         XCTAssertNil(
             MusicPlaylistScripts.wakeTarget(of: MusicPlaylistScripts.createPlaylist(name: "A", description: ""))
         )
@@ -768,22 +847,61 @@ final class MusicPlaylistWritesTests: XCTestCase {
         XCTAssertEqual(exact.song["trackID"], "T")
     }
 
+    /// A GET goes out before each request, and the switch can be turned off while it is under way.
     func testTurningWritesOffStopsTheRequestsNotYetSent() async {
         let ids = (0 ..< 60).map(String.init)
-        var asked = 0
-        var sent: [String] = []
+        var areWritesOn = true
+        var methods: [String] = []
+        var requests = MusicCatalogAdd.Requests()
         do {
-            try await MusicCloudLibrary.inRequests(ids) { _ in
-                asked += 1
-                if asked == 2 { throw MusicPlaylistWriteError.writesTurnedOff }
-            } send: {
-                sent += $0
+            try await MusicCloudLibrary.appendToPlaylist(ids, cloudPlaylistID: "p.1") { songs in
+                try requests.willSend(songs) {
+                    if !areWritesOn { throw MusicPlaylistWriteError.writesTurnedOff }
+                }
+            } load: { request in
+                methods.append(request.httpMethod ?? "")
+                if methods.count == 3 { areWritesOn = false }
+                return Data()
             }
             XCTFail("The stop must reach the caller.")
         } catch {
             XCTAssertEqual(error as? MusicPlaylistWriteError, .writesTurnedOff)
         }
-        XCTAssertEqual(sent, Array(ids.prefix(25)))
+        XCTAssertEqual(methods, ["GET", "POST", "GET"])
+        XCTAssertEqual(requests.taken, Set(ids.prefix(25)))
+        XCTAssertEqual(requests.unanswered, [])
+    }
+
+    /// When a later request fails, its songs and the ones after it aren't reported as taken by Apple Music.
+    func testSongsThatWereNeverSentAreReportedAsFailed() async {
+        func add(_ count: Int, failingWith failure: URLError.Code) async -> [MusicCatalogAdd.Song] {
+            var songs = (0 ..< count).map { MusicCatalogAdd.Song(catalogID: String($0)) }
+            var requests = MusicCatalogAdd.Requests()
+            var posts = 0
+            do {
+                try await MusicCloudLibrary.appendToPlaylist(songs.map(\.catalogID), cloudPlaylistID: "p.1") {
+                    requests.willSend($0) {}
+                } load: { request in
+                    if request.httpMethod == "POST" { posts += 1 }
+                    if posts == 2 { throw URLError(failure) }
+                    return Data()
+                }
+                XCTFail("The failure must reach the caller.")
+            } catch {
+                requests.stop(&songs, error: "no", refused: MusicCloudLibrary.isRefusal(error))
+            }
+            return songs
+        }
+        let unsent = await add(30, failingWith: .notConnectedToInternet)
+        XCTAssertEqual(unsent.map { $0.error == nil }, (0 ..< 30).map { $0 < 25 })
+        XCTAssertTrue(unsent.prefix(25).allSatisfy(\.isAwaited))
+
+        // Without an answer, the second request's songs can still arrive. The third request never went out.
+        let lost = await add(60, failingWith: .networkConnectionLost)
+        XCTAssertEqual(lost.map(\.isUnconfirmed), (0 ..< 60).map { (25 ..< 50).contains($0) })
+        XCTAssertEqual(lost.map(\.isAwaited), (0 ..< 60).map { $0 < 50 })
+        let note = lost[25].value(finished: true).objectValue?["note"]?.stringValue
+        XCTAssertEqual(note?.contains("didn't confirm"), true)
     }
 
     func testOnlyReadingScriptsRunWithoutTheWriteSwitch() {
@@ -797,25 +915,81 @@ final class MusicPlaylistWritesTests: XCTestCase {
 
     /// A rebuild that has to be taken back deletes its own copies and leaves a song another device added.
     func testARebuildTakesBackOnlyItsOwnCopies() throws {
-        guard NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.apple.Music") != nil else {
-            throw XCTSkip("Music isn't installed")
-        }
+        let original = ["A", "B", "C"]
         func positions(_ current: [String], copied: [String]) throws -> [String] {
-            let script = try XCTUnwrap(NSAppleScript(source: MusicPlaylistScripts.source))
-            let call = NSAppleScript.Subroutine(
-                "copiedpositions",
-                [.strings(current), .string("3"), .strings(copied)]
+            MusicPlaylistResults.strings(
+                ofList: try runHandler("copiedpositions", [.strings(current), .strings(original), .strings(copied)])
             )
-            var errorInfo: NSDictionary?
-            let answer = script.executeAppleEvent(call.event(), error: &errorInfo)
-            XCTAssertNil(errorInfo)
-            return MusicPlaylistResults.strings(ofList: answer)
         }
         XCTAssertEqual(try positions(["A", "B", "C", "C", "NEW", "B"], copied: ["C", "B"]), ["6", "4"])
         // One copy wasn't made: the song that arrived makes the count right, but stays.
         XCTAssertEqual(try positions(["A", "B", "C", "C", "NEW"], copied: ["C", "B"]), ["4"])
         // The original tracks are never among them.
         XCTAssertEqual(try positions(["A", "B", "C"], copied: ["C", "B"]), [])
+        // A song that synced in at the front moved the original C to where a copy of it would be.
+        XCTAssertEqual(try positions(["NEW", "A", "B", "C", "B", "A"], copied: ["C", "B", "A"]), [])
+    }
+
+    /// Giving up on a step that follows a change would leave the playlist half changed.
+    func testStepsAfterAChangeWaitForTheirTurn() async throws {
+        let release = DispatchSemaphore(value: 0)
+        NSAppleScript.executionQueue.async { release.wait() }
+        DispatchQueue.global().asyncAfter(deadline: .now() + 0.5) { release.signal() }
+        let answer = try await NSAppleScript.$queueWaitLimit.withValue(0.05) {
+            try await MusicService.shared.afterChange("The playlist was changed") {
+                try await NSAppleScript.execute("return 2").int32Value
+            }
+        }
+        XCTAssertEqual(answer, 2)
+        do {
+            try await MusicService.shared.afterChange("The playlist was changed") {
+                throw NSAppleScript.QueueBusyError()
+            }
+            XCTFail("the error was lost")
+        } catch {
+            XCTAssertTrue(error.localizedDescription.hasPrefix("The playlist was changed"), "\(error)")
+        }
+    }
+
+    /// Without an answer Music may be playing, so it must not be quit.
+    func testMusicStaysOpenWhenAnotherScriptHoldsTheQueue() async {
+        let release = DispatchSemaphore(value: 0)
+        NSAppleScript.executionQueue.async { release.wait() }
+        let isPlaying = await NSAppleScript.$queueWaitLimit.withValue(0.05) { await MusicService.isPlaying() }
+        release.signal()
+        XCTAssertTrue(isPlaying)
+    }
+
+    /// A copy that holds a song the person added isn't deleted.
+    func testOnlyACopyWithNothingAddedCanBeDeleted() {
+        XCTAssertTrue(MusicService.isPart([], of: ["A", "B"]))
+        XCTAssertTrue(MusicService.isPart(["A", "C"], of: ["A", "B", "C"]))
+        XCTAssertFalse(MusicService.isPart(["A", "B", "NEW"], of: ["A", "B"]))
+        XCTAssertFalse(MusicService.isPart(["A", "B", "A"], of: ["A", "B"]))
+    }
+
+    /// Waking iCloud puts the old text back only if nobody changed it meanwhile, in capitals too.
+    func testAnEditMadeWhileICloudWakesIsKept() throws {
+        func isSame(_ text: String, _ other: String) throws -> Bool {
+            try runHandler("sametext", [.string(text), .string(other)]).booleanValue
+        }
+        XCTAssertTrue(try isSame("Road trip ", "Road trip "))
+        XCTAssertFalse(try isSame("Road trip", "Road trip "))
+        XCTAssertFalse(try isSame("Road Trip ", "Road trip "))
+    }
+
+    /// Runs one of the script's handlers that ask Music nothing.
+    private func runHandler(_ name: String, _ parameters: [NSAppleScript.Subroutine.Parameter]) throws
+        -> NSAppleEventDescriptor
+    {
+        guard NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.apple.Music") != nil else {
+            throw XCTSkip("Music isn't installed")
+        }
+        let script = try XCTUnwrap(NSAppleScript(source: MusicPlaylistScripts.source))
+        var errorInfo: NSDictionary?
+        let answer = script.executeAppleEvent(NSAppleScript.Subroutine(name, parameters).event(), error: &errorInfo)
+        XCTAssertNil(errorInfo)
+        return answer
     }
 
     func testANewPlaylistIsToldFromOthersOfItsName() {

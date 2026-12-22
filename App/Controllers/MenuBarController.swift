@@ -52,7 +52,11 @@ final class MenuBarController: NSObject {
 
     func updateIcon(isOn: Bool) {
         self.isOn = isOn
-        statusItem?.button?.image = NSImage(named: "MenuIcon-\(isOn ? "On" : "Off")")
+        guard let button = statusItem?.button else { return }
+        button.image = NSImage(named: "MenuIcon-\(isOn ? "On" : "Off")")
+        button.toolTip = isOn ? "iMCP+ is on" : "iMCP+ is off"
+        button.setAccessibilityLabel("iMCP+")
+        button.setAccessibilityValue(isOn ? "On" : "Off")
     }
 
     var isShown: Bool { panel?.isVisible == true }

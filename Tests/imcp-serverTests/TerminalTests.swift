@@ -240,10 +240,12 @@ final class TerminalServiceTests: XCTestCase {
 
     private final class Confirmer: OutboundConfirming, @unchecked Sendable {
         var answer = OutboundConfirmationAnswer.declined
+        var whileOpen: () -> Void = {}
         private(set) var requests: [OutboundConfirmationRequest] = []
 
         func confirm(_ request: OutboundConfirmationRequest) async -> OutboundConfirmationAnswer {
             requests.append(request)
+            whileOpen()
             return answer
         }
     }
@@ -341,6 +343,24 @@ final class TerminalServiceTests: XCTestCase {
         XCTAssertEqual(run?.inheritsPermissions, false)
     }
 
+    func testAnApprovedRunStopsWhenWritesAreTurnedOffWhileTheWindowIsOpen() async throws {
+        for arguments: [String: Value] in [["file": "x"], ["file": "x", "run_in_background": true]] {
+            let (service, helper, confirmer, defaults) = try makeService([writer])
+            ServiceWrites.setEnabled(true, serviceID: service.serviceID, defaults: defaults)
+            confirmer.answer = .approved
+            confirmer.whileOpen = {
+                ServiceWrites.setEnabled(false, serviceID: service.serviceID, defaults: defaults)
+            }
+            let tool = try XCTUnwrap(service.tools.first { $0.name == "terminal_write" })
+            do {
+                _ = try await tool.callAsFunction(arguments)
+                XCTFail("The run went ahead after writes were turned off")
+            } catch is WritesDisabledError {}
+            let runs = await helper.runs
+            XCTAssertTrue(runs.isEmpty)
+        }
+    }
+
     /// A background run is approved like any other, answers with a job at once, and keeps its result
     /// for terminal_job.
     func testABackgroundRunIsApprovedFirstAndReadLater() async throws {
@@ -372,6 +392,72 @@ final class TerminalServiceTests: XCTestCase {
         // The argument is iMCP+'s own and never reaches the program.
         let run = await helper.runs.first
         XCTAssertEqual(run?.arguments, ["x"])
+    }
+
+    /// The helper doesn't stop a command when its caller goes away, so the run has to stay readable.
+    func testARunWhoseCallerLeftCanStillBeRead() async throws {
+        let (folder, path) = try makeFolder()
+        FileManager.default.createFile(atPath: path + "/x", contents: Data())
+        let defaults = try XCTUnwrap(TestDefaults.suite(named: "TerminalTests.\(UUID().uuidString)"))
+        let store = TerminalToolStore(defaults: defaults)
+        try store.save(reader)
+        let running = expectation(description: "The command started.")
+        let (gate, release) = AsyncStream<Void>.makeStream()
+        let service = TerminalService(
+            store: store,
+            transport: { request in
+                if request.operation == .resolve { return TerminalResponse(path: request.program) }
+                running.fulfill()
+                for await _ in gate {}
+                return TerminalResponse(
+                    result: TerminalResult(
+                        exitCode: 0,
+                        output: "late",
+                        errorOutput: "",
+                        truncated: false,
+                        timedOut: false
+                    )
+                )
+            },
+            confirmer: Confirmer(),
+            home: "/Users/someone",
+            roots: Folders(roots: [folder])
+        )
+        let tool = try XCTUnwrap(service.tools.first { $0.name == "terminal_read" })
+        let jobs = try XCTUnwrap(service.tools.first { $0.name == "terminal_job" })
+        func list(for client: String) async throws -> [Value] {
+            try await ToolCallContext.$clientName.withValue(client) {
+                try await jobs.callAsFunction([:]).objectValue?["runs"]?.arrayValue ?? []
+            }
+        }
+        let client = UUID().uuidString
+        let call = Task {
+            try await ToolCallContext.$clientName.withValue(client) {
+                try await tool.callAsFunction(["file": .string(path + "/x")])
+            }
+        }
+        await fulfillment(of: [running], timeout: 5)
+        call.cancel()
+        do {
+            _ = try await call.value
+            XCTFail("The cancelled call returned a result.")
+        } catch is CancellationError {}
+
+        let runs = try await list(for: client)
+        XCTAssertEqual(runs.count, 1)
+        XCTAssertEqual(runs.first?.objectValue?["status"], "running")
+        let others = try await list(for: UUID().uuidString)
+        XCTAssertTrue(others.isEmpty)
+
+        release.finish()
+        let id = try XCTUnwrap(runs.first?.objectValue?["job_id"])
+        var job: [String: Value] = [:]
+        for _ in 0 ..< 200 {
+            job = try await jobs.callAsFunction(["job_id": id]).objectValue ?? [:]
+            if job["status"] != "running" { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertEqual(job["output"], "late")
     }
 
     /// The longest time limit is a setting, and a tool saved with a longer one is held to it.

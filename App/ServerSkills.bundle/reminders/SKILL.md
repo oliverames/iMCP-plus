@@ -49,6 +49,7 @@ Tags, rich links, flag and urgent state, sections, assignment, early reminders, 
 - `assign` takes a sharee_id from `reminders_sharees`, an address, a name, or `me`. `me` works on a list the user owns; if it is refused on someone else's list, ask which person they are and pass that sharee_id. `messaging_contact` takes a phone number, an email, a name from Contacts, or a contact's identifier from `contacts_search`. When several contacts share a name the call is refused with their identifiers: ask the user which one.
 - `section`, `section_id`, or `new_section` puts the reminder in a section of its list. With `smart_list` or `smart_list_id` beside it, the section is one of that custom smart list's; the smart list alone is refused, since it only says where the section is. `reminders_sections` can also create an empty section in a smart list; renaming or deleting one is done in Reminders.
 - On an update, `alarm` changes only the time alarms, the location alarm argument only the location alarms, and `alarms` replaces every alarm.
+- An alarm with an `emailAddress` can send the reminder to that address, so the user approves it in a window on the Mac, for `reminders_create`, `reminders_update`, and `reminders_import`. Add one only when they ask for it. An address that the reminder's alarms already have isn't asked about again.
 - For a location alarm, check the address with `reminders_resolve_location` first. "Home" is a label, not an address: ask the user for the address.
 - Share only with the list's owner inviting: `reminders_list_sharing` asks the person on the Mac every time.
 
@@ -65,7 +66,7 @@ A write can save part of the change and then fail. The result then carries `part
 3. `subtasks` in the result gives the `identifier` of every subtask that was created, finished or not. A subtask it or the read lists already exists: change it with `reminders_update` on that subtask's own `identifier`. Never send it again in `subtasks`, because every item there adds a new subtask.
 4. Tell the user what was saved and what was not.
 
-`reminders_import` reports this as `status` `partial`, with the failed items in `errors` and what was made in `createdIds`. Import only the items that are missing, never the whole file again. An import with an item that can't be read is refused before anything is created; `dry_run` lists every such item.
+`reminders_import` reports this as `status` `partial`, with the failed items in `errors` and what was made in `createdIds`. Import only the items that are missing, never the whole file again. An import with an item that can't be read is refused before anything is created; `dry_run` lists every such item, and names a bad subtask by its title and its own row. `count`, `total`, and `created` include subtasks, and `subtasks` says how many of them there are.
 
 A long export comes in parts: while `truncated` is true, call again with `offset` set to `nextOffset`, and join the parts before an import so subtasks stay with their reminders.
 

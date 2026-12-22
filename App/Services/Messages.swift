@@ -544,7 +544,8 @@ final class MessageService: NSObject, Service, NSOpenSavePanelDelegate {
                 Use it whenever the user should look at a message first. It sends nothing itself. \
                 Takes the same destination and text as messages_send. Call it once for each message, and again for a new wording. \
                 The user sends it by pressing Send on the card, so don't ask them to type that they approve, and don't call messages_send for the same message. \
-                If they say the card has no Send button, or agree in the chat instead, call messages_send.
+                If they say the card has no Send button, or agree in the chat instead, call messages_send. \
+                canSend false means that this client can't send messages now, and status says why.
                 """,
             inputSchema: .object(
                 properties: [
@@ -571,24 +572,41 @@ final class MessageService: NSObject, Service, NSOpenSavePanelDelegate {
             let request = try SendRequest(arguments: arguments)
             let chat = try self.chatDetails(for: request)
             let target = try Self.resolvedTarget(for: request, chat: chat)
-            let (id, key) = await self.drafts.add(request, target: target)
-            ToolCallContext.viewData?.set("draft", ["id": .string(id), "key": .string(key)])
             var recipient: [String: Value] = ["@id": .string(target.recipient)]
             let names: MessagesContactNames? = MessagesContactNames.isAuthorized ? .shared : nil
             if case .recipient(let handle, _) = request.destination, let name = names?.name(for: handle) {
                 recipient["name"] = .string(name)
             }
             var result: [String: Value] = [
-                "status": "Not sent. The user can send it with the card's Send button.",
-                "draftId": .string(id),
                 "recipient": .object(recipient),
                 "service": .string(target.service),
                 "text": .string(request.text),
             ]
+            if let obstacle = self.cardSendObstacle {
+                result["status"] = .string("Not sent. This card has no Send button, because \(obstacle).")
+                result["canSend"] = false
+            } else {
+                let (id, key) = await self.drafts.add(request, target: target)
+                ToolCallContext.viewData?.set("draft", ["id": .string(id), "key": .string(key)])
+                result["status"] = "Not sent. The user can send it with the card's Send button."
+                result["draftId"] = .string(id)
+            }
             Self.addConversationName(of: request, chat: chat, to: &result)
             Self.addServiceReason(serviceReason, to: &result)
             return result
         }
+    }
+
+    /// Why the Send button of a draft's card wouldn't work for this client, or `nil` when it would.
+    /// The button calls `messages_send_draft`, which makes changes, while drafting only reads.
+    private var cardSendObstacle: String? {
+        guard areWritesEnabled(defaults: defaults) else {
+            return "\"Allow tools that make changes\" is off in iMCP+'s Messages settings"
+        }
+        if let offered = ToolCallContext.offeredToolNames, !offered.contains("messages_send_draft") {
+            return "iMCP+ doesn't let this client send messages"
+        }
+        return nil
     }
 
     /// The conversation a draft was for is no longer the one its card showed.
@@ -601,6 +619,7 @@ final class MessageService: NSObject, Service, NSOpenSavePanelDelegate {
     /// Sends `request` once `confirmer` approves it. `shown` is what a draft's card named, when there is one.
     private func sendApproved(
         _ request: SendRequest,
+        tool: String,
         shown: SendTarget? = nil,
         serviceReason: String? = nil,
         confirmer: any OutboundConfirming
@@ -616,11 +635,15 @@ final class MessageService: NSObject, Service, NSOpenSavePanelDelegate {
                 Self.confirmation(
                     for: request,
                     target: target,
+                    chat: approvedChat,
+                    contactName: MessagesContactNames.lookup,
                     clientName: ToolCallContext.clientName
                 ),
                 serviceReason: serviceReason
             ),
+            tool: tool,
             confirmer: confirmer,
+            areWritesEnabled: { self.areWritesEnabled(defaults: self.defaults) },
             deliver: { request in
                 try await self.deliver(request, approvedChat: approvedChat)
             },
@@ -710,6 +733,7 @@ final class MessageService: NSObject, Service, NSOpenSavePanelDelegate {
             let (arguments, serviceReason) = self.resolvingAutomaticService(arguments)
             return try await self.sendApproved(
                 try SendRequest(arguments: arguments),
+                tool: "messages_send",
                 serviceReason: serviceReason,
                 confirmer: self.confirmer
             )
@@ -749,6 +773,7 @@ final class MessageService: NSObject, Service, NSOpenSavePanelDelegate {
             do {
                 let result = try await self.sendApproved(
                     draft.request,
+                    tool: "messages_send_draft",
                     shown: draft.target,
                     confirmer: preapproved ? ApprovedOnCard() : self.confirmer
                 )
@@ -756,7 +781,7 @@ final class MessageService: NSObject, Service, NSOpenSavePanelDelegate {
                 return result
             } catch {
                 let unsent =
-                    error is OutboundConfirmationError || error is DraftChanged
+                    error is OutboundConfirmationError || error is WritesDisabledError || error is DraftChanged
                     || (error as? SendError)?.isCertainlyUnsent == true
                 await self.drafts.finish(id, mayHaveSent: !unsent)
                 throw error
@@ -813,11 +838,20 @@ final class MessageService: NSObject, Service, NSOpenSavePanelDelegate {
             try await self.automationCheck()
             var result = try await self.confirmer.approve(
                 Self.explaining(
-                    Self.confirmation(for: request, target: target, clientName: ToolCallContext.clientName),
+                    Self.confirmation(
+                        for: request,
+                        target: target,
+                        chat: approvedChat,
+                        contactName: MessagesContactNames.lookup,
+                        clientName: ToolCallContext.clientName
+                    ),
                     serviceReason: serviceReason
                 )
             ) {
-                try await self.deliverAttachment(request, approvedChat: approvedChat)
+                guard self.areWritesEnabled(defaults: self.defaults) else {
+                    throw WritesDisabledError(tool: "messages_send_attachment")
+                }
+                return try await self.deliverAttachment(request, approvedChat: approvedChat)
             }
             Self.addServiceReason(serviceReason, to: &result)
             Self.addConversationName(of: request.destinationRequest, chat: approvedChat, to: &result)
@@ -1572,7 +1606,7 @@ final class MessageService: NSObject, Service, NSOpenSavePanelDelegate {
         }
     }
 
-    private enum DatabaseAccessError: LocalizedError {
+    private enum DatabaseAccessError: LocalizedError, DeclinableError {
         case noBookmarkFound
         case securityScopeAccessFailed
         case invalidParticipants
@@ -1582,6 +1616,10 @@ final class MessageService: NSObject, Service, NSOpenSavePanelDelegate {
         case invalidFileSelected
         case fileNotReadable
         case queryFailed(String)
+
+        var isDeclined: Bool {
+            if case .userDeclinedAccess = self { true } else { false }
+        }
 
         var errorDescription: String? {
             switch self {
@@ -1741,14 +1779,14 @@ final class MessageService: NSObject, Service, NSOpenSavePanelDelegate {
         alert.messageText = "Messages Database Access Required"
         if upgrading {
             alert.informativeText = """
-                iMCP can currently read "chat.db" alone. Messages writes new messages to a log \
+                iMCP+ can currently read "chat.db" alone. Messages writes new messages to a log \
                 next to it first, so the latest ones stay invisible for hours.
 
                 Next, select the "Messages" folder and click "Grant Access".
                 """
         } else {
             alert.informativeText = """
-                To read your Messages history, iMCP needs access to your Messages folder: the \
+                To read your Messages history, iMCP+ needs access to your Messages folder: the \
                 database and the log Messages writes new messages to.
 
                 Next, select the "Messages" folder and click "Grant Access".
@@ -2194,6 +2232,8 @@ extension MessageService {
 
     /// Sends a message only after the person approves `confirmation`.
     /// A decline, a timeout, or another open confirmation throws, and `deliver` is never called.
+    /// The person can turn off "Allow tools that make changes" while the window is open,
+    /// so it is checked again after approval.
     /// `deliver` returns the newest message row in chat.db,
     /// read immediately before the Apple event, or `nil` when it can't be read;
     /// after delivery, `locate` looks for the sent message among newer rows.
@@ -2202,13 +2242,16 @@ extension MessageService {
         _ request: SendRequest,
         identity: SendIdentity,
         confirmation: OutboundConfirmationRequest,
+        tool: String = "messages_send",
         confirmer: any OutboundConfirming,
+        areWritesEnabled: () -> Bool,
         deliver: (SendRequest) async throws -> Int64?,
         locate: (SendRequest, Int64) async -> OutgoingMessage?,
         inFlight: InFlightSends = .shared
     ) async throws -> [String: Value] {
         return try await confirmer.approve(confirmation) {
-            try await deliverAndLocate(
+            guard areWritesEnabled() else { throw WritesDisabledError(tool: tool) }
+            return try await deliverAndLocate(
                 request,
                 identity: identity,
                 deliver: deliver,
@@ -2600,8 +2643,51 @@ extension MessageService {
             if !name.isEmpty {
                 recipient = "\(name) (\(participants))"
             }
-            return SendTarget(recipient: recipient, conversationID: id, service: service)
+            return SendTarget(
+                recipient: recipient,
+                conversationID: id,
+                service: service
+            )
         }
+    }
+
+    /// Finds a handle's name in Contacts.
+    typealias ContactName = (_ handle: String) -> String?
+
+    /// The "To" line: every handle in full, each with its name in Contacts or a note that it has none.
+    ///
+    /// `contactName` is `nil` when Contacts can't be read, and then the line has the handles alone.
+    /// The names stay out of `SendTarget`, which a draft keeps and compares.
+    static func recipientLine(
+        for destination: SendRequest.Destination,
+        target: SendTarget,
+        chat: ChatDetails?,
+        contactName: ContactName?
+    ) -> String {
+        guard let contactName else { return target.recipient }
+        func named(_ handle: String) -> String {
+            let name = OutboundConfirmationRequest.sanitized(contactName(handle) ?? "", maxLength: 80)
+            return name.isEmpty ? "\(handle) (not in Contacts)" : "\(name) (\(handle))"
+        }
+        let line: String
+        switch destination {
+        case .recipient(let handle, _):
+            line = named(handle)
+        case .chat:
+            let people = (chat?.participants ?? []).map(named).joined(separator: ", ")
+            let name = OutboundConfirmationRequest.sanitized(chat?.displayName ?? "", maxLength: 80)
+            line = name.isEmpty ? people : "\(name): \(people)"
+        }
+        // Names must never push a handle off the end of the line.
+        return line.isEmpty || line.count > recipientLineLength ? target.recipient : line
+    }
+
+    private static let recipientLineLength = 4000
+
+    /// Says how many people a group has, since a long list scrolls.
+    private static func recipientLabel(for chat: ChatDetails?) -> String {
+        guard let people = chat?.participants.count, people > 1 else { return "To" }
+        return "To (\(people) people)"
     }
 
     /// What the person is asked to approve: the exact recipient handles, the service,
@@ -2611,10 +2697,13 @@ extension MessageService {
     static func confirmation(
         for request: SendRequest,
         target: SendTarget,
+        chat: ChatDetails? = nil,
+        contactName: ContactName? = nil,
         clientName: String?
     ) -> OutboundConfirmationRequest {
+        let to = recipientLine(for: request.destination, target: target, chat: chat, contactName: contactName)
         var details: [OutboundConfirmationRequest.Detail] = [
-            .init(label: "To", value: target.recipient, maxLength: 4000)
+            .init(label: recipientLabel(for: chat), value: to, maxLength: recipientLineLength)
         ]
         if let conversationID = target.conversationID {
             details.append(.init(label: "Conversation", value: conversationID, isIdentifier: true, maxLength: 200))
@@ -2680,8 +2769,8 @@ extension MessageService {
                 )
                 baseline.withLock { $0 = rowID }
             }
-        } catch let error as NSAppleScript.ExecutionError {
-            throw SendError(error, request: request)
+        } catch {
+            throw SendError(scriptError: error, request: request) ?? error
         }
         return baseline.withLock { $0 }
     }
@@ -2716,7 +2805,23 @@ extension MessageService {
         case chatChanged(String)
         case noAccountOrRecipient(String, SendService)
         case stagingFailed(String)
+        case notStarted(String)
         case appleScript(number: Int?, message: String)
+
+        /// The error for a send whose script threw `error`, or `nil` for one that isn't about running the script.
+        init?(scriptError error: any Error, request: SendRequest) {
+            switch error {
+            case let error as NSAppleScript.ExecutionError:
+                self.init(error, request: request)
+            // `NSAppleScript.execute` throws these two only when the script never started.
+            case is NSAppleScript.QueueBusyError:
+                self = .notStarted("a script for another request is still running. Try again in a minute")
+            case is CancellationError:
+                self = .notStarted("the request was cancelled before Messages got it")
+            default:
+                return nil
+            }
+        }
 
         /// Describes an error that AppleScript reports for a send.
         init(_ error: NSAppleScript.ExecutionError, request: SendRequest) {
@@ -2767,6 +2872,8 @@ extension MessageService {
             case .stagingFailed(let reason):
                 return
                     "iMCP+ couldn't put the file in ~/Library/Messages/Attachments/iMCP, where Messages reads files to send: \(reason). The sandboxed iMCP+ app can't write there, so iMCP+ Helper does; it needs to be running with Full Disk Access. Nothing was sent."
+            case .notStarted(let reason):
+                return "Nothing was sent: \(reason)."
             case .appleScript(let number, let message):
                 let code = number.map { " (error \($0))" } ?? ""
                 return "Messages reported a send error: \(message)\(code)"
@@ -2862,10 +2969,13 @@ extension MessageService {
     static func confirmation(
         for request: AttachmentSendRequest,
         target: SendTarget,
+        chat: ChatDetails? = nil,
+        contactName: ContactName? = nil,
         clientName: String?
     ) -> OutboundConfirmationRequest {
+        let to = recipientLine(for: request.destination, target: target, chat: chat, contactName: contactName)
         var details: [OutboundConfirmationRequest.Detail] = [
-            .init(label: "To", value: target.recipient, maxLength: 4000)
+            .init(label: recipientLabel(for: chat), value: to, maxLength: recipientLineLength)
         ]
         if let conversationID = target.conversationID {
             details.append(.init(label: "Conversation", value: conversationID, isIdentifier: true, maxLength: 200))
@@ -2973,7 +3083,7 @@ extension MessageService {
                 baseline.withLock { $0 = rowID }
             }
         } catch {
-            let sendError = (error as? NSAppleScript.ExecutionError).map { SendError($0, request: destination) }
+            let sendError = SendError(scriptError: error, request: destination)
             // Messages may still read the file after it stops answering.
             if sendError?.isTimeout != true { await stager.remove(staged) }
             throw sendError ?? error

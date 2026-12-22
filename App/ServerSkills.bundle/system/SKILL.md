@@ -27,5 +27,5 @@ Each program that the user added is one tool, `terminal_` and its name, such as 
 - Anything else needs "Allow tools that make changes" in Terminal settings, and the user approves each run on the Mac unless **Approve automatically** is on. Say what you are about to run and why.
 - For a long run, start it in the background as the tool's schema describes, then read it with `terminal_job`. The output comes when the run ends.
 - `terminal_discover` shows which programs are on the Mac and which are added. Only the user adds, changes or removes one, in iMCP+'s Terminal settings, so suggest it to them.
-- After a timeout, check the effect before you run the command again.
+- After a timeout, the command may still be running. Call `terminal_job` without an ID to list your recent runs, and read that one before you run the command again.
 - Prefer the service's own tool when there is one, such as `files_copy` over a copy command.
