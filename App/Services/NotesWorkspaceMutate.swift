@@ -1553,8 +1553,8 @@ func workspaceMutateIsPreviewChange(_ tool: String, arguments: [String: Value]) 
 }
 
 /// Whether one call of `tool` changes something, by its arguments: a call a tool's own
-/// classification counts as a read (a `NotesPrivate.isWrite` dry run or read action, a preview
-/// workspace change) is a read even though the tool's annotation says it can change things.
+/// classification counts as a read (a `NotesPrivate.isWrite` dry run or read action, a
+/// `RemindersPrivate.isWrite` list or get, a preview workspace change) is a read even though the tool's annotation says it can change things.
 /// Anything else keeps the annotation's answer, so an unknown tool counts as a change.
 func workspaceCallIsWrite(_ tool: Tool, arguments: [String: Value]) -> Bool {
     guard tool.isWrite else { return false }
@@ -1566,6 +1566,9 @@ func workspaceCallIsWrite(_ tool: Tool, arguments: [String: Value]) -> Bool {
         )
     }
     let plain = (try? NotesPrivateArguments.plain(arguments)) ?? [:]
+    if tool.name.hasPrefix("reminders_") {
+        return RemindersPrivate.isWrite(tool: tool.name, arguments: plain)
+    }
     return NotesPrivate.isWrite(tool: tool.name, arguments: plain)
 }
 

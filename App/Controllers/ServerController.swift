@@ -2866,11 +2866,6 @@ actor ServerNetworkManager {
                     let arguments = callArguments
                     let changed =
                         workspaceCallIsWrite(tool, arguments: arguments)
-                        && !(tool.name.hasPrefix("reminders_")
-                            && !RemindersPrivate.isWrite(
-                                tool: tool.name,
-                                arguments: (try? NotesPrivateArguments.plain(arguments)) ?? [:]
-                            ))
                         && !AppWidget.asksForDryRun(arguments)
                     do {
                         let value = try await ToolCallContext.$viewData.withValue(viewData) {

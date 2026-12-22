@@ -455,6 +455,18 @@ final class NotesWorkspaceTests: XCTestCase {
         XCTAssertTrue(
             workspaceCallIsWrite(tool("notes_checklist"), arguments: ["action": .string("set")])
         )
+        // The Reminders tools have their own list of read actions.
+        XCTAssertFalse(
+            workspaceCallIsWrite(tool("reminders_tags"), arguments: ["action": .string("list")])
+        )
+        XCTAssertFalse(
+            workspaceCallIsWrite(tool("reminders_smart_lists"), arguments: ["action": .string("get")])
+        )
+        XCTAssertTrue(
+            workspaceCallIsWrite(tool("reminders_tags"), arguments: ["action": .string("add")])
+        )
+        XCTAssertTrue(workspaceCallIsWrite(tool("reminders_tags"), arguments: [:]))
+        XCTAssertTrue(workspaceCallIsWrite(tool("reminders_delete"), arguments: ["id": .string("R")]))
         // A preview workspace change is a read; an apply is a change.
         let mutate = tool(NotesWorkspaceMutateTools.toolName)
         XCTAssertFalse(
