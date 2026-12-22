@@ -762,6 +762,11 @@ final class ServerController: ObservableObject {
         ServiceRegistry.services.flatMap(\.tools)
     }
 
+    /// The tokens and grants whose last fetched tool list isn't the current one.
+    func outdatedToolLists() async -> Set<UUID> {
+        await networkManager.outdatedToolLists()
+    }
+
     /// Each service's tools, in Settings order, with Utilities last.
     var toolGroups: [ToolGroup] {
         var groups = computedServiceConfigs.map { ToolGroup(name: $0.name, tools: $0.service.tools) }
@@ -2025,6 +2030,11 @@ actor ServerNetworkManager {
     func preferredPublicHost() async -> String? {
         await remoteAccessIfStarted?.preferredPublicHost
     }
+
+    func outdatedToolLists() async -> Set<UUID> {
+        await remoteAccessIfStarted?.outdatedToolLists() ?? []
+    }
+
     /// The HTTP server for clients on other devices, created when first needed.
     var remoteAccess: RemoteAccessServer {
         if let remoteAccessIfStarted { return remoteAccessIfStarted }

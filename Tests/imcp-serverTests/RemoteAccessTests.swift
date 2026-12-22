@@ -785,6 +785,8 @@ final class RemoteAccessBindingTests: XCTestCase {
             of: await server.respond(to: rpc("ping", secret: secret, sessionID: second), from: first)
         )
         XCTAssertFalse(quiet.contains(notice))
+        let upToDate = await server.outdatedToolLists()
+        XCTAssertEqual(upToDate, [])
         let third = try await start()
         let current = try await firstChunk(
             of: await server.respond(to: rpc("ping", secret: secret, sessionID: third), from: first)
@@ -793,6 +795,8 @@ final class RemoteAccessBindingTests: XCTestCase {
 
         // After an update the list differs, and the next session is told.
         digest.append("build-50")
+        let outdated = await server.outdatedToolLists()
+        XCTAssertEqual(outdated, [token.id])
         let updated = try await start()
         let heard = try await firstChunk(
             of: await server.respond(to: rpc("ping", secret: secret, sessionID: updated), from: first)

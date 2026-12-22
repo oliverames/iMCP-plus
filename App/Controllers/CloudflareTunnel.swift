@@ -1530,11 +1530,13 @@ final class CloudflareTunnelController: ObservableObject {
         }
     }
 
-    func refreshZones() async {
+    /// Returns whether Cloudflare answered.
+    @discardableResult
+    func refreshZones() async -> Bool {
         guard let account else {
             zones = []
             state = .off
-            return
+            return false
         }
         let previousState = state
         if case .connected = previousState {
@@ -1554,6 +1556,7 @@ final class CloudflareTunnelController: ObservableObject {
             if isEnabled, let port = currentLoopbackPort, case .ready = state {
                 await connect(localPort: port)
             }
+            return true
         } catch {
             log.error("Cloudflare zone discovery failed: \(error.localizedDescription, privacy: .public)")
             if case .connected = previousState {
@@ -1562,6 +1565,7 @@ final class CloudflareTunnelController: ObservableObject {
                 state = .failed(error.localizedDescription)
                 retryAfterFailure()
             }
+            return false
         }
     }
 

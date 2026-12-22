@@ -41,7 +41,7 @@ struct AdvancedSettingsView: View {
         Form {
             Section {
                 LabeledContent {
-                    Button("Copy") { copyToSettingsPasteboard(serverCommand) }
+                    CopyButton(accessibilityName: "Copy server command", text: serverCommand)
                 } label: {
                     RowLabel(title: "Server command", subtitle: serverCommand) {
                         SettingsIcon(symbol: "terminal.fill", color: .gray)
@@ -56,7 +56,7 @@ struct AdvancedSettingsView: View {
             // Phone connection overrides and Tailscale are set aside while the hub is the only way in (2026-12-07).
             /*
             Section {
-                ExpandableRow(isExpanded: $showsPhoneOverrides) {
+                ExpandableRow(name: "Phone connection overrides", isExpanded: $showsPhoneOverrides) {
                     RowLabel(title: "Phone connection overrides") {
                         SettingsIcon(symbol: "ipad.and.iphone", color: .blue)
                     }
@@ -149,7 +149,7 @@ struct AdvancedSettingsView: View {
                 Button("Create Token…") { editingToken = EditingToken(token: nil) }
                     .disabled(storageError != nil)
             } header: {
-                Text("Access tokens")
+                Text("Access Tokens")
             }
         }
         .formStyle(.grouped)
@@ -251,7 +251,7 @@ struct AdvancedSettingsView: View {
             }
             if case .running(let endpoint) = serverController.remoteAccessState {
                 LabeledContent {
-                    Button("Copy") { copyToSettingsPasteboard(endpoint.url) }
+                    CopyButton(accessibilityName: "Copy private address", text: endpoint.url)
                 } label: {
                     RowLabel(title: "Private address", subtitle: endpoint.url) {
                         SettingsIcon(symbol: "link", color: .teal)
@@ -334,7 +334,9 @@ private struct MobileDetailsSection: View {
             }
             ForEach(devices) { device in
                 LabeledContent {
-                    Text(revisionText(for: device)).font(.callout.monospaced())
+                    Text(revisionText(for: device))
+                        .foregroundStyle(.secondary)
+                        .help(revisionNumbers(for: device))
                 } label: {
                     RowLabel(title: device.name) {
                         SettingsIcon(
@@ -369,9 +371,13 @@ private struct MobileDetailsSection: View {
             LabeledContent {
                 Button("Delete…", role: .destructive) { isConfirmingDelete = true }
             } label: {
-                RowLabel(title: "Cached phone data", subtitle: error) {
+                RowLabel(title: "Cached phone data") {
                     SettingsIcon(symbol: "trash", color: .red)
                 }
+            }
+            if let error {
+                Label("The cached data wasn't deleted. \(error)", systemImage: "exclamationmark.triangle.fill")
+                    .foregroundStyle(.red)
             }
         } header: {
             Text("iPhone and iPad")
@@ -414,14 +420,18 @@ private struct MobileDetailsSection: View {
     }
 
     private func revisionText(for device: MobileDevice) -> String {
-        guard let applied = appliedRevisions[device.id] else { return "Not confirmed" }
-        return applied == configurationRevision ? String(applied) : "\(applied), Mac is on \(configurationRevision)"
+        appliedRevisions[device.id] == configurationRevision ? "Up to date" : "Waiting for the phone to update"
+    }
+
+    private func revisionNumbers(for device: MobileDevice) -> String {
+        let applied = appliedRevisions[device.id].map { "revision \($0)" } ?? "no revision yet"
+        return "The phone has \(applied). This Mac is on \(configurationRevision)."
     }
 
     private func syncText(_ domain: MobileDomain) -> String {
         guard let date = syncedAt[domain] else { return "Never synced" }
         let stale = MobileEnvelope.isStale(domain, syncedAt: date, now: Date())
-        return "\(date.formatted(.relative(presentation: .named)))\(stale ? ", stale" : "")"
+        return "\(date.formatted(.relative(presentation: .named)))\(stale ? ", needs a refresh" : "")"
     }
 }
 
@@ -484,6 +494,7 @@ private struct AccessTokenRow: View {
         LabeledContent {
             HStack {
                 Button("Edit…", action: edit)
+                    .accessibilityLabel("Edit \(token.name)")
                 Menu {
                     Button("Replace…", action: reroll)
                     Button("Delete…", role: .destructive, action: delete)
@@ -493,7 +504,7 @@ private struct AccessTokenRow: View {
                 .menuStyle(.borderlessButton)
                 .menuIndicator(.hidden)
                 .fixedSize()
-                .accessibilityLabel("More")
+                .accessibilityLabel("More for \(token.name)")
             }
         } label: {
             Text(token.name)
@@ -539,6 +550,7 @@ private struct AccessTokenEditor: View {
     @State private var name: String
     @State private var access: Access
     @State private var customTools: Set<String>
+    @State private var toolFilter = ""
 
     enum Access: Hashable {
         case readOnly
@@ -611,7 +623,13 @@ private struct AccessTokenEditor: View {
                 }
 
                 if access == .custom {
-                    ForEach(serverController.toolGroups, id: \.name) { group in
+                    let groups = serverController.toolGroups
+                        .map { ToolGroup(name: $0.name, tools: $0.tools.matching(toolFilter)) }
+                        .filter { !$0.tools.isEmpty }
+                    Section {
+                        ToolFilterField(filter: $toolFilter, hasMatches: !groups.isEmpty)
+                    }
+                    ForEach(groups, id: \.name) { group in
                         Section(group.name) {
                             ForEach(group.tools, id: \.name) { tool in
                                 toolToggle(tool, isAvailable: availableNames.contains(tool.name))
@@ -727,9 +745,7 @@ private struct AccessTokenSecretView: View {
                     .monospaced()
                     .textSelection(.enabled)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                Button("Copy") {
-                    copyToSettingsPasteboard(secret)
-                }
+                CopyButton(accessibilityName: "Copy token", text: secret)
             }
             .padding(8)
             .background(RoundedRectangle(cornerRadius: 6).fill(Color.secondary.opacity(0.1)))
@@ -749,9 +765,7 @@ private struct AccessTokenSecretView: View {
                     let command =
                         "claude mcp add --transport http iMCP+ \(endpoint) --header \"Authorization: Bearer \(secret)\""
                     LabeledContent("Claude Code") {
-                        Button("Copy Command") {
-                            copyToSettingsPasteboard(command)
-                        }
+                        CopyButton(title: "Copy Command", text: command)
                     }
                 }
             }

@@ -12,6 +12,8 @@ struct ClientsSettingsView: View {
     @State private var setupRevision = 0
     @State private var isClaudeDesktopConfigured = false
     @State private var isClaudeCodeConfigured = false
+    /// The approved apps that haven't loaded the current tool list.
+    @State private var outdatedGrants: Set<UUID> = []
 
     init(serverController: ServerController) {
         self.serverController = serverController
@@ -26,7 +28,15 @@ struct ClientsSettingsView: View {
         Form {
             Section {
                 // Cloud apps can't connect without a public address, so the way to get one comes first.
-                if publicURL == nil {
+                if publicURL == nil, let problem = serverController.remoteAccessProblem {
+                    LabeledContent {
+                        Button("Open Remote Access") { tab = .remoteAccess }
+                    } label: {
+                        RowLabel(title: "Remote access is down", subtitle: problem.reason, subtitleLines: 4) {
+                            SettingsIcon(symbol: "exclamationmark.triangle.fill", color: .red)
+                        }
+                    }
+                } else if publicURL == nil, serverController.hub.identity == nil {
                     LabeledContent {
                         Button("Set Up Remote Access…") { tab = .remoteAccess }
                     } label: {
@@ -42,13 +52,13 @@ struct ClientsSettingsView: View {
                     clientRow(client, publicURL: publicURL)
                 }
                 if let publicURL {
-                    ExpandableRow(isExpanded: expansion(of: "connectorAddress")) {
+                    ExpandableRow(name: "Connector address", isExpanded: expansion(of: "connectorAddress")) {
                         HStack {
                             RowLabel(title: "Connector address", subtitle: publicURL) {
                                 SettingsIcon(symbol: "link", color: .teal)
                             }
                             Spacer(minLength: 8)
-                            Button("Copy") { copyToSettingsPasteboard(publicURL) }
+                            CopyButton(accessibilityName: "Copy connector address", text: publicURL)
                         }
                     } content: {
                         Text(
@@ -92,6 +102,12 @@ struct ClientsSettingsView: View {
             }
         }
         .formStyle(.grouped)
+        .task {
+            while !Task.isCancelled {
+                outdatedGrants = await serverController.outdatedToolLists()
+                try? await Task.sleep(for: .seconds(5))
+            }
+        }
         .navigationTitle("AI Apps")
         .task(id: setupRevision) {
             let (desktop, code) = await Task.detached(priority: .utility) {
@@ -113,7 +129,7 @@ struct ClientsSettingsView: View {
     // MARK: Rows
 
     private func clientRow(_ client: KnownClient, publicURL: String?) -> some View {
-        return ExpandableRow(isExpanded: expansion(of: client.id)) {
+        return ExpandableRow(name: client.name, isExpanded: expansion(of: client.id)) {
             HStack(spacing: 10) {
                 ClientLogo(client: client)
                 VStack(alignment: .leading, spacing: 2) {
@@ -126,6 +142,9 @@ struct ClientsSettingsView: View {
         } content: {
             VStack(alignment: .leading, spacing: 8) {
                 Text(client.steps)
+                if hasOutdatedTools(client) {
+                    Text("To load the latest tools, refresh or reconnect iMCP+ in the app's connector settings.")
+                }
             }
             .font(.callout)
             .padding(.vertical, 4)
@@ -142,19 +161,41 @@ struct ClientsSettingsView: View {
                 StatusBadge(text: "Not set up")
             }
         case .cloud:
-            if let grant = grant(for: client) {
-                HStack(spacing: 6) {
-                    StatusBadge(text: "Connected", kind: .good, symbol: "checkmark")
-                    Text(grant.lastUsedAt.map { $0.formatted(.relative(presentation: .named)) } ?? "Not used yet")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+            let grant = grant(for: client)
+            let status = CloudAppStatus(
+                isApproved: grant != nil,
+                hasAddress: hasAddress,
+                isInHub: serverController.hub.identity != nil,
+                isHubServing: serverController.hub.serving != nil
+            )
+            HStack(spacing: 6) {
+                switch status {
+                case .connected: StatusBadge(text: "Connected", kind: .good, symbol: "checkmark")
+                case .approved: StatusBadge(text: "Connected")
+                case .unreachable:
+                    StatusBadge(
+                        text: "Can't reach this Mac",
+                        kind: .attention,
+                        symbol: "exclamationmark.triangle.fill"
+                    )
+                case .notConnected: StatusBadge(text: "Not connected")
+                case .needsAddress: StatusBadge(text: "Needs address", kind: .attention)
                 }
-            } else if hasAddress {
-                StatusBadge(text: "Not connected")
-            } else {
-                StatusBadge(text: "Needs address", kind: .attention)
+                if let grant {
+                    Text(
+                        hasOutdatedTools(client)
+                            ? "Hasn't loaded the latest tools"
+                            : grant.lastUsedAt.map { $0.formatted(.relative(presentation: .named)) } ?? "Not used yet"
+                    )
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                }
             }
         }
+    }
+
+    private func hasOutdatedTools(_ client: KnownClient) -> Bool {
+        client.kind == .cloud && grant(for: client).map { outdatedGrants.contains($0.id) } == true
     }
 
     @ViewBuilder
@@ -172,7 +213,11 @@ struct ClientsSettingsView: View {
         case .cloud:
             // Without an address there is nothing to copy; the row's badge and the first row say why.
             if let publicURL {
-                Button("Copy Address") { copyToSettingsPasteboard(publicURL) }
+                CopyButton(
+                    title: "Copy Address",
+                    accessibilityName: "Copy address for \(client.name)",
+                    text: publicURL
+                )
             }
         }
     }
@@ -254,7 +299,7 @@ struct ConnectedOAuthAppsSection: View {
                 }
             }
         } header: {
-            Text("Connected cloud apps")
+            Text("Connected Cloud Apps")
         }
         .confirmationDialog(
             "Revoke “\(appToRevoke?.displayName ?? "")”?",
