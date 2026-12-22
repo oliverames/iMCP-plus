@@ -2129,6 +2129,9 @@ actor RemoteAccessServer {
             } catch {
                 log.debug("Couldn't notify a remote session of a tool list change: \(error)")
             }
+            // The prompts and skills on offer follow the tools.
+            try? await server.notify(PromptListChangedNotification.message())
+            try? await server.notify(ResourceListChangedNotification.message())
         }
     }
 
