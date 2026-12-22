@@ -464,17 +464,8 @@ final class CalendarService: Service {
                 )
             }
 
-            #if os(macOS)
-                try await self.approveEmailAlarms(
-                    in: arguments,
-                    tool: "events_create",
-                    action: "Create Event",
-                    title: arguments["title"]?.stringValue,
-                    notes: arguments["notes"]?.stringValue
-                )
-            #endif
-
-            return try await self.runWrite {
+            // Built and checked in full first, so the person isn't asked about an event that can't be saved.
+            let event = try await self.runWrite {
                 // Create new event
                 let event = EKEvent(eventStore: store)
 
@@ -651,6 +642,26 @@ final class CalendarService: Service {
                 if let recurrenceRule = try Self.recurrenceRule(from: arguments["recurrence"]) {
                     event.recurrenceRules = [recurrenceRule]
                 }
+                return event
+            }
+
+            #if os(macOS)
+                try await self.approveEmailAlarms(
+                    in: arguments,
+                    tool: "events_create",
+                    action: "Create Event",
+                    title: event.title,
+                    notes: event.notes
+                )
+            #endif
+
+            return try await self.runWrite {
+                // The person can hide or limit the calendar while the window is open.
+                try self.calendarSelectionStore.selection.requireWrite(
+                    event.calendar,
+                    editable: event.calendar?.allowsContentModifications == true,
+                    creating: true
+                )
 
                 // Save the event
                 try store.save(event, span: .thisEvent)
@@ -1341,6 +1352,16 @@ final class CalendarService: Service {
             #endif
 
             return try await self.runWrite {
+                // The person can hide or limit a calendar while the window is open.
+                try self.requireWrite(event)
+                if let targetCalendar {
+                    try self.calendarSelectionStore.selection.requireWrite(
+                        targetCalendar,
+                        editable: targetCalendar.allowsContentModifications,
+                        owned: self.createdEvents.contains(oldKey)
+                    )
+                }
+
                 if case .string(let title) = arguments["title"] {
                     event.title = title
                 } else if case .null = arguments["title"] {
