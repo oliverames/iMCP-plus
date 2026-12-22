@@ -2966,6 +2966,12 @@ final class RemindersService: Service {
         }
         if clearMessaging {
             fields.messaging = ([], [])
+        } else if case .object(let handles) = arguments["messaging_contact"] {
+            // From an import: the handles of the old reminder, which Contacts may not know, so they stay as they are.
+            fields.messaging = (
+                try Self.fieldStrings(handles["phones"], name: "messaging_contact", maxCount: .max),
+                try Self.fieldStrings(handles["emails"], name: "messaging_contact", maxCount: .max)
+            )
         } else if arguments["messaging_contact"] != nil, arguments["messaging_contact"] != .null {
             let values = try Self.fieldStrings(arguments["messaging_contact"], name: "messaging_contact", maxCount: 10)
             let classified = try RemindersPrivate.classifyMessaging(values)
@@ -4587,8 +4593,9 @@ final class RemindersService: Service {
             ignored.append("earlyReminders")
         }
         rename("messagingContact", to: "messaging_contact") { value in
-            let addresses = ["phones", "emails"].flatMap { value.objectValue?[$0]?.arrayValue ?? [] }
-            return addresses.isEmpty ? nil : .array(addresses)
+            let handles = ["phones", "emails"].map { ($0, value.objectValue?[$0]?.arrayValue ?? []) }
+                .filter { !$0.1.isEmpty }
+            return handles.isEmpty ? nil : .object(Dictionary(uniqueKeysWithValues: handles.map { ($0, Value.array($1)) }))
         }
         if let all = item.removeValue(forKey: "recurrences")?.arrayValue {
             if item["recurrence"] == nil { item["recurrence"] = all.first }

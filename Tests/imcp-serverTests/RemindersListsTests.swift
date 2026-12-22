@@ -1266,7 +1266,9 @@ final class RemindersListsTests: XCTestCase {
                 "id": .string("PARENT"), "isSubtask": .bool(false), "title": .string("Fly"),
                 "dueDate": .string("2026-12-24T09:00:00"), "startDate": .string("2026-12-20"),
                 "completed": .bool(true), "assignment": .object(["status": .int(1)]),
-                "messagingContact": .object(["emails": .array([.string("a@example.com")])]),
+                "messagingContact": .object([
+                    "phones": .array([.string("1-800-FLOWERS")]), "emails": .array([.string("a@example.com")]),
+                ]),
                 "alarms": .array([
                     .object(["type": .string("relative"), "minutes": .int(30), "label": .string("30 minutes before")]),
                     .object([
@@ -1282,7 +1284,10 @@ final class RemindersListsTests: XCTestCase {
         XCTAssertEqual(rows.map(\.index), [1, 2])
         let parent = try XCTUnwrap(rows[0].item.objectValue)
         XCTAssertEqual(parent["start"], .string("2026-12-20"))
-        XCTAssertEqual(parent["messaging_contact"], .array([.string("a@example.com")]))
+        // A number that isn't plain digits is kept as it is, not looked up as a name.
+        let messaging = try await fields(["messaging_contact": try XCTUnwrap(parent["messaging_contact"])]).messaging
+        XCTAssertEqual(messaging?.phones, ["1-800-FLOWERS"])
+        XCTAssertEqual(messaging?.emails, ["a@example.com"])
         XCTAssertEqual(rows[0].subtaskCount, 1)
         XCTAssertEqual(rows[0].ignored.sorted(), ["alarms", "assignment", "completed", "section"])
         XCTAssertEqual(rows[1].ignored, ["parentID"])
