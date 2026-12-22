@@ -12,6 +12,13 @@ run "shell syntax" bash -c 'git ls-files -z "*.sh" | xargs -0 -n1 bash -n'
 run "python syntax" bash -c 'git ls-files -z "*.py" | xargs -0 python3 -c "import ast,sys; [ast.parse(open(f).read(), f) for f in sys.argv[1:]]"'
 run "plists parse" bash -c 'git ls-files -z "*.plist" | xargs -0 python3 -c "import plistlib,sys; [plistlib.load(open(f,\"rb\")) for f in sys.argv[1:]]"'
 run "json parses" bash -c 'git ls-files -z "*.json" | xargs -0 python3 -c "import json,sys; [json.load(open(f)) for f in sys.argv[1:]]"'
+run "every package has a license notice" python3 -c '
+import json, sys
+pins = json.load(open("iMCP.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved"))["pins"]
+notices = open("App/THIRD-PARTY-NOTICES.md").read().lower()
+missing = [p["identity"] for p in pins if p["location"].removesuffix(".git").lower() not in notices]
+sys.exit("Missing in App/THIRD-PARTY-NOTICES.md: " + ", ".join(missing) if missing else 0)
+'
 
 # Lint Swift files changed since CHECK_BASE (default HEAD: uncommitted changes only).
 if swift format --version >/dev/null 2>&1; then

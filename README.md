@@ -1784,8 +1784,8 @@ xcodebuild -scheme "iMCP Helper" -destination "platform=macOS,variant=Mac Cataly
   -allowProvisioningUpdates build
 ```
 
-CI builds both apps unsigned,
-which checks compilation and packaging but can't access HomeKit:
+An unsigned build of both apps
+checks compilation and packaging but can't access HomeKit:
 
 ```console
 xcodebuild -scheme iMCP -configuration Debug -destination "platform=macOS" \
@@ -1995,8 +1995,8 @@ Home changes are still confirmed on the Mac first.
 With Health, Alarms, or Device on,
 `uv run Scripts/check-ios.py <path-to-imcp-server>`
 runs read-only checks of the tools, their schemas, and their sync status.
-CI builds the app unsigned,
-which checks compilation and packaging but can't access HealthKit:
+An unsigned build of the app
+checks compilation and packaging but can't access HealthKit:
 
 ```console
 xcodebuild -scheme "iMCP iOS" -destination "generic/platform=iOS" \

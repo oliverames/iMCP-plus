@@ -74,7 +74,7 @@ and draft template placeholder rendering (`templates.py`). Files with ported mat
 
 ## Swift packages
 
-iMCP+ is built with these packages. Each license follows in full.
+iMCP+ is built with these packages, and carries cloudflared for remote access. Each license follows in full.
 
 - MCP Swift SDK: <https://github.com/modelcontextprotocol/swift-sdk> (see license below)
 - Sparkle: <https://github.com/sparkle-project/Sparkle> (see license below)
@@ -86,9 +86,13 @@ iMCP+ is built with these packages. Each license follows in full.
 - Ontology: <https://github.com/mattt/Ontology> (MIT)
 - TopoText: <https://github.com/mattt/TopoText> (MIT)
 - TSRP: <https://github.com/mattt/TSRP> (MIT)
+- Yams: <https://github.com/jpsim/Yams> (MIT)
+- cloudflared: <https://github.com/cloudflare/cloudflared> (Apache-2.0)
+- Swift ASN.1: <https://github.com/apple/swift-asn1> (Apache-2.0)
 - Swift Async Algorithms: <https://github.com/apple/swift-async-algorithms> (Apache-2.0)
 - Swift Atomics: <https://github.com/apple/swift-atomics> (Apache-2.0)
 - Swift Collections: <https://github.com/apple/swift-collections> (Apache-2.0)
+- Swift Crypto: <https://github.com/apple/swift-crypto> (Apache-2.0)
 - SwiftLog: <https://github.com/apple/swift-log> (Apache-2.0)
 - SwiftNIO: <https://github.com/apple/swift-nio> (Apache-2.0)
 - Swift System: <https://github.com/apple/swift-system> (Apache-2.0)
@@ -656,7 +660,33 @@ FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### Apache License 2.0 (Swift Async Algorithms, Swift Atomics, Swift Collections, SwiftLog, SwiftNIO, Swift System, Swift Service Lifecycle)
+### Yams
+
+```text
+The MIT License (MIT)
+
+Copyright (c) 2016 JP Simard.
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
+### Apache License 2.0 (cloudflared, Swift ASN.1, Swift Async Algorithms, Swift Atomics, Swift Collections, Swift Crypto, SwiftLog, SwiftNIO, Swift System, Swift Service Lifecycle)
 
 ```text
                                  Apache License
