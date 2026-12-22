@@ -12,9 +12,13 @@ The two NotesCTL screens that iMCP+ didn't have, built natively.
 
 The page was tried in a browser against made-up notes, in light and dark and at 400, 760 and 1280 points wide. That covered checking an item, an edit, an edit conflict, adding text, tags, a selection of several notes, search completion, Find Anything, attaching and asking.
 
-254 tests passed in the Notes, tool-list, card and server-skill classes, and the Mac app builds. The template window was rendered in light and dark with `--settings-tab=templates`. Snapshots leave out the sidebar of any split view, the Settings window's too, so its element list hasn't been seen yet. Neither screen has been installed, and the page hasn't been opened in an AI app or against real notes.
+254 tests passed in the Notes, tool-list, card and server-skill classes, and the Mac app builds. The template window was rendered in light and dark with `--settings-tab=templates`. Snapshots leave out the sidebar of any split view, the Settings window's too, so its element list hasn't been seen yet. The page hasn't been opened in an AI app yet.
 
 A second pass covered new notes and folders, moves (one, several and by dragging), pins, tags, exports, saved files, transcripts, settings, saved searches, paging and the inline size. It found that the page named a new folder's account by its identifier, which `notes_create_folder` doesn't take; it now sends the account's name. The made-up notes had accepted either, so compare the page's arguments with the tools' own code, not only with a mock. Saving, replacing, importing and deleting a template are covered by a test of the editor's model.
+
+**Installed**
+
+Build 121 is on the MacBook Pro and home-server, from identical copies. It also carries the 2026-12-21 audit's fixes. On the MacBook Pro the store, every private Notes feature and the page's own reads (`notes_query_workspace`) answered with real notes. iMCP+ now lists 303 tools, but Claude still offered its saved list of 300 in a new chat, so its connector has to be refreshed before the page can be opened there. The checks left are on #13.
 
 ## 2026-12-21 - Audit for vulnerabilities, bugs and slow paths
 
@@ -42,7 +46,7 @@ The Mac and iPhone apps, `imcp-server`, the helper and the hub Worker were read 
 
 **Checks**
 
-All 2,729 Mac tests and the hub's 74 passed, and the Mac app with its helper and the iPhone app built. None of this has been installed or tried on a real Mac or iPhone yet.
+All 2,729 Mac tests and the hub's 74 passed, and the Mac app with its helper and the iPhone app built. The Mac fixes were installed with build 121 on 2026-12-22 and haven't been tried one by one. The iPhone app hasn't been installed.
 
 ## 2026-12-21 - NotesCTL 1.0.0 parity
 
