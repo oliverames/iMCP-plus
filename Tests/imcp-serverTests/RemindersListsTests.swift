@@ -1161,6 +1161,60 @@ final class RemindersListsTests: XCTestCase {
         }
     }
 
+    func testAnImportedAllDayDueDateKeepsOnlyItsDay() throws {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(identifier: "America/New_York")!
+        func due(_ text: String, _ allDay: Value?) throws -> Value? {
+            try RemindersService.importedDue(.string(text), allDay: allDay, calendar: calendar)
+        }
+        XCTAssertEqual(try due("2026-12-24T00:00:00", .bool(true)), .string("2026-12-24"))
+        XCTAssertEqual(try due("2026-12-24T05:00:00Z", .bool(true)), .string("2026-12-24"))
+        for allDay: Value? in [nil, .null, .bool(false)] {
+            XCTAssertEqual(try due("2026-12-24T00:00:00", allDay), .string("2026-12-24T00:00:00"))
+        }
+        XCTAssertNil(try RemindersService.importedDue(nil, allDay: .bool(true), calendar: calendar))
+    }
+
+    func testAnImportedRowWithoutPrivateValuesNeedsNoPrivateFeatures() async throws {
+        let defaults = try defaults(private: false)
+        let plain: [String: Value] = [
+            "title": .string("Milk"), "flagged": .bool(false), "urgent": .bool(false),
+            "tags": .array([]), "links": .array([]), "subtasks": .array([]),
+        ]
+        func parse(_ row: [String: Value]) async throws -> Bool {
+            try await RemindersService().privateFieldsForWrite(
+                RemindersService.withoutDefaultPrivateValues(row),
+                isUpdate: false,
+                reminderID: nil,
+                listID: nil,
+                defaults: defaults
+            ).hasAny
+        }
+        let hasAny = try await parse(plain)
+        XCTAssertFalse(hasAny)
+        for kept: [String: Value] in [["flagged": .bool(true)], ["tags": .array([.string("a")])]] {
+            do {
+                _ = try await parse(plain.merging(kept) { $1 })
+                XCTFail("expected private_disabled")
+            } catch {
+                XCTAssertEqual((error as? RemindersInputError)?.code, "private_disabled")
+            }
+        }
+    }
+
+    func testARefusedImportNamesItsBadItems() {
+        let errors: [[String: Any]] = (0 ..< 12).map {
+            ["index": $0, "message": $0 == 0 ? "Item 0: title must be a non-empty string." : "Bad date."]
+        }
+        let failure = RemindersService.importFailure(errors, total: 20)
+        XCTAssertEqual(failure.code, "invalid_import")
+        XCTAssertTrue(
+            failure.message.hasPrefix("Nothing was imported. 12 of 20 items have a problem: Item 0: title"),
+            failure.message
+        )
+        XCTAssertTrue(failure.message.hasSuffix("Item 9: Bad date. And 2 more."), failure.message)
+    }
+
     func testCreatedSubtasksAreNamedByIdentifier() throws {
         let result = RemindersService.addingSubtasks(
             [(identifier: id1, title: "Milk"), (identifier: id2, title: "Milk")],

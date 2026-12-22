@@ -465,7 +465,7 @@ enum RemindersPrivateTools {
         Tool(
             name: "reminders_import",
             description:
-                "Import reminders from an array of reminder objects (the JSON form reminders_export produces, or hand-written objects with the same fields reminders_create takes: title, notes, due, start, priority, recurrence, alarms, url, list, tags, links, flagged, urgent, section, subtasks). With dry_run true everything is validated and nothing is created. Otherwise reminders are created in order; the reply lists created identifiers and per-item failures, and a failed item never stops the rest. Private fields need Private Reminders features. Completed reminders in the file are created incomplete.",
+                "Import reminders from an array of reminder objects (the JSON form reminders_export produces, or hand-written objects with the same fields reminders_create takes: title, notes, due, start, priority, recurrence, alarms, url, list, tags, links, flagged, urgent, section, subtasks). allDay true makes a due date with a time all-day. With dry_run true everything is validated, nothing is created, and status is valid or invalid with every item's error. Without it, one bad item refuses the whole import before anything is created. Otherwise reminders are created in order; the reply lists created identifiers and per-item failures, with status completed or partial, and an item that fails while it is created never stops the rest. Private fields need Private Reminders features. Completed reminders in the file are created incomplete.",
             inputSchema: .object(
                 properties: [
                     "reminders": .array(

@@ -62,6 +62,8 @@ A write can save part of the change and then fail. The result then carries `part
 3. `subtasks` in the result gives the `identifier` of every subtask that was created, finished or not. A subtask it or the read lists already exists: change it with `reminders_update` on that subtask's own `identifier`. Never send it again in `subtasks`, because every item there adds a new subtask.
 4. Tell the user what was saved and what was not.
 
+`reminders_import` reports this as `status` `partial`, with the failed items in `errors` and what was made in `createdIds`. Import only the items that are missing, never the whole file again. An import with an item that can't be read is refused before anything is created; `dry_run` lists every such item.
+
 ## Move reminders
 
 `reminders_update` with `list` or `list_id` moves a reminder. Moves of a reminder with subtasks, or to a shared list, copy it and delete the original: the result then has the new `identifier` (and `oldId`) to use from then on. If a move reports the copy did not match, both reminders are kept: check both lists and ask the user before retrying. Order within a list is `reminders_move`; nesting is `reminders_subtasks`.

@@ -4379,6 +4379,7 @@ final class RemindersService: Service {
         } else if let due = item["due"] {
             ek["due"] = due
         }
+        ek["due"] = try Self.importedDue(ek["due"], allDay: item["allDay"], calendar: Self.localCalendar)
         // The engine's singular alarm sugar.
         if ek["alarms"] == nil, let alarm = item["alarm"] { ek["alarms"] = .array([alarm]) }
         // Validate the EventKit fields with the same parsers create uses.
@@ -4407,12 +4408,48 @@ final class RemindersService: Service {
         try listSelectionStore.selection.require(calendar)
 
         let fields = try await privateFieldsForWrite(
-            item,
+            Self.withoutDefaultPrivateValues(item),
             isUpdate: false,
             reminderID: nil,
             listID: calendar.calendarIdentifier
         )
         return ImportItem(ekArguments: ek, fields: fields, listID: calendar.calendarIdentifier)
+    }
+
+    /// An imported due date. An all-day reminder can be written with a time, midnight as a rule,
+    /// and would come in due at that time, so `allDay` true keeps only its day.
+    static func importedDue(_ due: Value?, allDay: Value?, calendar: Calendar) throws -> Value? {
+        guard allDay == .bool(true), case .string(let text) = due else { return due }
+        let day = try RemindersQuery.parseDue(text, calendar: calendar).components
+        guard let year = day.year, let month = day.month, let date = day.day else { return due }
+        return .string(String(format: "%04d-%02d-%02d", year, month, date))
+    }
+
+    /// An imported row without the private values that a new reminder has anyway. An export writes them
+    /// for every reminder, and they would be refused while Private Reminders features is off.
+    static func withoutDefaultPrivateValues(_ item: [String: Value]) -> [String: Value] {
+        item.filter { key, value in
+            switch key {
+            case "flagged", "urgent": return value != .bool(false)
+            case "tags", "links", "subtasks": return value != .array([])
+            default: return true
+            }
+        }
+    }
+
+    /// Why an import was refused, naming the first items that can't be imported.
+    static func importFailure(_ errors: [[String: Any]], total: Int) -> RemindersInputError {
+        let named = errors.prefix(10).map { error -> String in
+            let message = error["message"] as? String ?? ""
+            let prefix = "Item \(error["index"] as? Int ?? 0): "
+            return message.hasPrefix(prefix) ? message : prefix + message
+        }
+        let rest = errors.count > named.count ? " And \(errors.count - named.count) more." : ""
+        return RemindersInputError(
+            code: "invalid_import",
+            message:
+                "Nothing was imported. \(errors.count) of \(total) items have a problem: \(named.joined(separator: " "))\(rest)"
+        )
     }
 
     /// Imports reminders from an array of objects (or a `reminders` envelope), validating the
@@ -4453,13 +4490,14 @@ final class RemindersService: Service {
             do {
                 items.append(try await validatedImportItem(object, index: index))
             } catch {
-                let message = (error as? RemindersInputError)?.message ?? "\(error)"
+                let message = (error as? RemindersInputError)?.message ?? error.localizedDescription
                 errors.append(["index": index, "message": message])
             }
         }
         if !errors.isEmpty {
+            guard dryRun else { throw Self.importFailure(errors, total: rawItems.count) }
             return Value.object([
-                "status": .string("error"),
+                "status": .string("invalid"),
                 "code": .string("invalid_import"),
                 "total": .int(rawItems.count),
                 "created": .int(0),
