@@ -284,6 +284,14 @@ final class NotesRecoverTests: XCTestCase {
         XCTAssertTrue(bridge.requests.isEmpty)
     }
 
+    /// A script that never got its turn changed nothing, so its message can't say that the note may have moved. The
+    /// batch still stops, because each later note would wait as long.
+    func testAScriptThatNeverStartedIsNotMarkedUnclear() {
+        let marked = NotesUnclearOutcome.marking(NSAppleScript.QueueBusyError(), advice: "Notes may have moved it.")
+        XCTAssertTrue(marked is NSAppleScript.QueueBusyError)
+        XCTAssertTrue(NotesOrganizeTools.isUnclear(marked))
+    }
+
     // MARK: The tool
 
     func testTheToolKeepsTheBridgesCodeAndSaysToCheckAnUnclearRecover() async throws {

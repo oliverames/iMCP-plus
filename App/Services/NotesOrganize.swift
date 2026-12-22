@@ -604,10 +604,12 @@ struct NotesUnclearOutcome: LocalizedError {
     }
 
     /// `error`, thrown by a script that makes a change or by a check after it, marked as unclear. The refusals that
-    /// iMCP+'s scripts and macOS raise before the change stay as they are, and so does a cancellation.
+    /// iMCP+'s scripts and macOS raise before the change stay as they are, and so do a cancellation and a script that
+    /// never got its turn.
     static func marking(_ error: any Error, advice: String? = nil) -> any Error {
         switch error {
-        case is NotesUnclearOutcome, is CancellationError, is NotesScriptRefusal: return error
+        case is NotesUnclearOutcome, is CancellationError, is NotesScriptRefusal, is NSAppleScript.QueueBusyError:
+            return error
         case NotesWriteError.stale, NotesWriteError.automationDenied: return error
         default: return NotesUnclearOutcome(underlying: error, advice: advice)
         }
