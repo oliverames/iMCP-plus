@@ -112,7 +112,8 @@ final class EngineCatalog: @unchecked Sendable {
         "notes_apply_prune_table": ["notes_edit"],
         "notes_workspace_query": ["notes_query_workspace"],
         "notes_export_notes": ["notes_export_to_downloads"],
-        "notes_workspace_mutate": ["notes_mutate_workspace"],
+        // Not `notes_mutate_workspace`, which only the workspace page calls.
+        "notes_workspace_mutate": ["notes_edit", "notes_create_markdown", "notes_move", "notes_delete"],
         "notes_read_command": [
             "notes_accounts", "notes_folder_tree", "notes_smart_folders", "notes_folders", "notes_tags",
             "notes_stats", "notes_selected", "notes_default_location", "notes_status", "notes_list_tables",

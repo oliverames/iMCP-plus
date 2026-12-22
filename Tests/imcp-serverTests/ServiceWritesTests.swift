@@ -1118,6 +1118,20 @@ final class ListedToolsShapeTests: XCTestCase {
         }
     }
 
+    /// Every client's model carries the whole list, so a description says what the tool does and what it needs,
+    /// and its guide has the rest. The workspace page's own tool stays out of the model's sight.
+    func testDescriptionsStayShortAndTheWorkspaceToolIsForItsPage() async throws {
+        let tools = await offered(writesDefaults: writesOn, isToolAllowed: nil)
+        // notes_edit describes each of its edits.
+        let longer = ["notes_edit": 7400]
+        for tool in tools {
+            XCTAssertLessThanOrEqual(tool.description.utf8.count, longer[tool.name] ?? 2600, tool.name)
+        }
+        let mutate = try XCTUnwrap(tools.first { $0.name == NotesWorkspaceMutateTools.toolName })
+        let listing = try AppWidget.listing(of: mutate, mode: .changes)
+        XCTAssertEqual(listing.meta?.fields["ui"]?.objectValue?["visibility"], ["app"])
+    }
+
     /// A renamed tool would drop out of the default cards without a trace. Weather and Maps aren't built into this target.
     func testEveryToolThePersonAsksToSeeGetsACard() async {
         let tools = await offered(writesDefaults: writesOn, isToolAllowed: nil)
