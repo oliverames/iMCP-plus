@@ -1718,6 +1718,11 @@ final class MessagesContactNames: @unchecked Sendable {
         CNContactStore.authorizationStatus(for: .contacts) == .authorized
     }
 
+    /// Looks up names, or `nil` when Contacts can't be read, so that nobody is said to be missing from it.
+    static var lookup: MessageService.ContactName? {
+        isAuthorized ? { shared.name(for: $0) } : nil
+    }
+
     /// The key a handle is looked up by: an email in lowercase,
     /// or a phone number's last ten digits (all of them when it has fewer).
     static func key(for handle: String) -> String? {

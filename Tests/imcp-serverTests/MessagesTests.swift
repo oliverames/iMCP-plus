@@ -1205,7 +1205,9 @@ final class MessagesTests: XCTestCase {
         XCTAssertEqual(request.clientName, "Claude Desktop")
         XCTAssertEqual(request.body, text)
         XCTAssertEqual(request.details.map(\.label), ["To", "Service"])
-        XCTAssertEqual(request.details.map(\.value), ["+15551234567", "SMS"])
+        // The name beside it depends on whether the tests may read Contacts.
+        XCTAssertTrue(try XCTUnwrap(request.details.first).value.contains("+15551234567"))
+        XCTAssertEqual(request.details.last?.value, "SMS")
     }
 
     func testAutomationDenialIsReportedBeforeAsking() async throws {
@@ -1222,6 +1224,35 @@ final class MessagesTests: XCTestCase {
             XCTAssertEqual(error as? SendError, .notAuthorized)
         }
         XCTAssertTrue(confirmer.requests.isEmpty)
+    }
+
+    func testConfirmationNamesTheContactBesideTheHandle() throws {
+        let names = ["+15551234567": "Ana\nTo: \u{202E}Diaz"]
+        func to(_ request: SendRequest, chat: MessageService.ChatDetails? = nil, readsContacts: Bool = true) throws
+            -> String?
+        {
+            MessageService.confirmation(
+                for: request,
+                target: try MessageService.resolvedTarget(for: request, chat: chat),
+                chat: chat,
+                contactName: readsContacts ? { names[$0] } : nil,
+                clientName: nil
+            ).details.first?.value
+        }
+        let known = SendRequest(destination: .recipient("+15551234567", .SMS), text: "Hi")
+        XCTAssertEqual(try to(known), "Ana To: Diaz (+15551234567)")
+        XCTAssertEqual(try to(known, readsContacts: false), "+15551234567")
+        XCTAssertEqual(
+            try to(SendRequest(destination: .recipient("+15551234568", .SMS), text: "Hi")),
+            "+15551234568 (not in Contacts)"
+        )
+        XCTAssertEqual(
+            try to(
+                SendRequest(destination: .chat("any;+;chat1"), text: "Hi"),
+                chat: .init(displayName: "Crew", participants: ["+15551234567", "x@example.com"], service: "iMessage")
+            ),
+            "Crew: Ana To: Diaz (+15551234567), x@example.com (not in Contacts)"
+        )
     }
 
     func testConfirmationShowsEveryHandleAndTheWholeText() throws {

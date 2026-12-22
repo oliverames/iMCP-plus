@@ -616,6 +616,8 @@ final class MessageService: NSObject, Service, NSOpenSavePanelDelegate {
                 Self.confirmation(
                     for: request,
                     target: target,
+                    chat: approvedChat,
+                    contactName: MessagesContactNames.lookup,
                     clientName: ToolCallContext.clientName
                 ),
                 serviceReason: serviceReason
@@ -813,7 +815,13 @@ final class MessageService: NSObject, Service, NSOpenSavePanelDelegate {
             try await self.automationCheck()
             var result = try await self.confirmer.approve(
                 Self.explaining(
-                    Self.confirmation(for: request, target: target, clientName: ToolCallContext.clientName),
+                    Self.confirmation(
+                        for: request,
+                        target: target,
+                        chat: approvedChat,
+                        contactName: MessagesContactNames.lookup,
+                        clientName: ToolCallContext.clientName
+                    ),
                     serviceReason: serviceReason
                 )
             ) {
@@ -2604,6 +2612,39 @@ extension MessageService {
         }
     }
 
+    /// Finds a handle's name in Contacts.
+    typealias ContactName = (_ handle: String) -> String?
+
+    /// The "To" line: every handle in full, each with its name in Contacts or a note that it has none.
+    ///
+    /// `contactName` is `nil` when Contacts can't be read, and then the line has the handles alone.
+    /// The names stay out of `SendTarget`, which a draft keeps and compares.
+    static func recipientLine(
+        for destination: SendRequest.Destination,
+        target: SendTarget,
+        chat: ChatDetails?,
+        contactName: ContactName?
+    ) -> String {
+        guard let contactName else { return target.recipient }
+        func named(_ handle: String) -> String {
+            let name = OutboundConfirmationRequest.sanitized(contactName(handle) ?? "", maxLength: 80)
+            return name.isEmpty ? "\(handle) (not in Contacts)" : "\(name) (\(handle))"
+        }
+        let line: String
+        switch destination {
+        case .recipient(let handle, _):
+            line = named(handle)
+        case .chat:
+            let people = (chat?.participants ?? []).map(named).joined(separator: ", ")
+            let name = OutboundConfirmationRequest.sanitized(chat?.displayName ?? "", maxLength: 80)
+            line = name.isEmpty ? people : "\(name): \(people)"
+        }
+        // Names must never push a handle off the end of the line.
+        return line.isEmpty || line.count > recipientLineLength ? target.recipient : line
+    }
+
+    private static let recipientLineLength = 4000
+
     /// What the person is asked to approve: the exact recipient handles, the service,
     /// and the full text as it will be sent.
     /// The client name and the group name come from outside iMCP,
@@ -2611,10 +2652,13 @@ extension MessageService {
     static func confirmation(
         for request: SendRequest,
         target: SendTarget,
+        chat: ChatDetails? = nil,
+        contactName: ContactName? = nil,
         clientName: String?
     ) -> OutboundConfirmationRequest {
+        let to = recipientLine(for: request.destination, target: target, chat: chat, contactName: contactName)
         var details: [OutboundConfirmationRequest.Detail] = [
-            .init(label: "To", value: target.recipient, maxLength: 4000)
+            .init(label: "To", value: to, maxLength: recipientLineLength)
         ]
         if let conversationID = target.conversationID {
             details.append(.init(label: "Conversation", value: conversationID, isIdentifier: true, maxLength: 200))
@@ -2862,10 +2906,13 @@ extension MessageService {
     static func confirmation(
         for request: AttachmentSendRequest,
         target: SendTarget,
+        chat: ChatDetails? = nil,
+        contactName: ContactName? = nil,
         clientName: String?
     ) -> OutboundConfirmationRequest {
+        let to = recipientLine(for: request.destination, target: target, chat: chat, contactName: contactName)
         var details: [OutboundConfirmationRequest.Detail] = [
-            .init(label: "To", value: target.recipient, maxLength: 4000)
+            .init(label: "To", value: to, maxLength: recipientLineLength)
         ]
         if let conversationID = target.conversationID {
             details.append(.init(label: "Conversation", value: conversationID, isIdentifier: true, maxLength: 200))

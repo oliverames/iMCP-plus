@@ -32,7 +32,7 @@ description: Read, search, export and send iMessage, SMS and RCS conversations w
 3. If they agreed to the words in the chat, or the card has no Send button, call `messages_send`.
 
 - Give one destination: `recipient`, a phone number or email, or `chatId`, which is the only way to write to a group.
-- Unless **Approve automatically** is on, the user confirms each message in a window on the Mac. Without an answer, nothing is sent.
+- Unless **Approve automatically** is on, the user confirms each message in a window on the Mac. It shows the number or email, with the contact's name when iMCP+ can read Contacts. Without an answer, nothing is sent.
 - Success means that Messages accepted the message. Check delivery with `messages_fetch`.
 - After a timeout, look in the conversation before you send again.
 - `messages_send_attachment` takes the file's name and its bytes as base64, not a path.
