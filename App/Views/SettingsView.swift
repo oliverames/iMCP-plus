@@ -121,7 +121,8 @@ struct GeneralSettingsView: View {
     @State private var mutedApps = MutedConnectionApps.load()
     var isMenuBarExtraInserted: Bool
     var updater: SPUUpdater?
-    @State private var launchAtLogin = SMAppService.mainApp.status == .enabled
+    @State private var loginItemStatus = SMAppService.mainApp.status
+    @State private var loginItemError: String?
 
     private var version: String {
         let info = Bundle.main.infoDictionary
@@ -153,21 +154,27 @@ struct GeneralSettingsView: View {
                     }
                 }
 
-                Toggle(isOn: $launchAtLogin) {
+                Toggle(
+                    isOn: Binding(
+                        // An item that waits for approval is registered, so it reads as on.
+                        get: { loginItemStatus == .enabled || loginItemStatus == .requiresApproval },
+                        set: setLaunchAtLogin
+                    )
+                ) {
                     RowLabel(title: "Launch at login") {
                         SettingsIcon(symbol: "sunrise.fill", color: .orange)
                     }
                 }
-                .onChange(of: launchAtLogin) { _, enabled in
-                    do {
-                        if enabled {
-                            try SMAppService.mainApp.register()
-                        } else {
-                            try SMAppService.mainApp.unregister()
-                        }
-                    } catch {
-                        launchAtLogin = SMAppService.mainApp.status == .enabled
+                if loginItemStatus == .requiresApproval {
+                    LabeledContent {
+                        Button("Open Login Items") { SMAppService.openSystemSettingsLoginItems() }
+                    } label: {
+                        Label("Allow iMCP+ in Login Items", systemImage: "exclamationmark.triangle.fill")
+                            .foregroundStyle(.orange)
                     }
+                } else if let loginItemError {
+                    Label(loginItemError, systemImage: "exclamationmark.triangle.fill")
+                        .foregroundStyle(.red)
                 }
             }
 
@@ -298,8 +305,23 @@ struct GeneralSettingsView: View {
         }
         .formStyle(.grouped)
         .navigationTitle("General")
-        .onAppear {
-            launchAtLogin = SMAppService.mainApp.status == .enabled
+        .onAppear { loginItemStatus = SMAppService.mainApp.status }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            loginItemStatus = SMAppService.mainApp.status
         }
+    }
+
+    private func setLaunchAtLogin(_ isOn: Bool) {
+        loginItemError = nil
+        do {
+            if isOn {
+                try SMAppService.mainApp.register()
+            } else {
+                try SMAppService.mainApp.unregister()
+            }
+        } catch {
+            loginItemError = error.localizedDescription
+        }
+        loginItemStatus = SMAppService.mainApp.status
     }
 }
