@@ -740,6 +740,8 @@ private struct CalendarSelectionSection: View {
         /// What the section says instead while iMCP+ can't see any.
         var blocked: String
         var notAsked: String
+        /// The same while the service is on, where its header has the button that asks.
+        var notAllowed: String
         var entityType: EKEntityType
         var privacyPane: String
         var footer: String
@@ -752,6 +754,7 @@ private struct CalendarSelectionSection: View {
             empty: "No calendars",
             blocked: "iMCP+ can’t see your calendars",
             notAsked: "Turn on Calendar to choose calendars",
+            notAllowed: "Allow access to choose calendars",
             entityType: .event,
             privacyPane: "Privacy_Calendars",
             footer:
@@ -764,6 +767,7 @@ private struct CalendarSelectionSection: View {
             empty: "No reminder lists",
             blocked: "iMCP+ can’t see your reminder lists",
             notAsked: "Turn on Reminders to choose lists",
+            notAllowed: "Allow access to choose lists",
             entityType: .reminder,
             privacyPane: "Privacy_Reminders",
             footer: "AI apps can only see and change reminders in the lists that you choose.",
@@ -778,9 +782,10 @@ private struct CalendarSelectionSection: View {
             }
         }
 
-        var emptyText: String {
+        func emptyText(isOn: Bool) -> String {
             if isBlocked { return blocked }
-            return EKEventStore.authorizationStatus(for: entityType) == .notDetermined ? notAsked : empty
+            guard EKEventStore.authorizationStatus(for: entityType) == .notDetermined else { return empty }
+            return isOn ? notAllowed : notAsked
         }
     }
 
@@ -816,7 +821,7 @@ private struct CalendarSelectionSection: View {
         Group {
             Section {
                 if accounts.isEmpty {
-                    Text(kind.emptyText)
+                    Text(kind.emptyText(isOn: isOn))
                         .foregroundStyle(.secondary)
                 }
 

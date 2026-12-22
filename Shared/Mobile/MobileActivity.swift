@@ -75,8 +75,8 @@ enum ToolTitle {
 
 /// What Settings shows of a tool's description.
 enum ToolDescription {
-    /// The sentence that says what a tool does, without the notes in parentheses that are meant for AI apps,
-    /// such as "(by its UUID or x-coredata:// id)". The whole description is in the tool's help tag.
+    /// The sentence that says what a tool does, without what is meant for AI apps:
+    /// code marks, and notes in parentheses such as "(by its UUID or x-coredata:// id)". The whole description is in the tool's help tag.
     static func summary(of description: String) -> String {
         var sentence = description
         description.enumerateSubstrings(in: description.startIndex..., options: .bySentences) { substring, _, _, stop in
@@ -92,7 +92,7 @@ enum ToolDescription {
                 depth += 1
             } else if character == ")", depth > 0 {
                 depth -= 1
-            } else if depth == 0 {
+            } else if depth == 0, character != "`" {
                 plain.append(character)
             }
         }
