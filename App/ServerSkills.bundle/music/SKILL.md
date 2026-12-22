@@ -27,7 +27,7 @@ description: Search Apple Music, control playback, and build and tidy playlists 
 ## Build a playlist
 
 1. Call `music_playlists_list`. Music allows two playlists with one name, so check that it doesn't exist yet.
-2. Call `music_playlist_create`, and keep the ID it returns. If the status is `pending`, make the same call again in a minute for the ID; within 10 minutes that doesn't make a second playlist.
+2. Call `music_playlist_create`, and keep the ID it returns. If the status is `pending`, make the same call again in a minute for the ID; within 10 minutes that doesn't make a second playlist, unless the note says that Apple Music hasn't confirmed it. Then look for it with `music_playlists_list` first.
 3. Find each song with `music_catalog_search`. Check the artist, album and version, because live, remastered and karaoke versions look alike.
 4. Call `music_playlist_add_tracks` with `catalogIDs` from the search. Songs that Music already has go in `trackIDs`.
 5. Read it back with `music_playlist_tracks`. A song that is `pending` can take a while to show up, so don't add it again. A song marked `failed` wasn't added, and can be sent again.

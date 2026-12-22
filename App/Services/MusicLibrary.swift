@@ -202,7 +202,7 @@ actor MusicCreations {
     })
     static let lifetime: TimeInterval = 600
     static let toolNote =
-        "If Music takes more than about 20 seconds to show it, the status is pending and it arrives by itself; the same call again returns it. Within 10 minutes, the same name in the same place returns the one already made (alreadyCreated) unless allowDuplicate is true."
+        "If Music takes more than about 20 seconds to show it, the status is pending and it arrives by itself; the same call again returns it. If Apple Music hasn't confirmed it, the note says so: look for it before calling again. Within 10 minutes, the same name in the same place returns the one already made (alreadyCreated) unless allowDuplicate is true."
 
     private struct Entry {
         var started: Date
@@ -267,11 +267,15 @@ actor MusicCreations {
         "This \(request.kind) was made by an earlier call with the same name and place, so no other was made."
     }
 
-    private static func pending(_ request: Request) -> Value {
-        [
+    /// With `isConfirmed` false, nothing says that Apple Music made it, so a later call can make it again.
+    private static func pending(_ request: Request, isConfirmed: Bool = true) -> Value {
+        let list = request.kind == "folder" ? "music_folders_list" : "music_playlists_list"
+        return [
             "name": .string(request.name), "kind": .string(request.kind), "status": "pending",
             "note": .string(
-                "Music hasn't shown the new \(request.kind) yet. It will arrive by itself. Make the same call again in a minute for its ID; that won't make a second one."
+                isConfirmed
+                    ? "Music hasn't shown the new \(request.kind) yet. It will arrive by itself. Make the same call again in a minute for its ID; that won't make a second one."
+                    : "Apple Music hasn't confirmed that it made this \(request.kind), and Music doesn't show it yet. Look for it with \(list) in a minute or two, and make the same call again only if it isn't there. If it arrives after that, there are two."
             ),
         ]
     }
@@ -303,7 +307,7 @@ actor MusicCreations {
             // Music takes up to a minute or two to show it. After that, unless Apple Music said that it made it, it was
             // never made or is gone.
             if record.id == nil, record.isMade == true || now.timeIntervalSince(record.started) < 120 {
-                return Self.pending(request)
+                return Self.pending(request, isConfirmed: record.isMade == true)
             }
         }
         let work: Task<Value, any Error>

@@ -292,6 +292,10 @@ final class MusicPlaylistWritesTests: XCTestCase {
             return [:]
         }
         XCTAssertEqual(soon.objectValue?["status"], "pending")
+        // It can be made again later, so the note doesn't promise otherwise.
+        let note = try XCTUnwrap(soon.objectValue?["note"]?.stringValue)
+        XCTAssertTrue(note.contains("music_playlists_list"), note)
+        XCTAssertFalse(note.contains("won't make a second one"), note)
         let later = try await creations.create(request, now: Date() + 200) { ["id": "ID2"] }
         XCTAssertEqual(later.objectValue?["id"], "ID2")
     }
