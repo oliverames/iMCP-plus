@@ -1,3 +1,4 @@
+import EventKit
 import Foundation
 import MCP
 import XCTest
@@ -727,7 +728,8 @@ final class RemindersListsTests: XCTestCase {
         reminderID: String? = nil,
         listID: String? = nil,
         performer: @escaping (RemindersPrivate.Request) async throws -> [String: Any] = { _ in [:] },
-        lookup: RemindersPrivate.MessagingLookup = { _ in [] }
+        lookup: RemindersPrivate.MessagingLookup = { _ in [] },
+        listGate: ReminderListGate = .open
     ) async throws -> RemindersService.PrivateFields {
         try await RemindersService().parsePrivateFields(
             arguments,
@@ -736,7 +738,8 @@ final class RemindersListsTests: XCTestCase {
             listID: listID,
             performer: performer,
             resolver: { _ in ["93.184.216.34"] },
-            messagingLookup: lookup
+            messagingLookup: lookup,
+            listGate: listGate
         )
     }
 
@@ -747,6 +750,7 @@ final class RemindersListsTests: XCTestCase {
         reminderID: String? = nil,
         listID: String? = nil,
         performer: @escaping (RemindersPrivate.Request) async throws -> [String: Any] = { _ in [:] },
+        listGate: ReminderListGate = .open,
         file: StaticString = #filePath,
         line: UInt = #line
     ) async {
@@ -756,12 +760,22 @@ final class RemindersListsTests: XCTestCase {
                 isUpdate: isUpdate,
                 reminderID: reminderID,
                 listID: listID,
-                performer: performer
+                performer: performer,
+                listGate: listGate
             )
             XCTFail("expected \(code)", file: file, line: line)
         } catch {
             XCTAssertEqual((error as? RemindersInputError)?.code, code, "\(error)", file: file, line: line)
         }
+    }
+
+    func testABlankTitleIsRefused() throws {
+        for blank: Value? in [nil, .null, .string(""), .string(" \n\t"), .int(3)] {
+            XCTAssertThrowsError(try RemindersService.requiredTitle(blank, of: "list")) { error in
+                XCTAssertEqual((error as? RemindersInputError)?.code, "invalid_title")
+            }
+        }
+        XCTAssertEqual(try RemindersService.requiredTitle(.string(" Milk "), of: "reminder"), " Milk ")
     }
 
     func testAlarmSugarFoldsIntoAlarms() throws {
@@ -776,6 +790,10 @@ final class RemindersListsTests: XCTestCase {
         ) { error in
             XCTAssertEqual((error as? RemindersInputError)?.code, "invalid_arguments")
         }
+        // An update keeps `alarm` apart from `alarms`, and the clone path has to see it as a change.
+        let update = try RemindersService.applyingAlarmSugar(["alarm": .string("15m")], isUpdate: true)
+        XCTAssertNil(update["alarms"])
+        XCTAssertFalse(RemindersService.eventKitChangeKeys.isDisjoint(with: update.keys))
         let located = try RemindersService.applyingAlarmSugar(
             ["latitude": .double(37.3), "longitude": .double(-122.0)],
             isUpdate: true
@@ -807,6 +825,66 @@ final class RemindersListsTests: XCTestCase {
             )
         ) { error in
             XCTAssertEqual((error as? RemindersInputError)?.code, "invalid_arguments")
+        }
+    }
+
+    /// A reminder that is never saved, due tomorrow, with a time alarm and an alarm at a place.
+    private func reminderWithBothAlarms() -> EKReminder {
+        let reminder = EKReminder(eventStore: EKEventStore())
+        reminder.title = "Milk"
+        reminder.dueDateComponents = DateComponents(year: 2030, month: 5, day: 1, hour: 9, minute: 0)
+        let place = EKAlarm()
+        place.structuredLocation = EKStructuredLocation(title: "Shop")
+        place.proximity = .enter
+        reminder.alarms = [EKAlarm(relativeOffset: -3600), place]
+        return reminder
+    }
+
+    private func change(_ arguments: [String: Value], _ reminder: EKReminder) async throws {
+        let change = try await RemindersService().preparedChange(arguments, of: reminder)
+        change()
+    }
+
+    func testAnAlarmUpdateKeepsLocationAlarms() async throws {
+        let replaced = reminderWithBothAlarms()
+        try await change(["alarm": .string("15m")], replaced)
+        XCTAssertEqual(replaced.alarms?.compactMap { $0.structuredLocation?.title }, ["Shop"])
+        XCTAssertEqual(
+            replaced.alarms?.filter { $0.structuredLocation == nil }.map(\.relativeOffset),
+            [-900]
+        )
+
+        for clear: Value in [.string("clear"), .null] {
+            let cleared = reminderWithBothAlarms()
+            try await change(["alarm": clear], cleared)
+            XCTAssertEqual(cleared.alarms?.map { $0.structuredLocation?.title }, ["Shop"])
+        }
+    }
+
+    func testAnAlarmUpdateThatCannotBeMadeChangesNothing() async {
+        let place: Value = .object([
+            "type": .string("proximity"), "latitude": .double(37.3), "longitude": .double(-122.0),
+            "locationTitle": .string("Shop"),
+        ])
+        for (arguments, code): ([String: Value], String) in [
+            (["alarm": place], "invalid_alarm"),
+            (["alarm": .string("15m"), "location_alarm": .null], "alarms_conflict"),
+            (["alarm": .string("15m"), "alarms": .array([])], "alarms_conflict"),
+            (["alarm": .string("15m"), "due": .null], "relative_alarm_requires_due_date"),
+            (
+                ["title": .string("Eggs"), "due": .null, "recurrence": .string("daily")],
+                "repeating_reminder_requires_due_date"
+            ),
+        ] {
+            let reminder = reminderWithBothAlarms()
+            do {
+                try await change(arguments, reminder)
+                XCTFail("expected \(code)")
+            } catch {
+                XCTAssertEqual((error as? RemindersInputError)?.code, code)
+            }
+            XCTAssertEqual(reminder.title, "Milk")
+            XCTAssertEqual(reminder.alarms?.count, 2)
         }
     }
 
@@ -861,6 +939,38 @@ final class RemindersListsTests: XCTestCase {
             performer: performer
         )
         XCTAssertEqual(removed.tagsSet, ["b"])
+    }
+
+    func testChangingTheURLReplacesItsRichLink() async throws {
+        let old = "https://example.com/a", new = "https://example.com/b", other = "https://example.com/x"
+        func changed(_ url: Value, links: [String]?) async throws -> RemindersService.PrivateFields {
+            try await RemindersService().parsePrivateFields(
+                ["url": url],
+                isUpdate: true,
+                reminderID: id1,
+                currentURL: old,
+                listID: nil,
+                performer: { _ in
+                    guard let links else { throw RemindersInputError(code: "read_failed", message: "No answer.") }
+                    return ["records": [["id": self.id1, "found": true, "links": links]]]
+                },
+                resolver: { _ in ["93.184.216.34"] },
+                listGate: .open
+            )
+        }
+        let replaced = try await changed(.string(new), links: [old, other])
+        XCTAssertEqual(replaced.linksSet, [other, new])
+        XCTAssertNil(replaced.linksAdd)
+        let cleared = try await changed(.null, links: [old, other])
+        XCTAssertEqual(cleared.linksSet, [other])
+        // A link that isn't the url's, or links that can't be read, are never removed.
+        for links in [[other], nil] {
+            let added = try await changed(.string(new), links: links)
+            XCTAssertNil(added.linksSet)
+            XCTAssertEqual(added.linksAdd, [new])
+        }
+        let same = try await changed(.string(old), links: [old, other])
+        XCTAssertNil(same.linksSet)
     }
 
     func testPrivateAssignKinds() async throws {
@@ -937,6 +1047,104 @@ final class RemindersListsTests: XCTestCase {
         XCTAssertEqual(resolved.sectionID, id1)
     }
 
+    /// Answers as the bridge does: sections come only from smart_sections.list, beside whether they could be read.
+    private func smartListBridge(
+        _ sections: [[String: Any]],
+        readable: Bool = true,
+        filter: [String: Any] = ["flagged": true]
+    ) -> (RemindersPrivate.Request) async throws -> [String: Any] {
+        { request in
+            switch request.action {
+            case "smart_lists" where request.args["mode"] as? String == "list":
+                return ["smartLists": [["id": self.id1, "name": "Focus", "filter": filter]]]
+            case "smart_sections.list":
+                XCTAssertEqual(request.args["smart_list_id"] as? String, self.id1)
+                return ["smartListId": self.id1, "sections": sections, "sectionsReadable": readable]
+            default:
+                throw RemindersInputError(code: "unexpected_action", message: request.json)
+            }
+        }
+    }
+
+    func testASmartListSectionIsResolvedByName() async throws {
+        let found = try await fields(
+            ["smart_list": .string("focus"), "section": .string("plan")],
+            performer: smartListBridge([["id": id2, "name": "Plan"]])
+        )
+        XCTAssertEqual(found.smartListID, id1)
+        XCTAssertEqual(found.sectionID, id2)
+
+        let new = try await fields(
+            ["smart_list": .string("Focus"), "new_section": .string("Later")],
+            performer: smartListBridge([["id": id2, "name": "Plan"]])
+        )
+        XCTAssertEqual(new.sectionMode, "new")
+        XCTAssertEqual(new.smartSectionIDs, [id2])
+
+        let first = try await fields(
+            ["smart_list": .string("Focus"), "new_section": .string("Later")],
+            performer: smartListBridge([])
+        )
+        XCTAssertEqual(first.smartSectionIDs, [])
+    }
+
+    func testASmartListSectionThatCannotBeUsedIsRefused() async {
+        for section in ["section", "new_section"] {
+            await assertFieldsFail(
+                ["smart_list": .string("Focus"), section: .string("Plan")],
+                code: "smart_sections_unavailable",
+                performer: smartListBridge([], readable: false)
+            )
+        }
+        await assertFieldsFail(
+            ["smart_list": .string("Focus"), "new_section": .string("plan")],
+            code: "duplicate",
+            performer: smartListBridge([["id": id2, "name": "Plan"]])
+        )
+        await assertFieldsFail(
+            ["smart_list": .string("Focus"), "section": .string("Missing")],
+            code: "section_not_found",
+            performer: smartListBridge([["id": id2, "name": "Plan"]])
+        )
+        await assertFieldsFail(
+            ["smart_list": .string("Focus")],
+            code: "invalid_arguments",
+            performer: { _ in
+                XCTFail("nothing should be read")
+                return [:]
+            }
+        )
+    }
+
+    /// Sections of a smart list that shows a hidden list are refused, however the section is given.
+    func testASmartListOfAHiddenListTakesNoReminder() async {
+        var selection = CalendarSelection()
+        selection.setSelected(false, for: group1)
+        let gate = ReminderListGate(
+            selection: selection,
+            canCheck: true,
+            lists: { [.init(identifier: self.group1, title: "Hidden")] },
+            listOfReminder: { _ in nil }
+        )
+        let bridge = smartListBridge(
+            [["id": id2, "name": "Plan"]],
+            filter: ["lists": ["include": [group1]]]
+        )
+        for choice: [String: Value] in [
+            ["section": .string("Plan")], ["section_id": .string(id2)], ["new_section": .string("Later")],
+            ["no_section": .bool(true)],
+        ] {
+            await assertFieldsFail(
+                choice.merging(["smart_list_id": .string(id1)]) { first, _ in first },
+                code: "list_not_shared",
+                isUpdate: true,
+                reminderID: id2,
+                performer: bridge,
+                listGate: gate
+            )
+        }
+    }
+
     func testPrivateSubtaskParsing() async throws {
         let parsed = try await fields([
             "subtasks": .array([
@@ -971,6 +1179,158 @@ final class RemindersListsTests: XCTestCase {
             ],
             code: "early_reminder_requires_due_date"
         )
+        // What a repeat or an alarm needs is checked before the parent is saved.
+        for (subtask, code): ([String: Value], String) in [
+            (["recurrence": .string("daily")], "repeating_reminder_requires_due_date"),
+            (["alarms": .array([.int(15)])], "relative_alarm_requires_due_date"),
+            (["alarms": .array([.object(["minutes": .int(15)])]), "due": .null], "relative_alarm_requires_due_date"),
+            (["recurrence": .string("now and then"), "due": .string("tomorrow")], "invalid_recurrence"),
+        ] {
+            await assertFieldsFail(
+                ["subtasks": .array([.object(subtask.merging(["title": .string("x")]) { first, _ in first })])],
+                code: code
+            )
+        }
+    }
+
+    func testAnImportedAllDayDueDateKeepsOnlyItsDay() throws {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(identifier: "America/New_York")!
+        func due(_ text: String, _ allDay: Value?) throws -> Value? {
+            try RemindersService.importedDue(.string(text), allDay: allDay, calendar: calendar)
+        }
+        XCTAssertEqual(try due("2026-12-24T00:00:00", .bool(true)), .string("2026-12-24"))
+        XCTAssertEqual(try due("2026-12-24T05:00:00Z", .bool(true)), .string("2026-12-24"))
+        for allDay: Value? in [nil, .null, .bool(false)] {
+            XCTAssertEqual(try due("2026-12-24T00:00:00", allDay), .string("2026-12-24T00:00:00"))
+        }
+        XCTAssertNil(try RemindersService.importedDue(nil, allDay: .bool(true), calendar: calendar))
+    }
+
+    func testAnImportedRowWithoutPrivateValuesNeedsNoPrivateFeatures() async throws {
+        let defaults = try defaults(private: false)
+        let plain: [String: Value] = [
+            "title": .string("Milk"), "flagged": .bool(false), "urgent": .bool(false),
+            "tags": .array([]), "links": .array([]), "subtasks": .array([]),
+        ]
+        func parse(_ row: [String: Value]) async throws -> Bool {
+            try await RemindersService().privateFieldsForWrite(
+                RemindersService.withoutDefaultPrivateValues(row),
+                isUpdate: false,
+                reminderID: nil,
+                listID: nil,
+                defaults: defaults
+            ).hasAny
+        }
+        let hasAny = try await parse(plain)
+        XCTAssertFalse(hasAny)
+        for kept: [String: Value] in [["flagged": .bool(true)], ["tags": .array([.string("a")])]] {
+            do {
+                _ = try await parse(plain.merging(kept) { $1 })
+                XCTFail("expected private_disabled")
+            } catch {
+                XCTAssertEqual((error as? RemindersInputError)?.code, "private_disabled")
+            }
+        }
+    }
+
+    /// An exported row for each kind of thing that used to be lost on the way back in.
+    func testAnExportsOrderIsTheSameEachTimeAndKeepsSubtasksWithTheirParent() {
+        func row(_ id: String, _ title: String, parent: String? = nil) -> [String: Any] {
+            var row: [String: Any] = ["id": id, "list": "Home", "listId": "L", "title": title]
+            row["parentID"] = parent
+            return row
+        }
+        let rows = [
+            row("5", "A step", parent: "2"), row("4", "Same"), row("3", "Same"), row("2", "Trip"),
+            row("6", "Lost", parent: "9"), row("1", "A step", parent: "2"),
+        ]
+        let expected = ["6", "3", "4", "2", "1", "5"]
+        XCTAssertEqual(RemindersService.exportOrder(rows).map { $0["id"] as? String }, expected)
+        XCTAssertEqual(RemindersService.exportOrder(rows.reversed()).map { $0["id"] as? String }, expected)
+    }
+
+    func testExportedRowsImportWithTheirSubtasksStartAndAlarms() async throws {
+        let entries: [Value] = [
+            .object([
+                "id": .string("CHILD"), "parentID": .string("parent"), "isSubtask": .bool(true),
+                "title": .string("Pack"), "list": .string("Trip"), "listId": .string("L"),
+                "dueDate": .string("2026-12-24T00:00:00"), "allDay": .bool(true),
+                "section": .string("Soon"), "completed": .bool(false), "flagged": .bool(false),
+                "tags": .array([.string("bag")]),
+                "earlyReminder": .object([
+                    "unitCode": .int(2), "count": .int(-1), "value": .int(1), "direction": .string("before"),
+                ]),
+            ]),
+            .object([
+                "id": .string("PARENT"), "isSubtask": .bool(false), "title": .string("Fly"),
+                "dueDate": .string("2026-12-24T09:00:00"), "startDate": .string("2026-12-20"),
+                "completed": .bool(true), "assignment": .object(["status": .int(1)]),
+                "messagingContact": .object(["emails": .array([.string("a@example.com")])]),
+                "alarms": .array([
+                    .object(["type": .string("relative"), "minutes": .int(30), "label": .string("30 minutes before")]),
+                    .object([
+                        "type": .string("location"), "proximity": .string("leave"), "title": .string("Home"),
+                        "radius": .double(100), "latitude": .double(44.4), "longitude": .double(-73.2),
+                    ]),
+                    .object(["type": .string("location"), "title": .string("Nowhere"), "radius": .double(100)]),
+                ]),
+            ]),
+            .object(["id": .string("LOST"), "parentID": .string("gone"), "title": .string("Orphan")]),
+        ]
+        let rows = RemindersService.importRows(entries, nestsSubtasks: true)
+        XCTAssertEqual(rows.map(\.index), [1, 2])
+        let parent = try XCTUnwrap(rows[0].item.objectValue)
+        XCTAssertEqual(parent["start"], .string("2026-12-20"))
+        XCTAssertEqual(parent["messaging_contact"], .array([.string("a@example.com")]))
+        XCTAssertEqual(rows[0].subtaskCount, 1)
+        XCTAssertEqual(rows[0].ignored.sorted(), ["alarms", "assignment", "completed", "section"])
+        XCTAssertEqual(rows[1].ignored, ["parentID"])
+
+        // The same parsers that creating uses take what is left, the subtask's strict ones included.
+        let scheduled = EKReminder(eventStore: EKEventStore())
+        let change = try await RemindersService().preparedChange(
+            ["due": .string("2026-12-24 09:00"), "alarms": try XCTUnwrap(parent["alarms"])],
+            of: scheduled
+        )
+        change()
+        XCTAssertEqual(scheduled.alarms?.map(\.relativeOffset).filter { $0 != 0 }, [-1800])
+        XCTAssertEqual(scheduled.alarms?.compactMap(\.structuredLocation?.title), ["Home"])
+        let parsed = try await fields(["subtasks": try XCTUnwrap(parent["subtasks"])])
+        XCTAssertEqual(parsed.subtasks.map(\.title), ["Pack"])
+        XCTAssertEqual(parsed.subtasks[0].ekArguments["due"], .string("2026-12-24"))
+        XCTAssertEqual(parsed.subtasks[0].tags, ["bag"])
+        XCTAssertEqual(parsed.subtasks[0].early, .set(unitCode: 2, count: -1))
+
+        // Without private features nothing can be nested, so the subtask is kept as a reminder.
+        let flat = RemindersService.importRows(entries, nestsSubtasks: false)
+        XCTAssertEqual(flat.map(\.index), [0, 1, 2])
+        XCTAssertTrue(flat[0].ignored.contains("parentID"))
+    }
+
+    func testARefusedImportNamesItsBadItems() {
+        let errors: [[String: Any]] = (0 ..< 12).map {
+            ["index": $0, "message": $0 == 0 ? "Item 0: title must be a non-empty string." : "Bad date."]
+        }
+        let failure = RemindersService.importFailure(errors, total: 20)
+        XCTAssertEqual(failure.code, "invalid_import")
+        XCTAssertTrue(
+            failure.message.hasPrefix("Nothing was imported. 12 of 20 items have a problem: Item 0: title"),
+            failure.message
+        )
+        XCTAssertTrue(failure.message.hasSuffix("Item 9: Bad date. And 2 more."), failure.message)
+    }
+
+    func testCreatedSubtasksAreNamedByIdentifier() throws {
+        let result = RemindersService.addingSubtasks(
+            [(identifier: id1, title: "Milk"), (identifier: id2, title: "Milk")],
+            into: .object(["title": .string("Shop"), "partial": .object([:])])
+        ).objectValue
+        XCTAssertEqual(
+            result?["subtasks"]?.arrayValue?.map { $0.objectValue?["identifier"] },
+            [.string(id1), .string(id2)]
+        )
+        XCTAssertNotNil(result?["partial"])
     }
 
     func testPrivateMessagingResolution() async throws {

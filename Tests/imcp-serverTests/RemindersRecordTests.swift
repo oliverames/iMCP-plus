@@ -1,3 +1,4 @@
+import EventKit
 import Foundation
 import MCP
 import XCTest
@@ -50,6 +51,71 @@ final class RemindersRecordTests: XCTestCase {
         )
         XCTAssertEqual(shown?.hour, 12)
         XCTAssertEqual(shown?.day, 8)
+    }
+
+    /// A reminder that is never saved, in a list that is never saved.
+    private func reminder(due: DateComponents, alarm: Date) -> EKReminder {
+        let store = EKEventStore()
+        let reminder = EKReminder(eventStore: store)
+        reminder.calendar = EKCalendar(for: .reminder, eventStore: store)
+        reminder.dueDateComponents = due
+        reminder.alarms = [EKAlarm(absoluteDate: alarm)]
+        return reminder
+    }
+
+    func testViewsPlaceAReminderAtItsAlarmDaysBeforeItIsDue() {
+        let early = reminder(due: components(18, 17), alarm: date(11, 9))
+        func selected(_ kind: RemindersService.ViewKind, now: Date) -> Bool {
+            !RemindersService.selected([early], for: kind, now: now, calendar: calendar).isEmpty
+        }
+        XCTAssertTrue(selected(.today(includeOverdue: false), now: date(11, 8)))
+        XCTAssertTrue(selected(.upcoming(days: 1), now: date(10, 8)))
+        XCTAssertTrue(selected(.overdue, now: date(12, 8)))
+        XCTAssertFalse(selected(.today(includeOverdue: true), now: date(10, 8)))
+    }
+
+    func testAListCountsAReminderOverdueByWhereItIsShown() throws {
+        let hour: TimeInterval = 3600
+        func due(_ date: Date) -> DateComponents {
+            Calendar.current.dateComponents([.year, .month, .day, .hour, .minute], from: date)
+        }
+        let later = reminder(
+            due: due(Date(timeIntervalSinceNow: -48 * hour)),
+            alarm: Date(timeIntervalSinceNow: 24 * hour)
+        )
+        let passed = reminder(
+            due: due(Date(timeIntervalSinceNow: 48 * hour)),
+            alarm: Date(timeIntervalSinceNow: -24 * hour)
+        )
+        for (item, overdue) in [(later, 0), (passed, 1)] {
+            let id = try XCTUnwrap(item.calendar?.calendarIdentifier)
+            XCTAssertEqual(RemindersService.listCounts([item])[id]?.objectValue?["overdue"], .int(overdue))
+        }
+    }
+
+    /// The original is deleted only when the copy has the same lines, so a lost subtask field has to change them.
+    func testAMoveComparesEverySubtask() {
+        typealias Item = RemindersService.MoveSnapshotItem
+        func item(_ title: String, _ fields: [String: Value] = [:], flagged: Bool = false, links: [String] = []) -> Item
+        {
+            var details = RemindersRecord.Details()
+            details.flagged = flagged
+            details.links = links
+            return Item(fields: fields.merging(["title": .string(title)]) { $1 }, details: details)
+        }
+        let parent = item("Trip")
+        let pack = item("Pack", ["dueDate": .string("2026-12-24")], flagged: true, links: ["https://example.com"])
+        let book = item("Book")
+        let original = RemindersService.moveSnapshot(parent, subtasks: [pack, book])
+        XCTAssertEqual(original, RemindersService.moveSnapshot(parent, subtasks: [book, pack]))
+        for changed in [
+            item("Pack", flagged: true, links: ["https://example.com"]),
+            item("Pack", ["dueDate": .string("2026-12-24")], links: ["https://example.com"]),
+            item("Pack", ["dueDate": .string("2026-12-24")], flagged: true),
+        ] {
+            XCTAssertNotEqual(original, RemindersService.moveSnapshot(parent, subtasks: [changed, book]))
+        }
+        XCTAssertNotEqual(original, RemindersService.moveSnapshot(parent, subtasks: [pack]))
     }
 
     func testAnAlarmAtTheDueTimeOrNoAlarmLeavesTheDueDateAlone() {

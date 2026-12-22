@@ -395,7 +395,7 @@ private let reminderProperties: OrderedDictionary<String, JSONSchema> = [
     ),
     "assign": .string(
         description:
-            "Assign the reminder to a person the list is shared with: their sharee_id from reminders_sharees, their email address or phone number, their name, or me for the list's owner. Needs Private Reminders features and a shared list."
+            "Assign the reminder to a person the list is shared with: their sharee_id from reminders_sharees, their email address or phone number, their name, or me on a list you own (on someone else's list, pass sharee_id if me is refused). Needs Private Reminders features and a shared list."
     ),
     "early_reminder": .string(
         description:
@@ -403,7 +403,7 @@ private let reminderProperties: OrderedDictionary<String, JSONSchema> = [
     ),
     "messaging_contact": .array(
         description:
-            "Who Reminders suggests when messaging a person about this reminder (its When Messaging a Person trigger): up to 10 names, phone numbers, or email addresses. A name is looked up in Contacts. Needs Private Reminders features.",
+            "Who Reminders suggests when messaging a person about this reminder (its When Messaging a Person trigger): up to 10 names, phone numbers, or email addresses. A name, or a contact identifier from contacts_search, is looked up in Contacts; a name that several contacts share is refused. Needs Private Reminders features.",
         items: .string(description: "A name, phone number, or email address")
     ),
     "grocery": .boolean(
@@ -412,7 +412,7 @@ private let reminderProperties: OrderedDictionary<String, JSONSchema> = [
     ),
     "alarm": .string(
         description:
-            "One alarm, as one entry of alarms: 15m, 1h, 1d before the due date, or a date such as 2026-05-27 09:30. Not together with alarms."
+            "One alarm at a time: 15m, 1h, or 1d before the due date, or a date such as 2026-05-27 09:30. On an update it replaces only the time alarms, so location alarms stay, and clear removes the time alarms. Not together with alarms or a location alarm."
     ),
     "location_address": .string(
         description:
@@ -467,7 +467,7 @@ final class RemindersService: Service {
         Tool(
             name: "reminders_lists",
             description:
-                "List available reminder lists with their color and whether they are editable. With Private Reminders features on, each list also carries its icon (symbol) or emoji, group, whether it is a Groceries list, whether it is pinned, and its sharing state; without it, a list says details is basic. counts true adds the number of active, completed, and overdue reminders in each list, subtasks included.",
+                "List available reminder lists with their color and whether they are editable. With Private Reminders features on, each list also carries its icon (symbol) or emoji, group, whether it is a Groceries list, whether it is pinned, and its sharing state; without it, a list says details is basic. An iCloud list has deepLink, which opens it in Reminders, and infoLink, which opens its List Info. counts true adds the number of active, completed, and overdue reminders in each list, subtasks included.",
             inputSchema: .object(
                 properties: [
                     "counts": .boolean(description: "Include the number of reminders in each list by status")
@@ -514,6 +514,7 @@ final class RemindersService: Service {
                 #if os(macOS)
                     row["color"] = .string(reminderList.color.accessibilityName)
                 #endif
+                row.merge(Self.links(for: reminderList)) { $1 }
                 if let found = counts[reminderList.calendarIdentifier] {
                     row["counts"] = found
                 } else if wantsCounts {
@@ -570,12 +571,28 @@ final class RemindersService: Service {
                     ),
                     "lists": .array(
                         description:
-                            "Names of reminder lists to fetch from; if empty, fetches from all lists",
+                            "Names of reminder lists to fetch from, as reminders_lists gives them; if empty, fetches from all lists. The call fails when none of them exists, and listsNotFound names the missing ones when only some do.",
+                        items: .string()
+                    ),
+                    "list_ids": .array(
+                        description: "Identifiers of reminder lists to fetch from, besides any in lists",
                         items: .string()
                     ),
                     "query": .string(
                         description: "Text to search for in reminder titles"
                     ),
+                    "order": .string(
+                        description:
+                            "manual: one list in the order the person arranged it in Reminders. Needs Private Reminders features.",
+                        enum: [.string("manual")]
+                    ),
+                    "limit": .integer(
+                        description:
+                            "Page size, 1 to 500. With limit or offset the result adds total, hasMore, and nextOffset, and is by due date unless order is manual.",
+                        minimum: 1,
+                        maximum: 500
+                    ),
+                    "offset": .integer(description: "Reminders to skip", minimum: 0),
                 ],
                 additionalProperties: false
             ),
@@ -599,15 +616,35 @@ final class RemindersService: Service {
 
             // A name that matches only lists that aren't shared is an error.
             var reminderLists = self.sharedLists()
+            var notes: [String: Value] = [:]
+            var seen = Set<String>()
+            let identified = try filters.listIDs.map { try self.list(["identifier": .string($0)]) }
+                .filter { seen.insert($0.calendarIdentifier).inserted }
+            if !identified.isEmpty { reminderLists = identified }
             if !filters.lists.isEmpty {
-                var seen = Set<String>()
-                reminderLists = try self.listSelectionStore.selection.resolve(
+                let named = try self.listSelectionStore.selection.resolve(
                     names: filters.lists,
                     in: self.eventStore.calendars(for: .reminder)
                 ).filter { seen.insert($0.calendarIdentifier).inserted }
+                reminderLists = identified + named
+                let unmatched = Self.unmatchedNames(filters.lists, titles: reminderLists.map(\.title))
+                if reminderLists.isEmpty {
+                    let names = unmatched.map { "\"\($0)\"" }.joined(separator: " or ")
+                    throw RemindersInputError(
+                        code: "list_not_found",
+                        message: "No reminder list is named \(names). reminders_lists gives their exact names."
+                    )
+                }
+                if !unmatched.isEmpty { notes["listsNotFound"] = .array(unmatched.map { .string($0) }) }
             }
             // With no list to look in, EventKit would search every list.
             guard !reminderLists.isEmpty else { return JSONLDGraph([Value]()) }
+            if filters.isManualOrder, reminderLists.count != 1 {
+                throw RemindersInputError(
+                    code: "one_list_needed",
+                    message: "order manual needs exactly one list, in list_ids or lists."
+                )
+            }
 
             let calendar = Calendar.current
             let startDate = filters.start.map {
@@ -654,12 +691,33 @@ final class RemindersService: Service {
                 }
             }
 
+            if filters.isManualOrder || filters.paging != nil {
+                var manualOrder: [String] = []
+                if filters.isManualOrder {
+                    manualOrder = try await RemindersPrivate.listOrder(reminderLists[0].calendarIdentifier)
+                }
+                filteredReminders = RemindersRecord.smartListOrder(
+                    filteredReminders,
+                    manualOrder: manualOrder,
+                    id: { $0.calendarItemIdentifier },
+                    due: { $0.dueDateComponents },
+                    calendar: calendar
+                )
+            }
+            if let paging = filters.paging {
+                let page = RemindersQuery.page(filteredReminders, limit: paging.limit, offset: paging.offset)
+                filteredReminders = page.items
+                notes["total"] = .int(page.total)
+                notes["hasMore"] = .bool(page.hasMore)
+                notes["nextOffset"] = page.nextOffset.map { .int($0) } ?? .null
+            }
+
             let records = try await self.completeRecords(
                 filteredReminders,
-                limit: Self.fetchEnrichLimit,
+                limit: filters.paging == nil ? Self.fetchEnrichLimit : Self.enrichLimit,
                 base: { try self.payload(for: $0, isListItem: true) }
             )
-            return JSONLDGraph(records.items)
+            return JSONLDGraph(records.items, properties: notes)
         }
 
         Tool(
@@ -673,7 +731,7 @@ final class RemindersService: Service {
                         // strict about unmatched names.
                         "list": .string(
                             description:
-                                "Reminder list name, or the identifier of one of several lists sharing a name. An unmatched name uses the default list."
+                                "Reminder list name, or the identifier of one of several lists sharing a name. An unmatched name uses the default list, and the result says so in listNotFound."
                         )
                     ] as OrderedDictionary,
                     uniquingKeysWith: { _, new in new }
@@ -698,13 +756,7 @@ final class RemindersService: Service {
             }
             self.showListColors()
 
-            guard case .string(let title) = arguments["title"] else {
-                throw NSError(
-                    domain: "RemindersError",
-                    code: 2,
-                    userInfo: [NSLocalizedDescriptionKey: "Reminder title is required"]
-                )
-            }
+            let title = try Self.requiredTitle(arguments["title"], of: "reminder")
 
             // inputSchema is advertised, not enforced: `completed` belongs to
             // the update schema only, and a create that carried it would
@@ -721,6 +773,7 @@ final class RemindersService: Service {
             // Set calendar (list), defaulting to the default list when the
             // provided name does not match an existing list.
             var calendar = self.eventStore.defaultCalendarForNewReminders()
+            var listNotFound: String?
             switch (arguments["list"], arguments["list_id"]) {
             case (nil, nil): break
             case (.some, .some):
@@ -729,7 +782,11 @@ final class RemindersService: Service {
                     message: "Pass list or list_id, not both."
                 )
             case (.some(.string(let listName)), nil):
-                calendar = try self.listIfPresent(named: listName) ?? calendar
+                if let named = try self.listIfPresent(named: listName) {
+                    calendar = named
+                } else {
+                    listNotFound = listName
+                }
             case (nil, .some(.string(let listID))):
                 calendar = try self.list(["identifier": .string(listID)])
             default:
@@ -770,14 +827,18 @@ final class RemindersService: Service {
                         "That list is not a Groceries list, so grocery categorization cannot apply. Nothing was created."
                 )
             }
+            let change = try await self.preparedChange(arguments, of: reminder)
             if let replay = try self.reserveJournal(journal) { return replay }
 
-            try await self.apply(arguments, to: reminder)
+            change()
 
             // Save the reminder
             try self.eventStore.save(reminder, commit: true)
 
             var created = try self.payload(for: reminder)
+            if let listNotFound {
+                created = Self.addingListNotFound(listNotFound, used: calendar?.title ?? "", into: created)
+            }
             created = await self.finishPrivateFields(privateFields, reminder: reminder, into: created)
             self.finishJournal(journal, result: created)
             return created
@@ -929,6 +990,7 @@ final class RemindersService: Service {
                     "clear_messaging_contact", "expected_modified_at",
                 ])
             )
+            if let title = arguments["title"] { _ = try Self.requiredTitle(title, of: "reminder") }
 
             let arguments = try Self.applyingAlarmSugar(arguments, isUpdate: true)
             let journal = try self.journalContext(tool: "reminders_update", arguments: arguments)
@@ -1008,6 +1070,7 @@ final class RemindersService: Service {
                 arguments,
                 isUpdate: true,
                 reminderID: identifier,
+                currentURL: reminder.url?.absoluteString,
                 listID: destinationID
             )
             if case .set = privateFields.early {
@@ -1043,21 +1106,17 @@ final class RemindersService: Service {
                 needsClone = hasSubtasks || destinationShared
             }
             if needsClone {
-                let changeKeys: Set<String> = [
-                    "title", "notes", "url", "start", "due", "priority", "alarms", "recurrence",
-                    "completed", "completion_date", "location_alarm",
-                ]
-                let hasOtherChanges = arguments.keys.contains {
-                    changeKeys.contains($0)
-                }
-                if hasOtherChanges {
-                    // Try the changes on the original without saving, so that a bad value is
-                    // refused before anything moves.
-                    defer { reminder.rollback() }
-                    try await self.apply(arguments, to: reminder)
+                let hasOtherChanges = !Self.eventKitChangeKeys.isDisjoint(with: arguments.keys)
+                // A bad value is refused before anything moves.
+                _ = try await self.preparedChange(arguments, of: reminder)
+                guard let before = await self.moveSnapshot(of: reminder) else {
+                    throw RemindersInputError(
+                        code: "reminder_unreadable",
+                        message:
+                            "The reminder and its subtasks couldn't be read in full, so it wasn't moved. Nothing was changed."
+                    )
                 }
                 if let replay = try self.reserveJournal(journal) { return replay }
-                let before = await self.snapshotLines(reminder)
                 let cloned = try await RemindersPrivate.run(
                     tool: RemindersPrivate.cloneTool,
                     arguments: ["id": identifier, "list_id": targetList!.calendarIdentifier],
@@ -1082,13 +1141,23 @@ final class RemindersService: Service {
                             "The copy could not be read back, so the original was kept. Check both lists before trying again."
                     )
                 }
-                let after = await self.snapshotLines(copy)
+                // The copy's fields can arrive a moment after the copy does.
+                var after = await self.moveSnapshot(of: copy)
+                for _ in 0 ..< 10 where after != before {
+                    try? await Task.sleep(for: .milliseconds(200))
+                    copy.refresh()
+                    after = await self.moveSnapshot(of: copy)
+                }
                 guard before == after else {
                     var kept = try self.payload(for: reminder)
                     if case .object(var fields) = kept {
                         fields["partial"] = .object([
                             "failed": .string("clone_move"),
-                            "error": .string("The copy did not match the original, so both reminders are kept."),
+                            "error": .string(
+                                after == nil
+                                    ? "The copy couldn't be read in full, so both reminders are kept."
+                                    : "The copy did not match the original, so both reminders are kept."
+                            ),
                             "completed": .array([]),
                             "oldId": .string(identifier),
                             "newId": .string(newID),
@@ -1131,8 +1200,9 @@ final class RemindersService: Service {
                 return result
             }
 
+            let change = try await self.preparedChange(arguments, of: reminder)
             if let replay = try self.reserveJournal(journal) { return replay }
-            try await self.apply(arguments, to: reminder)
+            change()
 
             if let targetList {
                 reminder.calendar = targetList
@@ -1297,13 +1367,7 @@ final class RemindersService: Service {
             }
             self.showListColors()
 
-            guard case .string(let title) = arguments["title"], !title.isEmpty else {
-                throw NSError(
-                    domain: "RemindersError",
-                    code: 2,
-                    userInfo: [NSLocalizedDescriptionKey: "List title is required"]
-                )
-            }
+            let title = try Self.requiredTitle(arguments["title"], of: "list")
             try Self.rejectUnknownKeys(
                 arguments,
                 allowed: Set(["title", "color", "operation_id"]).union(
@@ -1357,6 +1421,7 @@ final class RemindersService: Service {
             #if os(macOS)
                 created["color"] = .string(list.color.accessibilityName)
             #endif
+            created.merge(Self.links(for: list)) { $1 }
             if let options {
                 created["options"] = try await Self.applyPrivateListOptions(
                     options,
@@ -1426,13 +1491,7 @@ final class RemindersService: Service {
                 )
             }
 
-            guard case .string(let title) = arguments["title"], !title.isEmpty else {
-                throw NSError(
-                    domain: "RemindersError",
-                    code: 2,
-                    userInfo: [NSLocalizedDescriptionKey: "New list title is required"]
-                )
-            }
+            let title = try Self.requiredTitle(arguments["title"], of: "list")
 
             list.title = title
 
@@ -1504,10 +1563,14 @@ final class RemindersService: Service {
 
             let title = list.title
             let colorHex = Self.hex(of: list)
+            let reminders = try await self.fetch(self.eventStore.predicateForReminders(in: [list]))
+            let open = reminders.filter { !$0.isCompleted }.count
             try self.eventStore.removeCalendar(list, commit: true)
 
             return Value.object([
                 "deleted": .bool(true),
+                "deletedReminders": .int(reminders.count),
+                "openReminders": .int(open),
                 "title": .string(title),
                 "colorHex": colorHex.map { .string($0) } ?? .null,
                 "identifier": .string(list.calendarIdentifier),
@@ -1589,10 +1652,17 @@ final class RemindersService: Service {
         Tool(
             name: "reminders_search",
             description:
-                "Search reminder titles, notes, URLs, and (with Private Reminders features on) saved links. Ignores case and accents (cafe finds Café); % _ and \\ are ordinary characters. Newest first, with paging: pass nextOffset as offset until hasMore is false.",
+                "Search reminder titles, notes, URLs, and (with Private Reminders features on) saved links. Ignores case and accents (cafe finds Café); % _ and \\ are ordinary characters. Newest first, with paging: pass nextOffset as offset until hasMore is false. query or modified_since is required. Deleted reminders are in reminders_recently_deleted.",
             inputSchema: .object(
                 properties: [
-                    "query": .string(description: "Text to find in titles, notes, URLs, or saved links"),
+                    "query": .string(
+                        description:
+                            "Text to find in titles, notes, URLs, or saved links. Empty text gives every reminder in the list, or in all lists."
+                    ),
+                    "modified_since": .string(
+                        description:
+                            "Only reminders added or changed at or after this time, last changed first: a date or date and time as due takes, such as today"
+                    ),
                     "include_completed": .boolean(
                         description: "Also search completed reminders (default false)",
                         default: .bool(false)
@@ -1609,7 +1679,6 @@ final class RemindersService: Service {
                     ),
                     "offset": .integer(description: "Items to skip (default 0)", minimum: 0),
                 ],
-                required: ["query"],
                 additionalProperties: false
             ),
             annotations: .init(
@@ -1621,10 +1690,15 @@ final class RemindersService: Service {
             try await self.requireAccess()
             try Self.rejectUnknownKeys(
                 arguments,
-                allowed: ["query", "include_completed", "list", "list_id", "limit", "offset"]
+                allowed: ["query", "modified_since", "include_completed", "list", "list_id", "limit", "offset"]
             )
-            guard case .string(let query) = arguments["query"] else {
-                throw RemindersInputError(code: "invalid_query", message: "query is required.")
+            let modifiedSince = try arguments.string("modified_since").flatMap {
+                Self.localCalendar.date(
+                    from: try RemindersQuery.parseDue($0, calendar: Self.localCalendar).components
+                )
+            }
+            guard let query = try arguments.string("query") ?? (modifiedSince == nil ? nil : "") else {
+                throw RemindersInputError(code: "invalid_query", message: "Pass query or modified_since.")
             }
             let includeCompleted = try Self.boolArgument(
                 arguments["include_completed"],
@@ -1653,9 +1727,13 @@ final class RemindersService: Service {
                 query: query,
                 listIDs: calendars.map(\.calendarIdentifier)
             )
+            func age(_ reminder: EKReminder) -> Date {
+                (modifiedSince == nil ? reminder.creationDate : reminder.lastModifiedDate) ?? .distantPast
+            }
             let matches =
                 reminders
                 .filter { includeCompleted || !$0.isCompleted }
+                .filter { reminder in modifiedSince.map { age(reminder) >= $0 } ?? true }
                 .filter {
                     RemindersQuery.matches(
                         query: query,
@@ -1663,8 +1741,8 @@ final class RemindersService: Service {
                     ) || linked.contains($0.calendarItemIdentifier.lowercased())
                 }
                 .sorted {
-                    let lhs = $0.creationDate ?? .distantPast
-                    let rhs = $1.creationDate ?? .distantPast
+                    let lhs = age($0)
+                    let rhs = age($1)
                     return lhs == rhs
                         ? $0.calendarItemIdentifier < $1.calendarItemIdentifier : lhs > rhs
                 }
@@ -1752,20 +1830,9 @@ final class RemindersService: Service {
                 "isSubscribed": .bool(list.isSubscribed),
                 "activeCount": .int(active.count),
                 "completedCount": .int(reminders.count - active.count),
-                "overdueCount": .int(
-                    active.filter {
-                        RemindersQuery.Views.isOverdue(
-                            RemindersRecord.shown(
-                                due: $0.dueDateComponents,
-                                absoluteAlarms: Self.absoluteAlarms($0),
-                                calendar: calendar
-                            ),
-                            now: now,
-                            calendar: calendar
-                        )
-                    }.count
-                ),
+                "overdueCount": .int(active.filter { Self.isOverdue($0, now: now, calendar: calendar) }.count),
             ]
+            fields.merge(Self.links(for: list)) { $1 }
             #if os(macOS)
                 fields["color"] = .string(list.color.accessibilityName)
                 if RemindersPrivate.isEnabled() {
@@ -2112,16 +2179,7 @@ final class RemindersService: Service {
             }
             let journal = try self.journalContext(tool: "reminders_lists_update", arguments: arguments)
             if let replay = journal.replay { return replay }
-            var newTitle: String?
-            switch arguments["title"] {
-            case nil: break
-            case .string(let title) where !title.isEmpty: newTitle = title
-            default:
-                throw RemindersInputError(
-                    code: "invalid_title",
-                    message: "title must be a non-empty string."
-                )
-            }
+            let newTitle = try arguments["title"].map { try Self.requiredTitle($0, of: "list") }
             let newColor = try Self.colorChange(arguments["color"])
             if let replay = try self.reserveJournal(journal) { return replay }
             let previousTitle = list.title
@@ -2145,6 +2203,7 @@ final class RemindersService: Service {
             #if os(macOS)
                 updated["color"] = .string(list.color.accessibilityName)
             #endif
+            updated.merge(Self.links(for: list)) { $1 }
             if let options {
                 // A failed private change puts the title and color back, so the call changes all or nothing.
                 var rollback: (() throws -> String)?
@@ -2267,6 +2326,15 @@ final class RemindersService: Service {
     }
 
     /// Why a client can't use this reminder, or nil when its list is shared.
+    /// The links that open an iCloud list in Reminders. No link is known to work for lists in other accounts.
+    private static func links(for list: EKCalendar) -> [String: Value] {
+        guard !list.isSubscribed, list.source?.sourceType == .calDAV, list.source?.title == "iCloud" else { return [:] }
+        return [
+            "deepLink": .string(RemindersDeepLink.listLink(for: list.calendarIdentifier)),
+            "infoLink": .string(RemindersDeepLink.listInfoLink(for: list.calendarIdentifier)),
+        ]
+    }
+
     private func listRefusal(for reminder: EKReminder) -> String? {
         guard let list = reminder.calendar else { return nil }
         do {
@@ -2295,7 +2363,7 @@ final class RemindersService: Service {
     }
 
     /// The count of reminders in each list by status, keyed by list identifier.
-    private static func listCounts(_ reminders: [EKReminder]) -> [String: Value] {
+    static func listCounts(_ reminders: [EKReminder]) -> [String: Value] {
         let now = Date()
         let calendar = Calendar.current
         var tally: [String: (active: Int, completed: Int, overdue: Int)] = [:]
@@ -2306,9 +2374,7 @@ final class RemindersService: Service {
                 counts.completed += 1
             } else {
                 counts.active += 1
-                if RemindersQuery.Views.isOverdue(reminder.dueDateComponents, now: now, calendar: calendar) {
-                    counts.overdue += 1
-                }
+                if isOverdue(reminder, now: now, calendar: calendar) { counts.overdue += 1 }
             }
             tally[id] = counts
         }
@@ -2389,14 +2455,29 @@ final class RemindersService: Service {
         let end: (date: Date, isDateOnly: Bool)?
         /// The names of the lists to fetch from, or an empty array for every list.
         let lists: [String]
+        let listIDs: [String]
         let query: String?
+        let isManualOrder: Bool
+        /// Set when the call asks for a page.
+        let paging: (limit: Int, offset: Int)?
 
         init(_ arguments: [String: Value]) throws {
             completed = try arguments.bool("completed")
             start = try arguments.date("start")
             end = try arguments.date("end")
             lists = try arguments.strings("lists") ?? []
+            listIDs = try arguments.strings("list_ids") ?? []
             query = try arguments.string("query")
+            let order = try arguments.string("order")
+            guard order == nil || order == "manual" else {
+                throw RemindersInputError(code: "invalid_order", message: "order must be manual, or left out.")
+            }
+            isManualOrder = order == "manual"
+            let limit = try arguments.integer("limit")
+            let offset = try arguments.integer("offset")
+            paging =
+                limit == nil && offset == nil
+                ? nil : try RemindersQuery.validatedPaging(limit: limit, offset: offset)
         }
     }
 
@@ -2517,7 +2598,41 @@ final class RemindersService: Service {
         return out
     }
 
+    /// The names that match no title, as list names are matched: without regard to case.
+    static func unmatchedNames(_ names: [String], titles: [String]) -> [String] {
+        let known = Set(titles.map { $0.lowercased() })
+        return names.filter { !known.contains($0.lowercased()) }
+    }
+
+    /// A create result that says the list it was asked for doesn't exist, and which one was used.
+    static func addingListNotFound(_ requested: String, used: String, into payload: Value) -> Value {
+        guard case .object(var fields) = payload else { return payload }
+        fields["listNotFound"] = .object(["requested": .string(requested), "used": .string(used)])
+        return .object(fields)
+    }
+
+    /// A title as it was written, or an error when it is missing or blank. Reminders keeps a blank title,
+    /// and the reminder or list then can't be told apart in the app.
+    static func requiredTitle(_ value: Value?, of kind: String) throws -> String {
+        guard case .string(let title) = value,
+            !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        else {
+            throw RemindersInputError(
+                code: "invalid_title",
+                message: "A \(kind) needs a title that isn't blank. Nothing was changed."
+            )
+        }
+        return title
+    }
+
+    /// The arguments that change a reminder's EventKit fields.
+    static let eventKitChangeKeys: Set<String> = [
+        "title", "notes", "url", "start", "due", "priority", "alarm", "alarms", "recurrence",
+        "completed", "completion_date", "location_alarm",
+    ]
+
     /// Folds the alarm and location sugar arguments into `alarms` (create) or `location_alarm` (update).
+    /// An update keeps `alarm`, which changes only the time alarms the reminder already has.
     /// Runs before validation reads anything, so a conflict changes nothing.
     static func applyingAlarmSugar(
         _ arguments: [String: Value],
@@ -2531,12 +2646,14 @@ final class RemindersService: Service {
                     message: "Pass alarm or alarms, not both."
                 )
             }
-            out["alarms"] = .array([alarm])
-            out.removeValue(forKey: "alarm")
+            if !isUpdate {
+                out["alarms"] = .array([alarm])
+                out.removeValue(forKey: "alarm")
+            }
         }
         let locationKeys = ["location_address", "location_title", "latitude", "longitude", "radius", "proximity"]
         guard locationKeys.contains(where: { out[$0] != nil }) else { return out }
-        if out["alarms"] != nil || out["location_alarm"] != nil {
+        if out["alarm"] != nil || out["alarms"] != nil || out["location_alarm"] != nil {
             throw RemindersInputError(
                 code: "invalid_arguments",
                 message:
@@ -2619,20 +2736,33 @@ final class RemindersService: Service {
         return out
     }
 
+    /// The rich links of a reminder whose url changed from `old`: the ones it has without the old url,
+    /// then the added ones, the new url among them. Nil when the old url isn't one of them or stays,
+    /// so the new links are only added.
+    static func linksAfterURLChange(current: [String], old: String, added: [String]) -> [String]? {
+        guard current.contains(old), !added.contains(old) else { return nil }
+        let kept = current.filter { $0 != old }
+        return kept + added.filter { !kept.contains($0) }
+    }
+
     /// Parses and validates the private fields of one create or update call. Section and smart-list
     /// targets are resolved with read-only bridge calls, and messaging names with Contacts, all before
     /// anything is saved. `listID` is the reminder's (or its move destination's) list;
-    /// `reminderID` is set on update, for reading the tags an add or remove builds on.
+    /// `reminderID` is set on update, for reading the tags an add or remove builds on,
+    /// and `currentURL` is the url the reminder has then.
     func parsePrivateFields(
         _ arguments: [String: Value],
         isUpdate: Bool,
         reminderID: String?,
+        currentURL: String? = nil,
         listID: String?,
+        subtaskLimit: Int = 20,
         performer: (RemindersPrivate.Request) async throws -> [String: Any] = {
             try await RemindersPrivate.perform($0)
         },
         resolver: (String) async -> [String]? = { await RemindersPrivate.resolveAddresses($0) },
-        messagingLookup: RemindersPrivate.MessagingLookup = RemindersPrivate.defaultMessagingLookup
+        messagingLookup: RemindersPrivate.MessagingLookup = RemindersPrivate.defaultMessagingLookup,
+        listGate: ReminderListGate = .live(defaults: .standard)
     ) async throws -> PrivateFields {
         var fields = PrivateFields()
 
@@ -2728,6 +2858,14 @@ final class RemindersService: Service {
             try await RemindersPrivate.verifyResolution(of: rich, resolver: resolver)
             if !linksAdd.contains(rich) { linksAdd.append(rich) }
         }
+        // Replacing or clearing the url takes its rich link along. Links that can't be read are left alone.
+        if fields.linksSet == nil, arguments["url"] != nil, let currentURL, let reminderID {
+            let found = await RemindersPrivate.details(ids: [reminderID], fields: ["links"], performer: performer)
+            if let current = found.rows?[reminderID.lowercased()]?.links {
+                fields.linksSet = Self.linksAfterURLChange(current: current, old: currentURL, added: linksAdd)
+            }
+            if fields.linksSet != nil { linksAdd = [] }
+        }
         if !linksAdd.isEmpty { fields.linksAdd = linksAdd }
 
         fields.flagged = try Self.fieldBool(arguments["flagged"], name: "flagged")
@@ -2735,10 +2873,9 @@ final class RemindersService: Service {
 
         // Sections, in the reminder's list or in a custom smart list.
         let noSection = try Self.fieldBool(arguments["no_section"], name: "no_section") ?? false
-        let sectionGiven = [
-            arguments["section"] != nil, arguments["section_id"] != nil,
-            arguments["new_section"] != nil, noSection,
-        ].filter { $0 }.count
+        let sectionGiven =
+            ["section", "section_id", "new_section"].filter { arguments[$0] != nil && arguments[$0] != .null }.count
+            + (noSection ? 1 : 0)
         if sectionGiven > 1 {
             throw RemindersInputError(
                 code: "invalid_arguments",
@@ -2753,12 +2890,23 @@ final class RemindersService: Service {
                 message: "Pass smart_list or smart_list_id, not both."
             )
         }
-        if sectionGiven > 0 || smartName != nil || smartID != nil {
+        if sectionGiven == 0, smartName != nil || smartID != nil {
+            throw RemindersInputError(
+                code: "invalid_arguments",
+                message: "Pass section, section_id, \(isUpdate ? "new_section, or no_section" : "or new_section") with "
+                    + "smart_list. The smart list only says where the section is."
+            )
+        }
+        if sectionGiven > 0 {
             fields.smartListID = try await self.resolveSmartList(
                 name: smartName,
                 id: smartID,
                 performer: performer
             )
+            if let smartListID = fields.smartListID {
+                // A smart list that shows a list the person didn't share is refused before anything is saved.
+                try await listGate.check(Self.smartSectionsRequest(smartListID), performer: performer)
+            }
             try await self.resolveSection(
                 arguments,
                 into: &fields,
@@ -2845,7 +2993,11 @@ final class RemindersService: Service {
 
         // Subtasks.
         if arguments["subtasks"] != nil, arguments["subtasks"] != .null {
-            fields.subtasks = try await Self.parseSubtasks(arguments["subtasks"], resolver: resolver)
+            fields.subtasks = try await Self.parseSubtasks(
+                arguments["subtasks"],
+                limit: subtaskLimit,
+                resolver: resolver
+            )
         }
         return fields
     }
@@ -2889,8 +3041,7 @@ final class RemindersService: Service {
     }
 
     /// Resolves the section choice of one call into `fields`, checking it exists where the
-    /// bridge can list sections. Smart-list sections are named by identifier here: Reminders
-    /// exposes no name enumeration for them, so a name needs the smart list's detail to resolve.
+    /// bridge can list sections.
     private func resolveSection(
         _ arguments: [String: Value],
         into fields: inout PrivateFields,
@@ -2913,20 +3064,28 @@ final class RemindersService: Service {
             }
             fields.sectionMode = "new"
             fields.newSectionName = newName
-            if fields.smartListID != nil {
+            if let smartListID = fields.smartListID {
                 // Creating a smart-list section needs the existing order; without it, refuse
                 // rather than risk losing the order Reminders already has.
-                fields.smartSectionIDs = try await self.smartSectionIDs(
-                    fields.smartListID!,
-                    performer: performer
-                )
-                guard fields.smartSectionIDs != nil else {
+                guard let sections = try await self.smartSections(smartListID, performer: performer) else {
                     throw RemindersInputError(
                         code: "smart_sections_unavailable",
                         message:
                             "The smart list's sections could not be read, so a new section cannot be added safely. Pass section_id to use an existing section."
                     )
                 }
+                guard
+                    !sections.contains(where: {
+                        (($0["name"] as? String) ?? "").caseInsensitiveCompare(newName) == .orderedSame
+                    })
+                else {
+                    throw RemindersInputError(
+                        code: "duplicate",
+                        message:
+                            "A section named \"\(newName)\" already exists in that smart list. Pass section to use it."
+                    )
+                }
+                fields.smartSectionIDs = sections.compactMap { $0["id"] as? String }
             }
             return
         }
@@ -2942,10 +3101,14 @@ final class RemindersService: Service {
             }
             fields.sectionID = id
         }
-        if fields.smartListID != nil {
+        if let smartListID = fields.smartListID {
             if fields.sectionID == nil {
-                // No name enumeration for smart sections: resolve through the detail when it lists them.
-                let sections = try await self.smartSections(fields.smartListID!, performer: performer) ?? []
+                guard let sections = try await self.smartSections(smartListID, performer: performer) else {
+                    throw RemindersInputError(
+                        code: "smart_sections_unavailable",
+                        message: "The smart list's sections could not be read. Pass section_id instead of section."
+                    )
+                }
                 let named = sections.filter {
                     (($0["name"] as? String) ?? "").caseInsensitiveCompare(name ?? "") == .orderedSame
                 }
@@ -2992,36 +3155,32 @@ final class RemindersService: Service {
         }
     }
 
+    private static func smartSectionsRequest(_ smartListID: String) -> RemindersPrivate.Request {
+        RemindersPrivate.Request(action: "smart_sections.list", args: ["smart_list_id": smartListID])
+    }
+
+    /// A smart list's sections, or nil when ReminderKit couldn't read them.
     private func smartSections(
         _ smartListID: String,
         performer: (RemindersPrivate.Request) async throws -> [String: Any]
     ) async throws -> [[String: Any]]? {
-        let reply = try await performer(
-            RemindersPrivate.Request(action: "smart_lists", args: ["mode": "get", "id": smartListID])
-        )
-        let detail = (reply["smartList"] as? [String: Any]) ?? reply
-        return detail["sections"] as? [[String: Any]]
-    }
-
-    private func smartSectionIDs(
-        _ smartListID: String,
-        performer: (RemindersPrivate.Request) async throws -> [String: Any]
-    ) async throws -> [String]? {
-        guard let sections = try await smartSections(smartListID, performer: performer) else { return nil }
-        return sections.compactMap { $0["id"] as? String }
+        let reply = try await performer(Self.smartSectionsRequest(smartListID))
+        guard reply["sectionsReadable"] as? Bool != false else { return nil }
+        return reply["sections"] as? [[String: Any]]
     }
 
     /// Parses subtask objects. Unknown keys are refused;
     /// a nested `subtasks` key is refused too: Reminders allows one level.
     private static func parseSubtasks(
         _ value: Value?,
+        limit: Int,
         resolver: (String) async -> [String]?
     ) async throws -> [SubtaskFields] {
         guard case .array(let items) = value else {
             throw RemindersInputError(code: "invalid_subtasks", message: "subtasks must be an array of objects.")
         }
-        guard items.count <= 20 else {
-            throw RemindersInputError(code: "invalid_subtasks", message: "subtasks takes at most 20 entries.")
+        guard items.count <= limit else {
+            throw RemindersInputError(code: "invalid_subtasks", message: "subtasks takes at most \(limit) entries.")
         }
         let allowed: Set<String> = [
             "title", "notes", "due", "start", "priority", "alarms", "recurrence", "url",
@@ -3061,9 +3220,7 @@ final class RemindersService: Service {
             _ = try Self.dateComponentsChange(ek["start"], description: "start", calendar: localCalendar)
             _ = try Self.priorityChange(ek["priority"])
             _ = try Self.urlChange(ek["url"])
-            if case .array(let alarms) = ek["alarms"] {
-                for alarm in alarms { _ = try Self.parsedAlarm(from: alarm) }
-            }
+            try Self.validateScheduling(ek)
             var subtask = SubtaskFields(title: title, ekArguments: ek)
             if object["tags"] != nil {
                 subtask.tags = try Self.cleanedTags(
@@ -3203,24 +3360,43 @@ final class RemindersService: Service {
         return .object(fields)
     }
 
+    /// A payload with the subtasks that a call created, in order, so each can be changed by its own identifier.
+    static func addingSubtasks(_ created: [(identifier: String, title: String)], into payload: Value) -> Value {
+        guard !created.isEmpty, case .object(var fields) = payload else { return payload }
+        fields["subtasks"] = .array(
+            created.map {
+                .object([
+                    "identifier": .string($0.identifier),
+                    "title": .string($0.title),
+                    "deepLink": .string(RemindersDeepLink.link(for: $0.identifier)),
+                ])
+            }
+        )
+        return .object(fields)
+    }
+
     /// Creates subtasks under a saved parent: titles first in one bridge save, then each
-    /// subtask's EventKit fields and private fields. Stops at the first failure and reports it.
+    /// subtask's EventKit fields and private fields. Stops at the first failure and reports it,
+    /// with every subtask that was created, finished or not.
     private func applySubtasks(
         _ specs: [SubtaskFields],
         parentID: String
-    ) async throws -> (applied: Int, partial: [String: Any]?) {
-        guard !specs.isEmpty else { return (0, nil) }
+    ) async throws -> (created: [(identifier: String, title: String)], partial: [String: Any]?) {
+        guard !specs.isEmpty else { return ([], nil) }
         let created = try await RemindersPrivate.run(
             tool: RemindersPrivate.subtaskCreateTool,
             arguments: ["parent_id": parentID, "titles": specs.map(\.title)],
             listGate: .open
         )
         let children = created["subtasks"] as? [[String: Any]] ?? []
+        let rows = zip(children, specs).compactMap { child, spec in
+            (child["id"] as? String).map { (identifier: $0, title: spec.title) }
+        }
         var completed: [String] = []
         for (index, spec) in specs.enumerated() {
             guard index < children.count, let childID = children[index]["id"] as? String else {
                 return (
-                    completed.count,
+                    rows,
                     [
                         "failed": "subtask:\(spec.title)",
                         "error": "The subtask was not created under the reminder.",
@@ -3253,12 +3429,12 @@ final class RemindersService: Service {
             } catch {
                 let reason = (error as? RemindersInputError)?.message ?? "\(error)"
                 return (
-                    completed.count,
+                    rows,
                     ["failed": "subtask:\(spec.title)", "error": reason, "completed": completed]
                 )
             }
         }
-        return (completed.count, nil)
+        return (rows, nil)
     }
 
     /// Whether Reminders categorized the reminder as a grocery item within a few seconds.
@@ -3283,21 +3459,26 @@ final class RemindersService: Service {
     /// when ReminderKit can't say.
     private func subtaskCount(of identifier: String) async throws -> Int {
         let found = await RemindersPrivate.details(ids: [identifier], fields: ["subtasks"])
-        guard let details = found.rows?[identifier.lowercased()] else {
+        guard let subtasks = found.rows?[identifier.lowercased()]?.subtaskIds else {
             throw RemindersInputError(
                 code: "subtasks_unreadable",
                 message: "The reminder's subtasks couldn't be read, so it wasn't moved."
                     + (found.note.map { " \($0)" } ?? "")
             )
         }
-        return details.subtaskIds?.count ?? 0
+        return subtasks.count
+    }
+
+    /// One reminder as a clone move compares it.
+    struct MoveSnapshotItem {
+        var fields: [String: Value]
+        var details: RemindersRecord.Details
     }
 
     /// The fields a clone move compares, as text lines: what ReminderKit and EventKit
-    /// agree the reminder is. Recurrence, alarms, tags, attachments, section, and
-    /// subtask order are not compared, as the engine does not compare them.
-    private func snapshotLines(_ reminder: EKReminder) async -> [String] {
-        var lines: [String] = []
+    /// agree the reminder and each of its subtasks are. Recurrence, alarms, tags, attachments,
+    /// section, and subtask order are not compared, as the engine does not compare them.
+    static func moveSnapshot(_ item: MoveSnapshotItem, subtasks: [MoveSnapshotItem]) -> [String] {
         func text(_ value: Value?) -> String {
             switch value {
             case .string(let string): return string
@@ -3308,26 +3489,42 @@ final class RemindersService: Service {
             default: return ""
             }
         }
-        if case .object(let fields) = detail(for: reminder) {
-            for key in ["title", "notes", "dueDate", "displayDate", "priority", "completedAt", "completed"] {
-                lines.append("\(key)=\(text(fields[key]))")
-            }
+        func lines(_ item: MoveSnapshotItem) -> [String] {
+            [
+                "title", "notes", "dueDate", "dueTimeZone", "allDay", "displayDate", "priority", "completedAt",
+                "completed",
+            ].map { "\($0)=\(text(item.fields[$0]))" } + [
+                "flagged=\(item.details.flagged)",
+                "urgent=\(item.details.urgent)",
+                "links=\(item.details.links.sorted().joined(separator: ","))",
+            ]
+        }
+        return lines(item) + subtasks.map { "subtask " + lines($0).joined(separator: "\n") }.sorted()
+    }
+
+    /// A reminder and its subtasks as a clone move compares them, or nil when any of them can't be read.
+    private func moveSnapshot(of reminder: EKReminder) async -> [String]? {
+        func item(_ reminder: EKReminder, _ rows: [String: RemindersRecord.Details]?) -> MoveSnapshotItem? {
+            guard let details = rows?[reminder.calendarItemIdentifier.lowercased()],
+                case .object(var fields) = detail(for: reminder)
+            else { return nil }
+            fields["dueTimeZone"] = reminder.dueDateComponents?.timeZone.map { .string($0.identifier) }
+            return MoveSnapshotItem(fields: fields, details: details)
         }
         let found = await RemindersPrivate.details(
             ids: [reminder.calendarItemIdentifier],
             fields: ["flags", "links", "subtasks"]
         )
-        if let details = found.rows?[reminder.calendarItemIdentifier.lowercased()] {
-            lines.append("flagged=\(details.flagged)")
-            lines.append("urgent=\(details.urgent)")
-            lines.append("links=\(details.links.sorted().joined(separator: ","))")
-            for childID in details.subtaskIds ?? [] {
-                if let child = eventStore.calendarItem(withIdentifier: childID) as? EKReminder {
-                    lines.append("subtask=\(child.title ?? "")")
-                }
-            }
-        }
-        return lines
+        guard let parent = item(reminder, found.rows), let childIDs = parent.details.subtaskIds else { return nil }
+        guard !childIDs.isEmpty else { return Self.moveSnapshot(parent, subtasks: []) }
+        let children = childIDs.compactMap { eventStore.calendarItem(withIdentifier: $0) as? EKReminder }
+        let rows = await RemindersPrivate.details(
+            ids: children.map(\.calendarItemIdentifier),
+            fields: ["flags", "links"]
+        ).rows
+        let items = children.compactMap { item($0, rows) }
+        guard items.count == childIDs.count else { return nil }
+        return Self.moveSnapshot(parent, subtasks: items)
     }
 
     /// Parses the private fields of one create or update call, refusing them first while
@@ -3336,7 +3533,9 @@ final class RemindersService: Service {
         _ arguments: [String: Value],
         isUpdate: Bool,
         reminderID: String?,
+        currentURL: String? = nil,
         listID: String?,
+        subtaskLimit: Int = 20,
         defaults: UserDefaults = .standard
     ) async throws -> PrivateFields {
         if Self.hasPrivateArguments(arguments), !RemindersPrivate.isEnabled(defaults: defaults) {
@@ -3349,7 +3548,10 @@ final class RemindersService: Service {
             arguments,
             isUpdate: isUpdate,
             reminderID: reminderID,
-            listID: listID
+            currentURL: currentURL,
+            listID: listID,
+            subtaskLimit: subtaskLimit,
+            listGate: .live(defaults: defaults)
         )
     }
 
@@ -3402,6 +3604,7 @@ final class RemindersService: Service {
         if !fields.subtasks.isEmpty {
             do {
                 let applied = try await applySubtasks(fields.subtasks, parentID: identifier)
+                result = Self.addingSubtasks(applied.created, into: result)
                 if let partial = applied.partial {
                     let failed = partial["failed"] as? String ?? "subtasks"
                     let error = partial["error"] as? String ?? "A subtask could not be finished."
@@ -3751,73 +3954,62 @@ final class RemindersService: Service {
         return (plan.unique, plan.duplicatesIgnored)
     }
 
-    private enum ViewKind {
+    enum ViewKind {
         case today(includeOverdue: Bool)
         case upcoming(days: Int)
         case overdue
     }
 
     private func view(_ kind: ViewKind) async throws -> Value {
-        let calendar = Calendar.current
-        let now = Date()
-        let startOfToday = calendar.startOfDay(for: now)
-        let upperBound: Int
-        switch kind {
-        case .today, .overdue: upperBound = 1
-        case .upcoming(let days): upperBound = days + 1
-        }
-        guard let end = calendar.date(byAdding: .day, value: upperBound, to: startOfToday) else {
-            return .array([])
-        }
         let lists = sharedLists()
         guard !lists.isEmpty else {
             return Value.object(["items": .array([]), "count": .int(0)])
         }
-        // Over-fetch past the end of the window and decide each reminder's
-        // view locally, so all-day and timed reminders follow the same rules.
-        // A reminder shown at an alarm later than its due time is fetched with a day to spare.
-        let fetchEnd = calendar.date(byAdding: .day, value: 1, to: end) ?? end
+        // EventKit can bound a fetch only by the due date, and a reminder can be shown at an alarm
+        // days before it, so every incomplete reminder is fetched and its view is decided here.
         let reminders = try await fetch(
             eventStore.predicateForIncompleteReminders(
                 withDueDateStarting: nil,
-                ending: fetchEnd,
+                ending: nil,
                 calendars: lists
             )
         )
-        let placed = reminders.map {
-            (
-                reminder: $0,
-                shown: RemindersRecord.shown(
-                    due: $0.dueDateComponents,
-                    absoluteAlarms: Self.absoluteAlarms($0),
-                    calendar: calendar
-                )
-            )
-        }
-        let selected = placed.filter { entry in
-            switch kind {
-            case .today(let includeOverdue):
-                return RemindersQuery.Views.isDueToday(entry.shown, now: now, calendar: calendar)
-                    || (includeOverdue
-                        && RemindersQuery.Views.isOverdue(entry.shown, now: now, calendar: calendar))
-            case .upcoming(let days):
-                return RemindersQuery.Views.isUpcoming(entry.shown, days: days, now: now, calendar: calendar)
-            case .overdue:
-                return RemindersQuery.Views.isOverdue(entry.shown, now: now, calendar: calendar)
-            }
-        }
-        .sorted {
-            RemindersRecord.viewOrder(
-                ($0.shown, $0.reminder.calendarItemIdentifier),
-                ($1.shown, $1.reminder.calendarItemIdentifier),
-                calendar: calendar
-            )
-        }
-        let records = try await completeRecords(selected.map(\.reminder))
+        let selected = Self.selected(reminders, for: kind, now: Date(), calendar: .current)
+        let records = try await completeRecords(selected)
         return Self.withNote(
             Value.object(["items": .array(records.items), "count": .int(selected.count)]),
             records.note
         )
+    }
+
+    /// The reminders that a view shows, in its order.
+    static func selected(
+        _ reminders: [EKReminder],
+        for kind: ViewKind,
+        now: Date,
+        calendar: Calendar
+    ) -> [EKReminder] {
+        reminders.map { (reminder: $0, shown: shown($0, calendar: calendar)) }
+            .filter { entry in
+                switch kind {
+                case .today(let includeOverdue):
+                    return RemindersQuery.Views.isDueToday(entry.shown, now: now, calendar: calendar)
+                        || (includeOverdue
+                            && RemindersQuery.Views.isOverdue(entry.shown, now: now, calendar: calendar))
+                case .upcoming(let days):
+                    return RemindersQuery.Views.isUpcoming(entry.shown, days: days, now: now, calendar: calendar)
+                case .overdue:
+                    return RemindersQuery.Views.isOverdue(entry.shown, now: now, calendar: calendar)
+                }
+            }
+            .sorted {
+                RemindersRecord.viewOrder(
+                    ($0.shown, $0.reminder.calendarItemIdentifier),
+                    ($1.shown, $1.reminder.calendarItemIdentifier),
+                    calendar: calendar
+                )
+            }
+            .map(\.reminder)
     }
 
     /// The flagged or urgent reminders in the lists that clients may see, complete records, by due date.
@@ -3957,6 +4149,7 @@ final class RemindersService: Service {
             )
         }
         try RemindersSmartFilter.validate(filter)
+        try RemindersSmartFilter.requireEvaluable(filter)
 
         let (rows, note) = try await smartFilterRecords()
         let now = Date()
@@ -4003,21 +4196,36 @@ final class RemindersService: Service {
 
     /// How many visible reminders a filter matches, with the first few complete records.
     private func smartFilterPreview(_ arguments: [String: Value]) async throws -> Value {
-        try Self.rejectUnknownKeys(arguments, allowed: ["filter", "tags", "limit"])
+        try Self.rejectUnknownKeys(arguments, allowed: ["rules", "filter", "tags", "limit"])
         let limit = try arguments.integer("limit") ?? 20
         guard (1 ... 100).contains(limit) else {
             throw RemindersInputError(code: "invalid_limit", message: "limit must be from 1 to 100.")
         }
-        let hasFilter = arguments["filter"] != nil && arguments["filter"] != .null
-        let hasTags = arguments["tags"] != nil && arguments["tags"] != .null
-        guard hasFilter != hasTags else {
+        let given = ["rules", "filter", "tags"].filter { arguments[$0] != nil && arguments[$0] != .null }
+        guard given.count == 1 else {
             throw RemindersInputError(
                 code: "invalid_arguments",
-                message: "Pass exactly one of filter or tags."
+                message: "Pass exactly one of rules, filter, or tags."
             )
         }
         let filter: [String: Any]
-        if hasTags {
+        if given == ["rules"] {
+            guard case .object(var rules) = arguments["rules"] else {
+                throw RemindersInputError(code: "invalid_rules", message: "rules must be an object.")
+            }
+            if let name = try rules.string("list") {
+                guard rules["list_id"] == nil else {
+                    throw RemindersInputError(code: "conflicting_list", message: "Pass list or list_id, not both.")
+                }
+                try await requireAccess()
+                rules["list"] = nil
+                rules["list_id"] = .string(try self.list(named: name).calendarIdentifier)
+            }
+            filter = try RemindersSmartFilter.build(
+                try RemindersPrivateTools.plainArguments(rules),
+                calendar: Self.localCalendar
+            )
+        } else if given == ["tags"] {
             guard case .array(let items) = arguments["tags"] else {
                 throw RemindersInputError(code: "invalid_tags", message: "tags must be an array of strings.")
             }
@@ -4044,6 +4252,7 @@ final class RemindersService: Service {
             filter = raw
         }
         try RemindersSmartFilter.validate(filter)
+        try RemindersSmartFilter.requireEvaluable(filter)
         try await requireAccess()
 
         let (rows, note) = try await smartFilterRecords()
@@ -4112,10 +4321,14 @@ final class RemindersService: Service {
 
     /// Exports reminders as JSON or CSV text in the result. The JSON form is the file the
     /// engine's export writes, with native identifiers: an envelope naming the format, and
-    /// flat rows (subtasks are rows with `parentID`, as the engine exports them).
+    /// flat rows (subtasks are rows with `parentID`, as the engine exports them, which `importRows` nests again).
     private func exportReminders(_ arguments: [String: Value]) async throws -> Value {
-        try Self.rejectUnknownKeys(arguments, allowed: ["list", "list_id", "completed", "format"])
+        try Self.rejectUnknownKeys(arguments, allowed: ["list", "list_id", "completed", "format", "offset"])
         let lists = try scopedLists(arguments)
+        let offset = try arguments.integer("offset") ?? 0
+        guard offset >= 0 else {
+            throw RemindersInputError(code: "invalid_offset", message: "offset must be 0 or more.")
+        }
         let includeCompleted = try arguments.bool("completed") ?? false
         let format = (try arguments.string("format"))?.lowercased() ?? "json"
         guard format == "json" || format == "csv" else {
@@ -4157,21 +4370,11 @@ final class RemindersService: Service {
                 case .bool(let flag): row[key] = flag
                 case .int(let int): row[key] = int
                 case .double(let double): row[key] = double
-                case .array(let items):
-                    row[key] = items.map { item -> Any in
-                        switch item {
-                        case .string(let text): return text
-                        case .bool(let flag): return flag
-                        case .int(let int): return int
-                        case .double(let double): return double
-                        default: return ""
-                        }
-                    }
-                case .object:
+                case .array, .object:
                     if let data = try? JSONEncoder().encode(value),
-                        let dict = try? JSONSerialization.jsonObject(with: data)
+                        let json = try? JSONSerialization.jsonObject(with: data)
                     {
-                        row[key] = dict
+                        row[key] = json
                     }
                 default: break
                 }
@@ -4185,6 +4388,8 @@ final class RemindersService: Service {
             put("dueDate", fields["dueDate"])
             put("displayDate", fields["displayDate"])
             put("allDay", fields["allDay"])
+            put("startDate", fields["startDate"])
+            put("alarms", fields["alarms"])
             put("priority", fields["priority"])
             put("recurrence", fields["recurrence"])
             put("completed", .bool(reminder.isCompleted))
@@ -4198,6 +4403,7 @@ final class RemindersService: Service {
             put("earlyReminder", fields["earlyReminder"])
             put("earlyReminders", fields["earlyReminders"])
             put("messagingContact", fields["messagingContact"])
+            put("attachments", fields["attachments"])
             put("createdDate", fields["createdAt"])
             put("completionDate", fields["completedAt"])
             row["deepLink"] = RemindersDeepLink.link(for: reminder.calendarItemIdentifier)
@@ -4210,15 +4416,8 @@ final class RemindersService: Service {
             row["subtaskCount"] = subtaskCounts[reminder.calendarItemIdentifier] ?? 0
             rows.append(row)
         }
-        rows.sort {
-            let leftList = $0["list"] as? String ?? ""
-            let rightList = $1["list"] as? String ?? ""
-            if leftList != rightList { return leftList < rightList }
-            let leftDue = $0["dueDate"] as? String ?? ""
-            let rightDue = $1["dueDate"] as? String ?? ""
-            if leftDue != rightDue { return leftDue < rightDue }
-            return ($0["title"] as? String ?? "") < ($1["title"] as? String ?? "")
-        }
+        let total = rows.count
+        rows = Array(Self.exportOrder(rows).dropFirst(offset))
 
         let content: String
         var truncated = false
@@ -4266,24 +4465,197 @@ final class RemindersService: Service {
             rows = Array(rows.prefix(kept.count))
             content = kept.text
         }
-        return Value.object([
+        var result: [String: Value] = [
             "format": .string(format),
             "content": .string(content),
             "count": .int(rows.count),
+            "total": .int(total),
             "truncated": .bool(truncated),
-        ])
+            "nextOffset": truncated ? .int(offset + rows.count) : .null,
+        ]
+        if format == "json" {
+            let imported = Self.importRows(
+                rows.compactMap { try? Value(jsonObject: $0) },
+                nestsSubtasks: true
+            )
+            result["note"] = Self.importNote(imported.flatMap(\.ignored)).map {
+                .string("reminders_import can't bring back everything in this export. \($0)")
+            }
+        }
+        return .object(result)
+    }
+
+    /// The rows by list, due date, and title, with a reminder's subtasks right after it, so a page seldom
+    /// parts them. The identifier settles ties, so the pages of one export fit together.
+    static func exportOrder(_ rows: [[String: Any]]) -> [[String: Any]] {
+        func key(_ row: [String: Any]) -> [String] {
+            ["list", "listId", "dueDate", "title", "id"].map { row[$0] as? String ?? "" }
+        }
+        let sorted = rows.map { (key: key($0), row: $0) }
+            .sorted { $0.key.lexicographicallyPrecedes($1.key) }
+            .map(\.row)
+        let ids = Set(rows.compactMap { $0["id"] as? String })
+        func parent(_ row: [String: Any]) -> String? {
+            (row["parentID"] as? String).flatMap { ids.contains($0) && $0 != row["id"] as? String ? $0 : nil }
+        }
+        let children = Dictionary(grouping: sorted.filter { parent($0) != nil }) { parent($0) ?? "" }
+        return sorted.filter { parent($0) == nil }
+            .flatMap { [$0] + (children[$0["id"] as? String ?? ""] ?? []) }
+    }
+
+    /// One new reminder of an import: its place in the file, the entry with its subtask rows nested in it,
+    /// and the names of the fields, its own and its subtasks', that a new reminder can't take.
+    struct ImportRow {
+        var index: Int
+        var item: Value
+        var ignored: [String] = []
+        var subtaskCount = 0
+    }
+
+    /// The entries of an import in the form that reminders_create takes. An export writes subtasks as rows of
+    /// their own that name their parent, and some fields the way the read tools show them.
+    /// A subtask whose parent isn't in the file, or any subtask without `nestsSubtasks`, stays a reminder of its own.
+    static func importRows(_ entries: [Value], nestsSubtasks: Bool) -> [ImportRow] {
+        func text(_ entry: Value, _ key: String) -> String? { entry.objectValue?[key]?.stringValue?.lowercased() }
+        let parents = Set(entries.compactMap { text($0, "parentID") == nil ? text($0, "id") : nil })
+        var rows: [ImportRow] = []
+        var rowOfID: [String: Int] = [:]
+        var children: [(item: [String: Value], parentID: String)] = []
+        for (index, entry) in entries.enumerated() {
+            guard let object = entry.objectValue else {
+                rows.append(ImportRow(index: index, item: entry))
+                continue
+            }
+            let parentID = text(entry, "parentID")
+            if nestsSubtasks, let parentID, parents.contains(parentID) {
+                children.append((object, parentID))
+                continue
+            }
+            if parentID == nil, let id = text(entry, "id") { rowOfID[id] = rows.count }
+            let (item, ignored) = importFields(of: object, asSubtask: false)
+            rows.append(
+                ImportRow(
+                    index: index,
+                    item: .object(item),
+                    ignored: ignored + (parentID == nil ? [] : ["parentID"])
+                )
+            )
+        }
+        for child in children {
+            guard let row = rowOfID[child.parentID], case .object(var item) = rows[row].item else { continue }
+            let (subtask, ignored) = importFields(of: child.item, asSubtask: true)
+            item["subtasks"] = .array((item["subtasks"]?.arrayValue ?? []) + [.object(subtask)])
+            rows[row].item = .object(item)
+            rows[row].ignored += ignored
+            rows[row].subtaskCount += 1
+        }
+        return rows
+    }
+
+    private static let importedSubtaskKeys: Set<String> = [
+        "title", "notes", "due", "start", "priority", "alarms", "recurrence", "url", "tags", "links", "flagged",
+        "urgent", "early_reminder",
+    ]
+
+    /// What an export says about the old reminder that a new one has of its own, or that other fields already say.
+    private static let exportedIdentityKeys: Set<String> = [
+        "id", "identifier", "listId", "listIdentifier", "deepLink", "displayDate", "createdDate", "createdAt",
+        "modifiedAt", "completionDate", "completedAt", "subtaskCount", "isSubtask", "parentID",
+        "parentDeepLink", "priorityValue", "allDay", "privateNote",
+    ]
+
+    /// One exported or hand-written entry in the words reminders_create uses, and the names of the fields left behind.
+    private static func importFields(
+        of entry: [String: Value],
+        asSubtask: Bool
+    ) -> (item: [String: Value], ignored: [String]) {
+        var item = entry
+        var ignored: [String] = []
+        func rename(_ exported: String, to key: String, _ convert: (Value) -> Value?) {
+            guard let value = item.removeValue(forKey: exported), item[key] == nil, value != .null else { return }
+            if let converted = convert(value) { item[key] = converted } else { ignored.append(exported) }
+        }
+        rename("startDate", to: "start") { $0 }
+        rename("earlyReminder", to: "early_reminder") { value in
+            guard let early = value.objectValue, early["direction"] == .string("before"),
+                let count = early["value"]?.intValue, let unit = early["unitCode"]?.intValue,
+                (0 ... 4).contains(unit)
+            else { return nil }
+            return .string("\(count)" + ["m", "h", "d", "w", "mo"][unit])
+        }
+        if let all = item.removeValue(forKey: "earlyReminders")?.arrayValue, all.count > 1 {
+            ignored.append("earlyReminders")
+        }
+        rename("messagingContact", to: "messaging_contact") { value in
+            let addresses = ["phones", "emails"].flatMap { value.objectValue?[$0]?.arrayValue ?? [] }
+            return addresses.isEmpty ? nil : .array(addresses)
+        }
+        if let all = item.removeValue(forKey: "recurrences")?.arrayValue {
+            if item["recurrence"] == nil { item["recurrence"] = all.first }
+            if all.count > 1 { ignored.append("recurrences") }
+        }
+        if let alarms = item["alarms"]?.arrayValue {
+            let kept = alarms.compactMap(importedAlarm)
+            if kept.count < alarms.count { ignored.append("alarms") }
+            item["alarms"] = .array(kept)
+        }
+        if item["completed"] == .bool(true) { ignored.append("completed") }
+        item["completed"] = nil
+
+        var known = Self.importedSubtaskKeys
+        if asSubtask {
+            if item["due"] == nil, let due = item["dueDate"] { item["due"] = due }
+            let due = try? importedDue(item["due"], allDay: item["allDay"], calendar: localCalendar)
+            item["due"] = due ?? item["due"]
+            item["dueDate"] = nil
+            item["list"] = nil
+        } else {
+            known.formUnion(Self.privateArgumentKeys)
+            known.formUnion(["dueDate", "alarm", "list"])
+        }
+        for (key, value) in item where !known.contains(key) {
+            if !Self.exportedIdentityKeys.contains(key), value != .null, value != .array([]) { ignored.append(key) }
+            if asSubtask { item[key] = nil }
+        }
+        return (asSubtask ? withoutDefaultPrivateValues(item.filter { $0.value != .null }) : item, ignored)
+    }
+
+    /// An exported alarm in the form that `parsedAlarm` takes, or nil for a place without coordinates.
+    private static func importedAlarm(_ alarm: Value) -> Value? {
+        guard case .object(var fields) = alarm else { return alarm }
+        switch fields["type"] {
+        case .string("relative"):
+            fields["label"] = nil
+        case .string("location"):
+            guard fields["latitude"] != nil, fields["longitude"] != nil else { return nil }
+            fields["type"] = .string("proximity")
+            fields["locationTitle"] = fields.removeValue(forKey: "title") ?? .string("")
+        default: break
+        }
+        return .object(fields)
+    }
+
+    /// The fields an import leaves behind and how often, in words, or nil when there are none.
+    static func importNote(_ ignored: [String]) -> String? {
+        guard !ignored.isEmpty else { return nil }
+        let counts = Dictionary(ignored.map { ($0, 1) }, uniquingKeysWith: +)
+        let named = counts.sorted { $0.key < $1.key }.map { "\($0.key) (\($0.value))" }.joined(separator: ", ")
+        var note = "Not carried over: \(named)."
+        if counts["completed"] != nil { note += " Completed reminders come in as incomplete." }
+        if counts["parentID"] != nil { note += " Those subtasks come in as reminders of their own." }
+        return note
     }
 
     /// One import item, validated: the arguments `apply` and the private parser consume.
     private struct ImportItem {
+        var index: Int
         var ekArguments: [String: Value]
         var fields: PrivateFields
         var listID: String
     }
 
-    /// Validates one import item against the create/update rules. Identity and unknown
-    /// keys are ignored, as the engine's importer ignores them; `completed` is ignored too
-    /// (imported reminders start incomplete).
+    /// Validates one import item from `importRows` against the create/update rules. Keys it doesn't know are
+    /// ignored, as the engine's importer ignores them.
     private func validatedImportItem(
         _ item: [String: Value],
         index: Int
@@ -4311,6 +4683,7 @@ final class RemindersService: Service {
         } else if let due = item["due"] {
             ek["due"] = due
         }
+        ek["due"] = try Self.importedDue(ek["due"], allDay: item["allDay"], calendar: Self.localCalendar)
         // The engine's singular alarm sugar.
         if ek["alarms"] == nil, let alarm = item["alarm"] { ek["alarms"] = .array([alarm]) }
         // Validate the EventKit fields with the same parsers create uses.
@@ -4319,14 +4692,7 @@ final class RemindersService: Service {
         _ = try Self.dateComponentsChange(ek["start"], description: "start", calendar: Self.localCalendar)
         _ = try Self.priorityChange(ek["priority"])
         _ = try Self.urlChange(ek["url"])
-        if case .string(let spec) = ek["recurrence"] {
-            _ = try RemindersQuery.parseRecurrence(spec)
-        } else if case .object(let config) = ek["recurrence"] {
-            _ = try Self.recurrenceRule(from: config)
-        }
-        if case .array(let alarms) = ek["alarms"] {
-            for alarm in alarms { _ = try Self.parsedAlarm(from: alarm) }
-        }
+        try Self.validateScheduling(ek)
         if let flagged = item["flagged"], flagged != .null, case .bool = flagged {
         } else if item["flagged"] != nil
             && item["flagged"] != .null
@@ -4337,7 +4703,10 @@ final class RemindersService: Service {
         // The target list must resolve; an unmatched name refuses the item (the file named it).
         var calendar = eventStore.defaultCalendarForNewReminders()
         if case .string(let listName) = item["list"] {
-            guard let resolved = try listIfPresent(named: listName) else {
+            // An export also has the list's identifier, which tells lists of the same name apart.
+            let exported = item["listId"]?.stringValue.flatMap { eventStore.calendar(withIdentifier: $0) }
+            let named = exported?.title == listName ? exported : try listIfPresent(named: listName)
+            guard let resolved = named else {
                 throw fail("list \"\(listName)\" was not found.")
             }
             calendar = resolved
@@ -4346,12 +4715,49 @@ final class RemindersService: Service {
         try listSelectionStore.selection.require(calendar)
 
         let fields = try await privateFieldsForWrite(
-            item,
+            Self.withoutDefaultPrivateValues(item),
             isUpdate: false,
             reminderID: nil,
-            listID: calendar.calendarIdentifier
+            listID: calendar.calendarIdentifier,
+            subtaskLimit: 500
         )
-        return ImportItem(ekArguments: ek, fields: fields, listID: calendar.calendarIdentifier)
+        return ImportItem(index: index, ekArguments: ek, fields: fields, listID: calendar.calendarIdentifier)
+    }
+
+    /// An imported due date. An all-day reminder can be written with a time, midnight as a rule,
+    /// and would come in due at that time, so `allDay` true keeps only its day.
+    static func importedDue(_ due: Value?, allDay: Value?, calendar: Calendar) throws -> Value? {
+        guard allDay == .bool(true), case .string(let text) = due else { return due }
+        let day = try RemindersQuery.parseDue(text, calendar: calendar).components
+        guard let year = day.year, let month = day.month, let date = day.day else { return due }
+        return .string(String(format: "%04d-%02d-%02d", year, month, date))
+    }
+
+    /// An imported row without the private values that a new reminder has anyway. An export writes them
+    /// for every reminder, and they would be refused while Private Reminders features is off.
+    static func withoutDefaultPrivateValues(_ item: [String: Value]) -> [String: Value] {
+        item.filter { key, value in
+            switch key {
+            case "flagged", "urgent": return value != .bool(false)
+            case "tags", "links", "subtasks": return value != .array([])
+            default: return true
+            }
+        }
+    }
+
+    /// Why an import was refused, naming the first items that can't be imported.
+    static func importFailure(_ errors: [[String: Any]], total: Int) -> RemindersInputError {
+        let named = errors.prefix(10).map { error -> String in
+            let message = error["message"] as? String ?? ""
+            let prefix = "Item \(error["index"] as? Int ?? 0): "
+            return message.hasPrefix(prefix) ? message : prefix + message
+        }
+        let rest = errors.count > named.count ? " And \(errors.count - named.count) more." : ""
+        return RemindersInputError(
+            code: "invalid_import",
+            message:
+                "Nothing was imported. \(errors.count) of \(total) items have a problem: \(named.joined(separator: " "))\(rest)"
+        )
     }
 
     /// Imports reminders from an array of objects (or a `reminders` envelope), validating the
@@ -4384,21 +4790,30 @@ final class RemindersService: Service {
         // Validate every item first: a bad item anywhere creates nothing.
         var items: [ImportItem] = []
         var errors: [[String: Any]] = []
-        for (index, raw) in rawItems.enumerated() {
-            guard case .object(let object) = raw else {
+        let rows = Self.importRows(rawItems, nestsSubtasks: RemindersPrivate.isEnabled())
+        let ignored = rows.flatMap(\.ignored)
+        func noting(_ fields: [String: Value]) -> Value {
+            guard let note = Self.importNote(ignored) else { return .object(fields) }
+            let names = Set(ignored).sorted().map { Value.string($0) }
+            return .object(fields.merging(["ignoredFields": .array(names), "note": .string(note)]) { $1 })
+        }
+        for row in rows {
+            let index = row.index
+            guard case .object(let object) = row.item else {
                 errors.append(["index": index, "message": "Item \(index): item must be an object."])
                 continue
             }
             do {
                 items.append(try await validatedImportItem(object, index: index))
             } catch {
-                let message = (error as? RemindersInputError)?.message ?? "\(error)"
+                let message = (error as? RemindersInputError)?.message ?? error.localizedDescription
                 errors.append(["index": index, "message": message])
             }
         }
         if !errors.isEmpty {
+            guard dryRun else { throw Self.importFailure(errors, total: rawItems.count) }
             return Value.object([
-                "status": .string("error"),
+                "status": .string("invalid"),
                 "code": .string("invalid_import"),
                 "total": .int(rawItems.count),
                 "created": .int(0),
@@ -4407,9 +4822,10 @@ final class RemindersService: Service {
             ])
         }
         if dryRun {
-            return Value.object([
+            return noting([
                 "status": .string("valid"),
-                "count": .int(items.count),
+                "count": .int(rawItems.count),
+                "subtasks": .int(rows.reduce(0) { $0 + $1.subtaskCount }),
                 "created": .int(0),
             ])
         }
@@ -4418,7 +4834,8 @@ final class RemindersService: Service {
 
         var createdIds: [String] = []
         var createErrors: [[String: Any]] = []
-        for (index, item) in items.enumerated() {
+        for item in items {
+            let index = item.index
             do {
                 let reminder = EKReminder(eventStore: eventStore)
                 reminder.title = item.ekArguments["title"]?.stringValue ?? ""
@@ -4428,6 +4845,8 @@ final class RemindersService: Service {
                 let payload = try self.payload(for: reminder)
                 let finished = await finishPrivateFields(item.fields, reminder: reminder, into: payload)
                 createdIds.append(reminder.calendarItemIdentifier)
+                createdIds += (finished.objectValue?["subtasks"]?.arrayValue ?? [])
+                    .compactMap { $0.objectValue?["identifier"]?.stringValue }
                 if case .object(let fields) = finished, let partial = fields["partial"] {
                     createErrors.append([
                         "index": index,
@@ -4440,9 +4859,9 @@ final class RemindersService: Service {
                 createErrors.append(["index": index, "message": message])
             }
         }
-        let result = Value.object([
+        let result = noting([
             "status": .string(createErrors.isEmpty ? "completed" : "partial"),
-            "total": .int(items.count),
+            "total": .int(rawItems.count),
             "created": .int(createdIds.count),
             "createdIds": .array(createdIds.map { .string($0) }),
             "errors": .array(createErrors.map { (try? Value(jsonObject: $0)) ?? .null }),
@@ -4461,17 +4880,7 @@ final class RemindersService: Service {
         let now = Date()
         let calendar = Calendar.current
         let active = reminders.filter { !$0.isCompleted }
-        let overdue = active.filter {
-            RemindersQuery.Views.isOverdue(
-                RemindersRecord.shown(
-                    due: $0.dueDateComponents,
-                    absoluteAlarms: Self.absoluteAlarms($0),
-                    calendar: calendar
-                ),
-                now: now,
-                calendar: calendar
-            )
-        }.count
+        let overdue = active.filter { Self.isOverdue($0, now: now, calendar: calendar) }.count
         var flagged = 0
         var urgent = 0
         var sections = 0
@@ -4559,6 +4968,19 @@ final class RemindersService: Service {
 
     private static func absoluteAlarms(_ reminder: EKReminder) -> [Date] {
         (reminder.alarms ?? []).compactMap(\.absoluteDate)
+    }
+
+    private static func shown(_ reminder: EKReminder, calendar: Calendar) -> DateComponents? {
+        RemindersRecord.shown(
+            due: reminder.dueDateComponents,
+            absoluteAlarms: absoluteAlarms(reminder),
+            calendar: calendar
+        )
+    }
+
+    /// Overdue by where Reminders shows the reminder, for the view and for every count.
+    private static func isOverdue(_ reminder: EKReminder, now: Date, calendar: Calendar) -> Bool {
+        RemindersQuery.Views.isOverdue(shown(reminder, calendar: calendar), now: now, calendar: calendar)
     }
 
     /// How many reminders `reminders_fetch` adds ReminderKit's fields to. Past it, reading each one costs too much.
@@ -4884,22 +5306,18 @@ final class RemindersService: Service {
     }
 
     /// Applies optional properties from tool arguments to a reminder.
+    private func apply(_ arguments: [String: Value], to reminder: EKReminder) async throws {
+        try await preparedChange(arguments, of: reminder)()
+    }
+
+    /// The change that optional properties from tool arguments make to a reminder, ready to run.
     /// A `null` value clears the corresponding property. Everything is
     /// parsed and validated before the reminder is touched: EventKit retains
     /// unsaved mutations in its shared store, so an error halfway through
     /// would otherwise be committed by the next successful save.
-    private func apply(_ arguments: [String: Value], to reminder: EKReminder) async throws {
-        let newTitle: PropertyChange<String>
-        switch arguments["title"] {
-        case nil: newTitle = .absent
-        case .some(.string(let title)): newTitle = .set(title)
-        case .some:
-            throw NSError(
-                domain: "RemindersError",
-                code: 2,
-                userInfo: [NSLocalizedDescriptionKey: "Title must be a string."]
-            )
-        }
+    /// It also runs before an operation_id is reserved, so a refused call can be corrected and sent again.
+    func preparedChange(_ arguments: [String: Value], of reminder: EKReminder) async throws -> () -> Void {
+        let newTitle = try arguments["title"].map { try Self.requiredTitle($0, of: "reminder") }
 
         let newNotes = try Self.stringChange(arguments["notes"], description: "notes")
         let newURL = try Self.urlChange(arguments["url"])
@@ -4914,60 +5332,23 @@ final class RemindersService: Service {
         let newDue = try Self.dueChange(arguments["due"], calendar: calendar)
         let newPriority = try Self.priorityChange(arguments["priority"])
         let newCompleted = try Self.boolChange(arguments["completed"], description: "completed")
-        let newRecurrence: PropertyChange<EKRecurrenceRule>
-        switch arguments["recurrence"] {
-        case nil:
-            newRecurrence = .absent
-        case .object(let recurrence):
-            newRecurrence = .set(try Self.recurrenceRule(from: recurrence))
-        case .string(let spec):
-            switch try RemindersQuery.parseRecurrence(spec) {
-            case .clear: newRecurrence = .clear
-            case .rule(let rule): newRecurrence = .set(Self.recurrenceRule(from: rule))
-            }
-        case .null:
-            newRecurrence = .clear
-        default:
-            // inputSchema is advertised, not enforced: a recurrence value
-            // of any other shape is an error, not a silently non-recurring
-            // reminder.
-            throw NSError(
-                domain: "RemindersError",
-                code: 2,
-                userInfo: [
-                    NSLocalizedDescriptionKey:
-                        "Recurrence must be a spec string, an object, or null."
-                ]
-            )
-        }
+        let newRecurrence = try Self.recurrenceChange(arguments["recurrence"])
 
-        // inputSchema is advertised, not enforced: a present value with the
-        // wrong shape is an error, not a silent no-op.
         var newAlarms: PropertyChange<[EKAlarm]>
-        switch arguments["alarms"] {
-        case .array(let alarmConfigs):
-            // Parse every alarm before building any,
-            // so that an invalid alarm fails
-            // before a Maps search runs for another.
-            let parsedAlarms = try alarmConfigs.map(Self.parsedAlarm(from:))
+        // Parse every alarm before building any,
+        // so that an invalid alarm fails
+        // before a Maps search runs for another.
+        switch try Self.alarmsChange(arguments["alarms"]) {
+        case .set(let parsedAlarms):
             var alarms: [EKAlarm] = []
             for parsedAlarm in parsedAlarms {
                 alarms.append(try await Self.makeAlarm(from: parsedAlarm))
             }
             newAlarms = .set(alarms)
-        case .null:
+        case .clear:
             newAlarms = .set([])
-        case nil:
+        case .absent:
             newAlarms = .absent
-        default:
-            throw NSError(
-                domain: "RemindersError",
-                code: 2,
-                userInfo: [
-                    NSLocalizedDescriptionKey:
-                        "Alarms must be an array of alarm configurations or null."
-                ]
-            )
         }
 
         // A location alarm edit replaces only the location alarms, so the time alarms stay.
@@ -5003,6 +5384,20 @@ final class RemindersService: Service {
                 message: "Pass alarms or location_alarm, not both. alarms replaces every alarm."
             )
         }
+        if arguments["alarm"] != nil {
+            guard arguments["alarms"] == nil, arguments["location_alarm"] == nil else {
+                throw RemindersInputError(
+                    code: "alarms_conflict",
+                    message: "Pass alarm, alarms, or location_alarm, only one of them."
+                )
+            }
+            let alarm: EKAlarm?
+            switch try Self.timeAlarmChange(arguments["alarm"]) {
+            case .set(let parsed): alarm = try await Self.makeAlarm(from: parsed)
+            case .clear, .absent: alarm = nil
+            }
+            newAlarms = .set((reminder.alarms ?? []).filter(Self.isLocationAlarm) + (alarm.map { [$0] } ?? []))
+        }
         switch locationEdit {
         case .absent: break
         case .clear:
@@ -5037,20 +5432,11 @@ final class RemindersService: Service {
         case .clear: finalHasRecurrence = false
         case .absent: finalHasRecurrence = !(reminder.recurrenceRules ?? []).isEmpty
         }
-        if finalHasRecurrence, finalDue == nil {
-            throw RemindersInputError(
-                code: "repeating_reminder_requires_due_date",
-                message: "A repeating reminder needs a due date. Nothing was changed."
-            )
-        }
+        if finalHasRecurrence, finalDue == nil { throw Self.repeatNeedsDueDate }
         if case .set(let alarms) = newAlarms, finalDue == nil,
             alarms.contains(where: Self.isRelative)
         {
-            throw RemindersInputError(
-                code: "relative_alarm_requires_due_date",
-                message:
-                    "A relative alarm counts back from the due date, so the reminder needs one. Use an absolute alarm or set a due date."
-            )
+            throw Self.relativeAlarmNeedsDueDate
         }
         if case .absent = newAlarms, let carried = Self.carriedAlarms(of: reminder, newDue: newDue, calendar: calendar)
         {
@@ -5082,51 +5468,147 @@ final class RemindersService: Service {
             }
         }
 
-        if case .set(let title) = newTitle { reminder.title = title }
+        let finalAlarms = newAlarms
+        return {
+            if let newTitle { reminder.title = newTitle }
 
-        switch newNotes {
-        case .set(let notes): reminder.notes = notes
-        case .clear: reminder.notes = nil
-        case .absent: break
-        }
+            switch newNotes {
+            case .set(let notes): reminder.notes = notes
+            case .clear: reminder.notes = nil
+            case .absent: break
+            }
 
-        switch newURL {
-        case .set(let url): reminder.url = url
-        case .clear: reminder.url = nil
-        case .absent: break
-        }
+            switch newURL {
+            case .set(let url): reminder.url = url
+            case .clear: reminder.url = nil
+            case .absent: break
+            }
 
-        switch newStart {
-        case .set(let components): reminder.startDateComponents = components
-        case .clear: reminder.startDateComponents = nil
-        case .absent: break
-        }
+            switch newStart {
+            case .set(let components): reminder.startDateComponents = components
+            case .clear: reminder.startDateComponents = nil
+            case .absent: break
+            }
 
-        switch newDue {
-        case .set(let components): reminder.dueDateComponents = components
-        case .clear: reminder.dueDateComponents = nil
-        case .absent: break
-        }
+            switch newDue {
+            case .set(let components): reminder.dueDateComponents = components
+            case .clear: reminder.dueDateComponents = nil
+            case .absent: break
+            }
 
-        if case .set(let priority) = newPriority {
-            reminder.priority = priority
-        }
+            if case .set(let priority) = newPriority {
+                reminder.priority = priority
+            }
 
-        if case .set(let alarms) = newAlarms {
-            reminder.alarms = alarms
-        }
+            if case .set(let alarms) = finalAlarms {
+                reminder.alarms = alarms
+            }
 
-        switch newRecurrence {
-        case .set(let rule): reminder.recurrenceRules = [rule]
-        case .clear: reminder.recurrenceRules = nil
-        case .absent: break
-        }
+            switch newRecurrence {
+            case .set(let rule): reminder.recurrenceRules = [rule]
+            case .clear: reminder.recurrenceRules = nil
+            case .absent: break
+            }
 
-        if case .set(let completed) = newCompleted {
-            reminder.isCompleted = completed
+            if case .set(let completed) = newCompleted {
+                reminder.isCompleted = completed
+            }
+            if let completionDate {
+                reminder.completionDate = completionDate
+            }
         }
-        if let completionDate {
-            reminder.completionDate = completionDate
+    }
+
+    /// An alarm at a place rather than a time.
+    private static func isLocationAlarm(_ alarm: EKAlarm) -> Bool {
+        alarm.structuredLocation != nil || alarm.proximity != .none
+    }
+
+    /// What an update's `alarm` does to the time alarms: "clear" or null removes them.
+    private static func timeAlarmChange(_ value: Value?) throws -> PropertyChange<ParsedAlarm> {
+        switch value {
+        case nil: return .absent
+        case .null: return .clear
+        case .string(let text):
+            if case .clear = try RemindersQuery.parseAlarm(text) { return .clear }
+        default: break
+        }
+        let parsed = try parsedAlarm(from: value!)
+        if case .proximity = parsed.trigger {
+            throw RemindersInputError(
+                code: "invalid_alarm",
+                message: "alarm takes a time. Use location_alarm for an alarm at a place."
+            )
+        }
+        return .set(parsed)
+    }
+
+    private static let repeatNeedsDueDate = RemindersInputError(
+        code: "repeating_reminder_requires_due_date",
+        message: "A repeating reminder needs a due date. Nothing was changed."
+    )
+
+    private static let relativeAlarmNeedsDueDate = RemindersInputError(
+        code: "relative_alarm_requires_due_date",
+        message:
+            "A relative alarm counts back from the due date, so the reminder needs one. Use an absolute alarm or set a due date."
+    )
+
+    /// inputSchema is advertised, not enforced: a recurrence value
+    /// of any other shape is an error, not a silently non-recurring
+    /// reminder.
+    private static func recurrenceChange(_ value: Value?) throws -> PropertyChange<EKRecurrenceRule> {
+        switch value {
+        case nil: return .absent
+        case .null: return .clear
+        case .object(let recurrence): return .set(try recurrenceRule(from: recurrence))
+        case .string(let spec):
+            switch try RemindersQuery.parseRecurrence(spec) {
+            case .clear: return .clear
+            case .rule(let rule): return .set(recurrenceRule(from: rule))
+            }
+        default:
+            throw NSError(
+                domain: "RemindersError",
+                code: 2,
+                userInfo: [
+                    NSLocalizedDescriptionKey:
+                        "Recurrence must be a spec string, an object, or null."
+                ]
+            )
+        }
+    }
+
+    /// inputSchema is advertised, not enforced: a present value with the
+    /// wrong shape is an error, not a silent no-op.
+    private static func alarmsChange(_ value: Value?) throws -> PropertyChange<[ParsedAlarm]> {
+        switch value {
+        case nil: return .absent
+        case .null: return .clear
+        case .array(let configs): return .set(try configs.map(parsedAlarm(from:)))
+        default:
+            throw NSError(
+                domain: "RemindersError",
+                code: 2,
+                userInfo: [
+                    NSLocalizedDescriptionKey:
+                        "Alarms must be an array of alarm configurations or null."
+                ]
+            )
+        }
+    }
+
+    /// Checks what a new reminder's repeat and alarms need, without looking up any place:
+    /// both must parse, and a repeat or a relative alarm needs a due date.
+    private static func validateScheduling(_ arguments: [String: Value]) throws {
+        let recurrence = try recurrenceChange(arguments["recurrence"])
+        let alarms = try alarmsChange(arguments["alarms"])
+        if case .set = try dueChange(arguments["due"], calendar: localCalendar) { return }
+        if case .set = recurrence { throw repeatNeedsDueDate }
+        if case .set(let parsed) = alarms,
+            parsed.contains(where: { if case .relative = $0.trigger { return true } else { return false } })
+        {
+            throw relativeAlarmNeedsDueDate
         }
     }
 

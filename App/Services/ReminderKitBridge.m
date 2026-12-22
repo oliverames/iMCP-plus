@@ -85,6 +85,7 @@
     if ([action isEqualToString:@"appearance"]) return rkActionAppearance(args);
     if ([action isEqualToString:@"lists.info"]) return rkActionListInfo(args);
     if ([action isEqualToString:@"list.configure"]) return rkActionListConfigure(args);
+    if ([action isEqualToString:@"list.order"]) return rkActionListOrder(args);
     if ([action isEqualToString:@"list.pin"]) return rkActionListPin(args);
     if ([action isEqualToString:@"sharees"]) return rkActionSharees(args);
     if ([action isEqualToString:@"sharing.preview"]) return rkActionSharing(args, NO);
@@ -92,6 +93,7 @@
     if ([action isEqualToString:@"groups"]) return rkActionGroups(args);
     if ([action isEqualToString:@"smart_lists"]) return rkActionSmartLists(args);
     if ([action isEqualToString:@"smart_sections.list"]) return rkActionSmartSectionsList(args);
+    if ([action isEqualToString:@"smart_sections.create"]) return rkActionSmartSectionCreate(args);
     if ([action isEqualToString:@"templates"]) return rkActionTemplates(args);
     if ([action isEqualToString:@"deleted"]) return rkActionRecentlyDeleted(args);
     if ([action isEqualToString:@"restore"]) return rkActionRestore(args);

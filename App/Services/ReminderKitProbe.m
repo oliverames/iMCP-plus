@@ -70,8 +70,11 @@ static NSArray *probeTable(void) {
         @[ @"REMAccountCapabilities", @"i", @[ @"supportsRecentlyDeletedList" ] ],
         @[ @"REMObjectID", @"i", @[ @"entityName", @"uuid" ] ],
         // Assignment, early reminders, messaging contacts, and image attachments (M3).
-        @[ @"REMReminder", @"i", @[ @"assignmentContext", @"dueDateDeltaAlertContext", @"contactHandles" ] ],
-        @[ @"REMReminderChangeItem", @"i", @[ @"assignmentContext", @"dueDateDeltaAlertContext", @"setContactHandles:" ] ],
+        @[ @"REMReminder", @"i", @[ @"assignmentContext", @"dueDateDeltaAlertContext" ] ],
+        @[ @"REMReminderChangeItem", @"i", @[ @"assignmentContext", @"dueDateDeltaAlertContext" ] ],
+        // A reminder and its change item forward these, and setListID: below, to their storage. The
+        // runtime lists no method for them there, but both answer to them.
+        @[ @"REMReminderStorage", @"i", @[ @"contactHandles", @"setContactHandles:" ] ],
         @[ @"REMReminderAssignmentContextChangeItem", @"i", @[ @"removeAllAssignments", @"addAssignmentWithAssigneeID:originatorID:status:" ] ],
         @[ @"REMReminderDueDateDeltaAlertContextChangeItem", @"i", @[ @"addDueDateDeltaAlertWithDueDateDelta:", @"removeAllFetchedDueDateDeltaAlerts" ] ],
         @[ @"REMDueDateDeltaInterval", @"i", @[ @"initWithUnit:count:" ] ],
@@ -93,7 +96,7 @@ static NSArray *probeTable(void) {
         @[ @"REMSmartListStorage", @"i", @[ @"manualOrdering" ] ],
         @[ @"REMManualOrdering", @"i", @[ @"initWithObjectID:listType:listID:topLevelElementIDs:secondaryLevelElementIDsByTopLevelElementID:uncommitedElementsAccountID:modifiedDate:", @"topLevelElementIDs", @"secondaryLevelElementIDsByTopLevelElementID", @"remObjectID" ] ],
         @[ @"REMSmartListChangeItem", @"i", @[ @"updateManualOrdering:" ] ],
-        @[ @"REMReminderChangeItem", @"i", @[ @"setListID:" ] ],
+        @[ @"REMReminderStorage", @"i", @[ @"setListID:" ] ],
         // Smart list contents and sections (M6). The smart-list change item's
         // setSmartListType:/setFilterData: and the smart list's smartListType are
         // dynamic (forwarded to storage), so they have no method for the runtime
@@ -103,6 +106,9 @@ static NSArray *probeTable(void) {
         @[ @"REMStore", @"i", @[ @"fetchSmartListSectionsWithObjectIDs:error:" ] ],
         @[ @"REMSmartListStorage", @"i", @[ @"smartListType", @"setSmartListType:", @"setFilterData:", @"unsavedSectionIDsOrdering" ] ],
         @[ @"REMSmartListSection", @"i", @[ @"remObjectID" ] ],
+        @[ @"REMSmartListChangeItem", @"i", @[ @"customContext" ] ],
+        @[ @"REMSmartListCustomContextChangeItem", @"i", @[ @"setBadge:" ] ],
+        @[ @"REMListBadge", @"i", @[ @"initWithEmblem:", @"initWithEmoji:" ] ],
         // Template contents (M7). The contents candidates are probe-read via
         // rkSafeValue in templateContents; listing the runtime on this Mac
         // finds no reminders/templateReminders/storedReminders/contents method

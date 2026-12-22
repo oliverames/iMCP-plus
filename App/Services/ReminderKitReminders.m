@@ -182,8 +182,13 @@ id rkAssignmentShareeFor(NSDictionary *args, id reminder, id *ownerOut) {
                 id current = rkSafeValue(s, @"isCurrentUser");
                 if ([current respondsToSelector:@selector(boolValue)] && [current boolValue]) return s;
             }
-            if (owner) return owner;
-            rkFail(@"not_found", [NSString stringWithFormat:@"No one matching '%@' shares this list. reminders_sharees lists the people.", descriptor]);
+            // ReminderKit doesn't always say who the current user is. The owner is "me" only on a list of theirs;
+            // guessing on someone else's list would assign the reminder to that person.
+            id mine = rkSafeValue(list, @"isOwnedByMe"), theirs = rkSafeValue(list, @"isSharedToMe");
+            BOOL notMine = ([mine isKindOfClass:[NSNumber class]] && ![mine boolValue])
+                || ([theirs isKindOfClass:[NSNumber class]] && [theirs boolValue]);
+            if (owner && !notMine) return owner;
+            rkFail(@"not_found", @"iMCP+ can't tell which person on this list is you. Pass sharee_id from reminders_sharees.");
         }
         NSMutableArray *exact = [NSMutableArray array];
         NSMutableArray *partial = [NSMutableArray array];
@@ -488,7 +493,9 @@ NSDictionary *rkActionAttachmentData(NSDictionary *args) {
 static BOOL hasSubtasks(id reminder) {
     id store = rkTheStore();
     if (![store respondsToSelector:@selector(fetchRemindersWithParentReminderIDs:error:)]) return NO;
-    id subs = [store fetchRemindersWithParentReminderIDs:@[ [reminder remObjectID] ] error:nil];
+    NSError *e = nil;
+    id subs = [store fetchRemindersWithParentReminderIDs:@[ [reminder remObjectID] ] error:&e];
+    if (!subs && e) rkFail(@"read_failed", [@"The reminder's subtasks could not be read: " stringByAppendingString:rkErrText(e)]);
     for (id s in ([subs isKindOfClass:[NSDictionary class]] ? [subs allValues] : subs) ?: @[]) {
         if ([s isKindOfClass:[NSArray class]]) {
             if ([s count] > 0) return YES;
@@ -603,6 +610,33 @@ NSDictionary *rkActionReminderList(NSDictionary *args) {
 
 static const NSUInteger rkMaxDeletedRows = 2000;
 
+static const NSUInteger rkMaxDeletedNotes = 500;
+
+/// What helps tell deleted reminders with the same title apart. A value that can't be read is left out.
+static void addDeletedDetails(NSMutableDictionary *row, id reminder) {
+    NSString *notes = rkSafeValue(reminder, @"notesAsString");
+    if ([notes isKindOfClass:[NSString class]] && notes.length) {
+        if (notes.length > rkMaxDeletedNotes) {
+            // A cut never lands inside an emoji or an accented letter.
+            NSRange last = [notes rangeOfComposedCharacterSequenceAtIndex:rkMaxDeletedNotes];
+            notes = [notes substringToIndex:last.location];
+            row[@"notesTruncated"] = @YES;
+        }
+        row[@"notes"] = notes;
+    }
+    NSDateComponents *due = rkSafeValue(reminder, @"dueDateComponents");
+    if ([due isKindOfClass:[NSDateComponents class]] && due.year != NSDateComponentUndefined
+        && due.month != NSDateComponentUndefined && due.day != NSDateComponentUndefined) {
+        NSString *day = [NSString stringWithFormat:@"%04ld-%02ld-%02ld", (long)due.year, (long)due.month, (long)due.day];
+        BOOL allDay = due.hour == NSDateComponentUndefined;
+        NSInteger minute = due.minute == NSDateComponentUndefined ? 0 : due.minute;
+        row[@"dueDate"] = allDay ? day : [day stringByAppendingFormat:@"T%02ld:%02ld:00", (long)due.hour, (long)minute];
+        row[@"allDay"] = @(allDay);
+    }
+    id priority = rkSafeValue(reminder, @"priority");
+    if ([priority isKindOfClass:[NSNumber class]] && [priority integerValue] > 0) row[@"priorityValue"] = priority;
+}
+
 /// Adds a row for each reminder at this level of the query's answer, then for its subtasks.
 /// A subtask whose own list ReminderKit doesn't record takes its parent's.
 static void walkDeleted(IMCPDeletedWalk *walk, NSArray *level, NSString *parentID, NSString *parentListID, NSInteger depth) {
@@ -630,6 +664,7 @@ static void walkDeleted(IMCPDeletedWalk *walk, NSArray *level, NSString *parentI
         if ([done respondsToSelector:@selector(boolValue)]) row[@"completed"] = @([done boolValue]);
         id modified = r ? rkSafeValue(r, @"lastModifiedDate") : nil;
         row[@"lastModified"] = [modified isKindOfClass:[NSDate class]] ? [walk.iso stringFromDate:modified] : [NSNull null];
+        addDeletedDetails(row, r);
         row[@"listName"] = [NSNull null];
         if (listID) {
             if (!walk.listNames[listID]) {

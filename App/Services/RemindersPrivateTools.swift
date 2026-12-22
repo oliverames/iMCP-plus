@@ -151,13 +151,13 @@ enum RemindersPrivateTools {
             name: "reminders_sections",
             title: "Reminder Sections",
             description:
-                "Manage a list's sections. Actions: list, create (name), rename (section or section_id, then name), delete (reminders in it move out, they are not deleted), assign (put a reminder, by id, in a section), and unassign (take a reminder, by id, out of the section it is in, which leaves it in its list). Pick a list by list (name) or list_id, and a section by section (name) or section_id; a duplicate name is refused with the ids to choose from. With smart_list or smart_list_id instead of a list, action list shows a custom smart list's sections.",
+                "Manage a list's sections. Actions: list, create (name), rename (section or section_id, then name), delete (reminders in it move out, they are not deleted), assign (put a reminder, by id, in a section), and unassign (take a reminder, by id, out of the section it is in, which leaves it in its list). Pick a list by list (name) or list_id, and a section by section (name) or section_id; a duplicate name is refused with the ids to choose from. With smart_list or smart_list_id instead of a list, action list shows a custom smart list's sections, and create adds an empty one.",
             properties: [
                 "action": actions(["list", "create", "rename", "delete", "assign", "unassign"]),
                 "list": .string(description: "List name"),
                 "list_id": .string(description: "List identifier"),
-                "smart_list": .string(description: "Custom smart list name, for list"),
-                "smart_list_id": .string(description: "Custom smart list identifier, for list"),
+                "smart_list": .string(description: "Custom smart list name, for list and create"),
+                "smart_list_id": .string(description: "Custom smart list identifier, for list and create"),
                 "section": .string(description: "Section name"),
                 "section_id": .string(description: "Section identifier from action list"),
                 "name": .string(description: "New section name, for create and rename"),
@@ -237,6 +237,41 @@ enum RemindersPrivateTools {
         )
     }
 
+    private static let filterHelp =
+        "A filter in Reminders' own format, for example {\"operation\": \"and\", \"flagged\": true, \"location\": {\"location\": {\"title\": \"Home\", \"latitude\": 44.4, \"longitude\": -73.2, \"radius\": 100, \"proximity\": \"enter\"}}}"
+
+    private static let filterRules: JSONSchema = .object(
+        description: "The rules in plain words. Pass one date rule at most.",
+        properties: [
+            "flagged": .boolean(description: "true for flagged reminders"),
+            "priorities": .array(
+                items: .string(enum: [.string("high"), .string("medium"), .string("low"), .string("none")])
+            ),
+            "tags": .array(description: "Tag names", items: .string()),
+            "tag_match": .string(
+                description: "Whether any (default) or all of tags must be there",
+                enum: [.string("any"), .string("all")]
+            ),
+            "exclude_tags": .array(description: "Tags that must not be there", items: .string()),
+            "date": .string(enum: [.string("any"), .string("today"), .string("today_or_overdue")]),
+            "on": .string(description: "Due on this date (YYYY-MM-DD)"),
+            "before": .string(description: "Due before this date"),
+            "after": .string(description: "Due after this date"),
+            "from": .string(description: "First date of a range, with to"),
+            "to": .string(description: "Last date of a range"),
+            "time": .string(
+                enum: [.string("morning"), .string("afternoon"), .string("evening"), .string("night")]
+            ),
+            "list": .string(description: "Only this list, by name"),
+            "list_id": .string(description: "Only this list, by identifier"),
+            "match": .string(
+                description: "Whether all rules (default) or any must match",
+                enum: [.string("all"), .string("any")]
+            ),
+        ],
+        additionalProperties: false
+    )
+
     static var smartLists: Tool { smartListsTool(defaults: .standard) }
 
     static func smartListsTool(defaults: UserDefaults) -> Tool {
@@ -244,12 +279,15 @@ enum RemindersPrivateTools {
             name: "reminders_smart_lists",
             title: "Custom Smart Lists",
             description:
-                "Manage custom smart lists. Actions: list (custom lists with their filters, and built-in ones when Reminders exposes them), get (smart_list or smart_list_id; one list with its filter and sections), create (name, then tags for a list of reminders carrying any of those tags, or filter with a raw payload in Reminders' own smart-list format), edit (smart_list or smart_list_id, then filter: the new filter replaces the old one), and delete (smart_list or smart_list_id). Built-in smart lists are never changed. Needs an iCloud Reminders account. Created and edited lists are read back, including the filter.",
+                "Manage custom smart lists. Actions: list (custom lists with their filters, and built-in ones when Reminders exposes them), get (smart_list or smart_list_id; one list with its filter and sections), create (name, then one of rules, filter, or tags), edit (smart_list or smart_list_id, then new rules, filter, or tags in place of the old ones, a symbol or emoji, or both), and delete (smart_list or smart_list_id). Built-in smart lists are never changed. Needs an iCloud Reminders account. Changes are read back. rules covers most needs. filter is Reminders' own format, for a place or a car too. What Reminders shows no rule for is refused; reminders_smart_filter_preview can still match it.",
             properties: [
                 "action": actions(["list", "get", "create", "edit", "delete"]),
                 "name": .string(description: "Name of the new smart list"),
+                "rules": filterRules,
+                "filter": .object(description: filterHelp, properties: [:]),
                 "tags": .array(description: "Match reminders with any of these tags", items: .string()),
-                "filter": .object(description: "Raw smart-list filter payload", properties: [:]),
+                "symbol": .string(description: "Icon name from reminders_list_icons, for create and edit"),
+                "emoji": .string(description: "A single emoji instead of symbol"),
                 "smart_list": .string(description: "Smart list name"),
                 "smart_list_id": .string(description: "Smart list identifier"),
             ],
@@ -335,7 +373,7 @@ enum RemindersPrivateTools {
             name: "reminders_recently_deleted",
             title: "Recently Deleted Reminders",
             description:
-                "List the reminders in Reminders' Recently Deleted, from the last 30 days, in pages. Each has its id (for reminders_restore), title, completed, parentId for a subtask, the list it came from (listId, listName, and listDeleted when that list is gone too) when ReminderKit still knows it, and lastModified, which for a deleted reminder is usually when it was deleted. A reminder deleted through reminders_delete or another EventKit app often has no list. While some lists aren't shared with iMCP+, reminders from them and ones whose list is unknown are left out, and leftOut says how many. Pass limit (1 to 500, 100 by default) and offset; while hasMore is true, call again with offset set to nextOffset.",
+                "List the reminders in Reminders' Recently Deleted, from the last 30 days, in pages. Each has its id (for reminders_restore), title, completed, parentId for a subtask, the list it came from (listId, listName, and listDeleted when that list is gone too) when ReminderKit still knows it, and lastModified, which for a deleted reminder is usually when it was deleted, plus notes (the first 500 characters), dueDate with allDay, and priorityValue when it has them. A reminder deleted through reminders_delete or another EventKit app often has no list. While some lists aren't shared with iMCP+, reminders from them and ones whose list is unknown are left out, and leftOut says how many. Pass limit (1 to 500, 100 by default) and offset; while hasMore is true, call again with offset set to nextOffset.",
             properties: [
                 "limit": .integer(description: "How many to return, 1 to 500 (100 by default)"),
                 "offset": .integer(description: "How many to skip, from nextOffset"),
@@ -410,7 +448,7 @@ enum RemindersPrivateTools {
             name: "reminders_smart_list_items",
             title: "Smart List Contents",
             description:
-                "The reminders in a custom smart list: the complete records its filter matches, by due date, in pages (limit and offset, with nextOffset while hasMore). Pass smart_list or smart_list_id. The filter is evaluated over the reminders iMCP+ can see; with Private Reminders features off only EventKit fields are matched and the reply says so in privateNote.",
+                "The reminders in a custom smart list: the complete records its filter matches, by due date, in pages (limit and offset, with nextOffset while hasMore). Pass smart_list or smart_list_id. The filter is evaluated over the reminders iMCP+ can see; with Private Reminders features off only EventKit fields are matched and the reply says so in privateNote. A smart list with a car rule is refused, since iMCP+ can't evaluate it. The result can't tell which of the smart list's sections a reminder is in.",
             properties: [
                 "smart_list": .string(description: "Custom smart list name"),
                 "smart_list_id": .string(description: "Custom smart list identifier, from reminders_smart_lists"),
@@ -428,9 +466,10 @@ enum RemindersPrivateTools {
             name: "reminders_smart_filter_preview",
             title: "Preview Smart List Filter",
             description:
-                "Preview a smart-list filter without saving anything: pass filter in Reminders' own smart-list format, or tags for a tags filter, and get how many visible reminders it matches plus the first few complete records. An invalid filter is refused with the reason. With Private Reminders features off only EventKit fields are matched and the reply says so in privateNote.",
+                "Preview a smart-list filter without saving anything: pass one of rules, filter, or tags, as reminders_smart_lists takes them, and get how many visible reminders it matches plus the first few complete records. An invalid filter, or one with a car rule, is refused with the reason. With Private Reminders features off only EventKit fields are matched and the reply says so in privateNote.",
             properties: [
-                "filter": .object(description: "Raw smart-list filter payload", properties: [:]),
+                "rules": filterRules,
+                "filter": .object(description: filterHelp, properties: [:]),
                 "tags": .array(description: "Match reminders with any of these tags", items: .string()),
                 "limit": .integer(description: "How many sample records to return, 1 to 100 (20 by default)"),
             ],
@@ -445,7 +484,7 @@ enum RemindersPrivateTools {
             name: "reminders_export",
             title: "Export Reminders",
             description:
-                "Export reminders as JSON or CSV text in the result (no file is written on the Mac). Pass list or list_id to export one list, or neither for every shared list; completed true also includes completed reminders (default false, subtasks included either way nested under their parent). The reply carries format, content, count, and truncated when the text was cut at the size cap. With Private Reminders features on, exported records also carry tags, links, flag, urgent state, and section.",
+                "Export reminders as JSON or CSV text in the result (no file is written on the Mac). Pass list or list_id to export one list, or neither for every shared list; completed true also includes completed reminders (default false). The reply carries format, content, count, and total. When truncated is true the text was cut at the size cap: call again with offset set to nextOffset, and join the reminders arrays before an import. With Private Reminders features on, exported records also carry tags, links, flag, urgent state, section, and early reminder, and a subtask is a row with its parent's id in parentID. reminders_import takes the JSON form back, nesting the subtasks again; note says what it can't bring back. CSV has the main fields only.",
             properties: [
                 "list": .string(description: "List name"),
                 "list_id": .string(description: "List identifier"),
@@ -454,6 +493,7 @@ enum RemindersPrivateTools {
                     description: "json (default) or csv",
                     enum: [.string("json"), .string("csv")]
                 ),
+                "offset": .integer(description: "How many reminders to skip, from nextOffset", minimum: 0),
             ],
             read: read
         )
@@ -465,7 +505,7 @@ enum RemindersPrivateTools {
         Tool(
             name: "reminders_import",
             description:
-                "Import reminders from an array of reminder objects (the JSON form reminders_export produces, or hand-written objects with the same fields reminders_create takes: title, notes, due, start, priority, recurrence, alarms, url, list, tags, links, flagged, urgent, section, subtasks). With dry_run true everything is validated and nothing is created. Otherwise reminders are created in order; the reply lists created identifiers and per-item failures, and a failed item never stops the rest. Private fields need Private Reminders features. Completed reminders in the file are created incomplete.",
+                "Import reminders from an array of reminder objects (the reminders array of a JSON reminders_export, whose subtask rows are nested under their parents again, or hand-written objects with the same fields reminders_create takes: title, notes, due, start, priority, recurrence, alarms, url, list, tags, links, flagged, urgent, section, subtasks). ignoredFields and note name what a new reminder can't take, such as an assignment or attachments. allDay true makes a due date with a time all-day. With dry_run true everything is validated, nothing is created, and status is valid or invalid with every item's error. Without it, one bad item refuses the whole import before anything is created. Otherwise reminders are created in order; the reply lists created identifiers and per-item failures, with status completed or partial, and an item that fails while it is created never stops the rest. Private fields need Private Reminders features; without them, subtask rows come in as reminders of their own. Completed reminders in the file are created incomplete.",
             inputSchema: .object(
                 properties: [
                     "reminders": .array(
@@ -534,14 +574,14 @@ enum RemindersPrivateTools {
             name: "reminders_assign",
             title: "Assign Reminder",
             description:
-                "Assign a reminder to a person the list is shared with, or clear its assignment. Actions: set (id, and exactly one of sharee_id from reminders_sharees, address, or name; \"me\" names the list's owner) and clear (id only). Works only on shared lists, where the person must be one of its sharees. Verified by reading the assignment back. The complete record carries the assignment as assignee and originator.",
+                "Assign a reminder to a person the list is shared with, or clear its assignment. Actions: set (id, and exactly one of sharee_id from reminders_sharees, address, or name; \"me\" is the person using iMCP+ on a list they own, and on someone else's list it is refused unless Reminders says which person that is) and clear (id only). Works only on shared lists, where the person must be one of its sharees. Verified by reading the assignment back. The complete record carries the assignment as assignee and originator.",
             properties: [
                 "action": actions(["set", "clear"]),
                 "id": .string(description: idHelp),
                 "sharee_id": .string(description: "For set: the person's id from reminders_sharees"),
                 "address": .string(description: "For set: their email address or phone number"),
                 "name": .string(
-                    description: "For set: their name as reminders_sharees shows it, or me for the list's owner"
+                    description: "For set: their name as reminders_sharees shows it, or me on a list you own"
                 ),
             ],
             required: ["action", "id"]
@@ -567,7 +607,7 @@ enum RemindersPrivateTools {
             name: "reminders_messaging_contact",
             title: "When Messaging a Person",
             description:
-                "Set who Reminders suggests when you message someone about this reminder (its When Messaging a Person trigger), or clear it. Actions: set (id, and messaging_contact: up to 10 names, phone numbers, or email addresses; a name is looked up in Contacts and all of its phone numbers and email addresses are used, which needs Contacts access in System Settings > Privacy & Security > Contacts) and clear (id only). Verified by reading it back. The complete record carries it as messagingContact.",
+                "Set who Reminders suggests when you message someone about this reminder (its When Messaging a Person trigger), or clear it. Actions: set (id, and messaging_contact: up to 10 names, phone numbers, or email addresses; a name, or a contact identifier from contacts_search, is looked up in Contacts and all of its phone numbers and email addresses are used, which needs Contacts access in System Settings > Privacy & Security > Contacts; a name that several contacts share is refused) and clear (id only). Verified by reading it back. The complete record carries it as messagingContact.",
             properties: [
                 "action": actions(["set", "clear"]),
                 "id": .string(description: idHelp),
