@@ -19,16 +19,24 @@ import os
 /// A request may also carry a short-lived OAuth access token that iMCP's own authorization server issued
 /// for this endpoint. See `OAuthAuthority`.
 enum FunnelPolicy {
-    /// Open connections that the funnel listener serves at one time.
+    /// Open connections that the funnel listener serves at one time without knowing who sent their current request.
     /// Tailnet connections have their own limit, so that internet traffic can't starve them.
     static let maximumConnections = 16
+    /// Open connections whose current request showed a good token, or whose phone proved that it's paired.
+    /// They have their own limit, so that streams and idle connections of signed-in apps don't keep others out.
+    static let maximumProvenConnections = 128
+    /// Connections past `maximumConnections` that get a 503 rather than a closed connection.
+    /// Cloudflare reports a closed one as a 502, which looks like a Mac that is off.
+    static let maximumRefusedConnections = 8
+    /// Phones that connected and haven't proved yet that they're paired. A new one takes the place of the oldest.
+    static let maximumUnfinishedHandshakes = 4
     /// How many of those connections only a request that carries a token may use.
     /// Anonymous traffic fills the others, so a flood of requests with no token can't keep a client that has one out.
     static let reservedConnections = 4
     /// How long a connection in the reserved slots can wait for its first request. A client with a token sends it at once.
     static let reservedFirstRequestTimeout: Duration = .seconds(3)
 
-    /// Whether a connection that arrives while `open` connections are served takes one of the reserved slots.
+    /// Whether a connection that arrives while `open` unproven connections are served takes one of the reserved slots.
     /// Such a connection is served only if its requests carry a bearer token.
     static func usesReservedSlot(openConnections open: Int) -> Bool {
         open >= maximumConnections - reservedConnections

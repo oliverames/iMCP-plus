@@ -2059,6 +2059,100 @@ final class RemoteAccessAuthorizationTests: XCTestCase {
             sending: initializeRequest(secret: AccessToken.makeSecret(), host: host)
         )
         XCTAssertTrue(wrong.hasPrefix("HTTP/1.1 401 Unauthorized\r\n"), wrong)
+
+        // With every slot taken, a request still gets an answer: a closed connection looks like a Mac that is off.
+        for _ in 0 ..< FunnelPolicy.reservedConnections { local.yield(TrickleConnection(trickles: false)) }
+        let full = await local.connect(sending: initializeRequest(secret: secret, host: host))
+        XCTAssertTrue(full.hasPrefix("HTTP/1.1 503 "), full)
+        XCTAssertTrue(full.contains("Retry-After: 5"), full)
+        await server.stop()
+    }
+
+    private func upgradeRequest(host: String) -> Data {
+        Data(
+            [
+                "GET \(MobileLink.mobileWebSocketPath) HTTP/1.1", "Host: \(host)", "Connection: Upgrade",
+                "Upgrade: websocket", "Sec-WebSocket-Version: 13", "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==",
+                "", "",
+            ].joined(separator: "\r\n").utf8
+        )
+    }
+
+    /// Opens a connection to the public listener and sends a request on it.
+    private func open(_ request: Data, on local: FakeLocalListener) -> OpenTailnetConnection {
+        let connection = OpenTailnetConnection(remoteAddress: "127.0.0.1")
+        local.yield(connection)
+        connection.write(request)
+        return connection
+    }
+
+    func testStreamsOfSignedInAppsLeaveRoomForThePhoneAndOtherRequests() async throws {
+        let (store, secret) = try makeStore(publicAccess: true)
+        let local = FakeLocalListener()
+        let server = makeFunnelServer(store: store, node: FakeTailnetNode(state: .running(me), peers: [:]), local: local)
+        await server.setMobileHandlers(tcp: nil) { wire, _ in _ = try? await wire.receiveFrame() }
+        await server.configure(.init(isEnabled: true, port: 4627, hostname: "mac-imcp", funnelEnabled: true))
+        try await waitUntil { await server.hasFunnelHost }
+        let host = "mac-imcp.example.ts.net"
+
+        var streams: [OpenTailnetConnection] = []
+        for _ in 0 ..< FunnelPolicy.maximumConnections {
+            let started = await local.connect(sending: initializeRequest(secret: secret, host: host))
+            let sessionID = try XCTUnwrap(Self.sessionID(in: started))
+            let head = [
+                "GET /mcp HTTP/1.1", "Host: \(host)", "Authorization: Bearer \(secret)", "Accept: text/event-stream",
+                "MCP-Protocol-Version: 2025-11-25", "Mcp-Session-Id: \(sessionID)", "", "",
+            ]
+            let stream = open(Data(head.joined(separator: "\r\n").utf8), on: local)
+            try await waitUntil { stream.output.hasPrefix("HTTP/1.1 200 OK\r\n") }
+            streams.append(stream)
+        }
+        let served = await local.connect(sending: initializeRequest(secret: secret, host: host))
+        XCTAssertTrue(served.hasPrefix("HTTP/1.1 200 OK\r\n"), served)
+        let phone = open(upgradeRequest(host: host), on: local)
+        try await waitUntil { phone.output.hasPrefix("HTTP/1.1 101 ") }
+        XCTAssertTrue(streams.allSatisfy { !$0.isClosed })
+        await server.stop()
+    }
+
+    func testPhonesThatNeverFinishTheirHandshakeDoNotKeepOthersOut() async throws {
+        let (store, _) = try makeStore(publicAccess: true)
+        let local = FakeLocalListener()
+        let server = makeFunnelServer(store: store, node: FakeTailnetNode(state: .running(me), peers: [:]), local: local)
+        let isPaired = LockedBox(false)
+        let authenticated = LockedList<Bool>()
+        await server.setMobileHandlers(tcp: nil) { wire, _ in
+            if isPaired.value {
+                await wire.peerAuthenticated()
+                authenticated.append(true)
+            }
+            _ = try? await wire.receiveFrame()
+            await wire.close()
+        }
+        await server.configure(.init(isEnabled: true, port: 4627, hostname: "mac-imcp", funnelEnabled: true))
+        try await waitUntil { await server.hasFunnelHost }
+        let host = "mac-imcp.example.ts.net"
+
+        func openSilentPhones() async throws {
+            for _ in 0 ..< FunnelPolicy.maximumConnections {
+                let silent = open(upgradeRequest(host: host), on: local)
+                try await waitUntil { silent.output.hasPrefix("HTTP/1.1 101 ") }
+            }
+        }
+        try await openSilentPhones()
+        let discovery = await local.connect(
+            sending: rawRequest("GET", "/.well-known/oauth-protected-resource", host: host)
+        )
+        XCTAssertTrue(discovery.hasPrefix("HTTP/1.1 200 OK\r\n"), discovery)
+        try await waitUntil { await server.openPublicConnectionCount == FunnelPolicy.maximumUnfinishedHandshakes }
+
+        // A paired phone connects, and stays connected when more silent ones come.
+        isPaired.value = true
+        let phone = open(upgradeRequest(host: host), on: local)
+        try await waitUntil { !authenticated.all.isEmpty }
+        isPaired.value = false
+        try await openSilentPhones()
+        XCTAssertFalse(phone.isClosed)
         await server.stop()
     }
 

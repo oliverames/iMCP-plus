@@ -403,8 +403,27 @@ actor RemoteAccessServer {
     private var isListening = false
     /// The tasks that serve open connections.
     private var connections: [UUID: Task<Void, Never>] = [:]
-    /// The tasks that serve connections that came through the public loopback listener.
-    private var funnelConnections: [UUID: Task<Void, Never>] = [:]
+    /// A connection that came through the public loopback listener.
+    private struct PublicConnection {
+        /// What the connection's current request has shown. One connection can carry the requests of several
+        /// senders, because Cloudflare reuses it, so an earlier request says nothing about the next one.
+        enum Standing {
+            case unproven
+            /// The request had a good token, or a paired phone proved itself.
+            case proven
+            /// Every slot was taken, so its request gets a 503.
+            case refused
+        }
+
+        var standing: Standing
+        /// Whether it took a slot that only a request with a token may use.
+        var isReserved: Bool
+        var task: Task<Void, Never>?
+    }
+
+    private var funnelConnections: [UUID: PublicConnection] = [:]
+    /// Phones that connected and haven't proved yet that they're paired, oldest first.
+    private var unfinishedHandshakes: [UUID] = []
     private var funnelListener: (any LocalForwardListener)?
     private var startingPublicListener: Task<any LocalForwardListener, any Swift.Error>?
     /// The node's public name, while Tailscale Funnel is on.
@@ -809,7 +828,7 @@ actor RemoteAccessServer {
 
     private func shutdownPublicLoopbackListener() {
         publicGeneration += 1
-        for task in funnelConnections.values { task.cancel() }
+        for connection in funnelConnections.values { connection.task?.cancel() }
         funnelListener?.shutdown()
         funnelListener = nil
         failedAuth = KeyedAuthLimiter()
@@ -902,9 +921,12 @@ actor RemoteAccessServer {
     }
 
     private func acceptFunnel(_ connection: any TailnetConnection, publicGeneration current: Int) async {
+        let open = publicConnectionCount(.unproven)
+        let isRefused = open >= FunnelPolicy.maximumConnections
         guard current == publicGeneration, !publicHosts.isEmpty,
-            funnelConnections.count < FunnelPolicy.maximumConnections
+            !isRefused || publicConnectionCount(.refused) < FunnelPolicy.maximumRefusedConnections
         else {
+            if isRefused { logRefusal() }
             await connection.close()
             return
         }
@@ -912,7 +934,8 @@ actor RemoteAccessServer {
         // The last few slots are for requests that carry a token, so that a flood with none can't starve them.
         // A connection that takes one is served only if its request has a bearer token or renews one at
         // /token, and it waits less for that request.
-        let reserved = FunnelPolicy.usesReservedSlot(openConnections: funnelConnections.count)
+        let reserved = FunnelPolicy.usesReservedSlot(openConnections: open)
+        funnelConnections[id] = PublicConnection(standing: isRefused ? .refused : .unproven, isReserved: reserved)
         let hosts = publicHosts
         let store = tokenStore
         let oauth = oauthEndpoints.authority
@@ -933,16 +956,10 @@ actor RemoteAccessServer {
             requestDeadline: FunnelPolicy.requestDeadline,
             noticesClosedPeer: true
         )
-        funnelConnections[id] = Task {
+        funnelConnections[id]?.task = Task {
             await http.serve(
                 { request in
-                    if reserved,
-                        !FunnelPolicy.mayUseReservedSlot(
-                            method: request.method,
-                            path: request.path,
-                            authorization: request.header(HTTPHeaderName.authorization)
-                        )
-                    {
+                    guard await self.mayServe(request, on: id) else {
                         let busy = ServedResponse.mcp(
                             .error(
                                 statusCode: 503,
@@ -952,7 +969,7 @@ actor RemoteAccessServer {
                         )
                         return (busy, keepAlive: false)
                     }
-                    let (response, authenticated) = await self.servePublic(request)
+                    let (response, authenticated) = await self.servePublic(request, on: id)
                     Self.logPublicRequest(request, statusCode: response.statusCode)
                     // Only a caller with a good token keeps the connection open between requests.
                     // Anonymous clients would otherwise hold the few public connection slots while they idle.
@@ -962,9 +979,10 @@ actor RemoteAccessServer {
                     )
                 },
                 onUpgrade: { message, rawConnection, leftover in
-                    // A mobile upgrade carries no bearer token, so it doesn't use a reserved slot.
-                    if reserved { return false }
+                    // The connection asks this first for every request.
+                    await self.requestArrived(on: id)
                     return await self.handleFunnelMobileUpgrade(
+                        id: id,
                         message: message,
                         connection: rawConnection,
                         leftover: leftover
@@ -976,7 +994,69 @@ actor RemoteAccessServer {
         }
     }
 
+    private func publicConnectionCount(_ standing: PublicConnection.Standing) -> Int {
+        funnelConnections.values.count { $0.standing == standing }
+    }
+
+    /// Takes back what an earlier request on the connection proved.
+    private func requestArrived(on id: UUID) {
+        guard funnelConnections[id]?.standing == .proven else { return }
+        funnelConnections[id]?.isReserved = FunnelPolicy.usesReservedSlot(
+            openConnections: publicConnectionCount(.unproven)
+        )
+        funnelConnections[id]?.standing = .unproven
+    }
+
+    /// Whether the connection has a slot for this request.
+    private func mayServe(_ request: HTTPRequestMessage, on id: UUID) -> Bool {
+        guard let connection = funnelConnections[id] else { return false }
+        if connection.standing != .refused,
+            !connection.isReserved
+                || FunnelPolicy.mayUseReservedSlot(
+                    method: request.method,
+                    path: request.path,
+                    authorization: request.header(HTTPHeaderName.authorization)
+                )
+        {
+            return true
+        }
+        logRefusal()
+        return false
+    }
+
+    /// Stops counting a connection against the slots for unknown senders.
+    /// Past the limit for known ones it keeps its slot.
+    private func connectionProved(_ id: UUID?) {
+        guard let id, funnelConnections[id] != nil,
+            publicConnectionCount(.proven) < FunnelPolicy.maximumProvenConnections
+        else { return }
+        funnelConnections[id]?.standing = .proven
+    }
+
+    private func logRefusal() {
+        let unproven = publicConnectionCount(.unproven)
+        let proven = publicConnectionCount(.proven)
+        log.notice(
+            "Turned away a public connection: \(unproven, privacy: .public) unproven are open, \(self.unfinishedHandshakes.count, privacy: .public) of them phones, and \(proven, privacy: .public) proven"
+        )
+    }
+
+    /// Makes room for a phone that connects now by ending the oldest one that hasn't proved itself.
+    private func handshakeStarted(_ id: UUID) {
+        if unfinishedHandshakes.count >= FunnelPolicy.maximumUnfinishedHandshakes {
+            log.notice("Ended the oldest phone connection that hadn't finished its handshake")
+            funnelConnections[unfinishedHandshakes.removeFirst()]?.task?.cancel()
+        }
+        unfinishedHandshakes.append(id)
+    }
+
+    private func handshakeFinished(_ id: UUID) {
+        unfinishedHandshakes.removeAll { $0 == id }
+        connectionProved(id)
+    }
+
     private func handleFunnelMobileUpgrade(
+        id: UUID,
         message: HTTPRequestMessage,
         connection: any TailnetConnection,
         leftover: Data
@@ -986,6 +1066,8 @@ actor RemoteAccessServer {
         else {
             return false
         }
+        // An upgrade carries no bearer token, so it doesn't use a reserved slot.
+        guard let slot = funnelConnections[id], slot.standing != .refused, !slot.isReserved else { return false }
         let hosts = publicHosts
         guard !hosts.isEmpty else {
             let reply = "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
@@ -1038,6 +1120,7 @@ actor RemoteAccessServer {
             await connection.close()
             return true
         }
+        handshakeStarted(id)
         do {
             try await connection.send(
                 MobileWebSocketHandshake.responseData(clientKey: clientKey),
@@ -1051,7 +1134,9 @@ actor RemoteAccessServer {
         let normalizedHost = message.header("Host").map(FunnelPolicy.normalizedHost)
         let transportMode: MobileTransportMode =
             normalizedHost.map(isCloudflareHost) == true ? .cloudflare : .tailscaleFunnel
-        let wire = MobileServerWebSocketWire(stream: connection, initialBuffer: leftover)
+        let wire = HandshakeWire(wire: MobileServerWebSocketWire(stream: connection, initialBuffer: leftover)) {
+            await self.handshakeFinished(id)
+        }
         await handler(wire, transportMode)
         return true
     }
@@ -1061,6 +1146,7 @@ actor RemoteAccessServer {
 
     private func funnelConnectionClosed(_ id: UUID) {
         funnelConnections.removeValue(forKey: id)
+        unfinishedHandshakes.removeAll { $0 == id }
     }
 
     private func acceptMobileConnections(
@@ -1367,7 +1453,10 @@ actor RemoteAccessServer {
     }
 
     /// Answers a public request, and says whether its caller presented a good token.
-    private func servePublic(_ message: HTTPRequestMessage) async -> (response: ServedResponse, authenticated: Bool) {
+    private func servePublic(
+        _ message: HTTPRequestMessage,
+        on connection: UUID? = nil
+    ) async -> (response: ServedResponse, authenticated: Bool) {
         let hosts = publicHosts
         guard !hosts.isEmpty else { return (.mcp(Self.unavailableResponse), false) }
         let validator = FunnelPolicy.originValidator(hosts: hosts)
@@ -1516,6 +1605,7 @@ actor RemoteAccessServer {
                 ), false
             )
         }
+        connectionProved(connection)
         guard message.path == "/mcp" else {
             return (.mcp(.error(statusCode: 404, .invalidRequest("Not Found: The MCP endpoint is /mcp."))), true)
         }
@@ -2216,6 +2306,20 @@ actor RemoteAccessServer {
         label = String(label.prefix(63))
         while label.last == "-" { label.removeLast() }
         return label.isEmpty ? nil : label
+    }
+}
+
+/// A phone's WebSocket that says when the phone has proved that it's paired.
+private struct HandshakeWire: MobileFrameWire {
+    let wire: MobileServerWebSocketWire
+    let authenticated: @Sendable () async -> Void
+
+    func sendFrame(_ data: Data) async throws { try await wire.sendFrame(data) }
+    func receiveFrame() async throws -> Data? { try await wire.receiveFrame() }
+    func close() async { await wire.close() }
+    func peerAuthenticated() async {
+        await wire.peerAuthenticated()
+        await authenticated()
     }
 }
 
