@@ -11,6 +11,23 @@ enum RemindersDeepLink {
     /// The deep link of the reminder with this identifier.
     static func link(for identifier: String) -> String { prefix + identifier }
 
+    private static let listPrefix = "x-apple-reminderkit://REMCDList/"
+
+    /// The link that opens a list. Without its ending, Reminders does nothing.
+    static func listLink(for identifier: String) -> String { listPrefix + identifier + "/contents" }
+
+    /// The link that opens a list's List Info, with its name, color, and icon.
+    static func listInfoLink(for identifier: String) -> String { listPrefix + identifier + "/details" }
+
+    /// The list identifier in a link made by `listLink`, or `nil` for anything else.
+    static func listIdentifier(from text: String) -> String? {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.hasPrefix(listPrefix), trimmed.hasSuffix("/contents"),
+            let uuid = UUID(uuidString: String(trimmed.dropFirst(listPrefix.count).dropLast("/contents".count)))
+        else { return nil }
+        return uuid.uuidString
+    }
+
     /// The reminder identifier in a deep link, as an uppercase UUID, or `nil` if the text isn't a reminder's deep link.
     static func identifier(from text: String) -> String? {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)

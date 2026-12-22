@@ -159,6 +159,34 @@ final class RemindersEngineRetirementTests: XCTestCase {
         XCTAssertEqual(afterBad, 2)
     }
 
+    func testRemindersShowOpensAListThatExistsByItsOwnLinkOnly() async throws {
+        let suite = "RetirementTests-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(TestDefaults.suite(named: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let known = "11111111-1111-4111-8111-111111111111"
+        let opened = OpenedURLs()
+        let tool = RemindersShow.make(defaults: defaults, listExists: { $0 == known }) { url in
+            await opened.add(url)
+            return true
+        }
+        let link = RemindersDeepLink.listLink(for: known)
+        _ = try await tool(["link": .string(link)])
+        for (bad, code) in [
+            (RemindersDeepLink.listLink(for: "22222222-2222-4222-8222-222222222222"), "list_not_found"),
+            (RemindersDeepLink.listInfoLink(for: known), "invalid_link"),
+            ("x-apple-reminderkit://REMCDSmartList/\(known)/contents", "invalid_link"),
+        ] {
+            do {
+                _ = try await tool(["link": .string(bad)])
+                XCTFail("expected a refusal for \(bad)")
+            } catch {
+                XCTAssertEqual((error as? RemindersInputError)?.code, code, bad)
+            }
+        }
+        let urls = await opened.urls
+        XCTAssertEqual(urls.map(\.absoluteString), [link])
+    }
+
     // MARK: - Deep links
 
     func testDeepLinkParsing() {

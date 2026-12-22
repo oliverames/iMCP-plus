@@ -103,6 +103,9 @@ static NSArray *probeTable(void) {
         @[ @"REMStore", @"i", @[ @"fetchSmartListSectionsWithObjectIDs:error:" ] ],
         @[ @"REMSmartListStorage", @"i", @[ @"smartListType", @"setSmartListType:", @"setFilterData:", @"unsavedSectionIDsOrdering" ] ],
         @[ @"REMSmartListSection", @"i", @[ @"remObjectID" ] ],
+        @[ @"REMSmartListChangeItem", @"i", @[ @"customContext" ] ],
+        @[ @"REMSmartListCustomContextChangeItem", @"i", @[ @"setBadge:" ] ],
+        @[ @"REMListBadge", @"i", @[ @"initWithEmblem:", @"initWithEmoji:" ] ],
         // Template contents (M7). The contents candidates are probe-read via
         // rkSafeValue in templateContents; listing the runtime on this Mac
         // finds no reminders/templateReminders/storedReminders/contents method

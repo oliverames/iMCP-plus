@@ -209,6 +209,7 @@ final class ToolArgumentsTests: XCTestCase {
             assertRejectsOtherTypes(name, type) { _ = try RemindersService.FetchFilters($0) }
         }
         assertRejectsAnythingButStrings("lists") { _ = try RemindersService.FetchFilters($0) }
+        assertRejectsAnythingButStrings("list_ids") { _ = try RemindersService.FetchFilters($0) }
         assertRejectsStringsThatAreNotDates { _ = try RemindersService.FetchFilters($0) }
     }
 
@@ -224,6 +225,14 @@ final class ToolArgumentsTests: XCTestCase {
         XCTAssertEqual(filters.end?.isDateOnly, true)
         XCTAssertEqual(filters.lists, ["Groceries"])
         XCTAssertEqual(filters.query, "milk")
+        XCTAssertNil(filters.paging)
+
+        let page = try RemindersService.FetchFilters(["list_ids": ["A"], "order": "manual", "offset": 20])
+        XCTAssertEqual(page.listIDs, ["A"])
+        XCTAssertTrue(page.isManualOrder)
+        XCTAssertEqual(page.paging?.offset, 20)
+        XCTAssertThrowsError(try RemindersService.FetchFilters(["order": "due"]))
+        XCTAssertThrowsError(try RemindersService.FetchFilters(["limit": 0]))
 
         XCTAssertEqual(try RemindersService.FetchFilters(["lists": []]).lists, [])
         for arguments in absent("completed", "start", "end", "lists", "query") {

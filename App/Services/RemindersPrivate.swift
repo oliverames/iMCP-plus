@@ -191,6 +191,9 @@ enum RemindersPrivate {
         case "reminders_flagged", "reminders_urgent":
             try reject(args, allowed: [])
             return Request(action: flaggedAction, args: ["kind": tool == "reminders_urgent" ? "urgent" : "flagged"])
+        case listOrderTool:
+            try reject(args, allowed: ["list_id"])
+            return Request(action: "list.order", args: ["list_id": try identifier(args, "list_id")!])
         case recordsTool:
             try reject(args, allowed: ["ids", "fields"])
             return Request(action: recordsAction, args: args)
@@ -498,17 +501,17 @@ enum RemindersPrivate {
         )
         let action = try oneOf(args, "action", ["list", "create", "rename", "delete", "assign", "unassign"])
         var out: [String: Any] = ["mode": action]
-        // A smart list target (list action only for now): sections of a custom smart list.
+        // A smart list target (list and create only): sections of a custom smart list.
         let smartName = try string(args, "smart_list")
         let smartID = try identifier(args, "smart_list_id", required: false)
         if smartName != nil || smartID != nil {
             if smartName != nil && smartID != nil {
                 throw fail("conflicting_smart_list", "Pass smart_list or smart_list_id, not both.")
             }
-            guard action == "list" else {
+            guard action == "list" || action == "create" else {
                 throw fail(
                     "invalid_arguments",
-                    "Smart list sections can be listed here; create one with new_section on reminders_create or reminders_update."
+                    "In a smart list, sections can be listed and created. Rename or delete one in Reminders."
                 )
             }
             guard args["list"] == nil, args["list_id"] == nil else {
@@ -517,7 +520,9 @@ enum RemindersPrivate {
             var smartArgs: [String: Any] = [:]
             if let smartName { smartArgs["smart_list"] = smartName }
             if let smartID { smartArgs["smart_list_id"] = smartID }
-            return Request(action: "smart_sections.list", args: smartArgs)
+            guard action == "create" else { return Request(action: "smart_sections.list", args: smartArgs) }
+            smartArgs["name"] = try string(args, "name", required: true)!
+            return Request(action: "smart_sections.create", args: smartArgs)
         }
         func sectionSelector() throws {
             let name = try string(args, "section")
@@ -797,7 +802,8 @@ enum RemindersPrivate {
         return (phones, emails, names)
     }
 
-    /// The handles for each name: the contact whose name matches exactly, or the only contact found.
+    /// The handles for each name: the one contact whose name matches exactly, or the only contact found.
+    /// Two people can share a name, so more than one exact match is refused rather than guessed at.
     /// A contact with no phone number or email address can't be used. Pure apart from the lookup.
     static func resolveMessaging(names: [String], lookup: MessagingLookup) throws -> (
         phones: [String], emails: [String]
@@ -814,20 +820,19 @@ enum RemindersPrivate {
                 throw fail("contacts_lookup_failed", "Contacts could not be looked up for \"\(name)\".")
             }
             let usable = found.filter { !$0.phones.isEmpty || !$0.emails.isEmpty }
-            let chosen =
-                usable.first { $0.name.caseInsensitiveCompare(name) == .orderedSame }
-                ?? (usable.count == 1 ? usable.first : nil)
-            guard let chosen else {
+            let exact = usable.filter { $0.name.caseInsensitiveCompare(name) == .orderedSame }
+            let candidates = exact.isEmpty ? usable : exact
+            guard candidates.count == 1, let chosen = candidates.first else {
                 if usable.isEmpty {
                     throw fail(
                         "contact_not_found",
                         "No contact named \"\(name)\" with a phone number or email address."
                     )
                 }
-                let candidates = usable.prefix(10).map(\.name).joined(separator: ", ")
+                let named = candidates.prefix(10).map { "\($0.name) (\($0.identifier))" }.joined(separator: ", ")
                 throw fail(
                     "contact_ambiguous",
-                    "\"\(name)\" matches several contacts: \(candidates). Pass a phone number or email address instead."
+                    "\"\(name)\" matches several contacts: \(named). Pass the identifier of the right one, or a phone number or email address."
                 )
             }
             for phone in chosen.phones where !phones.contains(phone) { phones.append(phone) }
@@ -1235,23 +1240,7 @@ enum RemindersPrivate {
     /// The bridge's arguments for the list options in a call, without the list: icon or emoji, Groceries settings,
     /// and group. `standard` and `ungroup` only apply to an update.
     static func listOptions(_ args: [String: Any], isUpdate: Bool) throws -> [String: Any] {
-        var out: [String: Any] = [:]
-        let symbol = try string(args, "symbol")
-        let emoji = try string(args, "emoji")
-        if symbol != nil && emoji != nil { throw fail("invalid_arguments", "Pass symbol or emoji, not both.") }
-        if let symbol {
-            guard RemindersLists.iconNameSet.contains(symbol) else {
-                throw fail(
-                    "invalid_symbol",
-                    "symbol must be one of Reminders' list icon names, such as education3. Run reminders_list_icons for the list. Use emoji for an emoji badge."
-                )
-            }
-            out["icon"] = symbol
-        }
-        if let emoji {
-            guard isSingleEmoji(emoji) else { throw fail("invalid_emoji", "emoji must be a single emoji character.") }
-            out["emoji"] = emoji
-        }
+        var out = try badgeOptions(args)
         let groceries = try bool(args, "groceries")
         let standard = try bool(args, "standard")
         let localeText = try string(args, "grocery_locale")
@@ -1302,6 +1291,28 @@ enum RemindersPrivate {
         return out
     }
 
+    /// The bridge's `icon` or `emoji` for a call's `symbol` or `emoji`.
+    private static func badgeOptions(_ args: [String: Any]) throws -> [String: Any] {
+        var out: [String: Any] = [:]
+        let symbol = try string(args, "symbol")
+        let emoji = try string(args, "emoji")
+        if symbol != nil && emoji != nil { throw fail("invalid_arguments", "Pass symbol or emoji, not both.") }
+        if let symbol {
+            guard RemindersLists.iconNameSet.contains(symbol) else {
+                throw fail(
+                    "invalid_symbol",
+                    "symbol must be one of Reminders' list icon names, such as education3. Run reminders_list_icons for the list. Use emoji for an emoji badge."
+                )
+            }
+            out["icon"] = symbol
+        }
+        if let emoji {
+            guard isSingleEmoji(emoji) else { throw fail("invalid_emoji", "emoji must be a single emoji character.") }
+            out["emoji"] = emoji
+        }
+        return out
+    }
+
     private static func configureList(tool: String, _ args: [String: Any]) throws -> Request {
         try reject(args, allowed: listOptionKeys.union(["list_id"]))
         var out = try listOptions(args, isUpdate: tool == "reminders_lists_update")
@@ -1315,19 +1326,58 @@ enum RemindersPrivate {
         ["hashtags": ["hashtags": ["operation": "or", "include": tags, "exclude": [String]()]]]
     }
 
+    /// The arguments with the list that a smart list rule names given by its identifier, which the filter stores.
+    private static func resolvedRuleArguments(
+        _ args: [String: Any],
+        gate: ReminderListGate,
+        performer: (Request) async throws -> [String: Any]
+    ) async throws -> [String: Any] {
+        guard var rules = args["rules"] as? [String: Any], let name = rules["list"] as? String else { return args }
+        guard rules["list_id"] == nil || rules["list_id"] is NSNull else {
+            throw fail("conflicting_list", "Pass list or list_id, not both.")
+        }
+        let reply = gate.filter(try await performer(Request(action: "lists.info", args: [:])))
+        let named = ((reply["lists"] as? [[String: Any]]) ?? []).filter {
+            (($0["name"] as? String) ?? "").caseInsensitiveCompare(name) == .orderedSame
+        }
+        guard named.count == 1, let id = named[0]["id"] as? String else {
+            throw fail(
+                named.isEmpty ? "list_not_found" : "ambiguous_list",
+                named.isEmpty
+                    ? "No list named \"\(name)\" is shared with iMCP+. reminders_lists shows the ones there are."
+                    : "\(named.count) lists are named \"\(name)\". Pass list_id."
+            )
+        }
+        rules["list"] = nil
+        rules["list_id"] = id
+        return args.merging(["rules": rules]) { $1 }
+    }
+
     private static func smartLists(_ args: [String: Any]) throws -> Request {
-        try reject(args, allowed: ["action", "name", "tags", "filter", "smart_list", "smart_list_id"])
+        try reject(
+            args,
+            allowed: ["action", "name", "tags", "rules", "filter", "symbol", "emoji", "smart_list", "smart_list_id"]
+        )
         let action = try oneOf(args, "action", ["list", "get", "create", "edit", "delete"])
         var out: [String: Any] = ["mode": action]
+        let given = ["tags", "rules", "filter"].filter { args[$0] != nil && !(args[$0] is NSNull) }
         func validatedFilter() throws -> [String: Any] {
+            if given == ["tags"] { return tagFilter(try tagList(args, allowEmpty: false)) }
+            if given == ["rules"] {
+                guard let rules = args["rules"] as? [String: Any] else {
+                    throw fail("invalid_rules", "rules must be an object.")
+                }
+                return try RemindersSmartFilter.normalizedForSaving(
+                    try RemindersSmartFilter.build(rules, calendar: .current)
+                )
+            }
             guard let filter = args["filter"] as? [String: Any] else {
                 throw fail(
                     "invalid_filter",
                     "filter must be a JSON object in Reminders' smart-list filter format."
                 )
             }
-            try RemindersSmartFilter.validate(filter)
-            return filter
+            return try RemindersSmartFilter.normalizedForSaving(filter)
         }
         func selector() throws {
             let name = try string(args, "smart_list")
@@ -1344,23 +1394,28 @@ enum RemindersPrivate {
         switch action {
         case "list":
             guard args["smart_list"] == nil, args["smart_list_id"] == nil, args["name"] == nil,
-                args["filter"] == nil, args["tags"] == nil
+                given.isEmpty, args["symbol"] == nil, args["emoji"] == nil
             else {
                 throw fail("invalid_arguments", "list takes no other properties.")
             }
         case "create":
             out["name"] = try string(args, "name", required: true)!
-            let hasFilter = args["filter"] != nil && !(args["filter"] is NSNull)
-            let hasTags = args["tags"] != nil && !(args["tags"] is NSNull)
-            guard hasFilter != hasTags else { throw fail("invalid_arguments", "Pass exactly one of tags or filter.") }
-            if hasTags {
-                out["filter"] = tagFilter(try tagList(args, allowEmpty: false))
-            } else {
-                out["filter"] = try validatedFilter()
+            guard given.count == 1 else {
+                throw fail("invalid_arguments", "Pass exactly one of tags, rules, or filter.")
             }
+            out["filter"] = try validatedFilter()
+            out.merge(try badgeOptions(args)) { $1 }
         case "edit":
             try selector()
-            out["filter"] = try validatedFilter()
+            guard given.count <= 1 else {
+                throw fail("invalid_arguments", "Pass only one of tags, rules, or filter.")
+            }
+            let badge = try badgeOptions(args)
+            if given.isEmpty, badge.isEmpty {
+                throw fail("nothing_to_change", "Pass rules, filter, or tags, or a symbol or emoji.")
+            }
+            if !given.isEmpty { out["filter"] = try validatedFilter() }
+            out.merge(badge) { $1 }
         default:  // get, delete
             try selector()
         }
@@ -1447,6 +1502,7 @@ enum RemindersPrivate {
     static let readOnlyTools: Set<String> = [
         "reminders_get_private", "reminders_sharees", "reminders_lists", "reminders_lists_get",
         "reminders_recently_deleted", "reminders_flagged", "reminders_urgent", "reminders_records", "reminders_links",
+        "reminders_list_order",
         "reminders_attachments", "reminders_smart_list_items", "reminders_smart_filter_preview",
         "reminders_export", "reminders_stats",
     ]
@@ -1606,12 +1662,15 @@ enum RemindersPrivate {
         if tool == "reminders_move" {
             arguments = try await resolvedMoveArguments(arguments, performer: performer)
         }
+        // The reminder lists that the person chose not to share stay out of reach here too.
+        let gate = listGate ?? .live(defaults: defaults)
+        if tool == "reminders_smart_lists" {
+            arguments = try await resolvedRuleArguments(arguments, gate: gate, performer: performer)
+        }
         let request = try preflight(tool: tool, arguments: arguments, defaults: defaults)
         if tool == "reminders_add_link", let link = request.args["url"] as? String {
             try await verifyResolution(of: link, resolver: resolver)
         }
-        // The reminder lists that the person chose not to share stay out of reach here too.
-        let gate = listGate ?? .live(defaults: defaults)
         try await gate.check(request, performer: performer)
         // The journal entry is reserved atomically before the change runs, so a concurrent caller
         // with the same operation_id cannot slip through and a crash mid-write replays as uncertain.
@@ -1846,7 +1905,7 @@ struct ReminderListGate {
     }
 
     /// Refuses a smart list whose filter names a hidden list, and a template saved from one,
-    /// when a call creates, pins, applies, or deletes it.
+    /// when a call creates, reads, orders reminders in, pins, applies, or deletes it.
     private func checkSmartListsAndTemplates(
         _ request: RemindersPrivate.Request,
         lists all: [List],
@@ -1861,7 +1920,7 @@ struct ReminderListGate {
         }
         let namesSmartList = args["smart_list"] != nil || args["smart_list_id"] != nil
         if namesSmartList,
-            request.action == "list.pin"
+            ["list.pin", "smart_sections.list", "smart_sections.create", "reminder.move_order"].contains(request.action)
                 || (request.action == "smart_lists" && (mode == "get" || mode == "edit" || mode == "delete"))
         {
             let reply = try await performer(RemindersPrivate.Request(action: "smart_lists", args: ["mode": "list"]))
@@ -1946,6 +2005,7 @@ struct ReminderListGate {
         {
             out["smartList"] = NSNull()
             out.removeValue(forKey: "sections")
+            out.removeValue(forKey: "sectionsReadable")
             out.removeValue(forKey: "manualOrder")
         }
         // Recently Deleted keeps a reminder only when ReminderKit names its list and that list is shared.
@@ -2111,6 +2171,24 @@ extension RemindersPrivate {
     /// They are never listed.
     static let recordsTool = "reminders_records"
     static let linksTool = "reminders_links"
+    static let listOrderTool = "reminders_list_order"
+
+    /// The identifiers of a list's reminders in the order the person arranged them. Never listed as a tool.
+    static func listOrder(
+        _ listID: String,
+        defaults: UserDefaults = .standard,
+        performer: (Request) async throws -> [String: Any] = { try await RemindersPrivate.perform($0) },
+        listGate: ReminderListGate? = nil
+    ) async throws -> [String] {
+        let reply = try await run(
+            tool: listOrderTool,
+            arguments: ["list_id": listID],
+            defaults: defaults,
+            performer: performer,
+            listGate: listGate
+        )
+        return (reply["order"] as? [String]) ?? []
+    }
     /// Internal tools the create and update writes go through, never listed.
     static let fieldsTool = "reminders_fields"
     static let subtaskCreateTool = "reminders_subtask_create"

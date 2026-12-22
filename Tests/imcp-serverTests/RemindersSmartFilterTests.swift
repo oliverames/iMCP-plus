@@ -168,6 +168,96 @@ final class RemindersSmartFilterTests: XCTestCase {
         ])
     }
 
+    func testFiltersThatRemindersCannotShowAreNotSaved() throws {
+        let refused: [[String: Any]] = [
+            ["completed": false], ["urgent": true], ["sections": ["include": ["S1"]]], ["parent": ["any": ""]],
+            ["subtasks": ["any": ""]], ["text": ["contains": "tax"]],
+            ["hashtags": ["untagged": ""]], ["date": ["noDate": ""]], ["time": ["noTime": ""]],
+            ["date": ["relativeRange": ["direction": "inNext", "magnitude": 3, "units": "day"]]],
+            ["location": ["vehicle": "disconnected"]],
+            ["lists": ["include": ["A"], "exclude": ["B"]]], ["lists": ["include": ["A", "B"]]], ["lists": [:]],
+        ]
+        for filter in refused {
+            XCTAssertNoThrow(try RemindersSmartFilter.validate(filter), "\(filter)")
+            XCTAssertThrowsError(try RemindersSmartFilter.normalizedForSaving(filter), "\(filter)") { error in
+                XCTAssertEqual((error as? RemindersInputError)?.code, "unsupported_in_reminders", "\(filter)")
+            }
+        }
+        for filter: [String: Any] in [
+            ["flagged": true, "priorities": ["high"], "operation": "or"], ["date": ["today": true]],
+            ["hashtags": ["any": ""]], ["time": ["morning": ""]],
+            ["lists": ["include": ["6F9619FF-8B86-D011-B42D-00CF4FC964FF"], "exclude": [String]()]],
+            ["location": ["vehicle": "connected"]],
+        ] {
+            XCTAssertEqual(
+                try RemindersSmartFilter.normalizedForSaving(filter) as NSDictionary,
+                filter as NSDictionary
+            )
+        }
+        XCTAssertThrowsError(try RemindersSmartFilter.normalizedForSaving(["flagged": false])) { error in
+            XCTAssertEqual((error as? RemindersInputError)?.code, "invalid_filter")
+        }
+    }
+
+    func testRulesBuildTheFilterThatRemindersStores() throws {
+        let list = "6F9619FF-8B86-D011-B42D-00CF4FC964FF"
+        let cases: [([String: Any], [String: Any])] = [
+            (["flagged": true], ["flagged": true]),
+            (["flagged": true, "match": "any"], ["flagged": true, "operation": "or"]),
+            (
+                ["priorities": ["High"], "list_id": list.lowercased()],
+                [
+                    "priorities": ["high"], "lists": ["include": [list], "exclude": [String]()], "operation": "and",
+                ]
+            ),
+            (
+                ["tags": ["#work", "deep"], "tag_match": "all", "exclude_tags": ["later"]],
+                ["hashtags": ["hashtags": ["operation": "and", "include": ["work", "deep"], "exclude": ["later"]]]]
+            ),
+            (["date": "today_or_overdue"], ["date": ["today": true]]),
+            (["before": "2026-05-15"], ["date": ["beforeDate": "15-05-2026"]]),
+            (["from": "2026-05-01", "to": "2026-05-15"], ["date": ["dateRange": ["01-05-2026", "15-05-2026"]]]),
+            (["time": "morning"], ["time": ["morning": ""]]),
+        ]
+        for (rules, stored) in cases {
+            let built = try RemindersSmartFilter.build(rules, calendar: calendar)
+            XCTAssertEqual(
+                try RemindersSmartFilter.normalizedForSaving(built) as NSDictionary,
+                stored as NSDictionary,
+                "\(rules)"
+            )
+        }
+        for refused: [String: Any] in [
+            [:], ["match": "any"], ["tag_match": "all"], ["flagged": false], ["priorities": ["urgent"]],
+            ["on": "2026-05-15", "before": "2026-06-01"], ["from": "2026-05-15"],
+            ["from": "2026-05-15", "to": "2026-05-01"], ["date": "someday"], ["time": "noTime"],
+            ["tags": ["two words"]], ["list": "Errands"], ["list_id": "Errands"], ["colour": "red"],
+        ] {
+            XCTAssertThrowsError(try RemindersSmartFilter.build(refused, calendar: calendar), "\(refused)")
+        }
+    }
+
+    func testSpellingVariantsAreSavedTheWayRemindersReadsThem() throws {
+        func saved(_ filter: [String: Any]) throws -> NSDictionary {
+            try RemindersSmartFilter.normalizedForSaving(filter) as NSDictionary
+        }
+        XCTAssertEqual(
+            try saved(["operation": "any", "flagged": true, "priorities": ["HIGH", " high", "low"]]),
+            ["operation": "or", "flagged": true, "priorities": ["high", "low"]]
+        )
+        XCTAssertEqual(try saved(["operation": "all", "flagged": true]), ["operation": "and", "flagged": true])
+        let place: [String: Any] = ["title": "Home", "latitude": 41.9, "longitude": 12.5]
+        for (given, stored) in [("arriving", "enter"), ("exit", "leave")] {
+            XCTAssertEqual(
+                try saved(["location": ["location": place.merging(["proximity": given]) { $1 }]]),
+                ["location": ["location": place.merging(["proximity": stored]) { $1 }]]
+            )
+        }
+        XCTAssertThrowsError(try saved(["lists": ["include": ["Errands"]]])) { error in
+            XCTAssertEqual((error as? RemindersInputError)?.code, "invalid_filter")
+        }
+    }
+
     func testValidatorRejectsMalformedFilters() {
         assertInvalid([
             ("empty", [:], "empty"),
@@ -560,7 +650,16 @@ final class RemindersSmartFilterTests: XCTestCase {
         XCTAssertTrue(matches(leavingHome, alarmed(41.9, 12.5, "leaving")))
         XCTAssertFalse(matches(leavingHome, alarmed(41.9, 12.5, "arriving")))
 
-        // A car-trigger filter is valid to store but this evaluator cannot apply it, as in RemCTL.
+        // A car-trigger filter is valid to store but this evaluator cannot apply it, as in RemCTL,
+        // so the tools refuse it rather than answer with no reminders.
+        for vehicle in ["connected", "disconnected"] {
+            XCTAssertThrowsError(
+                try RemindersSmartFilter.requireEvaluable(["flagged": true, "location": ["vehicle": vehicle]])
+            ) { error in
+                XCTAssertEqual((error as? RemindersInputError)?.code, "unsupported_condition")
+            }
+        }
+        XCTAssertNoThrow(try RemindersSmartFilter.requireEvaluable(arrivingHome))
         XCTAssertFalse(matches(["location": ["vehicle": "connected"]], alarmed(41.9, 12.5, "arriving")))
         XCTAssertFalse(matches(["location": ["vehicle": "disconnected"]], record()))
     }

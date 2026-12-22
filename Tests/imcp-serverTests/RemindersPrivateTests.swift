@@ -512,6 +512,25 @@ final class RemindersPrivateTests: XCTestCase {
             ["action": "create", "name": "Raw", "filter": ["flagged": true]]
         )
         XCTAssertNotNil(raw.args["filter"] as? [String: Any])
+        // Reminders stores a filter's dates as DD-MM-YYYY, so that is what is saved and read back.
+        for (given, stored): ([String: Any], [String: Any]) in [
+            (["onDate": "2027-01-15"], ["onDate": "15-01-2027"]),
+            (["beforeDate": "15-01-2027"], ["beforeDate": "15-01-2027"]),
+            (["dateRange": ["2027-01-05", "15-01-2027"]], ["dateRange": ["05-01-2027", "15-01-2027"]]),
+        ] {
+            let edit = try request(
+                "reminders_smart_lists",
+                ["action": "edit", "smart_list": "Raw", "filter": ["date": given]]
+            )
+            XCTAssertEqual((edit.args["filter"] as? NSDictionary), ["date": stored] as NSDictionary)
+        }
+        for action: [String: Any] in [["action": "create", "name": "x"], ["action": "edit", "smart_list": "x"]] {
+            assertFails(
+                "reminders_smart_lists",
+                action.merging(["filter": ["text": ["contains": "tax"]]]) { $1 },
+                code: "unsupported_in_reminders"
+            )
+        }
         assertFails("reminders_smart_lists", ["action": "create", "name": "x"], code: "invalid_arguments")
         assertFails(
             "reminders_smart_lists",
@@ -927,6 +946,19 @@ final class RemindersPrivateTests: XCTestCase {
         XCTAssertTrue(ada.phones.isEmpty)
         let bob = try RemindersPrivate.resolveMessaging(names: ["Bob"], lookup: lookup)
         XCTAssertEqual(bob.phones, ["+1 555 0102"])
+        // Two people with the same name aren't told apart by guessing.
+        let twins: RemindersPrivate.MessagingLookup = { _ in
+            [
+                .init(identifier: "c1", name: "Ada Lovelace", phones: ["+1 555 0101"], emails: []),
+                .init(identifier: "c2", name: "ada lovelace", phones: ["+1 555 0102"], emails: []),
+                .init(identifier: "c3", name: "Ada Lovelace-King", phones: ["+1 555 0103"], emails: []),
+            ]
+        }
+        XCTAssertThrowsError(try RemindersPrivate.resolveMessaging(names: ["Ada Lovelace"], lookup: twins)) { error in
+            let failure = error as? RemindersInputError
+            XCTAssertEqual(failure?.code, "contact_ambiguous")
+            XCTAssertTrue(failure?.message.contains("(c1)") == true && failure?.message.contains("(c2)") == true)
+        }
         for name in ["Sam", "Nobody", "No Handles"] {
             XCTAssertThrowsError(try RemindersPrivate.resolveMessaging(names: [name], lookup: lookup)) { error in
                 let code = (error as? RemindersInputError)?.code
@@ -1356,7 +1388,7 @@ final class RemindersPrivateTests: XCTestCase {
         let names = (listed.result["smartLists"] as? [[String: Any]])?.compactMap { $0["name"] as? String }
         XCTAssertEqual(names, ["Tagged"])
         // A filter that names a hidden list, by identifier or by title, is refused before anything is made.
-        for filter: [String: Any] in [["lists": ["include": [lHidden]]], ["lists": ["include": ["secret"]]]] {
+        for filter: [String: Any] in [["lists": ["include": [lHidden]]], RemindersPrivate.tagFilter(["secret"])] {
             await assertRefused(
                 "reminders_smart_lists",
                 ["action": "create", "name": "S", "filter": filter],
@@ -1392,6 +1424,90 @@ final class RemindersPrivateTests: XCTestCase {
             reply: smartListsReply
         )
         XCTAssertEqual(deleted.bridgeCalls, ["smart_lists", "smart_lists"])
+    }
+
+    func testARuleThatNamesAListIsSavedWithItsIdentifier() async throws {
+        let lists: [String: [String: Any]] = [
+            "lists.info": [
+                "lists": [
+                    ["id": lShared, "name": "Errands"], ["id": lHidden, "name": "Secret"],
+                    ["id": g1, "name": "Twice"], ["id": g2, "name": "Twice"],
+                ]
+            ]
+        ]
+        func create(_ rules: [String: Any]) -> [String: Any] { ["action": "create", "name": "S", "rules": rules] }
+        let made = try await runGated(
+            "reminders_smart_lists",
+            create(["list": "errands", "flagged": true]),
+            gate: gate(),
+            replies: lists
+        )
+        XCTAssertEqual(made.bridgeCalls, ["lists.info", "smart_lists"])
+        // A hidden list is answered like one that doesn't exist, and its identifier is refused.
+        for (rules, code): ([String: Any], String) in [
+            (["list": "Secret"], "list_not_found"), (["list": "Nowhere"], "list_not_found"),
+            (["list": "Twice"], "ambiguous_list"), (["list_id": lHidden], "list_not_shared"),
+            (["list": "Errands", "list_id": lShared], "conflicting_list"),
+        ] {
+            await assertRefused("reminders_smart_lists", create(rules), gate: gate(), replies: lists, code: code)
+        }
+    }
+
+    func testAListsOwnOrderIsReadOnlyFromASharedList() async throws {
+        let read = try await runGated(
+            RemindersPrivate.listOrderTool,
+            ["list_id": lShared],
+            gate: gate(),
+            reply: ["order": [rShared]]
+        )
+        XCTAssertEqual(read.result["order"] as? [String], [rShared])
+        await assertRefused(RemindersPrivate.listOrderTool, ["list_id": lHidden], gate: gate())
+    }
+
+    func testASmartListCanChangeItsIconAlone() throws {
+        let edit = try request("reminders_smart_lists", ["action": "edit", "smart_list": "S", "emoji": "🎯"])
+        XCTAssertNil(edit.args["filter"])
+        XCTAssertEqual(edit.args["emoji"] as? String, "🎯")
+        let create = try request(
+            "reminders_smart_lists",
+            ["action": "create", "name": "S", "rules": ["flagged": true], "symbol": "education3"]
+        )
+        XCTAssertEqual(create.args["icon"] as? String, "education3")
+        assertFails("reminders_smart_lists", ["action": "edit", "smart_list": "S"], code: "nothing_to_change")
+        assertFails(
+            "reminders_smart_lists",
+            ["action": "edit", "smart_list": "S", "rules": ["flagged": true], "tags": ["a"]],
+            code: "invalid_arguments"
+        )
+        assertFails(
+            "reminders_smart_lists",
+            ["action": "edit", "smart_list": "S", "symbol": "star.fill"],
+            code: "invalid_symbol"
+        )
+    }
+
+    func testASmartListTakesANewSectionOnlyWhileItsListsAreShared() async throws {
+        let made = try await runGated(
+            "reminders_sections",
+            ["action": "create", "smart_list": "Tagged", "name": "Later"],
+            gate: gate(),
+            replies: ["smart_lists": smartListsReply, "smart_sections.create": ["verified": true]]
+        )
+        XCTAssertEqual(made.bridgeCalls, ["smart_lists", "smart_sections.create"])
+        XCTAssertEqual(made.result["verified"] as? Bool, true)
+        await assertRefused(
+            "reminders_sections",
+            ["action": "create", "smart_list": "Hidden work", "name": "Later"],
+            gate: gate(),
+            reply: smartListsReply,
+            code: "list_not_shared"
+        )
+        assertFails("reminders_sections", ["action": "create", "smart_list": "Tagged"], code: "missing_name")
+        assertFails(
+            "reminders_sections",
+            ["action": "delete", "smart_list": "Tagged", "section": "Later"],
+            code: "invalid_arguments"
+        )
     }
 
     private var templatesReply: [String: Any] {
@@ -2019,6 +2135,21 @@ final class RemindersPrivateTests: XCTestCase {
                 XCTFail("expected list_not_shared for smart_lists \(mode)")
             } catch {
                 XCTAssertEqual((error as? RemindersInputError)?.code, "list_not_shared", mode)
+            }
+        }
+        for request in [
+            RemindersPrivate.Request(action: "smart_sections.list", args: ["smart_list_id": "sl-hidden"]),
+            RemindersPrivate.Request(action: "smart_sections.list", args: ["smart_list": "secret"]),
+            RemindersPrivate.Request(
+                action: "reminder.move_order",
+                args: ["mode": "first", "smart_list_id": "sl-hidden"]
+            ),
+        ] {
+            do {
+                try await gate.check(request, performer: { _ in listReply })
+                XCTFail("expected list_not_shared for \(request.json)")
+            } catch {
+                XCTAssertEqual((error as? RemindersInputError)?.code, "list_not_shared", request.json)
             }
         }
         do {
