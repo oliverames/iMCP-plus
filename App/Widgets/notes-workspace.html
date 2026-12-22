@@ -29,12 +29,15 @@
 }
 :root[data-theme="light"] { color-scheme: light; }
 :root[data-theme="dark"] { color-scheme: dark; }
+@media (prefers-contrast: more) {
+  :root { --text2: var(--label); --line: light-dark(rgb(60,60,67), rgb(235,235,245)); }
+}
 * { box-sizing: border-box; }
 html, body { margin: 0; background: var(--bg); color: var(--label); font: 13px/1.4 -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif; }
 [hidden] { display: none !important; }
 button, input, textarea, select { font: inherit; color: inherit; }
 button { background: none; border: 0; padding: 0; text-align: inherit; cursor: pointer; }
-button:disabled { opacity: .4; cursor: default; }
+button:disabled, button[aria-disabled="true"] { opacity: .4; cursor: default; }
 :focus-visible { outline: 2px solid var(--blue); outline-offset: 1px; }
 h1, h2, h3, p, ul, ol, dl, dd { margin: 0; padding: 0; }
 ul, ol { list-style: none; }
@@ -97,7 +100,7 @@ textarea.field { resize: vertical; line-height: 1.45; }
 .tk-compare { color: light-dark(#1f7a34, #6bd886); }
 .tk-operator, .tk-negation, .tk-paren { color: light-dark(#a04400, #ffa64d); }
 .suggest { position: absolute; left: 0; right: 0; top: 32px; z-index: 20; background: var(--cell); border: 1px solid var(--line); border-radius: 9px; padding: 4px; box-shadow: 0 8px 28px rgba(0,0,0,.2); color: var(--label); }
-.suggest li { display: flex; justify-content: space-between; gap: 10px; padding: 4px 8px; border-radius: 6px; cursor: pointer; }
+.suggest li, .suggest .hint { display: flex; justify-content: space-between; gap: 10px; padding: 4px 8px; border-radius: 6px; cursor: pointer; }
 .suggest li[aria-selected="true"] { background: var(--gold-soft); }
 .suggest .hint { color: var(--text2); font-size: 11px; cursor: default; }
 .picked { display: flex; align-items: center; gap: 6px; margin: 0 10px 8px; padding: 5px 8px; border-radius: 8px; background: var(--gold-soft); }
@@ -150,8 +153,10 @@ textarea.field { resize: vertical; line-height: 1.45; }
 .check { width: 18px; height: 18px; border-radius: 50%; border: 1.5px solid var(--text2); flex: none; margin-top: .14em; display: inline-flex; align-items: center; justify-content: center; }
 .check.on { background: var(--gold-fill); border-color: var(--gold-fill); color: #1d1d1f; }
 .check svg { width: 11px; height: 11px; stroke-width: 2.4; }
-.tools { position: absolute; right: -8px; top: -2px; display: none; background: var(--cell); border: 1px solid var(--line); border-radius: 8px; padding: 1px; font-size: 13px; }
-.block:hover > .tools, .block:focus-within > .tools { display: flex; }
+.tools { position: absolute; right: -8px; top: -2px; display: flex; opacity: 0; pointer-events: none; background: var(--cell); border: 1px solid var(--line); border-radius: 8px; padding: 1px; font-size: 13px; }
+/* Transparent and not gone, so the keyboard and a screen reader can reach them. */
+.block:hover > .tools, .block:focus-within > .tools, .block.touched > .tools { opacity: 1; pointer-events: auto; }
+@media (hover: none) { .tools .icon { width: 36px; height: 36px; } }
 .page a, .page .notelink { color: var(--blue); text-decoration: underline; text-underline-offset: 2px; cursor: pointer; }
 .page .hash { color: var(--gold); font-weight: 500; }
 .page mark { color: inherit; border-radius: 3px; background: var(--gold-soft); }
@@ -466,6 +471,27 @@ const iconButton = (name, label, onclick, more = {}) => {
   return el("button", { class: "icon " + (extra || ""), title: label, "aria-label": label.replace(/ \(.*\)$/, ""), onclick, ...rest }, icon(name));
 };
 
+// ---- Focus: drawing a part again replaces the control that had it ----
+const focusKey = (node) => node.dataset.focus || node.dataset.note || node.getAttribute("aria-label") || node.textContent;
+/// Remembers the focused control in `box` and returns a way back to it, or to the one drawn in its place.
+function holdFocus(box = root) {
+  const node = document.activeElement;
+  if (!node || node === box || !box.contains(node)) return () => {};
+  const key = focusKey(node), block = node.closest("[data-block]")?.dataset.block;
+  return () => {
+    if (node.isConnected) { if (document.activeElement !== node) node.focus({ preventScroll: true }); return; }
+    const place = block == null ? box : box.querySelector(`[data-block="${block}"]`);
+    if (!place) return;
+    const again = [...place.querySelectorAll(node.tagName)].find((other) => focusKey(other) === key);
+    // The control can be gone or off now. Then its neighbor, or its paragraph, takes the focus.
+    for (const next of [again, ...(again ? again.parentElement.children : []), block != null && place.querySelector(".tools button, :scope > button")]) {
+      next && next.focus({ preventScroll: true });
+      if (next && document.activeElement === next) return;
+    }
+  };
+}
+function keepFocus(box, draw) { const back = holdFocus(box); draw(); back(); }
+
 // ---- The app that shows this page: JSON-RPC over postMessage (MCP Apps) ----
 const Host = {
   nextID: 1, waiting: new Map(), capabilities: {}, context: {}, name: "", attached: [], lastSize: "", ready: null,
@@ -731,9 +757,23 @@ function select(view) {
   drawAll();
   attempt(loadView)();
 }
+/// Asks before typed text in the open note is dropped, then goes on. `adding` is false where the text to add stays.
+function leaveDraft(next, { adding = true } = {}) {
+  const n = note(), edited = !!S.editing && S.editing.text !== n?.blocks[S.editing.index]?.text, added = adding && !!S.adding?.text.trim();
+  if (!edited && !added) return next();
+  const back = holdFocus();
+  markRows();
+  // Keep Writing goes back to the text.
+  root.querySelector(edited ? ".editor textarea" : ".compose textarea")?.focus();
+  openSheet(({ close }) => ({
+    heading: "Discard What You Wrote?", cancel: "Keep Writing", focus: "cancel", body: [el("p", {}, `What you typed in “${n?.title || "this note"}” isn't in the note yet.`)],
+    buttons: [el("button", { class: "btn danger", onclick: () => { close(); back(); S.editing = null; if (adding) S.adding = null; next(); } }, "Discard")]
+  }));
+}
 function openNote(identifier, { record = true } = {}) {
+  if (identifier !== S.current && (S.editing || S.adding)) return leaveDraft(() => { S.editing = S.adding = null; openNote(identifier, { record }); });
   if (S.view.kind === "library") { select({ kind: "all" }); }
-  Object.assign(S, { current: identifier, editing: null, adding: null, reading: true, detailError: null });
+  Object.assign(S, { current: identifier, reading: true, detailError: null });
   S.selected.clear();
   if (record && S.history[S.place] !== identifier) {
     S.history = [...S.history.slice(0, S.place + 1), identifier].slice(-100);
@@ -746,8 +786,7 @@ function openNote(identifier, { record = true } = {}) {
 function go(step) {
   const place = S.place + step;
   if (place < 0 || place >= S.history.length) return;
-  S.place = place;
-  openNote(S.history[place], { record: false });
+  leaveDraft(() => { S.place = place; openNote(S.history[place], { record: false }); });
 }
 const chosen = () => S.selected.size ? rowsOf().filter((row) => S.selected.has(row.identifier)) : [note() || rowsOf().find((row) => row.identifier === S.current)].filter(Boolean);
 const inNotes = attempt(async (target) => {
@@ -822,7 +861,7 @@ const reviewTrash = attempt(async (notes) => {
     heading: one ? "Delete This Note?" : `Delete ${notes.length} Notes?`, action: "Delete", danger: true,
     body: [named(notes), el("p", { class: "muted" }, "They stay in Recently Deleted for about 30 days.")],
     done() {
-      if (gone.has(S.current)) Object.assign(S, { current: null, reading: false });
+      if (gone.has(S.current)) Object.assign(S, { current: null, editing: null, adding: null, reading: false });
       gone.forEach((id) => S.details.delete(id));
       S.selected.clear();
       say(`Deleted ${plural(notes.length, "note")}`);
@@ -847,6 +886,7 @@ const togglePin = attempt(async (n) => {
   await refresh(n.identifier === S.current ? S.current : undefined);
 });
 async function toggleCheck(item) {
+  if (S.checking.has(item.index)) return;
   const n = note(), checked = !item.checked;
   const mark = (value) => { item.checked = value; n.blocks[item.blockIndex].checked = value; if (n === note()) drawReader(); };
   S.checking.add(item.index);
@@ -878,25 +918,40 @@ const transcribe = attempt(async (n) => {
 
 // ---- Sheets ----
 /// Opens a dialog. `build` gets ways to close it and to run work with its buttons off, and returns what is in it.
+/// One that returns `isDirty` asks `discard` before it drops what was typed.
 function openSheet(build) {
+  // A slow result, such as a transcript, waits until the person is done writing.
+  if (S.sheet?.isDirty?.()) { S.sheet.next = build; return; }
   closeSheet();
-  const before = document.activeElement;
+  const back = holdFocus();
   const scrim = el("div", { class: "scrim" }), error = el("p", { class: "error", role: "alert", hidden: true });
-  const close = () => { if (S.sheet !== scrim) return; scrim.remove(); S.sheet = null; if (before && before.isConnected) before.focus(); };
+  const close = () => { if (S.sheet !== scrim) return; scrim.remove(); S.sheet = null; back(); if (scrim.next) openSheet(scrim.next); };
   const busy = async (work) => {
     if (scrim.inert) return;
+    const held = holdFocus(scrim);
     scrim.inert = true; error.hidden = true;
-    try { await work(); } catch (problem) { error.textContent = problem.message; error.hidden = false; } finally { scrim.inert = false; }
+    try { await work(); } catch (problem) { error.textContent = problem.message; error.hidden = false; } finally { scrim.inert = false; held(); }
   };
-  const { heading, body, foot, buttons = [], wide, cancel = "Cancel", focus, plain } = build({ close, busy });
+  const { heading, body, foot, buttons = [], wide, cancel = "Cancel", focus, plain, isDirty, discard } = build({ close, busy });
+  const cancelButton = el("button", { class: "btn", onclick: () => leave() }, cancel), keepButton = el("button", { class: "btn", onclick: () => ask(false) }, "Keep Writing");
+  const actions = el("div", { class: "actions" }, cancelButton, buttons);
+  const question = el("div", { class: "actions", role: "group", "aria-label": discard, hidden: true }, el("strong", { class: "grow" }, discard), keepButton, el("button", { class: "btn danger", onclick: close }, "Discard"));
+  let writing = null;
+  const ask = (on) => {
+    if (on) writing = holdFocus(scrim);
+    actions.hidden = on; question.hidden = !on;
+    if (on) keepButton.focus(); else writing();
+  };
+  const leave = () => { if (question.hidden) isDirty?.() ? ask(true) : close(); };
+  scrim.isDirty = isDirty;
   const sheet = el("div", { class: "sheet" + (wide ? " wide" : ""), role: "dialog", "aria-modal": "true", "aria-label": heading },
     !plain && el("h2", {}, heading), el("div", { class: "body" }, body),
-    el("div", { class: "foot" }, error, !plain && foot && el("p", { class: "muted" }, foot), !plain && el("div", { class: "actions" }, el("button", { class: "btn", onclick: close }, cancel), buttons)));
+    el("div", { class: "foot" }, error, !plain && foot && el("p", { class: "muted" }, foot), !plain && [actions, question]));
   scrim.append(sheet);
-  scrim.addEventListener("pointerdown", (event) => { if (event.target === scrim && !scrim.inert) close(); });
+  scrim.addEventListener("pointerdown", (event) => { if (event.target === scrim && !scrim.inert) { event.preventDefault(); leave(); } });
   scrim.addEventListener("keydown", (event) => {
     event.stopPropagation();
-    if (event.key === "Escape" && !scrim.inert) close();
+    if (event.key === "Escape" && !scrim.inert) question.hidden ? leave() : ask(false);
     if (event.key !== "Tab") return;
     const stops = [...sheet.querySelectorAll("button, input, textarea, select")].filter((node) => !node.disabled && node.offsetParent);
     const edge = event.shiftKey ? stops[0] : stops[stops.length - 1];
@@ -904,7 +959,7 @@ function openSheet(build) {
   });
   S.sheet = scrim;
   root.append(scrim);
-  (focus || sheet.querySelector("input, textarea, .actions button:last-child"))?.focus();
+  (focus === "cancel" ? cancelButton : focus || sheet.querySelector("input, textarea, .actions button:last-child"))?.focus();
 }
 function closeSheet() { S.sheet?.remove(); S.sheet = null; }
 
@@ -941,7 +996,7 @@ function newNote() {
       if (id) openNote(id);
     });
     for (const node of [title, text]) node.addEventListener("keydown", (event) => { if (event.key === "Enter" && event.metaKey) create(); });
-    return { heading: "New Note", wide: true, body: [title, text, folder], buttons: [el("button", { class: "btn primary", onclick: create }, "Create Note")], focus: title };
+    return { heading: "New Note", wide: true, discard: "Discard this note?", isDirty: () => !!(title.value.trim() || text.value.trim()), body: [title, text, folder], buttons: [el("button", { class: "btn primary", onclick: create }, "Create Note")], focus: title };
   });
 }
 /// Asks for one line of text.
@@ -1009,7 +1064,7 @@ function askAbout(notes) {
     let elsewhere = false;
     const where = segments([["This Conversation", false], ["New Conversation", true]], () => elsewhere, (value) => { elsewhere = value; });
     return {
-      heading: `Ask About ${notes.length === 1 ? "This Note" : plural(notes.length, "Note")}`, wide: true, focus: text,
+      heading: `Ask About ${notes.length === 1 ? "This Note" : plural(notes.length, "Note")}`, wide: true, focus: text, discard: "Discard this message?", isDirty: () => !!text.value.trim() && !Object.values(PROMPTS).includes(text.value),
       body: [segments(Object.entries(PROMPTS), () => text.value, (value) => { text.value = value; }), text, Host.isChatGPT && where],
       foot: "The message names the notes, so the app can read them.",
       buttons: [el("button", { class: "btn primary", onclick: () => text.value.trim() && busy(async () => {
@@ -1023,7 +1078,7 @@ function askAbout(notes) {
 }
 function segments(options, current, choose, name) {
   const box = el("div", { class: "seg", role: "group", "aria-label": name });
-  const draw = () => box.replaceChildren(...options.map(([label, value]) => el("button", { "aria-pressed": String(current() === value), onclick: () => { choose(value); draw(); } }, label)));
+  const draw = () => keepFocus(box, () => box.replaceChildren(...options.map(([label, value]) => el("button", { "aria-pressed": String(current() === value), onclick: () => { choose(value); draw(); } }, label))));
   draw();
   return box;
 }
@@ -1052,10 +1107,17 @@ function editSettings() {
     choice("refreshSeconds", "Refresh every", [[15, "15 seconds"], [30, "30 seconds"], [60, "Minute"], [120, "2 minutes"], [300, "5 minutes"]])
   ] }));
 }
+/// A field whose arrow keys move through a list below it, while the field keeps the focus.
+const combobox = (id) => ({ role: "combobox", "aria-autocomplete": "list", "aria-controls": id, "aria-expanded": "false", autocomplete: "off" });
+/// Tells a screen reader which option is picked out, or that the list is closed.
+function pointTo(input, option) {
+  input.setAttribute("aria-expanded", String(!!option));
+  if (option) input.setAttribute("aria-activedescendant", option.id); else input.removeAttribute("aria-activedescendant");
+}
 /// Finds a note, a folder, a tag or a command.
 function palette() {
   openSheet(({ close }) => {
-    const n = note(), input = el("input", { class: "field", placeholder: "Find a note, folder, tag or command", "aria-label": "Find anything" }), list = el("ul", { class: "options", role: "listbox" });
+    const n = note(), input = el("input", { class: "field", placeholder: "Find a note, folder, tag or command", "aria-label": "Find anything", ...combobox("found") }), list = el("ul", { class: "options", role: "listbox", id: "found", "aria-label": "Results" });
     const commands = [["write", "New Note", newNote], ["folder", "New Folder", () => newFolder()], ["library", "Show Library", () => select({ kind: "library" })], ["note", "Show All Notes", () => select({ kind: "all" })],
       ["panel", S.inspector ? "Hide Note Details" : "Show Note Details", toggleInspector], ["list", S.settings.listStyle === "list" ? "View as Gallery" : "View as List", toggleStyle],
       ["refresh", "Refresh", () => attempt(refresh)(S.current)], ["gear", "Workspace Settings", editSettings],
@@ -1067,7 +1129,8 @@ function palette() {
         ...(typed ? [...S.folders.filter((f) => f.kind !== "trash" && has(f.name)).slice(0, 5).map((f) => ["folder", f.name, () => select({ kind: f.kind === "smartFolder" ? "smart" : "folder", folder: f.identifier }), f.path === f.name ? f.account : f.path]),
           ...S.boot.tags.filter((t) => has(t.name)).slice(0, 5).map((t) => ["hash", "#" + t.name, () => select({ kind: "tag", tag: t.name }), String(t.count)]), ["search", `Search for “${typed}”`, () => select({ kind: "search", query: typed })]] : [])];
       active = Math.min(active, items.length - 1);
-      list.replaceChildren(...items.map(([name, title, run, detail], index) => el("li", { role: "option", "aria-selected": String(index === active), onclick: () => { close(); run(); } }, icon(name), el("span", { class: "grow clip" }, title), detail && el("span", { class: "muted clip" }, detail))));
+      list.replaceChildren(...items.map(([name, title, run, detail], index) => el("li", { role: "option", id: `found-${index}`, "aria-selected": String(index === active), onclick: () => { close(); run(); } }, icon(name), el("span", { class: "grow clip" }, title), detail && el("span", { class: "muted clip" }, detail))));
+      pointTo(input, list.children[active]);
       list.children[active]?.scrollIntoView({ block: "nearest" });
     };
     input.addEventListener("input", () => {
@@ -1093,6 +1156,7 @@ function palette() {
 // ---- Menu for one or more notes ----
 function openMenu(x, y, notes) {
   closeMenu();
+  menuBack = holdFocus();
   const one = notes.length === 1, n = notes[0], deleted = isDeleted();
   const item = (name, label, run, extra) => el("button", { role: "menuitem", class: extra, onclick: () => { closeMenu(); run(); } }, icon(name), label);
   const menu = el("div", { class: "menu", role: "menu" }, [
@@ -1120,12 +1184,19 @@ function openMenu(x, y, notes) {
   });
   menu.querySelector("button")?.focus({ focusVisible: false });
 }
-const closeMenu = () => root.querySelector(".menu")?.remove();
+let menuBack = () => {};
+/// Closes the menu and gives the focus back to what opened it.
+function closeMenu() {
+  const menu = root.querySelector(".menu");
+  if (!menu) return;
+  menu.remove();
+  menuBack();
+}
 window.addEventListener("pointerdown", (event) => { if (!event.target.closest?.(".menu")) closeMenu(); });
 
 // ---- Drawing: the sidebar ----
 function sideRow(view, name, label, count, extra = {}) {
-  return el("button", { class: "side-row" + (sameView(view, S.view) ? " active" : ""), "aria-current": sameView(view, S.view) ? "page" : null, onclick: () => select(view), ...extra },
+  return el("button", { class: "side-row" + (sameView(view, S.view) ? " active" : ""), "aria-current": sameView(view, S.view) ? "page" : null, "data-focus": JSON.stringify(view), onclick: () => select(view), ...extra },
     icon(name), el("span", { class: "grow clip" }, label), count > 0 && el("span", { class: "count num" }, count.toLocaleString(locale)));
 }
 function drawSide() {
@@ -1140,11 +1211,11 @@ function drawSide() {
         if (hidden.has(f.parentIdentifier)) { hidden.add(f.identifier); return null; }
         if (closed) hidden.add(f.identifier);
         return el("div", { class: "side-line", style: { "padding-left": f.depth * 12 + "px" } },
-          f.hasChildren ? el("button", { class: "twist", "aria-expanded": String(!closed), "aria-label": f.name, onclick: () => { closed ? S.collapsed.delete(f.identifier) : S.collapsed.add(f.identifier); drawSide(); } }, icon("right")) : el("span", { class: "twist" }),
+          f.hasChildren ? el("button", { class: "twist", "aria-expanded": String(!closed), "aria-label": f.name, "data-focus": "twist:" + f.identifier, onclick: () => { closed ? S.collapsed.delete(f.identifier) : S.collapsed.add(f.identifier); drawSide(); } }, icon("right")) : el("span", { class: "twist" }),
           sideRow({ kind: "folder", folder: f.identifier }, "folder", f.name, f.noteCount, { "data-folder": f.identifier, title: f.isShared ? f.name + " (shared)" : f.name, style: { "padding-left": "2px" } }));
       }), trash && trash.noteCount > 0 && sideRow({ kind: "deleted" }, "trash", "Recently Deleted", trash.noteCount));
   });
-  side.replaceChildren(
+  keepFocus(side, () => side.replaceChildren(
     el("header", {}, "iMCP+ Notes", el("span", {}, iconButton("search", "Find Anything (/)", palette), iconButton("gear", "Workspace Settings", editSettings))),
     el("div", { class: "scroll" },
       sideRow({ kind: "library" }, "library", "Library"), sideRow({ kind: "all" }, "note", "All Notes", c.all), sideRow({ kind: "pinned" }, "pin", "Pinned", c.pinned), sideRow({ kind: "today" }, "clock", "Edited Today", c.today),
@@ -1154,7 +1225,7 @@ function drawSide() {
       smart.length > 0 && el("section", {}, el("h2", {}, "Smart Folders"), smart.map((f) => sideRow({ kind: "smart", folder: f.identifier }, "smart", f.name, f.noteCount))),
       S.saved.length > 0 && el("section", {}, el("h2", {}, "Saved Searches"), S.saved.map((s) => el("div", { class: "side-line" }, sideRow({ kind: "search", query: s.query }, "search", s.name, 0, { title: s.query }),
         iconButton("x", `Remove “${s.name}”`, attempt(async () => { await Host.call("notes_delete_saved_search", { id: s.id }); await loadSaved(); say(`Removed “${s.name}”`); }), { class: "small" })))),
-      S.boot.tags.length > 0 && el("section", {}, el("h2", {}, "Tags"), el("div", { class: "tags" }, S.boot.tags.map((t) => el("button", { class: "tag clip" + (S.view.tag === t.name ? " active" : ""), onclick: () => select({ kind: "tag", tag: t.name }) }, "#" + t.name))))));
+      S.boot.tags.length > 0 && el("section", {}, el("h2", {}, "Tags"), el("div", { class: "tags" }, S.boot.tags.map((t) => el("button", { class: "tag clip" + (S.view.tag === t.name ? " active" : ""), onclick: () => select({ kind: "tag", tag: t.name }) }, "#" + t.name)))))));
   side.querySelector(".scroll").scrollTop = scroll;
 }
 const loadSaved = async () => { S.saved = (await Host.call("notes_list_saved_searches")).items || []; drawSide(); };
@@ -1162,10 +1233,10 @@ const loadSaved = async () => { S.saved = (await Host.call("notes_list_saved_sea
 // ---- Drawing: search ----
 function searchField() {
   const mirror = el("div", { class: "mirror", "aria-hidden": "true" });
-  const input = el("input", { value: S.search, placeholder: "Search, or try tag: folder: has:", "aria-label": "Search notes", spellcheck: "false", autocomplete: "off" });
-  const list = el("ul", { class: "suggest", role: "listbox", hidden: true }), tail = el("span", {});
+  const input = el("input", { value: S.search, placeholder: "Search, or try tag: folder: has:", "aria-label": "Search notes", spellcheck: "false", ...combobox("suggested") });
+  const list = el("ul", { role: "listbox", id: "suggested", "aria-label": "Suggestions" }), box = el("div", { class: "suggest", hidden: true }, list, el("p", { class: "hint" }, "Tab to complete, Return to search")), tail = el("span", {});
   let found = { items: [] }, active = 0;
-  const hide = () => { list.hidden = true; };
+  const hide = () => { box.hidden = true; pointTo(input, null); };
   const paint = () => {
     mirror.replaceChildren(...Text.tokenize(input.value).map((t) => el("span", { class: "tk-" + t.kind }, t.text)));
     mirror.scrollLeft = input.scrollLeft;
@@ -1177,8 +1248,9 @@ function searchField() {
     const caret = input.selectionStart;
     found = Text.suggest(input.value, caret, { tags: S.boot.tags, folders: S.folders.filter((f) => f.kind === "folder"), accounts: S.boot.accounts.map((a) => a.name) });
     active = Math.min(active, Math.max(0, found.items.length - 1));
-    list.hidden = !found.items.length;
-    list.replaceChildren(...found.items.map((item, index) => el("li", { role: "option", "aria-selected": String(index === active), onpointerdown: (event) => { event.preventDefault(); accept(item); } }, el("span", { class: "clip tk-" + item.kind }, item.label), el("span", { class: "muted clip" }, item.detail))), el("li", { class: "hint" }, "Tab to complete, Return to search"));
+    box.hidden = !found.items.length;
+    list.replaceChildren(...found.items.map((item, index) => el("li", { role: "option", id: `suggested-${index}`, "aria-selected": String(index === active), onpointerdown: (event) => { event.preventDefault(); accept(item); } }, el("span", { class: "clip tk-" + item.kind }, item.label), el("span", { class: "muted clip" }, item.detail))));
+    pointTo(input, list.children[active]);
   };
   const accept = (item) => {
     const at = found.from + item.insert.length;
@@ -1198,7 +1270,7 @@ function searchField() {
   input.addEventListener("blur", hide);
   input.addEventListener("keydown", (event) => {
     event.stopPropagation();
-    const open = !list.hidden;
+    const open = !box.hidden;
     if (open && (event.key === "ArrowDown" || event.key === "ArrowUp")) { event.preventDefault(); active = (active + (event.key === "ArrowDown" ? 1 : -1) + found.items.length) % found.items.length; suggest(); }
     else if (open && event.key === "Tab") { event.preventDefault(); accept(found.items[active]); }
     else if (event.key === "Enter") { event.preventDefault(); submit(); }
@@ -1206,7 +1278,7 @@ function searchField() {
     else if (event.metaKey || event.ctrlKey) shortcut(event);
   });
   paint();
-  return el("div", { class: "search", role: "search" }, icon("search"), el("div", { class: "box" }, mirror, input), tail, list);
+  return el("div", { class: "search", role: "search" }, icon("search"), el("div", { class: "box" }, mirror, input), tail, box);
 }
 
 // ---- Drawing: the library ----
@@ -1397,14 +1469,29 @@ function drawAttachment(run, n) {
 function drawBlock(n, index, numbers, items) {
   const block = n.blocks[index], item = items.get(index), checked = item ? item.checked : block.checked, gap = Math.min(3, Math.max(0, (block.lineBreaksBefore || 1) - 1));
   if (S.editing && S.editing.index === index) return editorFor(n, index);
-  const runs = block.runs && block.runs.length ? block.runs : [{ text: block.text }];
+  const runs = block.runs && block.runs.length ? block.runs : [{ text: block.text }], start = block.text.trim(), short = start.length > 40 ? start.slice(0, 40).trimEnd() + "…" : start;
+  // One stop for the Tab key in a paragraph. The arrow keys go through the rest.
+  const tools = [editable(n) && ["edit", "Edit Paragraph", () => leaveDraft(() => { S.editing = { index, text: block.text }; drawReader(); root.querySelector(".editor textarea").focus(); }, { adding: false })],
+    Host.canAttach && ["attach", "Attach Paragraph to Conversation", () => attach([{ key: `${n.identifier}#${index}`, identifier: n.identifier, title: block.text.slice(0, 57), text: `From “${n.title}” (Apple Notes note ${n.identifier}):\n\n${block.text}` }], "Attached the paragraph to the conversation")],
+    ["copy", "Copy Paragraph", () => copy(block.text, "Copied")]].filter(Boolean);
   return el("div", { class: `block ${block.style}${block.blockQuote ? " quote" : ""}${checked ? " done" : ""}`, "data-block": index, "data-number": numbers.get(index),
       style: { "--indent": block.indent || 0, ...(gap && { "margin-top": gap * 1.1 + "em" }), ...(/^(center|right|justified)$/.test(block.alignment) && { "text-align": block.alignment === "justified" ? "justify" : block.alignment }) } },
-    block.style === "checklist" && el("button", { class: "check" + (checked ? " on" : ""), role: "checkbox", "aria-checked": String(!!checked), "aria-label": block.text || "Item", disabled: !item || S.checking.has(item.index) || !!n.deleted, onclick: () => toggleCheck(item) }, checked && icon("check")),
+    block.style === "checklist" && el("button", { class: "check" + (checked ? " on" : ""), role: "checkbox", "aria-checked": String(!!checked), "aria-label": block.text || "Item", "data-focus": "check", disabled: !item || !!n.deleted, "aria-disabled": item && S.checking.has(item.index) && "true", onclick: () => toggleCheck(item) }, checked && icon("check")),
     el("span", { class: "text" }, runs.map((run) => drawRun(run, n))),
-    block.style !== "title" && block.text.trim() && el("span", { class: "tools" }, [editable(n) && iconButton("edit", "Edit Paragraph", () => { S.editing = { index, text: block.text }; drawReader(); root.querySelector(".editor textarea").focus(); }, { class: "small" }),
-      Host.canAttach && iconButton("attach", "Attach Paragraph to Conversation", () => attach([{ key: `${n.identifier}#${index}`, identifier: n.identifier, title: block.text.slice(0, 57), text: `From “${n.title}” (Apple Notes note ${n.identifier}):\n\n${block.text}` }], "Attached the paragraph to the conversation"), { class: "small" }),
-      iconButton("copy", "Copy Paragraph", () => copy(block.text, "Copied"), { class: "small" })]));
+    block.style !== "title" && start && el("span", { class: "tools", role: "toolbar", "aria-label": "Paragraph", onkeydown: stepTools }, tools.map(([name, label, run], at) => iconButton(name, label, run, { class: "small", "aria-label": `${label}: ${short}`, "data-focus": name, tabindex: at ? -1 : 0 }))));
+}
+function stepTools(event) {
+  const step = { ArrowRight: 1, ArrowLeft: -1 }[event.key], buttons = [...event.currentTarget.children];
+  if (!step) return;
+  event.preventDefault();
+  buttons[(buttons.indexOf(document.activeElement) + step + buttons.length) % buttons.length].focus();
+}
+/// A finger can't hover, so a tap on a paragraph shows its actions.
+function touchBlock(event) {
+  if (!matchMedia("(hover: none)").matches || event.target.closest("a, button, textarea")) return;
+  const block = event.target.closest("[data-block]"), shown = block?.classList.contains("touched");
+  for (const other of root.querySelectorAll(".touched")) other.classList.remove("touched");
+  if (block && !shown) block.classList.add("touched");
 }
 function editorFor(n, index) {
   const before = n.blocks[index].text, area = el("textarea", { class: "field", rows: Math.min(8, Math.max(2, Math.ceil(S.editing.text.length / 70))), value: S.editing.text, "aria-label": "Paragraph" });
@@ -1412,18 +1499,18 @@ function editorFor(n, index) {
   const button = el("button", { class: "btn primary", disabled: area.value === before, onclick: submit }, "Review Edit");
   // One paragraph at a time: a line break would make two.
   area.addEventListener("input", () => { if (area.value.includes("\n")) area.value = area.value.replace(/\n+/g, " "); S.editing.text = area.value; button.disabled = area.value === before; });
-  area.addEventListener("keydown", (event) => { if (event.key === "Escape") { event.stopPropagation(); cancel(); } if (event.key === "Enter") { event.preventDefault(); if (event.metaKey) submit(); } });
+  area.addEventListener("keydown", (event) => { if (event.key === "Escape") { event.stopPropagation(); leaveDraft(cancel, { adding: false }); } if (event.key === "Enter") { event.preventDefault(); if (event.metaKey) submit(); } });
   return el("div", { class: "editor", "data-block": index }, area, el("div", { class: "actions" }, el("button", { class: "btn plain", onclick: () => reviewEdit(index, "") }, "Remove Paragraph"), el("span", { class: "grow" }), el("button", { class: "btn", onclick: cancel }, "Cancel"), button));
 }
 function addBox() {
-  if (S.adding == null) return el("div", { class: "compose" }, el("button", { class: "btn", onclick: () => { S.adding = { text: "" }; drawReader(); root.querySelector(".compose textarea").focus(); } }, "Add to This Note…"));
+  if (S.adding == null) return el("div", { class: "compose", "data-block": "new" }, el("button", { class: "btn", onclick: () => { S.adding = { text: "" }; drawReader(); root.querySelector(".compose textarea").focus(); } }, "Add to This Note…"));
   const area = el("textarea", { class: "field", rows: 4, value: S.adding.text, placeholder: "Write in Markdown", "aria-label": "Text to add" }), preview = el("div", { class: "preview" });
   const buttons = [["Insert at Top", "prepend", ""], ["Add", "append", " primary"]].map(([label, position, extra]) => el("button", { class: "btn" + extra, onclick: () => reviewAdd(area.value, position) }, label));
   const draw = () => { const blocks = Text.blocks(area.value); preview.hidden = !blocks.length; preview.replaceChildren(...drawBlocks(blocks)); buttons.forEach((b) => { b.disabled = !blocks.length; }); };
   area.addEventListener("input", () => { S.adding.text = area.value; draw(); });
   area.addEventListener("keydown", (event) => { if (event.key === "Enter" && event.metaKey) reviewAdd(area.value, "append"); if (event.key === "Escape") event.stopPropagation(); });
   draw();
-  return el("div", { class: "compose" }, area, preview, el("div", { class: "actions" }, el("button", { class: "btn", onclick: () => { S.adding = null; drawReader(); } }, "Cancel"), buttons));
+  return el("div", { class: "compose", "data-block": "new" }, area, preview, el("div", { class: "actions" }, el("button", { class: "btn", onclick: () => { S.adding = null; drawReader(); } }, "Cancel"), buttons));
 }
 function drawReader() {
   const reader = root.querySelector(".reader");
@@ -1432,10 +1519,10 @@ function drawReader() {
   const active = document.activeElement, typing = active && reader.contains(active) && active.tagName === "TEXTAREA" ? { box: active.closest(".compose") ? ".compose" : ".editor", from: active.selectionStart, to: active.selectionEnd } : null;
   const bar = el("div", { class: "bar" }, iconButton("left", "Back to List", () => { S.reading = false; layout(); }, { class: "only-one" }), iconButton("library", "Back to Gallery", () => { S.reading = false; layout(); }, { class: "only-gallery" }),
     iconButton("left", "Previous Note (⌘[)", () => go(-1), { disabled: S.place <= 0 }), iconButton("right", "Next Note (⌘])", () => go(1), { disabled: S.place >= S.history.length - 1 }), el("span", { class: "grow" }),
-    n && [!deleted && iconButton("pin", n.pinned ? "Unpin" : "Pin", () => togglePin(n), { class: n.pinned ? "on gold" : "" }), !deleted && !n.isLocked && iconButton("hash", "Tags", () => editTags(n)), !deleted && iconButton("move", "Move to Folder", () => chooseFolder([n])),
+    n && [!deleted && iconButton("pin", n.pinned ? "Unpin" : "Pin", () => togglePin(n), { class: n.pinned ? "on gold" : "", "data-focus": "pin" }), !deleted && !n.isLocked && iconButton("hash", "Tags", () => editTags(n)), !deleted && iconButton("move", "Move to Folder", () => chooseFolder([n])),
       Host.canAttach && iconButton("attach", "Attach to Conversation", () => attachNotes([n])), Host.canAsk && iconButton("ask", "Ask About This Note", () => askAbout([n])),
       iconButton("dots", "More", (event) => { const box = event.currentTarget.getBoundingClientRect(); openMenu(box.right - 220, box.bottom + 4, [n]); })],
-    iconButton("panel", "Note Details (⌘I)", toggleInspector, { class: S.inspector ? "on" : "", "aria-pressed": String(S.inspector) }));
+    iconButton("panel", "Note Details (⌘I)", toggleInspector, { class: S.inspector ? "on" : "", "data-focus": "panel", "aria-pressed": String(S.inspector) }));
   let page;
   if (n && n.isLocked) page = empty(n.title, "This note is locked. iMCP+ can't read what is in it.", ["Open in Notes", () => inNotes(n)]);
   else if (n) {
@@ -1446,9 +1533,9 @@ function drawReader() {
       if (block.style === "numbered") { counters = counters.slice(0, indent + 1); counters[indent] = (counters[indent] || 0) + 1; numbers.set(index, counters[indent]); }
       else counters = /^(bulleted|dashed|checklist)$/.test(block.style) ? counters.slice(0, indent) : [];
     });
-    page = el("article", { class: `page ${S.settings.noteFont}` }, el("p", { class: "stamp" }, Dates.long(n.modified)), !n.blocks.some((b) => b.style === "title") && el("h1", { class: "block title" }, n.title), n.blocks.map((_, index) => drawBlock(n, index, numbers, items)), !deleted && addBox());
+    page = el("article", { class: `page ${S.settings.noteFont}`, onclick: touchBlock }, el("p", { class: "stamp" }, Dates.long(n.modified)), !n.blocks.some((b) => b.style === "title") && el("h1", { class: "block title" }, n.title), n.blocks.map((_, index) => drawBlock(n, index, numbers, items)), !deleted && addBox());
   } else page = S.detailError ? empty("This note couldn't be opened", S.detailError, ["Try Again", () => loadNote(S.current, true)]) : S.current ? empty("Loading…") : empty("No Note Selected", "Choose a note from the list.");
-  reader.replaceChildren(bar, el("div", { class: "scroll" }, page));
+  keepFocus(reader, () => reader.replaceChildren(bar, el("div", { class: "scroll" }, page)));
   reader.querySelector(".scroll").scrollTop = scroll;
   if (typing) { const area = reader.querySelector(typing.box + " textarea"); area?.focus(); area?.setSelectionRange(typing.from, typing.to); }
 }
@@ -1473,9 +1560,14 @@ function drawInspector() {
       el("h3", {}, "Links in This Note"), links.size ? [...links].map(([url, text]) => el("button", { class: "line", title: url, onclick: () => follow(url) }, icon(noteIDFrom(url) ? "note" : "link"), el("span", { class: "clip" }, text || url))) : none("This note has no links.")],
     files: () => attached.length ? attached.map((a) => el("div", { class: "line" }, icon("clip"), el("span", { class: "clip grow" }, a.name || a.kind), el("span", { class: "muted" }, fileSize(a.contentSize)), iconButton("save", "Save to Downloads", () => saveFile(a["@id"]), { class: "small" }))) : none("No attachments.")
   };
-  side.replaceChildren(el("div", { class: "bar" }, segments([["Outline", "outline"], ["Info", "info"], ["Links", "links"], ["Files", "files"]], () => tab, (value) => { S.tab = value; drawInspector(); }, "Details"), el("span", { class: "grow" }), iconButton("x", "Close (⌘I)", toggleInspector, { class: "small" })), el("div", { class: "scroll" }, content[tab]()));
+  keepFocus(side, () => side.replaceChildren(el("div", { class: "bar" }, segments([["Outline", "outline"], ["Info", "info"], ["Links", "links"], ["Files", "files"]], () => tab, (value) => { S.tab = value; drawInspector(); }, "Details"), el("span", { class: "grow" }), iconButton("x", "Close (⌘I)", toggleInspector, { class: "small" })), el("div", { class: "scroll" }, content[tab]())));
 }
-function toggleInspector() { S.inspector = !S.inspector; drawReader(); drawInspector(); }
+function toggleInspector() {
+  const inside = root.querySelector(".inspector")?.contains(document.activeElement);
+  S.inspector = !S.inspector;
+  drawReader(); drawInspector();
+  if (inside) root.querySelector('.reader [data-focus="panel"]')?.focus();
+}
 function toggleStyle() { S.reading = false; changeSetting({ listStyle: S.settings.listStyle === "list" ? "gallery" : "list" }); drawAll(); }
 function drawAttached() {
   const bar = root.querySelector(".attached");
@@ -1488,25 +1580,28 @@ function drawAttached() {
 const sideButton = () => iconButton("side", "Show Sidebar", () => root.classList.toggle("side-open"), { class: "only-narrow" });
 function fullscreenButton() {
   const modes = Host.context.availableDisplayModes || [], other = S.fullscreen ? "inline" : "fullscreen";
-  return modes.includes(other) && iconButton("expand", S.fullscreen ? "Leave Full Screen" : "Full Screen", attempt(async () => { const { mode } = await Host.request("ui/request-display-mode", { mode: other }); if (mode) applyContext({ displayMode: mode }); }));
+  return modes.includes(other) && iconButton("expand", S.fullscreen ? "Leave Full Screen" : "Full Screen", attempt(async () => { const { mode } = await Host.request("ui/request-display-mode", { mode: other }); if (mode) applyContext({ displayMode: mode }); }), { "data-focus": "screen" });
 }
 function drawAll() {
   if (!S.boot) return;
   const library = S.view.kind === "library";
   const list = () => el("section", { class: "list", "aria-label": "Notes" },
-    el("div", { class: "bar" }, sideButton(), el("div", { class: "heading" }, el("h1", { class: "clip" }), el("p", {})), fullscreenButton(), iconButton(S.settings.listStyle === "list" ? "library" : "list", S.settings.listStyle === "list" ? "View as Gallery" : "View as List", toggleStyle),
+    el("div", { class: "bar" }, sideButton(), el("div", { class: "heading" }, el("h1", { class: "clip" }), el("p", {})), fullscreenButton(), iconButton(S.settings.listStyle === "list" ? "library" : "list", S.settings.listStyle === "list" ? "View as Gallery" : "View as List", toggleStyle, { "data-focus": "style" }),
       iconButton("sort", "Sort", (event) => { const box = event.currentTarget.getBoundingClientRect(); sortMenu(box.left - 120, box.bottom + 4); }), iconButton("write", "New Note", newNote)),
     searchField(), el("div", { class: "picked", hidden: true }), el("div", { class: "rows", role: "listbox", "aria-label": "Notes", "aria-multiselectable": "true", onscroll: (event) => { const box = event.currentTarget; if (S.list.next && !S.list.loading && !S.list.error && S.list.rows.length && box.scrollTop + box.clientHeight > box.scrollHeight - 500) loadList({ more: true }); } }));
   const main = el("div", { class: "grow", style: { display: "flex", "flex-direction": "column", "min-height": "0" } },
     el("div", { style: { display: "flex", flex: "1", "min-height": "0", position: "relative" } }, library ? el("main", { class: "library" }, el("div", { class: "bar" }, sideButton(), searchField(), el("span", { class: "grow" }), fullscreenButton(), el("button", { class: "btn primary", onclick: newNote }, "New Note")), el("div", { class: "scroll" })) : [list(), el("main", { class: "reader" }), el("aside", { class: "inspector", "aria-label": "Note details", hidden: true })]),
     el("div", { class: "attached", hidden: true }));
   const sheet = S.sheet, toast = root.querySelector(".toast");
+  const back = holdFocus();
   root.replaceChildren(...[el("nav", { class: "side", "aria-label": "Folders" }), el("div", { class: "scrim-side", onclick: () => root.classList.remove("side-open") }), main, sheet, toast].filter(Boolean));
   layout(); drawSide(); drawAttached();
   if (library) drawLibrary(); else { drawRows(); drawReader(); drawInspector(); }
+  back();
 }
 function sortMenu(x, y) {
   closeMenu();
+  menuBack = holdFocus();
   const menu = el("div", { class: "menu", role: "menu" }, [["modified", "Date Edited"], ["created", "Date Created"], ["title", "Title"]].map(([value, label]) => el("button", { role: "menuitemradio", "aria-checked": String(S.sort === value), onclick: () => { closeMenu(); S.sort = value; S.list = { ...S.list, rows: [], next: null }; loadList(); } }, el("span", { style: { visibility: S.sort === value ? "visible" : "hidden", display: "inline-flex" } }, icon("check")), label)));
   root.append(menu);
   const box = root.getBoundingClientRect();
