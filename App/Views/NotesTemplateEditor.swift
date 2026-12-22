@@ -961,8 +961,14 @@ private struct TemplateTextView: NSViewRepresentable {
 
     func updateNSView(_ scrollView: NSScrollView, context: Context) {
         context.coordinator.parent = self
-        guard let textView = scrollView.documentView as? NSTextView, textView.string != text else { return }
-        textView.string = text
+        guard let textView = scrollView.documentView as? NSTextView else { return }
+        // SwiftUI's disabled state stops clicks, but not what is typed in a view that already has the focus.
+        let isEnabled = context.environment.isEnabled
+        if textView.isEditable != isEnabled {
+            textView.isEditable = isEnabled
+            if !isEnabled, textView.window?.firstResponder === textView { textView.window?.makeFirstResponder(nil) }
+        }
+        if textView.string != text { textView.string = text }
     }
 
     @MainActor
