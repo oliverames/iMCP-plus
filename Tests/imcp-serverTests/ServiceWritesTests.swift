@@ -515,9 +515,10 @@ final class ServiceWritesTests: XCTestCase {
         let defaults = try XCTUnwrap(TestDefaults.suite(named: name))
         defer { defaults.removePersistentDomain(forName: name) }
         ServiceWrites.setEnabled(true, serviceID: "MessageService", defaults: defaults)
+        nonisolated(unsafe) let shared = defaults
         let service = MessageService(
             confirmer: ApproveAfter {
-                ServiceWrites.setEnabled(false, serviceID: "MessageService", defaults: defaults)
+                ServiceWrites.setEnabled(false, serviceID: "MessageService", defaults: shared)
             },
             defaults: defaults,
             automationCheck: {},

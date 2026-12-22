@@ -933,6 +933,16 @@ final class MessagesTests: XCTestCase {
         )
     }
 
+    /// A draft whose send never started stays usable, since nothing can have gone out.
+    func testASendThatNeverStartedIsCertainlyUnsent() {
+        let request = SendRequest(destination: .recipient("+15551234567", .SMS), text: "Hi")
+        for error in [NSAppleScript.QueueBusyError(), CancellationError()] as [any Error] {
+            XCTAssertEqual(SendError(scriptError: error, request: request)?.isCertainlyUnsent, true, "\(error)")
+        }
+        let timeout = NSAppleScript.ExecutionError(number: Int(errAETimeout), message: "AppleEvent timed out.")
+        XCTAssertEqual(SendError(scriptError: timeout, request: request)?.isCertainlyUnsent, false)
+    }
+
     // MARK: - AppleScript
 
     /// A handler receives hostile text as a value: the script that would run it never does.

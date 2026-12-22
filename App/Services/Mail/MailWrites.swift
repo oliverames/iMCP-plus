@@ -75,6 +75,7 @@ enum MailWriteError: LocalizedError, CustomStringConvertible, Equatable {
     case mailboxUnknown(String)
     case automationDenied(String)
     case mailNotRunning(String)
+    case scriptsBusy(String)
     case outcomeUnknown(String)
     case scriptFailed(String)
     case scriptFailedNumber(number: Int?, message: String)
@@ -90,10 +91,10 @@ enum MailWriteError: LocalizedError, CustomStringConvertible, Equatable {
     case draftStateUncertain(String)
 
     /// Whether Mail provably did nothing: the Apple event was not permitted,
-    /// Mail was not running, user consent was required, or the script never compiled.
+    /// Mail was not running, user consent was required, or the script never compiled or started.
     var isProvablyNothing: Bool {
         switch self {
-        case .automationDenied, .mailNotRunning, .messageNotFound:
+        case .automationDenied, .mailNotRunning, .scriptsBusy, .messageNotFound:
             return true
         case .scriptFailedNumber(let number, _):
             guard let number else { return true }
@@ -104,10 +105,10 @@ enum MailWriteError: LocalizedError, CustomStringConvertible, Equatable {
     }
 
     /// Whether a batch write should stop immediately instead of sending remaining
-    /// messages to Mail (TCC denial, consent required, Mail not running, or timeout).
+    /// messages to Mail (TCC denial, consent required, Mail not running, scripts busy, or timeout).
     var isFatalBatchError: Bool {
         switch self {
-        case .automationDenied, .mailNotRunning:
+        case .automationDenied, .mailNotRunning, .scriptsBusy:
             return true
         case .scriptFailedNumber(let number, _):
             guard let number else { return false }
@@ -147,6 +148,8 @@ enum MailWriteError: LocalizedError, CustomStringConvertible, Equatable {
             return "automation_denied: \(message)"
         case .mailNotRunning(let message):
             return "mail_not_running: \(message)"
+        case .scriptsBusy(let message):
+            return "scripts_busy: \(message)"
         case .outcomeUnknown(let message):
             return "outcome_unknown: \(message)"
         case .scriptFailed(let message):

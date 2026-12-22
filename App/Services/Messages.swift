@@ -2737,8 +2737,8 @@ extension MessageService {
                 )
                 baseline.withLock { $0 = rowID }
             }
-        } catch let error as NSAppleScript.ExecutionError {
-            throw SendError(error, request: request)
+        } catch {
+            throw SendError(scriptError: error, request: request) ?? error
         }
         return baseline.withLock { $0 }
     }
@@ -2773,7 +2773,23 @@ extension MessageService {
         case chatChanged(String)
         case noAccountOrRecipient(String, SendService)
         case stagingFailed(String)
+        case notStarted(String)
         case appleScript(number: Int?, message: String)
+
+        /// The error for a send whose script threw `error`, or `nil` for one that isn't about running the script.
+        init?(scriptError error: any Error, request: SendRequest) {
+            switch error {
+            case let error as NSAppleScript.ExecutionError:
+                self.init(error, request: request)
+            // `NSAppleScript.execute` throws these two only when the script never started.
+            case is NSAppleScript.QueueBusyError:
+                self = .notStarted("a script for another request is still running. Try again in a minute")
+            case is CancellationError:
+                self = .notStarted("the request was cancelled before Messages got it")
+            default:
+                return nil
+            }
+        }
 
         /// Describes an error that AppleScript reports for a send.
         init(_ error: NSAppleScript.ExecutionError, request: SendRequest) {
@@ -2824,6 +2840,8 @@ extension MessageService {
             case .stagingFailed(let reason):
                 return
                     "iMCP+ couldn't put the file in ~/Library/Messages/Attachments/iMCP, where Messages reads files to send: \(reason). The sandboxed iMCP+ app can't write there, so iMCP+ Helper does; it needs to be running with Full Disk Access. Nothing was sent."
+            case .notStarted(let reason):
+                return "Nothing was sent: \(reason)."
             case .appleScript(let number, let message):
                 let code = number.map { " (error \($0))" } ?? ""
                 return "Messages reported a send error: \(message)\(code)"
@@ -3033,7 +3051,7 @@ extension MessageService {
                 baseline.withLock { $0 = rowID }
             }
         } catch {
-            let sendError = (error as? NSAppleScript.ExecutionError).map { SendError($0, request: destination) }
+            let sendError = SendError(scriptError: error, request: destination)
             // Messages may still read the file after it stops answering.
             if sendError?.isTimeout != true { await stager.remove(staged) }
             throw sendError ?? error

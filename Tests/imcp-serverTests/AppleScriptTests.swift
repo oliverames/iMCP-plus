@@ -42,17 +42,42 @@ final class AppleScriptTests: XCTestCase {
         let release = DispatchSemaphore(value: 0)
         NSAppleScript.executionQueue.async { release.wait() }
 
-        let queued = Task { try await NSAppleScript.execute("return 2").int32Value }
+        let sent = OSAllocatedUnfairLock(initialState: false)
+        let queued = Task {
+            try await NSAppleScript.execute("return 2") { sent.withLock { $0 = true } }.int32Value
+        }
         try await Task.sleep(for: .milliseconds(50))
         queued.cancel()
-        release.signal()
-
+        // The queue stays held, so only a caller that isn't kept waiting for it hears in time.
+        DispatchQueue.global().asyncAfter(deadline: .now() + 5) { release.signal() }
+        let cancelled = ContinuousClock.now
         do {
             let result = try await queued.value
             XCTFail("the queued script ran and returned \(result)")
         } catch {
             XCTAssertTrue(error is CancellationError, "\(error)")
         }
+        XCTAssertLessThan(ContinuousClock.now - cancelled, .seconds(4))
+        release.signal()
+        NSAppleScript.executionQueue.sync {}
+        XCTAssertFalse(sent.withLock { $0 })
+    }
+
+    /// A send that waited too long must not go out after its caller heard that it didn't.
+    func testAScriptThatWaitsTooLongNeverRuns() async throws {
+        let release = DispatchSemaphore(value: 0)
+        NSAppleScript.executionQueue.async { release.wait() }
+
+        let sent = OSAllocatedUnfairLock(initialState: false)
+        do {
+            _ = try await NSAppleScript.execute("return 2", waitLimit: 0.05) { sent.withLock { $0 = true } }
+            XCTFail("the script ran past the wait limit")
+        } catch {
+            XCTAssertTrue(error is NSAppleScript.QueueBusyError, "\(error)")
+        }
+        release.signal()
+        NSAppleScript.executionQueue.sync {}
+        XCTAssertFalse(sent.withLock { $0 })
     }
 
     func testScriptErrorsKeepTheirNumberAndMessage() async {
