@@ -2611,10 +2611,6 @@ extension MessageService {
         let recipient: String
         let conversationID: String?
         let service: String
-        var participantCount = 1
-
-        /// Says how many people a group has, since a long list scrolls.
-        var recipientLabel: String { participantCount > 1 ? "To (\(participantCount) people)" : "To" }
     }
 
     /// A conversation's details from chat.db.
@@ -2650,8 +2646,7 @@ extension MessageService {
             return SendTarget(
                 recipient: recipient,
                 conversationID: id,
-                service: service,
-                participantCount: chat.participants.count
+                service: service
             )
         }
     }
@@ -2689,6 +2684,12 @@ extension MessageService {
 
     private static let recipientLineLength = 4000
 
+    /// Says how many people a group has, since a long list scrolls.
+    private static func recipientLabel(for chat: ChatDetails?) -> String {
+        guard let people = chat?.participants.count, people > 1 else { return "To" }
+        return "To (\(people) people)"
+    }
+
     /// What the person is asked to approve: the exact recipient handles, the service,
     /// and the full text as it will be sent.
     /// The client name and the group name come from outside iMCP,
@@ -2702,7 +2703,7 @@ extension MessageService {
     ) -> OutboundConfirmationRequest {
         let to = recipientLine(for: request.destination, target: target, chat: chat, contactName: contactName)
         var details: [OutboundConfirmationRequest.Detail] = [
-            .init(label: target.recipientLabel, value: to, maxLength: recipientLineLength)
+            .init(label: recipientLabel(for: chat), value: to, maxLength: recipientLineLength)
         ]
         if let conversationID = target.conversationID {
             details.append(.init(label: "Conversation", value: conversationID, isIdentifier: true, maxLength: 200))
@@ -2974,7 +2975,7 @@ extension MessageService {
     ) -> OutboundConfirmationRequest {
         let to = recipientLine(for: request.destination, target: target, chat: chat, contactName: contactName)
         var details: [OutboundConfirmationRequest.Detail] = [
-            .init(label: target.recipientLabel, value: to, maxLength: recipientLineLength)
+            .init(label: recipientLabel(for: chat), value: to, maxLength: recipientLineLength)
         ]
         if let conversationID = target.conversationID {
             details.append(.init(label: "Conversation", value: conversationID, isIdentifier: true, maxLength: 200))

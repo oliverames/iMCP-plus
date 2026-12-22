@@ -78,8 +78,7 @@ final class MessagesTests: XCTestCase {
             .init(
                 recipient: "Book Club (+15551234567, jane@example.com)",
                 conversationID: "any;+;chat123456",
-                service: "iMessage",
-                participantCount: 2
+                service: "iMessage"
             )
         )
     }
@@ -1303,14 +1302,13 @@ final class MessagesTests: XCTestCase {
     func testConfirmationShowsEveryHandleAndTheWholeText() throws {
         let handles = (0 ..< 40).map { "+1555000\(String(format: "%04d", $0))" }
         let request = SendRequest(destination: .chat("any;+;chat123456"), text: "x")
-        let target = try MessageService.resolvedTarget(
-            for: request,
-            chat: .init(displayName: "Crew", participants: handles, service: "iMessage")
-        )
+        let chat = MessageService.ChatDetails(displayName: "Crew", participants: handles, service: "iMessage")
+        let target = try MessageService.resolvedTarget(for: request, chat: chat)
         let text = "  Line one\n\nLine \"two\"  " + String(repeating: "y", count: 5000)
         let confirmation = MessageService.confirmation(
             for: SendRequest(destination: .chat("any;+;chat123456"), text: text),
             target: target,
+            chat: chat,
             clientName: "Evil\nTo: +15559999999"
         )
 
