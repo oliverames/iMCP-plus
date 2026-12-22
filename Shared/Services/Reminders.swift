@@ -178,7 +178,7 @@ private let reminderProperties: OrderedDictionary<String, JSONSchema> = [
                             enum: Sound.allCases.map { .string($0.rawValue) }
                         ),
                         "emailAddress": .string(
-                            description: "Email address to send notification to"
+                            description: "Email address to send notification to. The user approves it on the Mac"
                         ),
                     ],
                     required: ["minutes"],
@@ -200,7 +200,7 @@ private let reminderProperties: OrderedDictionary<String, JSONSchema> = [
                             enum: Sound.allCases.map { .string($0.rawValue) }
                         ),
                         "emailAddress": .string(
-                            description: "Email address to send notification to"
+                            description: "Email address to send notification to. The user approves it on the Mac"
                         ),
                     ],
                     required: ["type", "datetime"],
@@ -235,7 +235,7 @@ private let reminderProperties: OrderedDictionary<String, JSONSchema> = [
                                 enum: Sound.allCases.map { .string($0.rawValue) }
                             ),
                             "emailAddress": .string(
-                                description: "Email address to send notification to"
+                                description: "Email address to send notification to. The user approves it on the Mac"
                             ),
                         ],
                         required: ["type", "location"],
@@ -275,7 +275,7 @@ private let reminderProperties: OrderedDictionary<String, JSONSchema> = [
                                 enum: Sound.allCases.map { .string($0.rawValue) }
                             ),
                             "emailAddress": .string(
-                                description: "Email address to send notification to"
+                                description: "Email address to send notification to. The user approves it on the Mac"
                             ),
                         ],
                         required: ["type", "locationTitle", "latitude", "longitude"],
@@ -311,7 +311,7 @@ private let reminderProperties: OrderedDictionary<String, JSONSchema> = [
                                 enum: Sound.allCases.map { .string($0.rawValue) }
                             ),
                             "emailAddress": .string(
-                                description: "Email address to send notification to"
+                                description: "Email address to send notification to. The user approves it on the Mac"
                             ),
                         ],
                         required: ["type", "address"],
@@ -829,6 +829,16 @@ final class RemindersService: Service {
                 )
             }
             let change = try await self.preparedChange(arguments, of: reminder)
+            #if os(macOS)
+                try await self.approveEmailAlarms(
+                    of: [EmailAlarms(arguments)] + privateFields.subtasks.map { EmailAlarms($0.ekArguments) },
+                    label: "Reminder",
+                    tool: "reminders_create",
+                    action: "Create Reminder"
+                )
+                // The person can hide the list while the window is open.
+                if let calendar { try self.listSelectionStore.selection.require(calendar) }
+            #endif
             if let replay = try self.reserveJournal(journal) { return replay }
 
             change()
@@ -943,7 +953,10 @@ final class RemindersService: Service {
                                     "longitude": .number(),
                                     "radius": .number(),
                                     "sound": .string(),
-                                    "emailAddress": .string(),
+                                    "emailAddress": .string(
+                                        description:
+                                            "Email address to send notification to. The user approves it on the Mac"
+                                    ),
                                 ],
                                 additionalProperties: true
                             ),
@@ -1106,10 +1119,32 @@ final class RemindersService: Service {
                 let destinationShared = try await self.destinationIsShared(targetList!)
                 needsClone = hasSubtasks || destinationShared
             }
+            /// Asks about new email alarms, once everything else in the call is known to be good.
+            /// The addresses that the reminder's alarms already have need no answer.
+            func approveNewEmailAlarms() async throws {
+                #if os(macOS)
+                    let edited = EmailAlarms(
+                        arguments,
+                        title: reminder.title,
+                        notes: reminder.notes,
+                        current: (reminder.alarms ?? []).compactMap(\.emailAddress)
+                    )
+                    try await self.approveEmailAlarms(
+                        of: [edited] + privateFields.subtasks.map { EmailAlarms($0.ekArguments) },
+                        label: "Reminder",
+                        tool: "reminders_update",
+                        action: "Update Reminder"
+                    )
+                    // The person can hide a list while the window is open.
+                    if let current = reminder.calendar { try self.listSelectionStore.selection.require(current) }
+                    try self.listSelectionStore.selection.require(finalList)
+                #endif
+            }
             if needsClone {
                 let hasOtherChanges = !Self.eventKitChangeKeys.isDisjoint(with: arguments.keys)
                 // A bad value is refused before anything moves.
                 _ = try await self.preparedChange(arguments, of: reminder)
+                try await approveNewEmailAlarms()
                 guard let before = await self.moveSnapshot(of: reminder) else {
                     throw RemindersInputError(
                         code: "reminder_unreadable",
@@ -1202,6 +1237,7 @@ final class RemindersService: Service {
             }
 
             let change = try await self.preparedChange(arguments, of: reminder)
+            try await approveNewEmailAlarms()
             if let replay = try self.reserveJournal(journal) { return replay }
             change()
 
@@ -4597,7 +4633,8 @@ final class RemindersService: Service {
         rename("messagingContact", to: "messaging_contact") { value in
             let handles = ["phones", "emails"].map { ($0, value.objectValue?[$0]?.arrayValue ?? []) }
                 .filter { !$0.1.isEmpty }
-            return handles.isEmpty ? nil : .object(Dictionary(uniqueKeysWithValues: handles.map { ($0, Value.array($1)) }))
+            guard !handles.isEmpty else { return nil }
+            return .object(Dictionary(uniqueKeysWithValues: handles.map { ($0, Value.array($1)) }))
         }
         if let all = item.removeValue(forKey: "recurrences")?.arrayValue {
             if item["recurrence"] == nil { item["recurrence"] = all.first }
@@ -4882,6 +4919,21 @@ final class RemindersService: Service {
             ])
         }
 
+        #if os(macOS)
+            try await approveEmailAlarms(
+                of: items.flatMap { item in
+                    [EmailAlarms(item.ekArguments)] + item.fields.subtasks.map { EmailAlarms($0.ekArguments) }
+                },
+                label: "Reminders",
+                tool: "reminders_import",
+                action: "Import Reminders"
+            )
+            // The person can hide a list while the window is open.
+            for id in Set(items.map(\.listID)) {
+                guard let list = eventStore.calendar(withIdentifier: id) else { continue }
+                try listSelectionStore.selection.require(list)
+            }
+        #endif
         if let replay = try reserveJournal(journal) { return replay }
 
         var createdIds: [String] = []

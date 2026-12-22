@@ -548,25 +548,33 @@ final class ServiceWritesTests: XCTestCase {
             }
         }
         let asked = OSAllocatedUnfairLock<[OutboundConfirmationRequest]>(initialState: [])
-        func approve(_ alarms: Value?) async throws {
+        func approve(_ items: [EmailAlarms]) async throws {
             try await CalendarService.shared.approveEmailAlarms(
-                in: alarms.map { ["alarms": $0] } ?? [:],
+                of: items,
+                label: "Event",
                 tool: "events_create",
                 action: "Create Event",
-                title: "Lunch",
-                notes: "Bring cash",
                 confirmer: Declining(asked: asked)
             )
         }
-        try await approve(nil)
-        try await approve([["minutes": 5]])
+        let email: Value = ["minutes": 0, "emailAddress": "a@example.com"]
+        try await approve([EmailAlarms([:]), EmailAlarms(["alarms": [["minutes": 5]]])])
+        // An address that the alarms already have needs no answer.
+        try await approve([EmailAlarms(["alarms": [email]], current: ["A@example.com"])])
         XCTAssertTrue(asked.withLock { $0.isEmpty })
+        XCTAssertEqual(EmailAlarms(["alarm": email]).addresses, ["a@example.com"])
+        XCTAssertEqual(EmailAlarms(["location_alarm": email]).addresses, ["a@example.com"])
         do {
-            try await approve([["minutes": 5], ["minutes": 0, "emailAddress": "a@example.com"]])
+            // Only what is emailed is shown, and only once.
+            try await approve([
+                EmailAlarms(["alarms": [["minutes": 5], email]], title: "Lunch", notes: "Bring cash"),
+                EmailAlarms(["title": "Dinner", "alarms": [["minutes": 5]]]),
+                EmailAlarms(["title": "Tea", "alarms": [email]]),
+            ])
             XCTFail("A declined email alarm went ahead")
         } catch is OutboundConfirmationError {}
         let request = try XCTUnwrap(asked.withLock { $0.first })
-        XCTAssertEqual(request.details.map(\.value), ["a@example.com", "Lunch"])
+        XCTAssertEqual(request.details.map(\.value), ["a@example.com", "Lunch, Tea"])
         XCTAssertEqual(request.body, "Bring cash")
     }
 

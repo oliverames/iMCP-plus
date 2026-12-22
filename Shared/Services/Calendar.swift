@@ -647,11 +647,10 @@ final class CalendarService: Service {
 
             #if os(macOS)
                 try await self.approveEmailAlarms(
-                    in: arguments,
+                    of: [EmailAlarms(arguments)],
+                    label: "Event",
                     tool: "events_create",
-                    action: "Create Event",
-                    title: event.title,
-                    notes: event.notes
+                    action: "Create Event"
                 )
             #endif
 
@@ -1343,11 +1342,10 @@ final class CalendarService: Service {
 
             #if os(macOS)
                 try await self.approveEmailAlarms(
-                    in: arguments,
+                    of: [EmailAlarms(arguments, title: event.title, notes: event.notes)],
+                    label: "Event",
                     tool: "events_update",
-                    action: "Update Event",
-                    title: arguments["title"].map(\.stringValue) ?? event.title,
-                    notes: arguments["notes"].map(\.stringValue) ?? event.notes
+                    action: "Update Event"
                 )
             #endif
 
@@ -1711,38 +1709,6 @@ final class CalendarService: Service {
         return alarm
     }
 
-    #if os(macOS)
-        /// An email alarm can send the event to any address that the call names, so the person approves it first,
-        /// as for anything else that reaches another person. A call without one isn't asked about.
-        func approveEmailAlarms(
-            in arguments: [String: Value],
-            tool: String,
-            action: String,
-            title: String?,
-            notes: String?,
-            confirmer: any OutboundConfirming = MacOutboundConfirmer(),
-            defaults: UserDefaults = .standard
-        ) async throws {
-            let addresses = (arguments["alarms"]?.arrayValue ?? []).compactMap {
-                $0.objectValue?["emailAddress"]?.stringValue
-            }.filter { !$0.isEmpty }
-            guard !addresses.isEmpty else { return }
-            let request = OutboundConfirmationRequest(
-                action: action,
-                clientName: ToolCallContext.clientName,
-                details: [
-                    .init(label: "Email alarm to", value: addresses.joined(separator: ", "), maxLength: 4000),
-                    .init(label: "Event", value: title ?? ""),
-                ],
-                body: notes
-            )
-            try await confirmer.approve(request) {
-                // The person can turn the setting off while the window is open.
-                guard areWritesEnabled(defaults: defaults) else { throw WritesDisabledError(tool: tool) }
-            }
-        }
-    #endif
-
     /// The double a JSON Schema "number" accepts, whether the decoder
     /// produced an Int (no fraction) or a Double.
     private static func number(_ value: Value?) -> Double? {
@@ -1841,3 +1807,57 @@ extension CalendarService {
         }
     }
 }
+
+/// What one event or reminder would send with the email alarms that a call gives it.
+struct EmailAlarms {
+    let title: String?
+    let notes: String?
+    let addresses: [String]
+
+    /// Reads the alarms in every argument that takes one. `title` and `notes` are those the item has now,
+    /// for a call that leaves them out, and `current` the addresses its alarms already have.
+    init(_ arguments: [String: Value], title: String? = nil, notes: String? = nil, current: [String] = []) {
+        self.title = arguments["title"].map(\.stringValue) ?? title
+        self.notes = arguments["notes"].map(\.stringValue) ?? notes
+        let alarms =
+            (arguments["alarms"]?.arrayValue ?? [])
+            + ["alarm", "location_alarm"].compactMap { arguments[$0] }
+        addresses = alarms.compactMap { $0.objectValue?["emailAddress"]?.stringValue }.filter { address in
+            !address.isEmpty && !current.contains { $0.caseInsensitiveCompare(address) == .orderedSame }
+        }
+    }
+}
+
+#if os(macOS)
+    extension Service {
+        /// An email alarm can send its event or reminder to any address that the call names, so the person
+        /// approves it first, as for anything else that reaches another person. A call without one isn't asked about.
+        func approveEmailAlarms(
+            of items: [EmailAlarms],
+            label: String,
+            tool: String,
+            action: String,
+            confirmer: any OutboundConfirming = MacOutboundConfirmer(),
+            defaults: UserDefaults = .standard
+        ) async throws {
+            let items = items.filter { !$0.addresses.isEmpty }
+            guard !items.isEmpty else { return }
+            var addresses: [String] = []
+            for address in items.flatMap(\.addresses) where !addresses.contains(address) { addresses.append(address) }
+            let notes = items.compactMap(\.notes).filter { !$0.isEmpty }
+            let request = OutboundConfirmationRequest(
+                action: action,
+                clientName: ToolCallContext.clientName,
+                details: [
+                    .init(label: "Email alarm to", value: addresses.joined(separator: ", "), maxLength: 4000),
+                    .init(label: label, value: items.compactMap(\.title).joined(separator: ", "), maxLength: 4000),
+                ],
+                body: notes.isEmpty ? nil : notes.joined(separator: "\n\n")
+            )
+            try await confirmer.approve(request) {
+                // The person can turn the setting off while the window is open.
+                guard areWritesEnabled(defaults: defaults) else { throw WritesDisabledError(tool: tool) }
+            }
+        }
+    }
+#endif
