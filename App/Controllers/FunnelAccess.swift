@@ -296,7 +296,7 @@ protocol LocalForwardListener: TailnetListener {
     func shutdown()
 }
 
-/// Listens on 127.0.0.1 at a port that the system picks.
+/// Listens on 127.0.0.1 at a port that the system picks, or at the one from last time while it is free.
 ///
 /// Only this Mac can reach the port, and so can any process on it.
 /// The server treats those connections like internet traffic.
@@ -322,9 +322,17 @@ final class LoopbackListener: LocalForwardListener, @unchecked Sendable {
     private let lock = NSLock()
     private var iterator: AsyncStream<NWConnection>.AsyncIterator?
 
-    static func start() async throws -> LoopbackListener {
+    static func start(preferredPort: UInt16? = nil) async throws -> LoopbackListener {
+        if let port = preferredPort.flatMap(NWEndpoint.Port.init(rawValue:)), let listener = try? await listen(on: port)
+        {
+            return listener
+        }
+        return try await listen(on: .any)
+    }
+
+    private static func listen(on port: NWEndpoint.Port) async throws -> LoopbackListener {
         let parameters = NWParameters.tcp
-        parameters.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: .any)
+        parameters.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: port)
         parameters.acceptLocalOnly = true
         let listener = try NWListener(using: parameters)
         let queue = DispatchQueue(label: "iMCP.RemoteAccess.Loopback")

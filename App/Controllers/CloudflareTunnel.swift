@@ -169,6 +169,23 @@ struct CloudflareProvisionedTunnel: Equatable, Sendable {
     let runToken: String
 }
 
+/// A tunnel as it was last set up, which `cloudflared` can start from without Cloudflare's API.
+struct CloudflareSavedTunnel: Codable, Equatable, Sendable {
+    /// What the tunnel was set up for. A start needs the same, or Cloudflare has to be told first.
+    struct Setup: Codable, Equatable, Sendable {
+        let accountID: String
+        let hostname: String
+        let nodeHostname: String?
+        let legacyHostnames: [String]
+        let localPort: UInt16
+    }
+
+    let setup: Setup
+    let tunnelID: String
+    let tunnelName: String
+    let runToken: String
+}
+
 // MARK: - Errors
 
 enum CloudflareError: LocalizedError, Equatable, Sendable {
@@ -682,12 +699,17 @@ struct CloudflareAPIClient: Sendable {
 protocol CloudflareSecretStorage: Sendable {
     func load() throws -> CloudflareAccount?
     func save(_ account: CloudflareAccount) throws
+    func loadTunnel() throws -> CloudflareSavedTunnel?
+    /// Saves the tunnel, or removes the saved one for `nil`.
+    func saveTunnel(_ tunnel: CloudflareSavedTunnel?) throws
+    /// Removes the account and the tunnel.
     func clear() throws
 }
 
 final class InMemoryCloudflareSecretStorage: CloudflareSecretStorage, @unchecked Sendable {
     private let lock = NSLock()
     private var account: CloudflareAccount?
+    private var tunnel: CloudflareSavedTunnel?
 
     init(account: CloudflareAccount? = nil) {
         self.account = account
@@ -701,8 +723,19 @@ final class InMemoryCloudflareSecretStorage: CloudflareSecretStorage, @unchecked
         lock.withLock { self.account = account }
     }
 
+    func loadTunnel() throws -> CloudflareSavedTunnel? {
+        lock.withLock { tunnel }
+    }
+
+    func saveTunnel(_ tunnel: CloudflareSavedTunnel?) throws {
+        lock.withLock { self.tunnel = tunnel }
+    }
+
     func clear() throws {
-        lock.withLock { account = nil }
+        lock.withLock {
+            account = nil
+            tunnel = nil
+        }
     }
 }
 
@@ -719,8 +752,14 @@ struct KeychainCloudflareSecretStorage: CloudflareSecretStorage {
         return query
     }
 
-    func load() throws -> CloudflareAccount? {
+    private func query(account: String) -> [CFString: Any] {
         var query = baseQuery
+        query[kSecAttrAccount] = account
+        return query
+    }
+
+    private func read(_ item: [CFString: Any]) throws -> Data? {
+        var query = item
         query[kSecMatchLimit] = kSecMatchLimitOne
         query[kSecReturnData] = true
         var result: CFTypeRef?
@@ -730,70 +769,68 @@ struct KeychainCloudflareSecretStorage: CloudflareSecretStorage {
         guard let data = result as? Data else {
             throw KeychainClientRecordStorage.Error.status(errSecDecode)
         }
-        return try JSONDecoder().decode(CloudflareAccount.self, from: data)
+        return data
+    }
+
+    private func write(_ data: Data, to query: [CFString: Any]) throws {
+        let attributes: [CFString: Any] = [kSecValueData: data]
+        var item = query
+        var status = SecItemUpdate(item as CFDictionary, attributes as CFDictionary)
+        if status == errSecItemNotFound {
+            item.merge(attributes) { $1 }
+            if KeychainClientRecordStorage.usesDataProtectionKeychain {
+                item[kSecAttrAccessible] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+            }
+            status = SecItemAdd(item as CFDictionary, nil)
+        }
+        guard status == errSecSuccess else { throw KeychainClientRecordStorage.Error.status(status) }
+    }
+
+    private func delete(_ query: [CFString: Any]) throws {
+        let status = SecItemDelete(query as CFDictionary)
+        guard status == errSecSuccess || status == errSecItemNotFound else {
+            throw KeychainClientRecordStorage.Error.status(status)
+        }
+    }
+
+    func load() throws -> CloudflareAccount? {
+        try read(baseQuery).map { try JSONDecoder().decode(CloudflareAccount.self, from: $0) }
     }
 
     func save(_ account: CloudflareAccount) throws {
-        let data = try JSONEncoder().encode(account)
-        let attributes: [CFString: Any] = [kSecValueData: data]
-        var item = baseQuery
-        var status = SecItemUpdate(item as CFDictionary, attributes as CFDictionary)
-        if status == errSecItemNotFound {
-            item.merge(attributes) { $1 }
-            if KeychainClientRecordStorage.usesDataProtectionKeychain {
-                item[kSecAttrAccessible] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
-            }
-            status = SecItemAdd(item as CFDictionary, nil)
-        }
-        guard status == errSecSuccess else { throw KeychainClientRecordStorage.Error.status(status) }
+        try write(JSONEncoder().encode(account), to: baseQuery)
     }
 
     func clear() throws {
-        let status = SecItemDelete(baseQuery as CFDictionary)
-        guard status == errSecSuccess || status == errSecItemNotFound else {
-            throw KeychainClientRecordStorage.Error.status(status)
-        }
+        try delete(baseQuery)
         try? clearRunToken()
+        try? saveTunnel(nil)
     }
 
-    private var runTokenQuery: [CFString: Any] {
-        var query = baseQuery
-        query[kSecAttrAccount] = "cloudflare-run-token"
-        return query
-    }
+    /// The bootstrap's run token. It doesn't say which tunnel it is for, so nothing starts from it.
+    private var runTokenQuery: [CFString: Any] { query(account: "cloudflare-run-token") }
 
     func loadRunToken() throws -> String? {
-        var query = runTokenQuery
-        query[kSecMatchLimit] = kSecMatchLimitOne
-        query[kSecReturnData] = true
-        var result: CFTypeRef?
-        let status = SecItemCopyMatching(query as CFDictionary, &result)
-        if status == errSecItemNotFound { return nil }
-        guard status == errSecSuccess else { throw KeychainClientRecordStorage.Error.status(status) }
-        guard let data = result as? Data else { return nil }
-        return String(data: data, encoding: .utf8)
+        try read(runTokenQuery).flatMap { String(data: $0, encoding: .utf8) }
     }
 
     func saveRunToken(_ token: String) throws {
-        guard let data = token.data(using: .utf8) else { return }
-        let attributes: [CFString: Any] = [kSecValueData: data]
-        var item = runTokenQuery
-        var status = SecItemUpdate(item as CFDictionary, attributes as CFDictionary)
-        if status == errSecItemNotFound {
-            item.merge(attributes) { $1 }
-            if KeychainClientRecordStorage.usesDataProtectionKeychain {
-                item[kSecAttrAccessible] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
-            }
-            status = SecItemAdd(item as CFDictionary, nil)
-        }
-        guard status == errSecSuccess else { throw KeychainClientRecordStorage.Error.status(status) }
+        try write(Data(token.utf8), to: runTokenQuery)
     }
 
     func clearRunToken() throws {
-        let status = SecItemDelete(runTokenQuery as CFDictionary)
-        guard status == errSecSuccess || status == errSecItemNotFound else {
-            throw KeychainClientRecordStorage.Error.status(status)
-        }
+        try delete(runTokenQuery)
+    }
+
+    private var tunnelQuery: [CFString: Any] { query(account: "cloudflare-saved-tunnel") }
+
+    func loadTunnel() throws -> CloudflareSavedTunnel? {
+        try read(tunnelQuery).map { try JSONDecoder().decode(CloudflareSavedTunnel.self, from: $0) }
+    }
+
+    func saveTunnel(_ tunnel: CloudflareSavedTunnel?) throws {
+        guard let tunnel else { return try delete(tunnelQuery) }
+        try write(JSONEncoder().encode(tunnel), to: tunnelQuery)
     }
 }
 
@@ -1181,6 +1218,13 @@ final class CloudflareTunnelController: ObservableObject {
         static let tunnelName = "cloudflareTunnelName"
         static let signedInWithToken = "cloudflareSignedInWithToken"
         static let legacyHostnames = "cloudflareLegacyHostnames"
+        static let loopbackPort = "cloudflareLoopbackPort"
+    }
+
+    /// The local port that the tunnel led to last time. With the same port, the tunnel can start without
+    /// Cloudflare's API.
+    nonisolated static func lastLoopbackPort(defaults: UserDefaults = .standard) -> UInt16? {
+        UInt16(exactly: defaults.integer(forKey: DefaultsKey.loopbackPort)).flatMap { $0 == 0 ? nil : $0 }
     }
 
     @Published private(set) var state: State = .off
@@ -1281,16 +1325,23 @@ final class CloudflareTunnelController: ObservableObject {
     private let certSearchURLs: [URL]
 
     /// How often and how long the controller looks at whether `cloudflared` reached Cloudflare.
-    struct ReadinessTiming: Sendable {
+    struct Timing: Sendable {
         var whileDown: Duration = .seconds(2)
         var whileUp: Duration = .seconds(10)
         /// After this long without an answer from `cloudflared`, its readiness counts as unknown.
         var untilUnknown: Duration = .seconds(15)
         /// After this long without a connection, Settings shows it as a failure.
         var untilFailure: Duration = .seconds(30)
+        /// When a tunnel that started from its saved setup is compared with Cloudflare. The last delay repeats.
+        var untilChecked: [Duration] = [.seconds(5), .seconds(30), .seconds(300)]
     }
 
-    private let readinessTiming: ReadinessTiming
+    private let timing: Timing
+    /// Compares a tunnel that started from its saved setup with Cloudflare.
+    private var checkTask: Task<Void, Never>?
+    private var startedFromSaved = false
+    /// Set when a tunnel that started from its saved setup exited soon, so the next start asks Cloudflare.
+    private var skipsSaved = false
     private var readinessTask: Task<Void, Never>?
     private var readiness: Bool?
     private var notReadySince: ContinuousClock.Instant?
@@ -1321,9 +1372,9 @@ final class CloudflareTunnelController: ObservableObject {
         containerCertURL: URL = CloudflareAccount.containerCertURL(),
         certSearchURLs: [URL]? = nil,
         computerName: String? = LocalHostName.localizedName,
-        readinessTiming: ReadinessTiming = ReadinessTiming()
+        timing: Timing = Timing()
     ) {
-        self.readinessTiming = readinessTiming
+        self.timing = timing
         self.secretStorage = secretStorage
         self.defaults = defaults
         self.httpTransport = httpTransport
@@ -1404,22 +1455,29 @@ final class CloudflareTunnelController: ObservableObject {
         reconnectNow()
     }
 
-    /// Zone discovery comes first when it never finished, since `connect` waits for it.
     private func reconnectNow() {
         connectTask?.cancel()
-        connectTask = Task { [weak self] in
-            guard let self else { return }
-            if self.zones.isEmpty {
-                await self.refreshZones()
-            } else if let port = self.currentLoopbackPort {
-                await self.connect(localPort: port)
-            }
+        connectTask = Task { [weak self] in await self?.reconnect() }
+    }
+
+    /// Zone discovery comes first when it never finished, since `connect` waits for it. A saved tunnel needs neither.
+    private func reconnect() async {
+        guard let port = currentLoopbackPort else {
+            if zones.isEmpty { await refreshZones() }
+            return
+        }
+        if zones.isEmpty, !startFromSaved(localPort: port) {
+            await refreshZones()
+        } else if processHandle == nil {
+            await connect(localPort: port)
         }
     }
 
     /// After discovery or provisioning failed (offline at launch, a dropped connection),
     /// tries again with the same growing delays as a tunnel that exited.
     private func retryAfterFailure() {
+        // Cloudflare couldn't be asked, so the saved tunnel is worth another try.
+        skipsSaved = false
         guard isEnabled, account != nil, processHandle == nil else { return }
         let delay = Self.restartDelays[min(consecutiveRestarts, Self.restartDelays.count - 1)]
         consecutiveRestarts += 1
@@ -1512,7 +1570,7 @@ final class CloudflareTunnelController: ObservableObject {
         do {
             let newAccount = try await processRunner.runBrowserLogin(origincertURL: containerCertURL)
             try saveAndActivateAccount(newAccount)
-            await refreshZones()
+            await refreshZones(afterSignIn: true)
         } catch is CancellationError {
             state = account == nil ? .off : .ready
         } catch {
@@ -1531,7 +1589,7 @@ final class CloudflareTunnelController: ObservableObject {
             let data = try Data(contentsOf: url)
             let parsed = try CloudflareAccount.parseCertPEM(data: data)
             try saveAndActivateAccount(parsed)
-            await refreshZones()
+            await refreshZones(afterSignIn: true)
         } catch {
             state = .failed(error.localizedDescription)
         }
@@ -1559,7 +1617,7 @@ final class CloudflareTunnelController: ObservableObject {
             do {
                 let parsed = try CloudflareAccount.parseCertPEM(trimmed)
                 try saveAndActivateAccount(parsed)
-                await refreshZones()
+                await refreshZones(afterSignIn: true)
             } catch {
                 state = .failed(error.localizedDescription)
             }
@@ -1570,7 +1628,7 @@ final class CloudflareTunnelController: ObservableObject {
         if let parsed = try? CloudflareAccount.parseCertPEM(trimmed) {
             do {
                 try saveAndActivateAccount(parsed)
-                await refreshZones()
+                await refreshZones(afterSignIn: true)
             } catch {
                 state = .failed(error.localizedDescription)
             }
@@ -1630,38 +1688,29 @@ final class CloudflareTunnelController: ObservableObject {
         }
     }
 
-    func refreshZones() async {
+    func refreshZones(afterSignIn: Bool = false) async {
         guard let account else {
             zones = []
             state = .off
             return
         }
-        let previousState = state
-        if case .connected = previousState {
-            // Keep connected status visible during a background zone refresh.
-        } else {
-            state = .discoveringZones
-        }
+        // A tunnel that runs keeps its status during a background refresh, and isn't started again after it.
+        // With a new account it is set up again.
+        if afterSignIn || processHandle == nil { state = .discoveringZones }
         let client = CloudflareAPIClient(apiToken: account.apiToken, transport: httpTransport)
         do {
             let discovered = try await client.discoverZones(preferredZoneID: account.zoneID)
             applyDiscoveredZones(discovered)
-            if case .connected = previousState {
-                state = previousState
-            } else {
-                state = .ready
-            }
-            if isEnabled, let port = currentLoopbackPort, case .ready = state {
+            guard afterSignIn || processHandle == nil else { return }
+            state = .ready
+            if isEnabled, let port = currentLoopbackPort {
                 await connect(localPort: port)
             }
         } catch {
             log.error("Cloudflare zone discovery failed: \(error.localizedDescription, privacy: .public)")
-            if case .connected = previousState {
-                state = previousState
-            } else {
-                state = .failed(error.localizedDescription)
-                retryAfterFailure()
-            }
+            guard afterSignIn || processHandle == nil else { return }
+            state = .failed(error.localizedDescription)
+            retryAfterFailure()
         }
     }
 
@@ -1699,6 +1748,7 @@ final class CloudflareTunnelController: ObservableObject {
             return
         }
 
+        try? secretStorage.saveTunnel(nil)
         hostnameDraft = resolved
         let changed = configuredHostname != resolved || !isEnabled
         configuredHostname = resolved
@@ -1750,6 +1800,7 @@ final class CloudflareTunnelController: ObservableObject {
     /// Called by `ServerController` when the shared `RemoteAccessServer` loopback listener changes state.
     func handleLoopbackPortChange(_ port: UInt16?) {
         currentLoopbackPort = port
+        if let port { defaults.set(Int(port), forKey: DefaultsKey.loopbackPort) }
         guard isEnabled else {
             stopProcess()
             return
@@ -1774,12 +1825,21 @@ final class CloudflareTunnelController: ObservableObject {
         state = .failed(message)
     }
 
+    /// Runs only while this app's own listener holds `localPort`, so the tunnel never leads to another program.
     private func connect(localPort: UInt16) async {
+        if startFromSaved(localPort: localPort) { return }
         guard canRun, isEnabled, let account else { return }
         let zone = zoneForActiveHostname() ?? selectedZone
         guard let zone else {
-            // Wait for zone discovery if it hasn't completed yet.
-            if zones.isEmpty { return }
+            if zones.isEmpty {
+                // Wait for zone discovery if it hasn't completed yet. A tunnel that started from its saved setup
+                // can run without it, but now leads to a port or an address that isn't this Mac's anymore.
+                guard processHandle != nil else { return }
+                generation += 1
+                stopProcess()
+                await refreshZones()
+                return
+            }
             state = .failed("Select a Cloudflare domain first.")
             return
         }
@@ -1806,44 +1866,14 @@ final class CloudflareTunnelController: ObservableObject {
         stopProcess()
         state = .provisioning
 
-        let client = CloudflareAPIClient(apiToken: account.apiToken, transport: httpTransport)
+        let setup = tunnelSetup(account: account, hostname: targetHost, localPort: localPort)
         do {
-            let node = nodeHostname.flatMap { host in zoneContaining(host).map { (hostname: host, zoneID: $0.id) } }
-            let provisioned = try await client.provisionTunnel(
-                accountID: accountID,
-                zoneID: zone.id,
-                hostname: targetHost,
-                tunnelName: defaultTunnelName,
-                localPort: localPort,
-                dnsClaim: nodeHostname == nil ? .createOnly : .skip,
-                nodeHostname: node,
-                ingressOnlyHostnames: legacyHostnames
-            )
+            let tunnel = try await provision(setup, account: account, accountID: accountID, zoneID: zone.id)
             guard current == generation, !Task.isCancelled, isEnabled else { return }
-
-            defaults.set(provisioned.tunnelID, forKey: DefaultsKey.tunnelID)
-            defaults.set(provisioned.tunnelName, forKey: DefaultsKey.tunnelName)
-
-            let handle = try processRunner.startTunnel(runToken: provisioned.runToken) { [weak self] status, detail in
-                Task { @MainActor [weak self] in
-                    guard let self, current == self.generation, self.isEnabled else { return }
-                    self.processHandle = nil
-                    log.error(
-                        "cloudflared exited with status \(status, privacy: .public): \(detail, privacy: .public)"
-                    )
-                    self.restartAfterExit(status: status, detail: detail, localPort: localPort, generation: current)
-                }
-            }
-            processHandle = handle
-            tunnelStartedAt = Date()
-            watchReadiness(
-                of: handle,
-                connected: .connected(
-                    url: FunnelPolicy.publicURL(host: provisioned.hostname),
-                    tunnelName: provisioned.tunnelName,
-                    tunnelID: provisioned.tunnelID
-                )
-            )
+            try? secretStorage.saveTunnel(tunnel)
+            skipsSaved = false
+            startedFromSaved = false
+            try launch(tunnel)
         } catch is CancellationError {
             return
         } catch {
@@ -1851,6 +1881,131 @@ final class CloudflareTunnelController: ObservableObject {
             log.error("Cloudflare Tunnel provisioning failed: \(error.localizedDescription, privacy: .public)")
             state = .failed(error.localizedDescription)
             retryAfterFailure()
+        }
+    }
+
+    private func tunnelSetup(
+        account: CloudflareAccount,
+        hostname: String,
+        localPort: UInt16
+    ) -> CloudflareSavedTunnel.Setup {
+        .init(
+            accountID: account.accountID,
+            hostname: FunnelPolicy.normalizedHost(hostname),
+            nodeHostname: nodeHostname,
+            legacyHostnames: legacyHostnames,
+            localPort: localPort
+        )
+    }
+
+    /// Creates or updates the tunnel at Cloudflare for `setup`.
+    private func provision(
+        _ setup: CloudflareSavedTunnel.Setup,
+        account: CloudflareAccount,
+        accountID: String,
+        zoneID: String
+    ) async throws -> CloudflareSavedTunnel {
+        let client = CloudflareAPIClient(apiToken: account.apiToken, transport: httpTransport)
+        let node = setup.nodeHostname.flatMap { host in
+            zoneContaining(host).map { (hostname: host, zoneID: $0.id) }
+        }
+        let provisioned = try await client.provisionTunnel(
+            accountID: accountID,
+            zoneID: zoneID,
+            hostname: setup.hostname,
+            tunnelName: defaultTunnelName,
+            localPort: setup.localPort,
+            dnsClaim: setup.nodeHostname == nil ? .createOnly : .skip,
+            nodeHostname: node,
+            ingressOnlyHostnames: setup.legacyHostnames
+        )
+        return CloudflareSavedTunnel(
+            setup: setup,
+            tunnelID: provisioned.tunnelID,
+            tunnelName: provisioned.tunnelName,
+            runToken: provisioned.runToken
+        )
+    }
+
+    /// Runs `cloudflared` for the current generation.
+    private func launch(_ tunnel: CloudflareSavedTunnel) throws {
+        let current = generation
+        defaults.set(tunnel.tunnelID, forKey: DefaultsKey.tunnelID)
+        defaults.set(tunnel.tunnelName, forKey: DefaultsKey.tunnelName)
+
+        let handle = try processRunner.startTunnel(runToken: tunnel.runToken) { [weak self] status, detail in
+            Task { @MainActor [weak self] in
+                guard let self, current == self.generation, self.isEnabled else { return }
+                self.processHandle = nil
+                log.error(
+                    "cloudflared exited with status \(status, privacy: .public): \(detail, privacy: .public)"
+                )
+                self.restartAfterExit(status: status, detail: detail, generation: current)
+            }
+        }
+        processHandle = handle
+        tunnelStartedAt = Date()
+        watchReadiness(
+            of: handle,
+            connected: .connected(
+                url: FunnelPolicy.publicURL(host: tunnel.setup.hostname),
+                tunnelName: tunnel.tunnelName,
+                tunnelID: tunnel.tunnelID
+            )
+        )
+    }
+
+    /// Starts the tunnel as it was last set up, so it comes back while Cloudflare's API is slow or down.
+    /// Returns whether it started.
+    private func startFromSaved(localPort: UInt16) -> Bool {
+        guard canRun, isEnabled, !skipsSaved, let account, let hostname = activeHostname,
+            let saved = try? secretStorage.loadTunnel(),
+            saved.setup == tunnelSetup(account: account, hostname: hostname, localPort: localPort)
+        else { return false }
+        generation += 1
+        stopProcess()
+        state = .provisioning
+        do { try launch(saved) } catch { return false }
+        startedFromSaved = true
+        log.notice("Started Cloudflare Tunnel from its saved setup")
+        checkTask = Task { [weak self, delays = timing.untilChecked] in
+            var attempt = 0
+            repeat {
+                do { try await Task.sleep(for: delays[min(attempt, delays.count - 1)]) } catch { return }
+                attempt += 1
+            } while await self?.checkSaved(saved, account: account) == false
+        }
+        return true
+    }
+
+    /// Sets the tunnel up at Cloudflare again while it runs, and starts it again only if it is another tunnel now or
+    /// has another token. Returns whether the check is over.
+    private func checkSaved(_ saved: CloudflareSavedTunnel, account: CloudflareAccount) async -> Bool {
+        let current = generation
+        do {
+            if zones.isEmpty {
+                let client = CloudflareAPIClient(apiToken: account.apiToken, transport: httpTransport)
+                let discovered = try await client.discoverZones(preferredZoneID: account.zoneID)
+                guard current == generation, !Task.isCancelled else { return true }
+                applyDiscoveredZones(discovered)
+            }
+            guard let zone = zoneForActiveHostname() else { return true }
+            let tunnel = try await provision(
+                saved.setup,
+                account: account,
+                accountID: zone.account?.id ?? account.accountID,
+                zoneID: zone.id
+            )
+            guard current == generation, !Task.isCancelled, tunnel != saved else { return true }
+            log.notice("The Cloudflare Tunnel changed, starting it again")
+            try? secretStorage.saveTunnel(tunnel)
+            connectTask?.cancel()
+            connectTask = Task { [weak self] in await self?.connect(localPort: saved.setup.localPort) }
+            return true
+        } catch {
+            guard current == generation, !Task.isCancelled else { return true }
+            log.notice("Couldn't check the Cloudflare Tunnel: \(error.localizedDescription, privacy: .public)")
+            return false
         }
     }
 
@@ -1883,34 +2038,41 @@ final class CloudflareTunnelController: ObservableObject {
             }
             readiness = true
             notReadySince = nil
-            if state != connected { state = connected }
-            return readinessTiming.whileUp
+            show(connected)
+            return timing.whileUp
         case false?:
             if readiness == true { log.notice("Cloudflare Tunnel lost its connection to Cloudflare") }
             readiness = false
             let since = notReadySince ?? now
             notReadySince = since
             let shown: State =
-                now - since < readinessTiming.untilFailure
+                now - since < timing.untilFailure
                 ? .provisioning
                 : .failed(
                     "The tunnel can't reach Cloudflare. iMCP+ keeps trying. Some networks block the port that it uses."
                 )
-            if state != shown { state = shown }
-            return readinessTiming.whileDown
+            show(shown)
+            return timing.whileDown
         case nil:
             // It logs its address just after it starts, and one missed answer says nothing.
-            if now - readinessAnsweredAt < readinessTiming.untilUnknown { return readinessTiming.whileDown }
+            if now - readinessAnsweredAt < timing.untilUnknown { return timing.whileDown }
             readiness = nil
-            if state != connected { state = connected }
-            return readinessTiming.whileUp
+            show(connected)
+            return timing.whileUp
         }
+    }
+
+    /// Shows how the running tunnel does, except while someone signs in.
+    private func show(_ tunnelState: State) {
+        guard state != .loggingIn, state != .discoveringZones, state != tunnelState else { return }
+        state = tunnelState
     }
 
     // MARK: Private Helpers
 
     private func saveAndActivateAccount(_ newAccount: CloudflareAccount) throws {
         try secretStorage.save(newAccount)
+        try? secretStorage.saveTunnel(nil)
         account = newAccount
     }
 
@@ -1965,6 +2127,8 @@ final class CloudflareTunnelController: ObservableObject {
     }
 
     private func stopProcess() {
+        checkTask?.cancel()
+        checkTask = nil
         readinessTask?.cancel()
         readinessTask = nil
         processHandle?.terminate()
@@ -1978,9 +2142,11 @@ final class CloudflareTunnelController: ObservableObject {
 
     /// Starts the tunnel again after `cloudflared` exited without being asked to,
     /// with growing delays that stop growing at the last one, and shows the failure only while it can't reconnect.
-    private func restartAfterExit(status: Int32, detail: String, localPort: UInt16, generation current: Int) {
+    private func restartAfterExit(status: Int32, detail: String, generation current: Int) {
         if let started = tunnelStartedAt, Date().timeIntervalSince(started) >= Self.stableSeconds {
             consecutiveRestarts = 0
+        } else if startedFromSaved {
+            skipsSaved = true
         }
         let attempt = consecutiveRestarts
         consecutiveRestarts += 1
@@ -1992,7 +2158,7 @@ final class CloudflareTunnelController: ObservableObject {
         connectTask = Task { [weak self] in
             try? await Task.sleep(for: .seconds(delay))
             guard let self, !Task.isCancelled, self.isEnabled, current == self.generation else { return }
-            await self.connect(localPort: localPort)
+            await self.reconnect()
         }
     }
 }
