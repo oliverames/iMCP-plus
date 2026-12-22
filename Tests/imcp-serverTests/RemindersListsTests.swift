@@ -941,6 +941,38 @@ final class RemindersListsTests: XCTestCase {
         XCTAssertEqual(removed.tagsSet, ["b"])
     }
 
+    func testChangingTheURLReplacesItsRichLink() async throws {
+        let old = "https://example.com/a", new = "https://example.com/b", other = "https://example.com/x"
+        func changed(_ url: Value, links: [String]?) async throws -> RemindersService.PrivateFields {
+            try await RemindersService().parsePrivateFields(
+                ["url": url],
+                isUpdate: true,
+                reminderID: id1,
+                currentURL: old,
+                listID: nil,
+                performer: { _ in
+                    guard let links else { throw RemindersInputError(code: "read_failed", message: "No answer.") }
+                    return ["records": [["id": self.id1, "found": true, "links": links]]]
+                },
+                resolver: { _ in ["93.184.216.34"] },
+                listGate: .open
+            )
+        }
+        let replaced = try await changed(.string(new), links: [old, other])
+        XCTAssertEqual(replaced.linksSet, [other, new])
+        XCTAssertNil(replaced.linksAdd)
+        let cleared = try await changed(.null, links: [old, other])
+        XCTAssertEqual(cleared.linksSet, [other])
+        // A link that isn't the url's, or links that can't be read, are never removed.
+        for links in [[other], nil] {
+            let added = try await changed(.string(new), links: links)
+            XCTAssertNil(added.linksSet)
+            XCTAssertEqual(added.linksAdd, [new])
+        }
+        let same = try await changed(.string(old), links: [old, other])
+        XCTAssertNil(same.linksSet)
+    }
+
     func testPrivateAssignKinds() async throws {
         let byID = try await fields(["assign": .string(id2)])
         XCTAssertEqual(byID.assignSpec?["sharee_id"] as? String, id2)

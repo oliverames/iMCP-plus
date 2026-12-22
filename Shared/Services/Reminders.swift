@@ -1022,6 +1022,7 @@ final class RemindersService: Service {
                 arguments,
                 isUpdate: true,
                 reminderID: identifier,
+                currentURL: reminder.url?.absoluteString,
                 listID: destinationID
             )
             if case .set = privateFields.early {
@@ -2641,14 +2642,25 @@ final class RemindersService: Service {
         return out
     }
 
+    /// The rich links of a reminder whose url changed from `old`: the ones it has without the old url,
+    /// then the added ones, the new url among them. Nil when the old url isn't one of them or stays,
+    /// so the new links are only added.
+    static func linksAfterURLChange(current: [String], old: String, added: [String]) -> [String]? {
+        guard current.contains(old), !added.contains(old) else { return nil }
+        let kept = current.filter { $0 != old }
+        return kept + added.filter { !kept.contains($0) }
+    }
+
     /// Parses and validates the private fields of one create or update call. Section and smart-list
     /// targets are resolved with read-only bridge calls, and messaging names with Contacts, all before
     /// anything is saved. `listID` is the reminder's (or its move destination's) list;
-    /// `reminderID` is set on update, for reading the tags an add or remove builds on.
+    /// `reminderID` is set on update, for reading the tags an add or remove builds on,
+    /// and `currentURL` is the url the reminder has then.
     func parsePrivateFields(
         _ arguments: [String: Value],
         isUpdate: Bool,
         reminderID: String?,
+        currentURL: String? = nil,
         listID: String?,
         performer: (RemindersPrivate.Request) async throws -> [String: Any] = {
             try await RemindersPrivate.perform($0)
@@ -2750,6 +2762,14 @@ final class RemindersService: Service {
             let rich = try RemindersPrivate.validatedLink(url)
             try await RemindersPrivate.verifyResolution(of: rich, resolver: resolver)
             if !linksAdd.contains(rich) { linksAdd.append(rich) }
+        }
+        // Replacing or clearing the url takes its rich link along. Links that can't be read are left alone.
+        if fields.linksSet == nil, arguments["url"] != nil, let currentURL, let reminderID {
+            let found = await RemindersPrivate.details(ids: [reminderID], fields: ["links"], performer: performer)
+            if let current = found.rows?[reminderID.lowercased()]?.links {
+                fields.linksSet = Self.linksAfterURLChange(current: current, old: currentURL, added: linksAdd)
+            }
+            if fields.linksSet != nil { linksAdd = [] }
         }
         if !linksAdd.isEmpty { fields.linksAdd = linksAdd }
 
@@ -3413,6 +3433,7 @@ final class RemindersService: Service {
         _ arguments: [String: Value],
         isUpdate: Bool,
         reminderID: String?,
+        currentURL: String? = nil,
         listID: String?,
         defaults: UserDefaults = .standard
     ) async throws -> PrivateFields {
@@ -3426,6 +3447,7 @@ final class RemindersService: Service {
             arguments,
             isUpdate: isUpdate,
             reminderID: reminderID,
+            currentURL: currentURL,
             listID: listID,
             listGate: .live(defaults: defaults)
         )
