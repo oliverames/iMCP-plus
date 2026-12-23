@@ -283,7 +283,7 @@ struct HelperSettingsView: View {
     /// iMCP registers a helper again by itself if it doesn't answer.
     private func probe() async {
         lastFailure = await HomeService.shared.lastFailure
-        guard HomeService.shared.state() == .registered else {
+        guard await HomeService.shared.findLoadedAgent() else {
             answer = .unknown
             return
         }
