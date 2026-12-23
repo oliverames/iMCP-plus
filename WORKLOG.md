@@ -1,3 +1,14 @@
+## 2026-12-23 - The guides that iMCP+ serves: corrections, and telling agents they exist
+
+**What changed** (Mac app, not in an installed build yet)
+
+- The server's instructions now say that there is a skill for each area, and when to read one. In the sessions sampled since December 21, agents doing ordinary work called tools without opening a guide.
+- Corrected: thread replies in Messages take `threadRootId` and `chatId`, the settings pane is AI Apps, and the helper is iMCP+ Helper. The guards for deleting notes and folders, the voice memo size limit and the table and checklist actions are spelled out.
+- The access guide has a table of what each refusal means. Smart lists and import and export moved out of the Reminders guide into references.
+- A new test fails when a guide names an argument that its tool doesn't take.
+
+**Checks**: the 6 `ServerSkillsTests` pass and the Mac app builds. On 11 written tasks with no live calls, one agent with the old guides got five wrong or incomplete that one with the new guides got right. Both got the hash argument of `notes_delete` wrong; the guide was corrected afterwards and not tried again. Whether agents now open the guides needs an installed build.
+
 ## 2026-12-22 - The iPhone's Recent Activity says the day and keeps what it acknowledges
 
 **What changed** (iPhone app only, build 124)
