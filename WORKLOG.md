@@ -1,3 +1,11 @@
+## 2026-12-23 - Home on home-server, and build 127 on both Macs
+
+**Fixed**: on home-server, Home stayed at checking after the helper was on. macOS treats a job that launchd loads from a plist as a service and refuses it a window ("Client is not a UIKit application"), and HomeKit never gets ready without one. A job submitted with `SMJobSubmit` counts as an app, as the one from `SMAppService` does. The setup command now loads an agent that has the helper submit its own job at login (`HelperJob`), and removes the plist that earlier versions wrote.
+
+**Installed**: build 127 on home-server and the MacBook Pro, from identical copies.
+
+**Checks**: 20 helper identity and registration tests pass. On home-server the helper got its window, and Oliver allowed Home access and saw Home work. A login or restart there hasn't been tried.
+
 ## 2026-12-23 - Build 126 on both Macs
 
 **Installed**: build 126 on the MacBook Pro and home-server, from identical copies, with the #137 and #138 fixes below and the fix for a helper that was loaded by hand.
