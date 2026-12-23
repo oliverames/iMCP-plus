@@ -11,7 +11,7 @@ description: Read, search, export and send iMessage, SMS and RCS conversations w
 |---|---|
 | Find a conversation | `messages_chats` with `query` |
 | Read or search messages | `messages_fetch` |
-| Threaded replies to a message | `messages_fetch` with `repliesTo` |
+| Threaded replies to a message | `messages_fetch` with `threadRootId`, the message's `@id`, and its `chatId` |
 | Photos and files | `messages_attachments`, then `messages_attachment_read` |
 | A whole thread as text | `messages_export` with `start` and `end` |
 | Show the user a text before it goes | `messages_draft` |

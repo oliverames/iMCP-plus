@@ -11,13 +11,13 @@ iMCP+ can create, edit, move and delete things in the user's apps. When a client
 
 A tool is listed only when all of these allow it. Check them in this order.
 
-1. **The client's access.** Each app that connects over the internet has **Read and write** or **Read only** access, and each access token has all tools or read-only tools. Read-only access hides every tool that makes changes, in every service. It is set in iMCP+ Settings, under Clients.
+1. **The client's access.** Each app that connects over the internet has **Read and write** or **Read only** access, and each access token has all tools or read-only tools. Read-only access hides every tool that makes changes, in every service. It is set in iMCP+ Settings, under AI Apps.
 2. **The service.** A service that is off has no tools at all.
 3. **The service's "Allow tools that make changes" switch.** While it is off, tools that make changes aren't listed, and calls to them are refused. It starts off for Files, Messages, Music, Notes, Photos, Safari, Terminal and Voice Memos, and on for the others.
 4. **Private Notes features** and **Private Reminders features**, for the tools and fields that need them. Both start on.
 5. **The switch for that one tool**, in the service's settings.
 6. **What macOS allows iMCP+**, such as Full Disk Access, Automation for Notes or Mail, or a folder the user shared.
-7. **iMCP Helper**, for Home, Terminal, message attachments, renaming voice memos, and creating shortcuts. Its state is in Settings, under iMCP Helper.
+7. **iMCP+ Helper**, for Home, Terminal, message attachments, renaming voice memos, and creating shortcuts. Its state is in Settings, under iMCP+ Helper.
 8. **The iPhone app**, for alarms, timers and Health.
 
 ## Tell which one it is
@@ -26,6 +26,17 @@ A tool is listed only when all of these allow it. Check them in this order.
 - One service lacks its changes while others have theirs: it is that service's switch, its private features, or the tool's own switch.
 - A call that is refused names what is off. Repeat that to the user.
 - `mail_status`, `notes_status`, `reminders_status`, `files_roots` and `mobile_status` report the state of their services without changing anything.
+
+## What a refusal means
+
+| The error says | What the user does |
+|---|---|
+| Not authorized, or Apple events not allowed | Allows iMCP+ in System Settings > Privacy & Security, under the item that the error names |
+| No access to the Notes or Messages folder | Turns the service off and on in iMCP+, and picks the folder when asked |
+| No access to the Downloads folder | Uses **Grant Downloads Access** in iMCP+'s Notes settings |
+| The access token doesn't allow the tool | Changes the client's access in iMCP+ Settings, under AI Apps |
+
+The same call fails the same way until the user has done it, so don't repeat it. These steps are done at the Mac. When a result says that another Mac answered, its permissions, files and recent changes can differ: tell the user before you change anything there.
 
 ## After the user changes a setting
 

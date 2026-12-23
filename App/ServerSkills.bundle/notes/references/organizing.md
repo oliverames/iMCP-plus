@@ -4,7 +4,9 @@
 
 - `notes_folders` lists every folder with its path, such as `Work/Projects`. When two folders have the same name, use the path, the account, or the folder's `identifier`.
 - `notes_create_folder` and `notes_rename_folder` do what they say. A rename with `verified: false` shows in Notes but may not be saved yet. Smart folders have `notes_smart_folders`, `notes_create_smart_folder` and `notes_delete_smart_folder`.
-- `notes_delete_folder` deletes one empty, ordinary folder, in two steps: a dry run, then the same call with `ifRevision` set to the `revisionBefore` it returned. Move the notes out first. It refuses a folder that holds anything.
+- `notes_delete_folder` deletes one empty, ordinary folder, in two steps. Move the notes out first, because it refuses a folder that holds anything.
+  1. Read the folder with `notes_folders`, right before. Call `notes_delete_folder` with `dryRun: true` and what you read: `identifier`, `ifTitle`, `ifAccountIdentifier` from `notes_accounts`, and `ifParentIdentifier`, or `ifRoot: true` for a folder at the top.
+  2. Repeat the call without `dryRun`, with `ifRevision` set to the `revisionBefore` it returned. If the folder was renamed or moved since, start again at 1.
 
 ## Move
 
@@ -20,10 +22,10 @@
 ## Delete and recover
 
 - Deleting moves a note to Recently Deleted, where it stays about 30 days. iMCP+ never erases one for good.
-- Confirm with the user first, by title. `notes_delete` and `notes_batch_delete` need each note's current `contentHash`.
+- Confirm with the user first, by title. `notes_delete` and `notes_batch_delete` need each note's current `contentHash`, which `notes_delete` takes as `expectedContentHash`.
 - For a few minutes after a delete, `notes_fetch` can still list the note in its old folder, and the result can say `verified: false`. Look in Recently Deleted before you delete again.
-- A note already in Recently Deleted is refused, and so is a shared one. A dry run's token holds the note, its folder and its attachments, so start again with a new dry run if any of them changed.
-- When a note may go only if another one is still there, such as after a merge, name that other note in `guardIdentifier`, first in a dry run and then with the `guardRevisionBefore` it returned as `ifGuardRevision`.
+- A note already in Recently Deleted is refused, and so is a shared one. The `revisionBefore` of a dry run, which the real delete takes in place of the hash, holds the note, its folder and its attachments. Start again with a new dry run if any of them changed.
+- When a note may go only if another one is still there, such as after a merge, name that other note in `guardIdentifier`, first in a dry run and then with the `guardRevisionBefore` it returned as `ifGuardRevision`. If that other note has attachments, pass `activeGuardIdentifier` instead: it only checks that the note is still there.
 - Bring a note back with `notes_recover`. Don't write it again from its text: it would lose its attachments, dates and links. Never restore one with AppleScript: Notes then deletes its attachments.
 
 ## Attachments
@@ -50,7 +52,7 @@ Send a file as `base64` with its name. A path works inside iMCP+'s own attachmen
 
 ## Export
 
-`notes_export` returns up to 50 notes as Markdown, HTML or JSON. `notes_export_to_downloads` writes a new file and replaces nothing. Its HTML holds the pictures and files inside the page, or beside it with `embedAssets: false`. An export is a copy for reading, not a backup to restore from.
+`notes_export` returns up to 50 notes as Markdown, HTML or JSON. `notes_export_to_downloads` writes a new file and replaces nothing. It needs a folder that the user grants once, with **Grant Downloads Access** in iMCP+'s Notes settings. Its HTML holds the pictures and files inside the page, or beside it with `embedAssets: false`. An export is a copy for reading, not a backup to restore from.
 
 A template changes how a Markdown export is written. The user can make one in iMCP+ under Settings > Notes > Edit Export Templates, or you can with `notes_save_template` after `notes_validate_template`.
 

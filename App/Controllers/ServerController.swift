@@ -108,7 +108,8 @@ enum ServiceRegistry {
         return """
             Use iMCP for apps and data on the user's Mac and paired iPhone or iPad: \
             \(names), and the camera, microphone, and screen. \
-            Only the services that the user turns on in iMCP have tools.
+            Only the services that the user turns on in iMCP have tools. \
+            \(ServerSkills.instructions)
             """
     }()
 

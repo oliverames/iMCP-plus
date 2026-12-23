@@ -7,6 +7,9 @@ description: Plan, capture, triage, and clean up Apple Reminders with iMCP+'s Re
 
 These tools read and change the user's Apple Reminders on their Mac. Each tool's description and input schema give its exact arguments and what it returns. This guide says which tool to reach for, in what order, and what to check before you retry. A call worked only when `isError` is false; read any `partial` note too.
 
+- To make, edit or preview a smart list, read [references/smart-lists.md](references/smart-lists.md).
+- To export or import reminders, read [references/import-export.md](references/import-export.md).
+
 ## Ground rules
 
 - Reminders are named by the `identifier` in Reminders results, or by its `deepLink`. Read identifiers fresh before a change.
@@ -53,10 +56,6 @@ Tags, rich links, flag and urgent state, sections, assignment, early reminders, 
 - For a location alarm, check the address with `reminders_resolve_location` first. "Home" is a label, not an address: ask the user for the address.
 - Share only with the list's owner inviting: `reminders_list_sharing` asks the person on the Mac every time.
 
-To make or edit a smart list, pass `rules` to `reminders_smart_lists`, for example flagged true with one list, and try the same `rules` in `reminders_smart_filter_preview` first. `match` says whether all rules or any must match, and `tag_match` does so for the tags. Use `filter` only for a place or a car. `symbol` or `emoji` sets the icon; the color can only be set in Reminders.
-
-A custom smart list can be saved with flagged, priorities, tags, a date or date range, a time of day, one list, or a place. Reminders shows no rule for the rest (no tags, no date, a relative date range, no time, several or excluded lists, completed, urgent, sections, parent, subtasks, text), so saving them is refused; `reminders_smart_filter_preview` can still match them once.
-
 ## Finish a partial write
 
 A write can save part of the change and then fail. The result then carries `partial` with `failed` naming the step, `error` saying why, and `completed` listing what finished; the reminder's `identifier` is in the result. Never create the reminder again, and never resend the whole call:
@@ -65,12 +64,6 @@ A write can save part of the change and then fail. The result then carries `part
 2. Add only what is missing, with `reminders_update` on its `identifier`.
 3. `subtasks` in the result gives the `identifier` of every subtask that was created, finished or not. A subtask it or the read lists already exists: change it with `reminders_update` on that subtask's own `identifier`. Never send it again in `subtasks`, because every item there adds a new subtask.
 4. Tell the user what was saved and what was not.
-
-`reminders_import` reports this as `status` `partial`, with the failed items in `errors` and what was made in `createdIds`. Import only the items that are missing, never the whole file again. An import with an item that can't be read is refused before anything is created; `dry_run` lists every such item, and names a bad subtask by its title and its own row. `count`, `total`, and `created` include subtasks, and `subtasks` says how many of them there are.
-
-A long export comes in parts: while `truncated` is true, call again with `offset` set to `nextOffset`, and join the parts before an import so subtasks stay with their reminders.
-
-An export in JSON imports back with its dates, repeat, alarms, and subtasks. What can't come back is in the `note` of both results and in `ignoredFields` of the import: assignments, attachments, completion, a place alarm without coordinates, and the order in the list. Tell the user before you import.
 
 ## Move reminders
 

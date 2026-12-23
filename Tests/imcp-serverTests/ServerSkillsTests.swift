@@ -18,16 +18,18 @@ final class ServerSkillsTests: XCTestCase {
         "weather_current", "weather_daily", "weather_hourly", "weather_minute",
     ]
 
-    /// The tools of the services that this target builds, whatever their settings.
+    /// The services that this target builds.
+    private let services: [any Service] = [
+        AlarmsService.shared, CalendarService.shared, ContactsService.shared, DeviceService.shared,
+        FilesService.shared, HealthService.shared, HomeService.shared, MailService.shared,
+        MessageService.shared, MusicService.shared, NotesService.shared, PhoneService.shared,
+        PhotosService.shared, RemindersService.shared, SafariService.shared, ShortcutsService.shared,
+        TerminalService.shared,
+    ]
+
+    /// The tools of those services, whatever their settings.
     private var tools: Set<String> {
-        let services: [any Service] = [
-            AlarmsService.shared, CalendarService.shared, ContactsService.shared, DeviceService.shared,
-            FilesService.shared, HealthService.shared, HomeService.shared, MailService.shared,
-            MessageService.shared, MusicService.shared, NotesService.shared, PhoneService.shared,
-            PhotosService.shared, RemindersService.shared, SafariService.shared, ShortcutsService.shared,
-            TerminalService.shared,
-        ]
-        return Set(services.flatMap { $0.tools.map(\.name) }).union(Self.unbuilt)
+        Set(services.flatMap { $0.tools.map(\.name) }).union(Self.unbuilt)
     }
 
     func testEverySkillIsValidAndEveryToolHasOne() throws {
@@ -57,6 +59,37 @@ final class ServerSkillsTests: XCTestCase {
                     XCTAssertNotNil(skill.files[String(match.1)], "\(skill.path)/\(file) links to \(match.1)")
                 }
             }
+        }
+    }
+
+    /// "`tool` with `argument`" must name an argument, or one of its values, in the tool's schema.
+    func testSkillsNameOnlyArgumentsThatTheToolTakes() throws {
+        var schemas: [String: String] = [:]
+        for tool in services.flatMap(\.tools) {
+            schemas[tool.name] = String(decoding: try JSONEncoder().encode(tool.inputSchema), as: UTF8.self)
+        }
+        var checked = 0
+        for skill in try ServerSkills.load(from: Self.directory) {
+            for (file, data) in skill.files {
+                let text = String(decoding: data, as: UTF8.self)
+                for match in text.matches(of: /`([a-z_-]+)`,? with (?:only )?`([A-Za-z_]+)(?:: [^`]*)?`/) {
+                    guard let schema = schemas[String(match.1)] else { continue }
+                    checked += 1
+                    XCTAssertTrue(
+                        schema.contains("\"\(match.2)\""),
+                        "\(skill.path)/\(file) passes \(match.2) to \(match.1)"
+                    )
+                }
+            }
+        }
+        XCTAssertGreaterThan(checked, 10)
+    }
+
+    /// A client may show the agent only the skills' names, so the instructions explain the ones that aren't an app's.
+    func testTheInstructionsNameTheSkillsThatArentAnApps() throws {
+        XCTAssertFalse(ServerSkills.instructions.contains("\n"))
+        for name in ["access", "device", "phone", "places", "system"] {
+            XCTAssertTrue(ServerSkills.instructions.contains("\(name) ("), name)
         }
     }
 

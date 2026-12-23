@@ -38,4 +38,4 @@ These calls act on real things. Ask before you open a lock, a garage door or any
 - `automations_create` makes the automation active at once.
 - `accessories_remove` means that the user has to pair the accessory again. Confirm it, and any other removal, first.
 - Before a larger reorganization, keep a `home_export` so that you can compare.
-- If every Home call fails, the user checks iMCP Helper in iMCP+ Settings and Home access in System Settings.
+- If every Home call fails, the user checks iMCP+ Helper in iMCP+ Settings and Home access in System Settings.

@@ -36,6 +36,15 @@ enum ServerSkills {
         "system": ["capture_", "terminal_", "utilities_"],
     ]
 
+    /// Tells an agent that the skills exist, because some clients show only their names, or nothing.
+    static let instructions = """
+        iMCP has a skill for each area, also at skill://<name>/SKILL.md. \
+        Read the one for the area before your first change there, and when a call is refused. \
+        Most are named for the app. The others are access (missing tools, refused calls), \
+        device (alarms, timers, Health), phone (calls, voicemail, Voice Memos), \
+        places (location, maps, weather), and system (camera, microphone, screen, Terminal).
+        """
+
     /// The skills in the app, or none if the app was built without them.
     static let bundled: [SkillPackage] = {
         guard let directory = Bundle.main.url(forResource: "ServerSkills", withExtension: "bundle") else {

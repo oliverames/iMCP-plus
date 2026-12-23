@@ -27,4 +27,4 @@ A run times out after 5 minutes. What the shortcut started can still be running 
 3. The tool opens the Add Shortcut window. Nothing is added until the user clicks Add Shortcut, so tell them.
 4. Open the result with `shortcuts_view`, and ask the user whether it looks right before you run it.
 
-iMCP+ can't change or delete a shortcut. For a new version, the user removes the old one. Creating needs iMCP Helper.
+iMCP+ can't change or delete a shortcut. For a new version, the user removes the old one. Creating needs iMCP+ Helper.
