@@ -13,20 +13,6 @@ final class CalendarSelectionTests: XCTestCase {
     private let birthdays = Fake(selectionIdentifier: "id-birthdays", selectionTitle: "Birthdays")
     private var all: [Fake] { [work, home, birthdays] }
 
-    func testLongRangesAreReadInParts() throws {
-        let calendar = Calendar(identifier: .gregorian)
-        let start = Date(timeIntervalSince1970: 0)
-        func end(_ years: Int) -> Date { calendar.date(byAdding: .year, value: years, to: start)! }
-        XCTAssertEqual(calendar.eventSearchWindows(from: start, to: end(1))?.count, 1)
-        XCTAssertEqual(calendar.eventSearchWindows(from: start, to: start)?.count, 1)
-        let parts = try XCTUnwrap(calendar.eventSearchWindows(from: start, to: end(10)))
-        XCTAssertEqual(parts.count, 4)
-        XCTAssertEqual(parts.first?.start, start)
-        XCTAssertEqual(parts.last?.end, end(10))
-        for (part, next) in zip(parts, parts.dropFirst()) { XCTAssertEqual(part.end, next.start) }
-        XCTAssertNil(calendar.eventSearchWindows(from: start, to: end(500)))
-    }
-
     func testOwnershipFailureIsDistinctFromReadOnlyAccess() {
         var selection = CalendarSelection()
         selection.defaultWriteAccess = .createdByIMCP
@@ -474,5 +460,108 @@ final class CalendarSelectionTests: XCTestCase {
         selection.setShowsNewCalendars(false, existing: ["old"])
         XCTAssertTrue(selection.isSelected("old"))
         XCTAssertFalse(selection.isSelected("new"))
+    }
+}
+
+/// Tests how `events_fetch` searches a long range.
+final class CalendarSearchTests: XCTestCase {
+    private struct FakeEvent {
+        let name: String
+        let start: Date
+        let end: Date
+    }
+
+    private let calendar: Calendar = {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = .gmt
+        return calendar
+    }()
+
+    /// The date that is a number of years and days after the start of 2020.
+    private func date(_ years: Int, days: Int = 0) -> Date {
+        calendar.date(from: DateComponents(year: 2020 + years, month: 1, day: 1 + days))!
+    }
+
+    /// Searches as EventKit does: only the first four years of a range,
+    /// for every event that touches them.
+    private func search(
+        _ events: [FakeEvent],
+        from start: Date,
+        to end: Date,
+        onSearch: (Date, Date) -> Void = { _, _ in }
+    ) throws -> [String] {
+        try CalendarService.searchInParts(from: start, to: end, calendar: calendar, startDate: \.start) {
+            partStart,
+            partEnd in
+            onSearch(partStart, partEnd)
+            let limit = min(partEnd, calendar.date(byAdding: .year, value: 4, to: partStart)!)
+            return events.filter { $0.start < limit && $0.end > partStart }
+        }
+        .map(\.name)
+    }
+
+    func testFindsEventsAfterTheFirstFourYears() throws {
+        let events = [
+            FakeEvent(name: "year 1", start: date(1), end: date(1, days: 1)),
+            FakeEvent(name: "year 9", start: date(9), end: date(9, days: 1)),
+        ]
+        XCTAssertEqual(try search(events, from: date(0), to: date(10)), ["year 1", "year 9"])
+    }
+
+    /// The parts of this range meet at years 3, 6, and 9.
+    func testReturnsEachEventOnce() throws {
+        let events = [
+            FakeEvent(name: "before the range", start: date(-1), end: date(0, days: 1)),
+            FakeEvent(name: "before the range, into the second part", start: date(-1), end: date(4)),
+            FakeEvent(name: "across an edge", start: date(3, days: -1), end: date(3, days: 1)),
+            FakeEvent(name: "on an edge", start: date(3), end: date(3, days: 1)),
+            FakeEvent(name: "on an edge, without a length", start: date(3), end: date(3)),
+            FakeEvent(name: "longer than a part", start: date(4), end: date(10)),
+            FakeEvent(name: "same start 1", start: date(6), end: date(6, days: 1)),
+            FakeEvent(name: "same start 2", start: date(6), end: date(6, days: 1)),
+        ]
+        XCTAssertEqual(try search(events, from: date(0), to: date(10)), events.map(\.name))
+    }
+
+    func testPartsCoverTheWholeRange() throws {
+        var parts: [[Date]] = []
+        _ = try search([], from: date(0), to: date(10)) { parts.append([$0, $1]) }
+        XCTAssertEqual(parts.map { $0[1] }, [date(3), date(6), date(9), date(10)])
+        XCTAssertEqual(parts.first?.first, date(0))
+        for (part, next) in zip(parts, parts.dropFirst()) {
+            XCTAssertLessThanOrEqual(next[0], part[1])
+        }
+    }
+
+    func testShortAndReversedRangesAreSearchedOnce() throws {
+        for end in [date(0, days: 7), date(3), date(0), date(-10)] {
+            var parts: [[Date]] = []
+            _ = try search([], from: date(0), to: end) { parts.append([$0, $1]) }
+            XCTAssertEqual(parts, [[date(0), end]])
+        }
+    }
+
+    func testRefusesMoreThan200Years() throws {
+        XCTAssertNoThrow(try search([], from: date(0), to: date(200)))
+        XCTAssertThrowsError(
+            try search([], from: date(0), to: date(201)) { _, _ in XCTFail("searched a refused range") }
+        ) {
+            XCTAssertTrue($0.localizedDescription.contains("200 years"))
+        }
+    }
+
+    func testStopsWhenCancelled() async throws {
+        let searches = try await Task {
+            var searches = 0
+            do {
+                _ = try search([], from: date(0), to: date(10)) { _, _ in
+                    searches += 1
+                    withUnsafeCurrentTask { $0?.cancel() }
+                }
+                XCTFail("searched every part")
+            } catch is CancellationError {}
+            return searches
+        }.value
+        XCTAssertEqual(searches, 1)
     }
 }

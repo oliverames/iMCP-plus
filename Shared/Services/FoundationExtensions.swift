@@ -227,21 +227,6 @@ extension Calendar {
         let startOfDay = startOfDay(for: date)
         return self.date(byAdding: .day, value: 1, to: startOfDay) ?? startOfDay
     }
-
-    /// Splits a range into parts of three years, since EventKit reads no more than four years at a time.
-    /// Returns nil for a range over 200 years, which would take too long to read.
-    func eventSearchWindows(from start: Date, to end: Date) -> [(start: Date, end: Date)]? {
-        var windows: [(start: Date, end: Date)] = []
-        var cursor = start
-        while windows.count < 67 {
-            guard let next = date(byAdding: .year, value: 3, to: cursor), next < end else {
-                return windows + [(cursor, end)]
-            }
-            windows.append((cursor, next))
-            cursor = next
-        }
-        return nil
-    }
 }
 
 #if os(macOS)
