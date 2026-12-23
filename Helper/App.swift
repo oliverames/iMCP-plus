@@ -6,6 +6,9 @@ import UIKit
 enum HelperMain {
     @MainActor
     static func main() {
+        if CommandLine.arguments.contains(HomeHelperIdentity.submitArgument) {
+            exit(HelperJob.submit() ? EXIT_SUCCESS : EXIT_FAILURE)
+        }
         // Before UIKit starts, so that status and the Terminal tools
         // don't wait for a window scene.
         HelperRuntime.shared.start()

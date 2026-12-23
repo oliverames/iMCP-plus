@@ -301,30 +301,59 @@ enum HomeHelperIdentity {
         agentLabel(appBundleIdentifier: appBundleIdentifier) + ".plist"
     }
 
-    /// Terminal commands that load the helper's agent by hand, for a Mac where macOS refuses to register it:
-    /// it won't register an unsandboxed helper for a sandboxed app that never registered it before.
-    static func manualAgentCommand(appBundleIdentifier: String, appPath: String) -> String? {
-        let label = agentLabel(appBundleIdentifier: appBundleIdentifier)
-        let agent: [String: Any] = [
-            "Label": label,
-            "Program": appPath + "/Contents/Helpers/iMCP Helper.app/Contents/MacOS/iMCP Helper",
+    /// The label of the agent that submits the helper's job at login, where macOS refuses to register it.
+    static func loaderLabel(appBundleIdentifier: String) -> String {
+        agentLabel(appBundleIdentifier: appBundleIdentifier) + "-loader"
+    }
+
+    /// The argument that has the helper's executable submit the helper's job to launchd and exit.
+    static let submitArgument = "--submit-job"
+
+    /// The job that `submitArgument` submits: the same label and Mach service as the bundled agent.
+    static func submittedJob(appBundleIdentifier: String, helperExecutable: String) -> [String: Any] {
+        [
+            "Label": agentLabel(appBundleIdentifier: appBundleIdentifier),
+            "Program": helperExecutable,
             "AssociatedBundleIdentifiers": [appBundleIdentifier],
             "MachServices": [machServiceName(appBundleIdentifier: appBundleIdentifier): true],
             "LimitLoadToSessionType": "Aqua",
             "ProcessType": "Interactive",
             "RunAtLoad": false,
         ]
+    }
+
+    /// Terminal commands that start the helper by hand, for a Mac where macOS refuses to register it:
+    /// it won't register an unsandboxed helper for a sandboxed app that never registered it before.
+    ///
+    /// The agent runs the helper once at login to submit the real job. macOS treats a job loaded from a plist
+    /// as a service instead of an app and refuses it a window, and then HomeKit never gets ready.
+    /// The commands also remove the plist that earlier versions wrote, which holds the same Mach service.
+    static func manualAgentCommand(appBundleIdentifier: String, appPath: String) -> String? {
+        let label = agentLabel(appBundleIdentifier: appBundleIdentifier)
+        let loader = loaderLabel(appBundleIdentifier: appBundleIdentifier)
+        let agent: [String: Any] = [
+            "Label": loader,
+            "ProgramArguments": [
+                appPath + "/Contents/Helpers/iMCP Helper.app/Contents/MacOS/iMCP Helper", submitArgument,
+            ],
+            "AssociatedBundleIdentifiers": [appBundleIdentifier],
+            "LimitLoadToSessionType": "Aqua",
+            "RunAtLoad": true,
+        ]
         guard isValidIdentifier(appBundleIdentifier),
             let data = try? PropertyListSerialization.data(fromPropertyList: agent, format: .xml, options: 0),
             let plist = String(data: data, encoding: .utf8)
         else { return nil }
-        let file = "\"$HOME/Library/LaunchAgents/\(label).plist\""
+        let agents = "$HOME/Library/LaunchAgents"
         return """
-            mkdir -p "$HOME/Library/LaunchAgents" && cat > \(file) <<'PLIST'
+            mkdir -p "\(agents)" && cat > "\(agents)/\(loader).plist" <<'PLIST'
             \(plist.trimmingCharacters(in: .newlines))
             PLIST
+            rm -f "\(agents)/\(label).plist"
             launchctl bootout "gui/$(id -u)/\(label)" 2>/dev/null
-            launchctl bootstrap "gui/$(id -u)" \(file)
+            launchctl bootout "gui/$(id -u)/\(loader)" 2>/dev/null
+            sleep 1
+            launchctl bootstrap "gui/$(id -u)" "\(agents)/\(loader).plist"
             """
     }
 

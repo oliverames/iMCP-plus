@@ -19,7 +19,8 @@ SQLITE=/usr/bin/sqlite3
 APP=/Applications/iMCP.app
 HELPER="$APP/Contents/Helpers/iMCP Helper.app"
 LABEL=com.amesconsulting.imcp.mac.home-helper
-PLIST="$HOME/Library/LaunchAgents/$LABEL.plist"
+LOADER="$LABEL-loader"
+PLIST="$HOME/Library/LaunchAgents/$LOADER.plist"
 [[ -d "$HELPER" ]] || { echo "Not installed: $HELPER" >&2; exit 1; }
 APP_ID=$(defaults read "$APP/Contents/Info" CFBundleIdentifier)
 HELPER_ID=$(defaults read "$HELPER/Contents/Info" CFBundleIdentifier)
@@ -58,26 +59,30 @@ check() {
 if [[ "${1:-}" == "--check" ]]; then check; exit 0; fi
 [[ "$(csrutil status)" == *disabled* ]] || { echo "SIP is enabled; use Login Items and the normal prompts instead." >&2; exit 1; }
 
-# 1. The launch agent, loaded by hand because macOS won't register it here.
-#    The same label and Mach service as the copy inside iMCP, with an absolute path.
+# 1. The helper's job, submitted by hand because macOS won't register it here.
+#    An agent runs the helper once at login to submit it: a job loaded from a plist is refused
+#    the window that HomeKit needs. This is what Copy Setup Command in iMCP+ does.
 mkdir -p "$HOME/Library/LaunchAgents"
 cat > "$PLIST" <<PLIST_END
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-    <key>Label</key><string>$LABEL</string>
-    <key>Program</key><string>$HELPER/Contents/MacOS/iMCP Helper</string>
-    <key>MachServices</key><dict><key>com.amesconsulting.imcp.mac.home-xpc</key><true/></dict>
+    <key>Label</key><string>$LOADER</string>
+    <key>ProgramArguments</key>
+    <array><string>$HELPER/Contents/MacOS/iMCP Helper</string><string>--submit-job</string></array>
     <key>LimitLoadToSessionType</key><string>Aqua</string>
-    <key>ProcessType</key><string>Interactive</string>
-    <key>RunAtLoad</key><false/>
+    <key>RunAtLoad</key><true/>
 </dict>
 </plist>
 PLIST_END
 plutil -lint "$PLIST" >/dev/null
-launchctl bootout "gui/$(id -u)/$LABEL" 2>/dev/null || true
+rm -f "$HOME/Library/LaunchAgents/$LABEL.plist"
+for job in "$LABEL" "$LOADER"; do launchctl bootout "gui/$(id -u)/$job" 2>/dev/null || true; done
+sleep 1
 launchctl bootstrap "gui/$(id -u)" "$PLIST"
+for i in {1..10}; do launchctl print "gui/$(id -u)/$LABEL" >/dev/null 2>&1 && break; sleep 1; done
+launchctl print "gui/$(id -u)/$LABEL" >/dev/null 2>&1 || { echo "launchd didn't take $LABEL" >&2; exit 1; }
 echo "Loaded $LABEL"
 
 # 2. Privacy grants, written directly because tccd won't prompt here.

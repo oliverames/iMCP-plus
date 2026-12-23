@@ -76,12 +76,18 @@ final class HomeHelperIdentityTests: XCTestCase {
             PropertyListSerialization.propertyList(from: Data(command[start ..< end].utf8), format: nil)
                 as? [String: Any]
         )
-        XCTAssertEqual(plist["Label"] as? String, "a.b.home-helper")
-        XCTAssertEqual(
-            plist["Program"] as? String,
-            "/Apps & Tools/iMCP.app/Contents/Helpers/iMCP Helper.app/Contents/MacOS/iMCP Helper"
-        )
-        XCTAssertEqual(plist["MachServices"] as? [String: Bool], ["a.b.home-xpc": true])
+        let executable = "/Apps & Tools/iMCP.app/Contents/Helpers/iMCP Helper.app/Contents/MacOS/iMCP Helper"
+        XCTAssertEqual(plist["Label"] as? String, "a.b.home-helper-loader")
+        XCTAssertEqual(plist["ProgramArguments"] as? [String], [executable, HomeHelperIdentity.submitArgument])
+        XCTAssertEqual(plist["RunAtLoad"] as? Bool, true)
+        // A plist that holds the Mach service would keep launchd from taking the submitted job.
+        XCTAssertNil(plist["MachServices"])
+        XCTAssertTrue(command.contains(#"rm -f "$HOME/Library/LaunchAgents/a.b.home-helper.plist""#))
+
+        let job = HomeHelperIdentity.submittedJob(appBundleIdentifier: "a.b", helperExecutable: executable)
+        XCTAssertEqual(job["Label"] as? String, "a.b.home-helper")
+        XCTAssertEqual(job["Program"] as? String, executable)
+        XCTAssertEqual(job["MachServices"] as? [String: Bool], ["a.b.home-xpc": true])
     }
 
     /// 12: the `messagesAction` method was removed, so a helper from protocol 11 is refused.
