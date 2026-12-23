@@ -1,3 +1,11 @@
+## 2026-12-23 - An empty folder counts as access, and build 125 on both Macs
+
+**Fixed**: on home-server, Voice Memos stayed "Missing" after its folder was chosen. The app looked for a readable database, and a Mac where Voice Memos was never opened has none, so it refused the folder and stored no bookmark. A folder that can be listed and has no library now counts as access, in Voicemail and Phone too. Their tools say that the Mac has no library yet instead of returning nothing.
+
+**Installed**: build 125 on the MacBook Pro and home-server, from identical copies, with the Messages checks and #475 below. Both answer through their tunnels.
+
+**Checks**: the 4 new `LibraryAccessTests` pass, and so do the Phone, Messages store and calendar selection tests after the merge. The folder still has to be chosen again on home-server, so the fix hasn't been seen working there. Oliver ran the permissions script on December 23, and its check lists every grant as allowed.
+
 ## 2026-12-23 - Upstream's Messages checks restored, and #475 merged
 
 **Restored**: an earlier merge dropped upstream's checks from #420, #424 and #425. `messages_fetch` ignored a participant that was blank or not a string and returned every conversation. It refuses those again, and so do `messages_chats`, `messages_attachments` and `messages_export`.
@@ -14,7 +22,7 @@
 
 **Guides**: 16 fresh Claude Code sessions got four requests that make changes, with every change refused by a hook. All 8 without personal skills read the area's guide over MCP before their first attempted change. All 8 with them went for the same guide, most from the file in the app, which the personal skill names. Codex, claude.ai and the phone weren't tried.
 
-**home-server**: iMCP+ had 23 services on and only the Reminders permission there, because macOS shows no prompts with SIP and AMFI off. `Scripts/home-server-helper-setup.sh` now also writes the app's grants: Calendar, Contacts, Camera, Microphone, Media, Speech, Automation for seven apps, Full Disk Access, Screen Recording and Location. It quits iMCP+ with a signal, since `osascript` over SSH waits for a prompt. It was tried on copies of the databases only; Oliver runs it. Messages, Mail, Voice Memos, Phone and Voicemail also need their folder chosen in Settings > General.
+**home-server**: iMCP+ had 23 services on and only the Reminders permission there, because macOS shows no prompts with SIP and AMFI off. `Scripts/home-server-helper-setup.sh` now also writes the app's grants: Calendar, Contacts, Camera, Microphone, Media, Speech, Automation for seven apps, Full Disk Access, Screen Recording and Location. It quits iMCP+ with a signal, since `osascript` over SSH waits for a prompt. Oliver runs it. Messages, Mail, Voice Memos, Phone and Voicemail also need their folder chosen in Settings > General.
 
 ## 2026-12-23 - The guides that iMCP+ serves: corrections, and telling agents they exist
 
