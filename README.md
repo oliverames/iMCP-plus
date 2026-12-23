@@ -68,7 +68,7 @@ So iMCP+ carries them. It follows iMCP closely, keeps every iMCP feature, and of
 
 ## Quick start
 
-Download `iMCP.zip` from [GitHub Releases](https://github.com/oliverames/iMCP-plus/releases/latest), unzip it, and move `iMCP.app` to Applications. The app is signed with Developer ID and notarized, and updates itself through Sparkle.
+[Download the app](#download-and-open-the-app). It's signed with Developer ID, notarized, and updates itself through Sparkle.
 
 To build it yourself instead, clone the repository and build it with your own Apple Developer team:
 
@@ -79,7 +79,7 @@ IMCP_SKIP_1PASSWORD=1 Scripts/generate-bootstrap-secrets.sh
 open iMCP.xcodeproj
 ```
 
-Choose your team under Signing & Capabilities, then run the **iMCP** scheme. On first launch, a setup assistant walks you through turning on services, connecting an AI app, remote access, and pairing an iPhone or iPad. iMCP+ lives in your menu bar. Turn on the services you want, then [connect an AI app](#getting-started).
+Choose your team under Signing & Capabilities, then run the **iMCP** scheme and [connect an AI app](#getting-started).
 
 ## Capabilities
 
