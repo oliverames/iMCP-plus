@@ -48,6 +48,7 @@ A song in a playlist is not a song in the library. Don't call `music_library_add
 - Only playlists that the user filled can change. Smart playlists, and those that Music manages, are refused.
 - Reordering and replacing copy the songs after the change back in, so Music shows them as added now.
 - Reordering, replacing and removing duplicates stop when they find that the playlist changed, such as when a song syncs in. No song is lost, but the error says if some are now in the playlist twice. Read it, and ask the user before you take any out.
+- Songs go only to a playlist that iMCP+ is certain is the same one in Apple Music. When it can't tell, usually because two playlists or folders have one name and were added within ten minutes of each other, it refuses and changes nothing. Ask the user to rename one of them in Music.
 - Moving a playlist out of its folder stops, and keeps the original, if the playlist changed while it was copied.
 - `music_playlist_replace_track` keeps the old song when it can't tell that the new entry is the one asked for (`matchedByPlace`). Both are then in the playlist: read it, and ask the user which one goes.
 - If the tools that change playlists or the library aren't listed, "Allow tools that make changes" for Music or this client's access is off. The `access` skill says which one it is.

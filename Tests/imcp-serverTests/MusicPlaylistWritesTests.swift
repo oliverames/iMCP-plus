@@ -174,7 +174,7 @@ final class MusicPlaylistWritesTests: XCTestCase {
             }
         }
         let maker = Maker()
-        let creations = MusicCreations(patience: .milliseconds(100), defaults: defaults) { _, _ in nil }
+        let creations = MusicCreations(patience: .milliseconds(100), defaults: defaults) { _, _, _ in .nothing }
         let request = MusicCreations.Request(kind: "playlist", name: "Mix", folderID: nil)
 
         // Music is slow to show it: the answer is pending, and the work goes on.
@@ -202,7 +202,7 @@ final class MusicPlaylistWritesTests: XCTestCase {
     /// iMCP restarted after a create whose answer was lost, and the client asks again.
     func testARepeatedCreateAfterARestartFindsTheFirstPlaylist() async throws {
         let request = MusicCreations.Request(kind: "playlist", name: "Mix", folderID: "F")
-        let before = MusicCreations(patience: .milliseconds(20), defaults: defaults) { _, _ in nil }
+        let before = MusicCreations(patience: .milliseconds(20), defaults: defaults) { _, _, _ in .nothing }
         _ = try await before.create(request) {
             try await Task.sleep(for: .seconds(60))
             return [:]
@@ -211,10 +211,10 @@ final class MusicPlaylistWritesTests: XCTestCase {
             XCTFail("A second playlist was made.")
             return [:]
         }
-        let unseen = MusicCreations(defaults: defaults) { _, _ in nil }
+        let unseen = MusicCreations(defaults: defaults) { _, _, _ in .nothing }
         let waiting = try await unseen.create(request, make: made)
         XCTAssertEqual(waiting.objectValue?["status"], "pending")
-        let seen = MusicCreations(defaults: defaults) { _, _ in "ID1" }
+        let seen = MusicCreations(defaults: defaults) { _, _, _ in .verified("ID1") }
         let found = try await seen.create(request, make: made)
         XCTAssertEqual(found.objectValue?["id"], "ID1")
         XCTAssertEqual(found.objectValue?["alreadyCreated"], true)
@@ -228,7 +228,7 @@ final class MusicPlaylistWritesTests: XCTestCase {
         let creations = MusicCreations(
             patience: .seconds(5),
             defaults: defaults,
-            find: { _, _ in nil },
+            find: { _, _, _ in .nothing },
             exists: { _, id in id != "ID1" }
         )
         let request = MusicCreations.Request(kind: "playlist", name: "Mix", folderID: nil)
@@ -239,7 +239,7 @@ final class MusicPlaylistWritesTests: XCTestCase {
     }
 
     func testAFailedCreateCanBeTriedAgain() async throws {
-        let creations = MusicCreations(patience: .seconds(5), defaults: defaults) { _, _ in nil }
+        let creations = MusicCreations(patience: .seconds(5), defaults: defaults) { _, _, _ in .nothing }
         let request = MusicCreations.Request(kind: "folder", name: "Mix", folderID: nil)
         do {
             _ = try await creations.create(request) { throw MusicPlaylistWriteError.failed("no") }
@@ -257,7 +257,9 @@ final class MusicPlaylistWritesTests: XCTestCase {
             func set(_ id: String?) { self.id = id }
         }
         let shown = Shown()
-        let creations = MusicCreations(patience: .seconds(5), defaults: defaults) { _, _ in await shown.id }
+        let creations = MusicCreations(patience: .seconds(5), defaults: defaults) { _, _, _ in
+            await shown.id.map { .verified($0) } ?? .nothing
+        }
         let request = MusicCreations.Request(kind: "playlist", name: "Mix", folderID: nil)
         let first = try await creations.create(request) { throw MusicPlaylistWriteError.notShownYet("cloud ID p.1") }
         XCTAssertEqual(first.objectValue?["status"], "pending")
@@ -278,9 +280,40 @@ final class MusicPlaylistWritesTests: XCTestCase {
         XCTAssertEqual(fresh.objectValue?["id"], "ID2")
     }
 
+    /// Another device can make a playlist with the same name, so one that isn't verified is never handed out (#137).
+    func testACreateNeverReturnsAPlaylistThatIsNotVerified() async throws {
+        actor Asked {
+            private(set) var cloudIDs: [String?] = []
+            func add(_ id: String?) { cloudIDs.append(id) }
+        }
+        let asked = Asked()
+        let request = MusicCreations.Request(kind: "playlist", name: "Mix", folderID: nil)
+        let before = MusicCreations(patience: .milliseconds(20), defaults: defaults) { _, _, _ in .nothing }
+        _ = try await before.create(request) {
+            await before.confirmed(request, cloudID: "p.new")
+            try await Task.sleep(for: .seconds(60))
+            return [:]
+        }
+        // iMCP restarted, and the ID that Apple Music gave is still there to check against.
+        let after = MusicCreations(defaults: defaults) { _, _, cloudID in
+            await asked.add(cloudID)
+            return .unverified
+        }
+        for delay in [0.0, 300] {
+            let answer = try await after.create(request, now: Date() + delay) {
+                XCTFail("A second playlist was made.")
+                return [:]
+            }
+            XCTAssertEqual(answer.objectValue?["status"], "pending")
+            XCTAssertNil(answer.objectValue?["id"])
+        }
+        let cloudIDs = await asked.cloudIDs
+        XCTAssertEqual(cloudIDs, ["p.new", "p.new"])
+    }
+
     /// The answer was lost, so it may have been made: look for it first, and make it only once it had time to show.
     func testACreateWithoutAnAnswerIsLookedForFirst() async throws {
-        let creations = MusicCreations(patience: .seconds(5), defaults: defaults) { _, _ in nil }
+        let creations = MusicCreations(patience: .seconds(5), defaults: defaults) { _, _, _ in .nothing }
         let request = MusicCreations.Request(kind: "playlist", name: "Mix", folderID: nil)
         do {
             _ = try await creations.create(request) { throw MusicPlaylistWriteError.unconfirmed("timed out") }
@@ -542,18 +575,22 @@ final class MusicPlaylistWritesTests: XCTestCase {
         )
     }
 
-    func testCloudPlaylistsAreMatchedByGlobalIDThenNameThenDate() {
+    func testACloudPlaylistNeedsItsGlobalIDOrItsNameAndACloseDate() throws {
         let json = """
             {"data":[{"id":"p.1","attributes":{"name":"Mix","canEdit":true,"dateAdded":"2026-12-01T10:00:00Z","playParams":{"globalId":"pl.u-x"}}},
             {"id":"p.2","attributes":{"name":"Mix","canEdit":true,"dateAdded":"2026-12-12T10:00:00Z"}},
-            {"id":"p.3","attributes":{"name":"Solo","canEdit":false}}],"next":"/v1/me/library/playlists?offset=100"}
+            {"id":"p.3","attributes":{"name":"Solo","canEdit":true,"dateAdded":"2026-12-12T10:00:00Z"}},
+            {"id":"p.4","attributes":{"name":"Undated","canEdit":true}}],"next":"/v1/me/library/playlists?offset=100"}
             """
-        let page = MusicCloudLibrary.parsePlaylists(Data(json.utf8))
-        XCTAssertEqual(page.playlists.map(\.id), ["p.1", "p.2", "p.3"])
+        let page = try MusicCloudLibrary.parsePlaylists(Data(json.utf8))
+        XCTAssertEqual(page.playlists.map(\.id), ["p.1", "p.2", "p.3", "p.4"])
         XCTAssertEqual(page.next, "/v1/me/library/playlists?offset=100")
-        func local(_ name: String, global: String? = nil, added: String? = nil) -> MusicLibrarySnapshot.Playlist {
+        XCTAssertThrowsError(try MusicCloudLibrary.parsePlaylists(Data(#"{"errors":[]}"#.utf8)))
+        func local(_ name: String, global: String? = nil, added: String? = nil, id: String = "X")
+            -> MusicLibrarySnapshot.Playlist
+        {
             .init(
-                id: "X",
+                id: id,
                 name: name,
                 kind: "user",
                 parentID: nil,
@@ -562,21 +599,87 @@ final class MusicPlaylistWritesTests: XCTestCase {
                 globalID: global
             )
         }
-        XCTAssertEqual(MusicCloudLibrary.match(local("Other", global: "pl.u-x"), in: page.playlists)?.id, "p.1")
-        XCTAssertEqual(MusicCloudLibrary.match(local("Solo"), in: page.playlists)?.id, "p.3")
-        XCTAssertEqual(
-            MusicCloudLibrary.match(local("Mix", added: "2026-12-12T10:01:00Z"), in: page.playlists)?.id,
-            "p.2"
-        )
-        XCTAssertNil(MusicCloudLibrary.match(local("Mix"), in: page.playlists))
-        XCTAssertNil(MusicCloudLibrary.match(local("Mix", added: "2026-06-01T00:00:00Z"), in: page.playlists))
+        func match(
+            _ playlist: MusicLibrarySnapshot.Playlist,
+            in candidates: [MusicCloudLibrary.CloudPlaylist]? = nil,
+            beside others: MusicLibrarySnapshot.Playlist...
+        ) -> String? {
+            MusicCloudLibrary.match(playlist, in: candidates ?? page.playlists, beside: [playlist] + others)?.id
+        }
+        XCTAssertEqual(match(local("Other", global: "pl.u-x")), "p.1")
+        XCTAssertEqual(match(local("Mix", added: "2026-12-12T10:01:00Z")), "p.2")
+        XCTAssertEqual(match(local("Solo", added: "2026-12-12T10:01:00Z")), "p.3")
+        // A name that only one has isn't enough, with no date, another date, or no date in Apple Music (#137).
+        XCTAssertNil(match(local("Solo")))
+        XCTAssertNil(match(local("Solo", added: "2026-06-01T00:00:00Z")))
+        XCTAssertNil(match(local("Undated", added: "2026-12-12T10:01:00Z")))
 
-        // Another local playlist has the name, and Apple Music lists only that one so far.
-        let other = Array(page.playlists.prefix(1))
-        let new = local("Mix", global: "pl.u-new", added: "2026-12-01T10:01:00Z")
-        XCTAssertNil(MusicCloudLibrary.match(new, in: other, sharesName: true))
-        XCTAssertNil(MusicCloudLibrary.match(local("Mix"), in: other, sharesName: true))
-        XCTAssertEqual(MusicCloudLibrary.match(new, in: other)?.id, "p.1")
+        // Two close dates settle nothing, however close one is.
+        func cloud(_ id: String, _ date: String?, global: String? = nil) -> MusicCloudLibrary.CloudPlaylist {
+            .init(
+                id: id,
+                name: "Mix",
+                dateAdded: date.flatMap { ISO8601DateFormatter().date(from: $0) },
+                canEdit: true,
+                globalID: global
+            )
+        }
+        let new = local("Mix", global: "pl.u-new", added: "2026-12-12T10:00:00Z")
+        let right = cloud("p.right", "2026-12-12T10:00:00Z")
+        XCTAssertEqual(match(new, in: [right]), "p.right")
+        XCTAssertNil(match(new, in: [right, cloud("p.near", "2026-12-12T10:05:00Z")]))
+        XCTAssertNil(match(new, in: [right, cloud("p.undated", nil)]))
+        // One with another global ID is another playlist.
+        XCTAssertEqual(match(new, in: [right, cloud("p.other", "2026-12-12T10:05:00Z", global: "pl.u-y")]), "p.right")
+
+        // Another playlist here can be the one that Apple Music lists, unless its date rules it out.
+        XCTAssertNil(match(new, in: [right], beside: local("Mix", added: "2026-12-12T10:04:00Z", id: "Y")))
+        XCTAssertNil(match(new, in: [right], beside: local("Mix", id: "Y")))
+        XCTAssertEqual(
+            match(new, in: [right], beside: local("Mix", added: "2026-12-01T10:00:00Z", id: "Y")),
+            "p.right"
+        )
+
+        // A pair that is already known leaves only the other.
+        let second = local("Mix", added: "2026-12-12T10:04:00Z", id: "Y")
+        let rest = MusicCloudLibrary.unknown(
+            for: "X",
+            [right, cloud("p.near", "2026-12-12T10:05:00Z")],
+            [new, second],
+            known: ["Y": "p.near"]
+        )
+        XCTAssertEqual(MusicCloudLibrary.match(new, in: rest.candidates, beside: rest.locals)?.id, "p.right")
+    }
+
+    /// A folder that is skipped can hold the right playlist, so the wrong one would look like the only match (#137).
+    func testAFolderThatCannotBeReadStopsTheSearch() async throws {
+        struct Unreadable: Error {}
+        let folder = #"{"id":"p.folder","type":"library-playlist-folders","attributes":{"name":"F"}}"#
+        func playlist(_ id: String) -> String {
+            #"{"id":"\#(id)","type":"library-playlists","attributes":{"name":"Mix"}}"#
+        }
+        func load(failing: Bool) -> MusicCloudLibrary.Load {
+            { request in
+                let path = request.url?.path ?? ""
+                if path.hasSuffix("/p.folder/children") {
+                    if failing { throw Unreadable() }
+                    return Data("{\"data\":[\(playlist("p.2"))]}".utf8)
+                }
+                if path.hasSuffix("/p.playlistsroot/children") { return Data("{\"data\":[\(folder)]}".utf8) }
+                if path.hasSuffix("/playlists/p.new") { return Data("{\"data\":[\(playlist("p.new"))]}".utf8) }
+                return Data("{\"data\":[\(playlist("p.1"))]}".utf8)
+            }
+        }
+        let all = try await MusicCloudLibrary.allPlaylists(
+            including: "p.new",
+            hasFolders: true,
+            load: load(failing: false)
+        )
+        XCTAssertEqual(all.map(\.id), ["p.1", "p.2", "p.new"])
+        do {
+            _ = try await MusicCloudLibrary.allPlaylists(hasFolders: true, load: load(failing: true))
+            XCTFail("An incomplete list must not be searched.")
+        } catch is Unreadable {}
     }
 
     /// #84: a script edit waits for songs still on their way, and songs sent after an edit wait for iCloud.
@@ -708,9 +811,14 @@ final class MusicPlaylistWritesTests: XCTestCase {
         }
         let shared = cloud("p.shared", "Beats", false, "pl.u-x")
         let own = cloud("p.own", "Beats", true, "pl.u-x")
-        XCTAssertEqual(MusicCloudLibrary.match(local("pl.u-x"), in: [shared, own])?.id, "p.own")
-        XCTAssertEqual(MusicCloudLibrary.match(local(nil), in: [shared, own])?.id, "p.own")
-        XCTAssertEqual(MusicCloudLibrary.match(local("pl.u-x"), in: [shared])?.id, "p.shared")
+        func match(_ global: String?, in candidates: [MusicCloudLibrary.CloudPlaylist]) -> String? {
+            MusicCloudLibrary.match(local(global), in: candidates, beside: [local(global)])?.id
+        }
+        XCTAssertEqual(match("pl.u-x", in: [shared, own]), "p.own")
+        XCTAssertEqual(match("pl.u-x", in: [shared]), "p.shared")
+        XCTAssertNil(match("pl.u-x", in: [own, cloud("p.own2", "Beats", true, "pl.u-x")]))
+        // An editable one doesn't win over the right one by its name alone.
+        XCTAssertNil(match(nil, in: [shared, own]))
     }
 
     func testFoldersAreCreatedAndMatchedInTheCloud() throws {
@@ -743,15 +851,11 @@ final class MusicPlaylistWritesTests: XCTestCase {
             dateAdded: ISO8601DateFormatter().date(from: "2026-12-16T15:24:00Z"),
             globalID: nil
         )
-        XCTAssertEqual(MusicCloudLibrary.match(local, in: folders)?.id, "p.1")
-
-        // Beside a folder of the same name, one that Apple Music doesn't have must not pass for the other.
-        let other = [folders[1]]
-        XCTAssertEqual(MusicCloudLibrary.match(local, in: other)?.id, "p.2")
-        XCTAssertNil(MusicCloudLibrary.match(local, in: other, sharesName: true))
+        XCTAssertEqual(MusicCloudLibrary.match(local, in: folders, beside: [local])?.id, "p.1")
+        // A folder that Apple Music doesn't have must not pass for another of the same name.
+        XCTAssertNil(MusicCloudLibrary.match(local, in: [folders[1]], beside: [local]))
     }
 
-    /// Music loses the first change it sends to iCloud over a connection that died while idle (#113).
     func testAnEditAfterAPauseWakesICloudFirst() async {
         let edits = MusicCloudEdits()
         let start = ContinuousClock.now
@@ -992,31 +1096,22 @@ final class MusicPlaylistWritesTests: XCTestCase {
         return answer
     }
 
-    func testANewPlaylistIsToldFromOthersOfItsName() {
+    func testOnlyNewPlaylistsInTheRightPlaceCanBeTheNewOne() {
         func playlist(_ id: String, in folder: String?, _ name: String = "Mix") -> MusicLibrarySnapshot.Playlist {
             .init(id: id, name: name, kind: "user", parentID: folder, trackIDs: [])
         }
-        func find(_ folderID: String?, unseen: [String?] = [], _ playlists: MusicLibrarySnapshot.Playlist...)
-            -> String?
-        {
-            MusicNewItems.find(
-                kind: "user",
-                name: "Mix",
-                folderID: folderID,
-                before: ["OLD"],
-                unseenFolders: unseen,
-                in: playlists
-            )
+        func candidates(_ folderID: String?, _ playlists: MusicLibrarySnapshot.Playlist...) -> [String] {
+            MusicNewItems.candidates(kind: "user", name: "Mix", folderID: folderID, before: ["OLD"], in: playlists)
+                .map(\.id)
         }
-        XCTAssertEqual(find("F", playlist("OLD", in: "F"), playlist("G1", in: "G"), playlist("F1", in: "F")), "F1")
-        XCTAssertNil(find("F", playlist("G1", in: "G"), playlist("X", in: "F", "Other")))
-        XCTAssertNil(find(nil, playlist("G1", in: "G")))
-        // Music can show it at the top level first, but not when an earlier one could be the one that turned up.
-        XCTAssertEqual(find("F", playlist("T", in: nil)), "T")
-        XCTAssertNil(find("F", unseen: ["G"], playlist("T", in: nil)))
-        XCTAssertEqual(find("F", unseen: ["G"], playlist("F1", in: "F")), "F1")
-        XCTAssertNil(find("F", unseen: ["F"], playlist("F1", in: "F")))
-        XCTAssertNil(find("F", playlist("F1", in: "F"), playlist("F2", in: "F")))
+        XCTAssertEqual(
+            candidates("F", playlist("OLD", in: "F"), playlist("G1", in: "G"), playlist("F1", in: "F")),
+            ["F1"]
+        )
+        XCTAssertEqual(candidates("F", playlist("X", in: "F", "Other")), [])
+        XCTAssertEqual(candidates(nil, playlist("G1", in: "G")), [])
+        // Music can show it at the top level first.
+        XCTAssertEqual(candidates("F", playlist("T", in: nil), playlist("F1", in: "F")), ["T", "F1"])
     }
 
     func testCreationsWithOneNameRunOneAtATime() async throws {
@@ -1047,12 +1142,5 @@ final class MusicPlaylistWritesTests: XCTestCase {
         }
         let most = await log.most
         XCTAssertEqual(most, 1)
-
-        let start = Date()
-        await items.gaveUp(kind: "user", name: "Mix", folderID: "F", at: start)
-        let soon = await items.unseenFolders(kind: "user", name: "Mix", now: start + 60)
-        XCTAssertEqual(soon, ["F"])
-        let later = await items.unseenFolders(kind: "user", name: "Mix", now: start + MusicNewItems.lifetime + 1)
-        XCTAssertEqual(later, [])
     }
 }
