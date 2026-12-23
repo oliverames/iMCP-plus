@@ -1,11 +1,13 @@
 ## 2026-12-22 - The iPhone's Recent Activity says the day and keeps what it acknowledges
 
-**What changed** (iPhone app only, not in build 123)
+**What changed** (iPhone app only, build 124)
 
 - Recent Activity on the Mac screen showed a bare time for calls from earlier days, so last night's 7:20 PM looked like the future at 6:32 PM. It now shows the time only for today, then "Yesterday" or the date. "Today" and "Yesterday" also follow the day while the app stays open.
 - A phone woken while locked acknowledged activity that it couldn't save, and lost it if iOS then ended the app. It now refuses, and the Mac sends the events again on a later connection. Events lost this way before the fix don't come back on the phone.
 
 **Checks**: the 18 `MobileActivityAndTransportTests` pass, with a new one for the day label, and the iPhone app builds. Not tried on a phone, and the locked case has no automated test.
+
+**TestFlight**: iPhone build 124 (`5f9df0ee-6abe-4b6d-b97a-577e0ee5e485`) is `VALID`, `usesNonExemptEncryption=false`, `internalBuildState=IN_BETA_TESTING` in the internal group, with What to Test notes. The archive is `iMCP-backups/iMCP-ios-124.xcarchive`. The Macs stay on build 123.
 
 ## 2026-12-22 - Review of connections, security, tools, Reminders and the interface
 
