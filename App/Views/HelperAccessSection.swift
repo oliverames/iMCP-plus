@@ -185,7 +185,7 @@ extension HelperAccessModel.Client {
             },
             helperState: { HomeService.shared.state() },
             refreshTools: { _ in },
-            register: { try await HomeService.shared.register() },
+            register: { try await HomeService.shared.turnOn() },
             restart: { try await HomeService.shared.restartHelper() }
         )
     }

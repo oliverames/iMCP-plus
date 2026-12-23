@@ -104,6 +104,8 @@ actor HomeService: Service, HomeBackend {
     /// Whether the helper that answered was a launch agent loaded by hand, because macOS refused to register it.
     /// Settings then shows it as on, since its tools run.
     private let isHandLoaded = OSAllocatedUnfairLock(initialState: false)
+    /// Stands in for asking a launch agent that was loaded by hand, in tests.
+    private let loadedAgentAnswers: (@Sendable () async -> Bool)?
 
     /// Sets what runs when iMCP Helper may have restarted, such as listing the engines' tools again.
     func setHelperRestartHandler(_ handler: @escaping @Sendable () -> Void) {
@@ -116,8 +118,10 @@ actor HomeService: Service, HomeBackend {
         bundleURL: URL = Bundle.main.bundleURL,
         appBundleIdentifier: String = Bundle.main.bundleIdentifier ?? HomeHelperIdentity.defaultAppBundleIdentifier,
         agent: (any HomeAgentControlling)? = nil,
-        confirmer: any OutboundConfirming = MacOutboundConfirmer()
+        confirmer: any OutboundConfirming = MacOutboundConfirmer(),
+        loadedAgentAnswers: (@Sendable () async -> Bool)? = nil
     ) {
+        self.loadedAgentAnswers = loadedAgentAnswers
         self.bundleURL = bundleURL
         self.appBundleIdentifier = appBundleIdentifier
         self.confirmer = confirmer
@@ -191,6 +195,31 @@ actor HomeService: Service, HomeBackend {
                 throw SetupError.needsApproval
             }
         }
+    }
+
+    /// Turns the helper on from Settings. Where macOS refuses to register it,
+    /// a launch agent that its owner loaded by hand counts, as it does for a tool call.
+    func turnOn() async throws {
+        do { try register() } catch let error as SetupError {
+            guard case .registrationFailed = error, await findLoadedAgent() else { throw error }
+        }
+    }
+
+    /// Whether the helper is on, after asking a launch agent that was loaded by hand if none is registered.
+    /// It registers nothing, so opening Settings doesn't turn on a helper that the person turned off.
+    @discardableResult
+    func findLoadedAgent() async -> Bool {
+        guard state() == .notRegistered else { return state() == .registered }
+        let answers: Bool
+        if let loadedAgentAnswers {
+            answers = await loadedAgentAnswers()
+        } else {
+            let found = try? await openLoadedAgent(timeout: Self.loadedAgentTimeout)
+            found?.invalidate()
+            answers = found != nil
+        }
+        if answers { isHandLoaded.withLock { $0 = true } }
+        return answers
     }
 
     /// Ends the connection and unregisters the launch agent, which stops the helper.
@@ -461,8 +490,16 @@ actor HomeService: Service, HomeBackend {
     /// How long iMCP waits for a launch agent that was loaded by hand, when registering it failed.
     static let loadedAgentTimeout: Duration = .seconds(5)
 
-    /// Connects to the helper's Mach service and waits until it answers.
+    /// Connects to the helper's Mach service and keeps the connection once it answers.
     private func connectToLoadedAgent(timeout: Duration) async throws {
+        connection = try await openLoadedAgent(timeout: timeout)
+        isHomeKitReady = false
+        if hasConnected { helperRestarted?() }
+        hasConnected = true
+    }
+
+    /// Opens a connection to the helper's Mach service and waits until it answers.
+    private func openLoadedAgent(timeout: Duration) async throws -> NSXPCConnection {
         let helperURL = HomeHelperLocator.embeddedHelperURL(in: bundleURL)
         guard let helperIdentifier = HomeHelperLocator.helperBundleIdentifier(at: helperURL),
             let team = HomeHelperIdentity.ownTeamIdentifier(),
@@ -492,10 +529,7 @@ actor HomeService: Service, HomeBackend {
             newConnection.invalidate()
             throw error
         }
-        connection = newConnection
-        isHomeKitReady = false
-        if hasConnected { helperRestarted?() }
-        hasConnected = true
+        return newConnection
     }
 
     /// Reads the helper's status until it answers with this protocol version, for at most `timeout`.

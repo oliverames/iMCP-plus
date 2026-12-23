@@ -309,6 +309,42 @@ final class HomeServiceRegistrationTests: XCTestCase {
         XCTAssertEqual(agent.settingsOpened, 0)
     }
 
+    /// macOS refuses to register the helper where SIP and AMFI are off, so its owner loads the agent by hand.
+    func testTurningOnUsesAnAgentLoadedByHandWhenRegisteringFails() async throws {
+        let fixture = try Fixture(bundled: true)
+        defer { fixture.remove() }
+        let refusal = NSError(domain: "x", code: 1, userInfo: [NSLocalizedDescriptionKey: "Not permitted."])
+        let loaded = fixture.service(
+            agent: FakeAgent(status: .notRegistered, registerError: refusal),
+            loadedAgentAnswers: { true }
+        )
+        try await loaded.turnOn()
+        XCTAssertEqual(loaded.state(), .registered)
+
+        let missing = fixture.service(
+            agent: FakeAgent(status: .notRegistered, registerError: refusal),
+            loadedAgentAnswers: { false }
+        )
+        do {
+            try await missing.turnOn()
+            XCTFail("Nothing answers, so the refusal must reach the caller.")
+        } catch let error as HomeService.SetupError {
+            XCTAssertEqual(error, .registrationFailed("Not permitted."))
+        }
+        XCTAssertEqual(missing.state(), .notRegistered)
+    }
+
+    func testLookingForAnAgentLoadedByHandRegistersNothing() async throws {
+        let fixture = try Fixture(bundled: true)
+        defer { fixture.remove() }
+        let agent = FakeAgent(status: .notRegistered)
+        let service = fixture.service(agent: agent, loadedAgentAnswers: { false })
+        let found = await service.findLoadedAgent()
+        XCTAssertFalse(found)
+        XCTAssertEqual(agent.registerCalls, 0)
+        XCTAssertEqual(service.state(), .notRegistered)
+    }
+
     func testABuildWithoutTheHelperCannotRegister() async throws {
         let fixture = try Fixture(bundled: false)
         defer { fixture.remove() }
@@ -504,9 +540,16 @@ private struct Fixture {
 
     func service(
         agent: any HomeAgentControlling,
-        confirmer: any OutboundConfirming = MacOutboundConfirmer()
+        confirmer: any OutboundConfirming = MacOutboundConfirmer(),
+        loadedAgentAnswers: (@Sendable () async -> Bool)? = nil
     ) -> HomeService {
-        HomeService(bundleURL: bundle, appBundleIdentifier: appIdentifier, agent: agent, confirmer: confirmer)
+        HomeService(
+            bundleURL: bundle,
+            appBundleIdentifier: appIdentifier,
+            agent: agent,
+            confirmer: confirmer,
+            loadedAgentAnswers: loadedAgentAnswers
+        )
     }
 
     func remove() { try? FileManager.default.removeItem(at: root) }
