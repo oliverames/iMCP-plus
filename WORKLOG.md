@@ -1,3 +1,13 @@
+## 2026-12-23 - Upstream's Messages checks restored, and #475 merged
+
+**Restored**: an earlier merge dropped upstream's checks from #420, #424 and #425. `messages_fetch` ignored a participant that was blank or not a string and returned every conversation. It refuses those again, and so do `messages_chats`, `messages_attachments` and `messages_export`.
+
+**Merged**: upstream's #475 (`searchInParts`) in place of the fork's own way to read long calendar ranges. Tailnet requests also have a deadline now.
+
+**README**: says which services start with changes off, how to check the ZIP, and which macOS it needs.
+
+**Checks**: all 2,894 `imcp-serverTests` pass. Not in an installed build yet, and not tried in the running app.
+
 ## 2026-12-23 - Build 124 on both Macs, and home-server's permissions
 
 **Installed**: build 124 on the MacBook Pro and home-server, from identical copies. Both are connected.

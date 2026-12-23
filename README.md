@@ -68,7 +68,7 @@ So iMCP+ carries them. It follows iMCP closely, keeps every iMCP feature, and of
 
 ## Quick start
 
-Download `iMCP.zip` from [GitHub Releases](https://github.com/oliverames/iMCP-plus/releases/latest), unzip it, and move `iMCP.app` to Applications. The app is signed with Developer ID and notarized, and updates itself through Sparkle.
+[Download the app](#download-and-open-the-app). It's signed with Developer ID, notarized, and updates itself through Sparkle.
 
 To build it yourself instead, clone the repository and build it with your own Apple Developer team:
 
@@ -79,7 +79,7 @@ IMCP_SKIP_1PASSWORD=1 Scripts/generate-bootstrap-secrets.sh
 open iMCP.xcodeproj
 ```
 
-Choose your team under Signing & Capabilities, then run the **iMCP** scheme. On first launch, a setup assistant walks you through turning on services, connecting an AI app, remote access, and pairing an iPhone or iPad. iMCP+ lives in your menu bar. Turn on the services you want, then [connect an AI app](#getting-started).
+Choose your team under Signing & Capabilities, then run the **iMCP** scheme and [connect an AI app](#getting-started).
 
 ## Capabilities
 
@@ -260,7 +260,10 @@ Then follow the instructions for your AI app:
 
 ### Download and open the app
 
-Download `iMCP.zip` from [GitHub Releases](https://github.com/oliverames/iMCP-plus/releases/latest), unzip it, and move `iMCP.app` to Applications.
+Download `iMCP.zip` from [GitHub Releases](https://github.com/oliverames/iMCP-plus/releases/latest), unzip it, and move `iMCP.app` to Applications (requires macOS 15.1 or later).
+To verify the ZIP, download `iMCP.zip.sha256` from the same
+[GitHub release](https://github.com/oliverames/iMCP-plus/releases)
+and run `shasum -a 256 -c iMCP.zip.sha256` in the directory with both files.
 The app file is still named `iMCP.app`, so the paths in the client settings below don't change.
 The public download includes iMCP+ Helper in the app, without the HomeKit entitlement (see [iMCP+ Helper](#imcp-helper)). The Notes and Mail tools are native in every build.
 On first launch, a setup assistant walks you through turning on services, connecting an AI app, remote access, and pairing an iPhone or iPad.
@@ -342,18 +345,18 @@ While it is on, a tool's own switch still turns that one tool off.
 
 | Service                                                   | **Allow tools that make changes** starts |
 | --------------------------------------------------------- | ----------------------- |
-| Alarms, Calendar, Capture, Contacts, Home, Mail, Music, Phone, Reminders, Shortcuts | On                      |
-| Notes (creating notes and folders), Messages (sending), Files, Safari, Voice Memos    | Off                     |
+| Alarms, Calendar, Capture, Contacts, Home, Mail, Phone, Reminders, Shortcuts | On                      |
+| Files, Messages (sending), Music, Notes, Photos, Safari, Voice Memos | Off                     |
 | Terminal (your tools that can change things)              | Off                     |
 
-The services in the first row already had write tools
-before this switch existed,
-so they start on and an update changes nothing for them.
-Write tools that are new, such as creating notes,
-start off until you turn them on.
-The services that gain write tools later
-(Files, Safari, and Voice Memos)
-start off too.
+Services that already had tools that make changes,
+the ones in the first row,
+start with **Allow tools that make changes** on,
+so an update changes nothing for them.
+A service that gets such tools later
+can start with the switch off until you turn it on.
+Music starts with it off since it got tools that change playlists,
+except where Music was already on.
 
 Sending something to another person needs one more step.
 Even with **Allow tools that make changes** on,
@@ -1284,13 +1287,13 @@ Reading, listing, and searching are always allowed:
 - `files_stat` describes a file or folder, and can include its SHA-256.
   The hash is read in pieces, so it works for files of any size.
 - `files_read` returns text, decoded from UTF-8, UTF-16, or Windows text,
-  up to 256 KB at a time by default and 4 MB at most,
+  up to 256 KiB at a time by default and 4 MiB at most,
   and says when it was cut short.
-  A binary file comes back as base64 up to 256 KB, and is refused beyond that
-  unless you ask for it with `format: "base64"`, which returns up to 4 MB
+  A binary file comes back as base64 up to 256 KiB, and is refused beyond that
+  unless you ask for it with `format: "base64"`, which returns up to 4 MiB
   per call with `nextOffset`, so a file of any size can be read in pieces.
   Local clients, the tailnet, and a signed-in client through Cloudflare Tunnel or Funnel
-  carry the full 4 MB of a read or write. Through Cloudflare Tunnel or Funnel, a request
+  carry the full 4 MiB of a read or write. Through Cloudflare Tunnel or Funnel, a request
   without a valid token can't be larger than 1 MB.
   Claude Desktop and claude.ai may refuse a result over about 1 MB.
 - `files_search` finds files by name, and text inside them,
@@ -1308,7 +1311,7 @@ and does its work relative to that folder,
 so a folder or file that is swapped for a link after iMCP+ checked the path
 is refused and not written through.
 
-- `files_write` writes up to 4 MB per call, as UTF-8 text or,
+- `files_write` writes up to 4 MiB per call, as UTF-8 text or,
   with `format: "base64"`, as raw bytes.
   It creates a new file, and replaces an existing one
   only if you pass the `expectedModified` or `expectedSha256`
@@ -1318,7 +1321,7 @@ is refused and not written through.
   and the result gives its place there in `replacedItemInTrash`.
   If the Trash refuses it, it stays next to the file under that name
   (`replacedItemKeptAt`). iMCP+ never deletes it.
-- `files_append` adds text or base64 bytes to the end of a file, up to 4 MB per call.
+- `files_append` adds text or base64 bytes to the end of a file, up to 4 MiB per call.
   To write a big file in pieces, write the first piece and append the rest
   with `expectedSize` set to the file's size before the piece.
   A piece that was already added is refused, so a retry can't write it twice.

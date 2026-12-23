@@ -1270,7 +1270,8 @@ actor RemoteAccessServer {
             return
         }
         let id = UUID()
-        let http = HTTPServerConnection(connection)
+        // Without a deadline for the whole request, a client that sends it slowly could keep its place forever.
+        let http = HTTPServerConnection(connection, requestDeadline: HTTPServerConnection.idleTimeout)
         connections[id] = Task {
             await http.serve(
                 { request in
