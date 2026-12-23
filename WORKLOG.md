@@ -1,3 +1,17 @@
+## 2026-12-23 - The bugs shared with upstream (#137, #138)
+
+**Music (#137)**: a playlist or folder is matched to Apple Music's by its global ID, or by its name and a date added within ten minutes, with one possible match in a complete list. The name alone used to be enough, so songs could go to another playlist. A new playlist gets its ID only once it is checked against the one that Apple Music made, also after a restart. When iMCP+ can't tell, it refuses.
+
+**Reminders**: a new reminder, a new list or a list deletion that fails to save is dropped from the shared store, so a later save can't make it. EventKit's `rollback()` covers only edits, so this uses `reset()`, and a call that holds an object from the store at that moment fails. A due time saved in another time zone is shown in the Mac's.
+
+**Contacts**: a label takes a list of values. One value for a label that several entries have is refused, because it deleted the others. An iPhone needs a build with this change before it takes lists.
+
+**Settings**: when the turned-off tools can't be read, every tool is off until one is turned on in Settings, instead of all being on.
+
+**Also**: Phone and Messages read through their own folder grant before the default path, and renew a stale one. The log no longer has text that a remote client made up. `imcp-server` searches only the new bytes of a long message. A table row that ends in an escaped pipe keeps its last cell.
+
+**Checks**: 2,906 of 2,907 `imcp-serverTests` passed in the last full run, on a Mac busy with other builds. The one that failed, an OAuth fetch, passed on its own afterwards. Not in an installed build, and not tried with a real Music library, a failed EventKit save or two calls that share a folder grant. No test covers those last two.
+
 ## 2026-12-23 - An empty folder counts as access, and build 125 on both Macs
 
 **Fixed**: on home-server, Voice Memos stayed "Missing" after its folder was chosen. The app looked for a readable database, and a Mac where Voice Memos was never opened has none, so it refused the folder and stored no bookmark. A folder that can be listed and has no library now counts as access, in Voicemail and Phone too. Their tools say that the Mac has no library yet instead of returning nothing.

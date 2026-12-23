@@ -232,7 +232,7 @@ enum MobileTools {
                 ),
                 tool(
                     "contacts_update",
-                    "Update a contact on the iPhone or iPad. Only provide values for properties that need to be changed. Needs iMCP+ on the iPhone or iPad to be reachable.",
+                    "Update a contact on the iPhone or iPad. Only provide values for properties that need to be changed. When several phone numbers, emails or postal addresses have one label, give that label a list of all the values it should have. Needs iMCP+ on the iPhone or iPad to be reachable.",
                     contactProperties.merging([
                         "identifier": .string(description: "Unique identifier of the contact to update")
                     ]) { _, new in new },

@@ -132,6 +132,13 @@ final class NotesWriteTests: XCTestCase {
         XCTAssertEqual(html("> quoted **text**"), "<div>&gt; quoted <b>text</b></div>")
     }
 
+    /// An escaped pipe at the end of a row is text, not the end of its last cell (#138).
+    func testARowThatEndsInAnEscapedPipeKeepsItsLastCell() {
+        let table = html("a | b\n--|--\n1 | x\\|\n| 2 | y\\| |")
+        XCTAssertTrue(table.contains("<td>1</td><td>x|</td>"), table)
+        XCTAssertTrue(table.contains("<td>2</td><td>y|</td>"), table)
+    }
+
     func testTables() {
         // A short row is not padded to the header's width.
         XCTAssertEqual(

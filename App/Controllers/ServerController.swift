@@ -428,8 +428,7 @@ final class ServerController: ObservableObject {
     // MARK: - AppStorage for Disabled Tools
     @AppStorage("disabledTools") private var disabledToolsData = Data()
     private var disabledToolsGeneration = 0
-    private var cachedDisabledToolsData: Data?
-    private var cachedDisabledTools: Set<String> = []
+    private var cachedDisabledTools: (data: Data, tools: DisabledTools)?
     private var remoteEndpointUpdateTask: Task<Void, Never>?
 
     // MARK: - Remote Access
@@ -551,37 +550,26 @@ final class ServerController: ObservableObject {
     }
 
     // MARK: - Disabled Tools Management
-    var disabledTools: Set<String> {
+    var disabledTools: DisabledTools {
         get {
-            guard !disabledToolsData.isEmpty else { return [] }
-            if cachedDisabledToolsData == disabledToolsData {
-                return cachedDisabledTools
+            if let cached = cachedDisabledTools, cached.data == disabledToolsData { return cached.tools }
+            // `disabledToolsData` is empty for a stored value that isn't data, so read what is there.
+            let tools = DisabledTools(stored: UserDefaults.standard.object(forKey: DisabledTools.key))
+            if !tools.isReadable {
+                log.error("Couldn't read which tools are turned off, so every tool is off until one is turned on")
             }
-            do {
-                let decoded = try JSONDecoder().decode(Set<String>.self, from: disabledToolsData)
-                cachedDisabledToolsData = disabledToolsData
-                cachedDisabledTools = decoded
-                return decoded
-            } catch {
-                log.error(
-                    "Couldn't decode the disabled tools, so every tool reads as enabled: \(error.localizedDescription, privacy: .private)"
-                )
-                return []
-            }
+            cachedDisabledTools = (disabledToolsData, tools)
+            return tools
         }
         set {
             objectWillChange.send()
             do {
-                disabledToolsData = try JSONEncoder().encode(newValue)
-                cachedDisabledToolsData = disabledToolsData
-                cachedDisabledTools = newValue
+                disabledToolsData = try JSONEncoder().encode(newValue.names)
+                cachedDisabledTools = (disabledToolsData, newValue)
             } catch {
                 log.error(
                     "Couldn't encode the disabled tools, so they won't persist: \(error.localizedDescription, privacy: .private)"
                 )
-                disabledToolsData = Data()
-                cachedDisabledToolsData = nil
-                cachedDisabledTools = []
             }
             disabledToolsGeneration += 1
             let generation = disabledToolsGeneration
@@ -595,11 +583,7 @@ final class ServerController: ObservableObject {
 
     func setTool(_ name: String, enabled: Bool) {
         var tools = disabledTools
-        if enabled {
-            tools.remove(name)
-        } else {
-            tools.insert(name)
-        }
+        tools.set(name, enabled: enabled, allNames: Set(allTools.map(\.name)))
         disabledTools = tools
     }
 
@@ -2067,7 +2051,7 @@ actor ServerNetworkManager {
 
     private let services = ServiceRegistry.services
     private var serviceBindings: [String: Binding<Bool>] = [:]
-    private var disabledTools: Set<String> = []
+    private var disabledTools = DisabledTools()
     private var disabledToolsLastGeneration = -1
 
     private var remoteAccessIfStarted: RemoteAccessServer?
@@ -3239,7 +3223,7 @@ actor ServerNetworkManager {
     }
 
     // Update the disabled tool set, discarding out-of-order deliveries.
-    func updateDisabledTools(_ newDisabledTools: Set<String>, generation: Int) async {
+    func updateDisabledTools(_ newDisabledTools: DisabledTools, generation: Int) async {
         guard generation > disabledToolsLastGeneration else { return }
         disabledToolsLastGeneration = generation
 

@@ -21,14 +21,14 @@ final class ContactsTests: XCTestCase {
     }
 
     /// Contacts.app rewrites only what the call really changed, so a value that is ignored leaves the card alone.
-    func testOnlyEditedPropertiesAreSaved() {
+    func testOnlyEditedPropertiesAreSaved() throws {
         let contact = CNMutableContact()
         let address = CNMutablePostalAddress()
         address.city = "Montpelier"
         address.subLocality = "Downtown"
         contact.postalAddresses = [CNLabeledValue(label: CNLabelHome, value: address)]
 
-        let edited = contact.populate(from: [
+        let edited = try contact.populate(from: [
             "identifier": "id",
             "jobTitle": "Editor",
             "familyName": 3,
@@ -46,7 +46,7 @@ final class ContactsTests: XCTestCase {
         XCTAssertEqual(flags, [false, false, false, true, true, false, false, false])
     }
 
-    func testUpdatingOneLabelKeepsTheOthers() {
+    func testUpdatingOneLabelKeepsTheOthers() throws {
         let contact = CNMutableContact()
         contact.phoneNumbers = [
             CNLabeledValue(label: CNLabelPhoneNumberiPhone, value: CNPhoneNumber(stringValue: "+1-202-555-0100")),
@@ -54,7 +54,7 @@ final class ContactsTests: XCTestCase {
         ]
         contact.emailAddresses = [CNLabeledValue(label: CNLabelHome, value: "a@example.com")]
 
-        let edited = contact.populate(from: [
+        let edited = try contact.populate(from: [
             "phoneNumbers": ["work": "+1-202-555-0199", "mobile": "+1-202-555-0102"],
             "emailAddresses": ["home": 3],
         ])
@@ -65,9 +65,34 @@ final class ContactsTests: XCTestCase {
         )
         XCTAssertEqual(contact.phoneNumbers[1].value.stringValue, "+1-202-555-0199")
 
-        _ = contact.populate(from: ["phoneNumbers": ["iPhone": ""], "emailAddresses": ["home": "b@example.com"]])
+        _ = try contact.populate(from: ["phoneNumbers": ["iPhone": ""], "emailAddresses": ["home": "b@example.com"]])
         XCTAssertEqual(contact.phoneNumbers.map(\.label), [CNLabelWork, CNLabelPhoneNumberMobile])
         XCTAssertEqual(contact.emailAddresses.map { $0.value as String }, ["b@example.com"])
+    }
+
+    /// One value for a label that two entries have would delete one of them unasked (#138).
+    func testSeveralEntriesWithOneLabelAreKept() throws {
+        let contact = CNMutableContact()
+        func numbers() -> [String] { contact.phoneNumbers.map(\.value.stringValue) }
+        try contact.populate(from: ["phoneNumbers": ["work": ["+1-202-555-0100", "+1-202-555-0101"], "home": "1"]])
+        XCTAssertEqual(contact.phoneNumbers.map(\.label), [CNLabelHome, CNLabelWork, CNLabelWork])
+
+        XCTAssertThrowsError(try contact.populate(from: ["phoneNumbers": ["work": "+1-202-555-0199"]])) { error in
+            XCTAssertEqual(
+                error as? ContactLabelError,
+                .shared(label: "work", values: ["+1-202-555-0100", "+1-202-555-0101"])
+            )
+        }
+        XCTAssertEqual(numbers(), ["1", "+1-202-555-0100", "+1-202-555-0101"])
+
+        try contact.populate(from: ["phoneNumbers": ["work": ["+1-202-555-0101", "+1-202-555-0199"]]])
+        XCTAssertEqual(numbers(), ["1", "+1-202-555-0101", "+1-202-555-0199"])
+        // A list with a value of the wrong type changes nothing, and an empty value removes the label.
+        XCTAssertEqual(try contact.populate(from: ["phoneNumbers": ["work": ["2", 3]]]), [])
+        XCTAssertEqual(numbers().count, 3)
+        try contact.populate(from: ["phoneNumbers": ["work": ""]])
+        XCTAssertEqual(numbers(), ["1"])
+        XCTAssertThrowsError(try contact.populate(from: ["phoneNumbers": ["Work": "2", "work": "3"]]))
     }
 
     /// An update waits for the one before it, including the part that Contacts.app saves.

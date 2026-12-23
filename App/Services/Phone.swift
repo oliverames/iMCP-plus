@@ -330,12 +330,23 @@ final class PhoneService: NSObject, Service, NSOpenSavePanelDelegate {
         }
 
         var isStale = false
-        return try URL(
+        let url = try URL(
             resolvingBookmarkData: bookmarkData,
             options: .withSecurityScope,
             relativeTo: nil,
             bookmarkDataIsStale: &isStale
         )
+        if isStale {
+            // A stale bookmark still resolves, but it must be recreated and stored again.
+            // If that fails, this resolution still works, so keep it and retry next time.
+            log.debug("Renewing the stale call history bookmark")
+            do {
+                try withSecurityScopedAccess(url, storeBookmark)
+            } catch {
+                log.error("Failed to renew the call history bookmark: \(error.localizedDescription)")
+            }
+        }
+        return url
     }
 
     private func withSecurityScopedAccess<T>(_ url: URL, _ operation: (URL) throws -> T) throws -> T {
@@ -347,20 +358,29 @@ final class PhoneService: NSObject, Service, NSOpenSavePanelDelegate {
         return try operation(url)
     }
 
+    /// Runs an operation on the store inside the grant for the bookmarked folder,
+    /// or at the default path when no folder is bookmarked.
+    ///
+    /// The bookmark comes first: while another call holds the grant, the default path is readable too,
+    /// but it stops being readable when that call ends, so each call holds a grant of its own.
     private func withDatabase<T>(_ operation: (CallHistoryDatabase) throws -> T) throws -> T {
-        if canAccessDatabaseAtDefaultPath {
-            return try read(at: callHistoryDatabasePath, operation)
-        }
-
-        let grant = try resolveBookmarkedGrant()
-        guard case .directory = grant else {
+        let grant = Result { try resolveBookmarkedGrant() }
+        guard case .success(.directory) = grant else {
+            // A grant on the file alone doesn't let the folder be listed, so this access is the app's own.
+            if FileManager.default.canList(URL(fileURLWithPath: callHistoryDirectoryPath)),
+                canAccessDatabaseAtDefaultPath
+            {
+                return try read(at: callHistoryDatabasePath, operation)
+            }
+            _ = try grant.get()
             throw DatabaseAccessError.insufficientGrant
         }
+        let directory = try grant.get()
 
         // The grant must stay open until the last read:
         // SQLite opens the write-ahead log lazily on the first statement.
-        return try withSecurityScopedAccess(grant.url) { _ in
-            try read(at: grant.databaseURL.path, operation)
+        return try withSecurityScopedAccess(directory.url) { _ in
+            try read(at: directory.databaseURL.path, operation)
         }
     }
 

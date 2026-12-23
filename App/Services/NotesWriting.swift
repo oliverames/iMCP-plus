@@ -607,7 +607,9 @@ enum NotesMarkdown {
             var cells: [String] = []
             var current = ""
             var escaped = false
+            var endsWithPipe = false
             for character in row.trimmingCharacters(in: .whitespaces) {
+                endsWithPipe = character == "|" && !escaped
                 if escaped {
                     current.append(character == "|" ? "|" : "\\\(character)")
                     escaped = false
@@ -625,7 +627,8 @@ enum NotesMarkdown {
 
             // A leading or trailing pipe adds an empty cell that isn't one.
             if row.trimmingCharacters(in: .whitespaces).hasPrefix("|") { cells.removeFirst() }
-            if row.trimmingCharacters(in: .whitespaces).hasSuffix("|"), !cells.isEmpty { cells.removeLast() }
+            // An escaped pipe at the end is text, so it closes nothing.
+            if endsWithPipe, !cells.isEmpty { cells.removeLast() }
             return cells.map { $0.trimmingCharacters(in: .whitespaces) }
         }
 

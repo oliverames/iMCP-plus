@@ -844,7 +844,7 @@ final class RemindersService: Service {
             change()
 
             // Save the reminder
-            try self.eventStore.save(reminder, commit: true)
+            try self.forgettingOnFailure { try self.eventStore.save(reminder, commit: true) }
 
             var created = try self.payload(for: reminder)
             if let listNotFound {
@@ -1439,7 +1439,7 @@ final class RemindersService: Service {
             if let color { list.cgColor = color }
 
             if let replay = try self.reserveJournal(journal) { return replay }
-            try self.eventStore.saveCalendar(list, commit: true)
+            try self.forgettingOnFailure { try self.eventStore.saveCalendar(list, commit: true) }
 
             // A list that a client just created is shared, so the client can use it,
             // even while new lists are otherwise hidden.
@@ -1466,7 +1466,7 @@ final class RemindersService: Service {
                     list: list,
                     done: "The list \"\(list.title)\" was created",
                     rollback: {
-                        try self.eventStore.removeCalendar(list, commit: true)
+                        try self.forgettingOnFailure { try self.eventStore.removeCalendar(list, commit: true) }
                         return "The list \"\(list.title)\" that was just created was deleted again"
                     }
                 )
@@ -1602,7 +1602,7 @@ final class RemindersService: Service {
             let colorHex = Self.hex(of: list)
             let reminders = try await self.fetch(self.eventStore.predicateForReminders(in: [list]))
             let open = reminders.filter { !$0.isCompleted }.count
-            try self.eventStore.removeCalendar(list, commit: true)
+            try self.forgettingOnFailure { try self.eventStore.removeCalendar(list, commit: true) }
 
             return Value.object([
                 "deleted": .bool(true),
@@ -4945,7 +4945,7 @@ final class RemindersService: Service {
                 reminder.title = item.ekArguments["title"]?.stringValue ?? ""
                 reminder.calendar = eventStore.calendar(withIdentifier: item.listID)
                 try await apply(item.ekArguments, to: reminder)
-                try eventStore.save(reminder, commit: true)
+                try self.forgettingOnFailure { try self.eventStore.save(reminder, commit: true) }
                 let payload = try self.payload(for: reminder)
                 let finished = await finishPrivateFields(item.fields, reminder: reminder, into: payload)
                 createdIds.append(reminder.calendarItemIdentifier)
@@ -5211,9 +5211,35 @@ final class RemindersService: Service {
         return .object(fields)
     }
 
+    /// Runs a change that adds a new reminder or list, or deletes a list, and drops it from the shared store
+    /// when it fails, so that a later save doesn't make it after all.
+    ///
+    /// `rollback()` undoes only edits to an object that was saved before, so this resets the whole store.
+    /// An object that another call holds is invalid after that, and saving it fails.
+    private func forgettingOnFailure(_ change: () throws -> Void) throws {
+        do {
+            try change()
+        } catch {
+            eventStore.reset()
+            throw error
+        }
+    }
+
     /// Local wall-clock text for a due date: a bare date for an all-day
     /// reminder, date and time for a timed one.
-    private static func dueString(_ components: DateComponents) -> String? {
+    ///
+    /// A timed one can be stored in another time zone, so it is converted to the Mac's.
+    static func dueString(_ components: DateComponents, timeZone: TimeZone = .current) -> String? {
+        var components = components
+        if components.hour != nil, let stored = components.timeZone ?? components.calendar?.timeZone,
+            stored != timeZone
+        {
+            var local = components.calendar ?? Calendar(identifier: .gregorian)
+            local.timeZone = timeZone
+            if let date = RemindersQuery.Views.dueDate(of: components, calendar: local) {
+                components = local.dateComponents([.year, .month, .day, .hour, .minute], from: date)
+            }
+        }
         guard let year = components.year, let month = components.month, let day = components.day
         else { return nil }
         let date = String(format: "%04d-%02d-%02d", year, month, day)

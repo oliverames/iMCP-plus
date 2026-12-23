@@ -24,6 +24,21 @@ private let contactKeys =
         CNContactRelationsKey,
     ] as [CNKeyDescriptor]
 
+/// One value for a label, or a list when several entries have it.
+private func oneOrMore(_ schema: JSONSchema) -> JSONSchema {
+    .anyOf([schema, .array(items: schema)])
+}
+
+private let postalAddressSchema: JSONSchema = .object(
+    properties: [
+        "street": .string(),
+        "city": .string(),
+        "state": .string(),
+        "postalCode": .string(),
+        "country": .string(),
+    ]
+)
+
 private let contactProperties: OrderedDictionary<String, JSONSchema> = [
     "givenName": .string(),
     "familyName": .string(),
@@ -31,39 +46,23 @@ private let contactProperties: OrderedDictionary<String, JSONSchema> = [
     "jobTitle": .string(),
     "phoneNumbers": .object(
         properties: [
-            "mobile": .string(),
-            "work": .string(),
-            "home": .string(),
+            "mobile": oneOrMore(.string()),
+            "work": oneOrMore(.string()),
+            "home": oneOrMore(.string()),
         ],
         additionalProperties: true
     ),
     "emailAddresses": .object(
         properties: [
-            "work": .string(),
-            "home": .string(),
+            "work": oneOrMore(.string()),
+            "home": oneOrMore(.string()),
         ],
         additionalProperties: true
     ),
     "postalAddresses": .object(
         properties: [
-            "work": .object(
-                properties: [
-                    "street": .string(),
-                    "city": .string(),
-                    "state": .string(),
-                    "postalCode": .string(),
-                    "country": .string(),
-                ]
-            ),
-            "home": .object(
-                properties: [
-                    "street": .string(),
-                    "city": .string(),
-                    "state": .string(),
-                    "postalCode": .string(),
-                    "country": .string(),
-                ]
-            ),
+            "work": oneOrMore(postalAddressSchema),
+            "home": oneOrMore(postalAddressSchema),
         ],
         additionalProperties: true
     ),
@@ -334,7 +333,7 @@ final class ContactsService: Service {
         Tool(
             name: "contacts_update",
             description:
-                "Update an existing contact and return its Person or Organization card. Supply only the properties to change. A phone number, email or postal address replaces every one with the same label and leaves other labels alone; an empty string, or an empty object for a postal address, removes that label. Reading or changing contact notes is not supported.",
+                "Update an existing contact and return its Person or Organization card. Supply only the properties to change. A phone number, email or postal address replaces the one with the same label and leaves other labels alone. When several have the label, give a list of all the values it should have; a single value is refused, and the error lists the current ones. An empty string, or an empty object for a postal address, removes that label. Reading or changing contact notes is not supported.",
             inputSchema: .object(
                 properties: ([
                     "identifier": .string(
@@ -388,7 +387,7 @@ final class ContactsService: Service {
                         )
                     }
 
-                    let edited = updatedContact.populate(from: arguments)
+                    let edited = try updatedContact.populate(from: arguments)
 
                     let saveRequest = CNSaveRequest()
                     saveRequest.update(updatedContact)
@@ -412,7 +411,7 @@ final class ContactsService: Service {
         Tool(
             name: "contacts_create",
             description:
-                "Create a new contact with the specified information.",
+                "Create a new contact with the specified information. For several phone numbers, emails or postal addresses with one label, give the label a list.",
             inputSchema: .object(
                 properties: contactProperties,
                 required: ["givenName"]
@@ -425,7 +424,7 @@ final class ContactsService: Service {
         ) { arguments in
             return try await self.runContactStore {
                 let newContact = CNMutableContact()
-                newContact.populate(from: arguments)
+                try newContact.populate(from: arguments)
 
                 if newContact.givenName.isEmpty {
                     throw NSError(

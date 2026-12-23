@@ -727,6 +727,46 @@ final class RemindersQueryTests: XCTestCase {
         XCTAssertTrue(RemindersQuery.isDeleteDisabled(defaults: defaults))
     }
 
+    /// Nobody knows which tools an unreadable value turned off, so all of them are (#138).
+    func testUnreadableToolSwitchesTurnEveryToolOff() throws {
+        XCTAssertFalse(DisabledTools(stored: nil).contains("reminders_delete"))
+        XCTAssertFalse(DisabledTools(stored: Data()).contains("reminders_delete"))
+        let kept = DisabledTools(stored: try JSONEncoder().encode(["reminders_delete"]))
+        XCTAssertTrue(kept.contains("reminders_delete"))
+        XCTAssertFalse(kept.contains("reminders_get"))
+
+        for unreadable in [Data("nonsense".utf8), "text"] as [Any] {
+            var tools = DisabledTools(stored: unreadable)
+            XCTAssertTrue(tools.contains("reminders_delete"))
+            // Turning one on in Settings leaves the others off, by name.
+            tools.set("a", enabled: true, allNames: ["a", "b", "c"])
+            XCTAssertEqual(tools, DisabledTools(["b", "c"]))
+        }
+
+        let defaults = try XCTUnwrap(TestDefaults.suite(named: "RemindersQueryTests.\(UUID().uuidString)"))
+        defaults.set(Data("nonsense".utf8), forKey: DisabledTools.key)
+        XCTAssertTrue(RemindersQuery.isDeleteDisabled(defaults: defaults))
+    }
+
+    /// `dueDate` is in the Mac's time, whatever zone the reminder was saved in (#138).
+    func testADueTimeFromAnotherTimeZoneIsShownInTheMacsTime() throws {
+        let newYork = try XCTUnwrap(TimeZone(identifier: "America/New_York"))
+        let losAngeles = try XCTUnwrap(TimeZone(identifier: "America/Los_Angeles"))
+        var due = DateComponents(timeZone: losAngeles, year: 2026, month: 12, day: 23, hour: 22, minute: 30)
+        XCTAssertEqual(RemindersService.dueString(due, timeZone: newYork), "2026-12-24T01:30:00")
+        XCTAssertEqual(RemindersService.dueString(due, timeZone: losAngeles), "2026-12-23T22:30:00")
+        // EventKit can give a calendar in one zone with components in another; the components' own zone counts.
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = newYork
+        due.calendar = calendar
+        XCTAssertEqual(RemindersService.dueString(due, timeZone: newYork), "2026-12-24T01:30:00")
+        // One without a zone floats, and an all-day one is the same day everywhere.
+        let floating = DateComponents(year: 2026, month: 12, day: 23, hour: 9)
+        XCTAssertEqual(RemindersService.dueString(floating, timeZone: newYork), "2026-12-23T09:00:00")
+        let allDay = DateComponents(timeZone: losAngeles, year: 2026, month: 12, day: 23)
+        XCTAssertEqual(RemindersService.dueString(allDay, timeZone: newYork), "2026-12-23")
+    }
+
     /// The guard has to sit in the tool, not only in the settings helper: a
     /// caller that reaches `reminders_delete_batch` must be refused before any
     /// reminder is fetched.

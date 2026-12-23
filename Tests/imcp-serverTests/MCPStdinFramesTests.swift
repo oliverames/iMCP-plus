@@ -33,6 +33,13 @@ final class MCPStdinFramesTests: XCTestCase {
         XCTAssertEqual(try frames.append(Data([0x0A])), [input + Data([0x0A])])
     }
 
+    func testAMessageThatStartsMidReadIsFinishedByTheNext() throws {
+        var frames = MCPStdinFrames()
+        XCTAssertEqual(try frames.append(Data("{1}\n\n{2}\n{3".utf8)), [Data("{1}\n".utf8), Data("{2}\n".utf8)])
+        XCTAssertEqual(try frames.append(Data("}\n{4".utf8)), [Data("{3}\n".utf8)])
+        XCTAssertEqual(try frames.append(Data("}\n".utf8)), [Data("{4}\n".utf8)])
+    }
+
     func testOversizedUnterminatedFrameFailsClosed() {
         var frames = MCPStdinFrames()
         XCTAssertThrowsError(try frames.append(Data(repeating: 0x61, count: MCPStdinFrames.maximumFrameBytes + 1)))

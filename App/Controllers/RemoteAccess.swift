@@ -1372,7 +1372,7 @@ actor RemoteAccessServer {
         from peer: TailnetPeer
     ) {
         log.info(
-            "Remote request from \(peer.deviceName, privacy: .public): \(request.logName, privacy: .public), token \(request.header(HTTPHeaderName.authorization) == nil ? "none" : "set", privacy: .public), accept \(request.header("Accept") ?? "-", privacy: .public) -> \(response.statusCode)"
+            "Remote request from \(peer.deviceName, privacy: .public): \(request.logName, privacy: .public), token \(request.header(HTTPHeaderName.authorization) == nil ? "none" : "set", privacy: .public), accept \(request.header("Accept") ?? "-", privacy: .private) -> \(response.statusCode)"
         )
     }
 
@@ -2464,13 +2464,28 @@ private struct HandshakeWire: MobileFrameWire {
 // MARK: - HTTP connection
 
 extension HTTPRequestMessage {
+    private static let httpMethods: Set<String> = ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"]
+
+    private static let rpcMethods: Set<String> = [
+        "initialize", "ping", "server/discover", "completion/complete", "logging/setLevel",
+        "tools/list", "tools/call", "prompts/list", "prompts/get",
+        "resources/list", "resources/read", "resources/templates/list",
+        "resources/subscribe", "resources/unsubscribe", "subscriptions/listen",
+        "notifications/initialized", "notifications/cancelled", "notifications/progress",
+        "notifications/roots/list_changed",
+    ]
+
     /// The request in a log line: its method, path, JSON-RPC method and a short hash of its session,
     /// which matches the lines of one session without giving the session's ID away.
+    ///
+    /// The log keeps this as public text and anyone can send a request, so it only has names from fixed lists.
+    /// Anything else that the client sent is "other".
     var logName: String {
-        var name = "\(method) \(path)"
+        let isKnownPath =
+            path == "/mcp" || OAuthEndpoints.handles(path: path) || PublicSite.handles(path: path)
+        var name = "\(Self.httpMethods.contains(method) ? method : "other") \(isKnownPath ? path : "other path")"
         if let rpc = (try? JSONSerialization.jsonObject(with: body) as? [String: Any])?["method"] as? String {
-            // Anyone can send this, so it can't start a new line in the log.
-            name += " \(rpc.prefix(64).filter { !$0.isNewline })"
+            name += " \(Self.rpcMethods.contains(rpc) ? rpc : "other method")"
         }
         guard let session = header(HTTPHeaderName.sessionID) else { return "\(name), no session" }
         let hash = SHA256.hash(data: Data(session.utf8)).prefix(4).map { String(format: "%02x", $0) }.joined()

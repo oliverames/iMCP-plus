@@ -22,6 +22,15 @@ final class RemindersMigrationTests: XCTestCase {
         XCTAssertEqual(try off(in: defaults), ["remctl_get_list", "reminders_sharees"])
     }
 
+    /// Writing over switches that can't be read would turn on every tool that was off (#138).
+    func testUnreadableSwitchesAreLeftAlone() throws {
+        let defaults = try defaults(off: [])
+        let unreadable = Data("nonsense".utf8)
+        defaults.set(unreadable, forKey: RemindersMigration.disabledToolsKey)
+        XCTAssertEqual(RemindersMigration.migrate(defaults: defaults), [])
+        XCTAssertEqual(defaults.data(forKey: RemindersMigration.disabledToolsKey), unreadable)
+    }
+
     func testTheCommandToolsGovernPinningAndTheListIcons() throws {
         let run = try defaults(off: ["remctl_run"])
         RemindersMigration.migrate(defaults: run)

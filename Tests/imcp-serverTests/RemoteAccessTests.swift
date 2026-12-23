@@ -2493,7 +2493,20 @@ final class RemoteAccessAuthorizationTests: XCTestCase {
         let notice = HTTPServerConnection.cutReplyNotice(for: call, delivered: false, after: .seconds(1)) ?? ""
         XCTAssertTrue(notice.contains("tools/call"), notice)
         XCTAssertFalse(notice.contains("session-1"), notice)
-        XCTAssertFalse(message("POST", #"{"id":1,"method":"ping\nforged"}"#).logName.contains("\n"))
+    }
+
+    /// The log keeps these lines as public text, so nothing that a client makes up may be in one (#138).
+    func testALoggedRequestNamesOnlyWhatIsKnown() {
+        func logName(_ method: String, _ path: String, _ body: String = "") -> String {
+            HTTPRequestMessage(method: method, path: path, headers: [:], body: Data(body.utf8), keepAlive: true)
+                .logName
+        }
+        XCTAssertEqual(logName("POST", "/mcp", #"{"method":"tools/call"}"#), "POST /mcp tools/call, no session")
+        XCTAssertEqual(logName("GET", "/authorize"), "GET /authorize, no session")
+        XCTAssertEqual(
+            logName("SECRET", "/reset/secret", #"{"method":"ping\nsecret"}"#),
+            "other other path other method, no session"
+        )
     }
 
     func testFunnelConnectionClosesWhenTheRequestTakesTooLong() async throws {

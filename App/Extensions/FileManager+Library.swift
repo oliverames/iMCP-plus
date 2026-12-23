@@ -11,6 +11,11 @@ extension FileManager {
             || hasNoLibrary(in: directory, database: name)
     }
 
+    /// Whether the contents of a folder can be listed.
+    func canList(_ directory: URL) -> Bool {
+        (try? contentsOfDirectory(atPath: directory.path)) != nil
+    }
+
     /// Whether a folder can be listed and has no library in it.
     func hasNoLibrary(in directory: URL, database name: String) -> Bool {
         guard let names = try? contentsOfDirectory(atPath: directory.path) else { return false }

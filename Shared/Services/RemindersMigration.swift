@@ -1,5 +1,47 @@
 import Foundation
 
+/// The tools that the user turned off in Settings, as they are stored: a JSON set of names.
+///
+/// When the stored value can't be read, nobody knows which ones those were, so every tool counts as off
+/// until the user turns one on again.
+struct DisabledTools: Equatable, Sendable {
+    static let key = "disabledTools"
+
+    private(set) var names: Set<String>
+    private(set) var isReadable = true
+
+    init(_ names: Set<String> = []) {
+        self.names = names
+    }
+
+    /// `stored` is the value in `UserDefaults`, or nil when there is none, which means that every tool is on.
+    init(stored: Any?) {
+        guard let stored else {
+            self.init()
+            return
+        }
+        guard let data = stored as? Data else {
+            self.init()
+            isReadable = false
+            return
+        }
+        // Older versions stored empty data for no names.
+        let decoded = data.isEmpty ? [] : try? JSONDecoder().decode(Set<String>.self, from: data)
+        self.init(decoded ?? [])
+        isReadable = decoded != nil
+    }
+
+    func contains(_ name: String) -> Bool {
+        !isReadable || names.contains(name)
+    }
+
+    /// Turns a tool on or off. `allNames` are the tools that stay off when the stored value couldn't be read.
+    mutating func set(_ name: String, enabled: Bool, allNames: @autoclosure () -> Set<String>) {
+        if !isReadable { self = DisabledTools(allNames()) }
+        if enabled { names.remove(name) } else { names.insert(name) }
+    }
+}
+
 /// The one-time move of per-tool switches that goes with each step of replacing the Reminders engine.
 ///
 /// A person who switched an engine tool off meant that kind of access to stay off. When a new native tool takes over
@@ -11,7 +53,7 @@ enum RemindersMigration {
     /// The text of the note that Settings shows, as a list of lines, until the person dismisses it.
     static let noteKey = "remindersSwitchMigrationNote"
     /// The per-tool switches, as `ServerController` stores them: a JSON set of the names that are off.
-    static let disabledToolsKey = "disabledTools"
+    static let disabledToolsKey = DisabledTools.key
 
     /// An engine tool and the native tools that are new in a step and take over what it did.
     struct Step: Equatable {
@@ -93,9 +135,10 @@ enum RemindersMigration {
     static func migrate(defaults: UserDefaults = .standard) -> [Move] {
         let version = defaults.integer(forKey: versionKey)
         guard version < latest else { return [] }
-        let stored =
-            defaults.data(forKey: disabledToolsKey)
-            .flatMap { try? JSONDecoder().decode(Set<String>.self, from: $0) } ?? []
+        let current = DisabledTools(stored: defaults.object(forKey: disabledToolsKey))
+        // Every tool is off while the switches can't be read. Writing over them would turn the rest on.
+        guard current.isReadable else { return [] }
+        let stored = current.names
         let outcome = apply(from: version, to: stored)
         if outcome.disabled != stored, let data = try? JSONEncoder().encode(outcome.disabled) {
             defaults.set(data, forKey: disabledToolsKey)

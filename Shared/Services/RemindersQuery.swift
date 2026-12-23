@@ -602,12 +602,7 @@ enum RemindersQuery {
     /// other tool's switch: completing a reminder is an update, and renaming a
     /// list is a list rename.
     static func isToolDisabled(_ tool: String, defaults: UserDefaults = .standard) -> Bool {
-        guard let data = defaults.data(forKey: "disabledTools"),
-            let disabled = try? JSONDecoder().decode(Set<String>.self, from: data)
-        else {
-            return false
-        }
-        return disabled.contains(tool)
+        DisabledTools(stored: defaults.object(forKey: DisabledTools.key)).contains(tool)
     }
 
     /// True when the user has disabled `reminders_delete` in Settings.
@@ -785,9 +780,8 @@ enum RemindersQuery {
             var effective = calendar
             if let stored = components.calendar {
                 effective = stored
-            } else if let timeZone = components.timeZone {
-                effective.timeZone = timeZone
             }
+            if let timeZone = components.timeZone { effective.timeZone = timeZone }
             components.calendar = effective
             components.timeZone = effective.timeZone
             if components.hour == nil { components.hour = 0 }

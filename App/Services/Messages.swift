@@ -1652,12 +1652,23 @@ final class MessageService: NSObject, Service, NSOpenSavePanelDelegate {
         }
 
         var isStale = false
-        return try URL(
+        let url = try URL(
             resolvingBookmarkData: bookmarkData,
             options: .withSecurityScope,
             relativeTo: nil,
             bookmarkDataIsStale: &isStale
         )
+        if isStale {
+            // A stale bookmark still resolves, but it must be recreated and stored again.
+            // If that fails, this resolution still works, so keep it and retry next time.
+            log.debug("Renewing the stale Messages folder bookmark")
+            do {
+                try withSecurityScopedAccess(url, storeBookmark)
+            } catch {
+                log.error("Failed to renew the Messages folder bookmark: \(error.localizedDescription)")
+            }
+        }
+        return url
     }
 
     /// What the stored bookmark grants access to.
@@ -1717,8 +1728,19 @@ final class MessageService: NSObject, Service, NSOpenSavePanelDelegate {
         }
     }
 
+    /// Opens the database inside the grant for the bookmarked folder, or at the default path without one.
+    ///
+    /// The bookmark comes first: while another call holds the grant, the default path is readable too,
+    /// but it stops being readable when that call ends, so each call holds a grant of its own.
     private func openDatabase() throws -> DatabaseAccess {
-        if canAccessDatabaseAtDefaultPath {
+        let resolved = Result { try resolveBookmarkedGrant() }
+        var hasFolderGrant = false
+        if case .success(.directory) = resolved { hasFolderGrant = true }
+        // A grant on chat.db alone doesn't let the folder be listed, so this access is the app's own,
+        // and it reaches the write-ahead log that such a grant can't.
+        if !hasFolderGrant, FileManager.default.canList(URL(fileURLWithPath: messagesDirectoryPath)),
+            canAccessDatabaseAtDefaultPath
+        {
             return DatabaseAccess(
                 database: try iMessage.Database(path: messagesDatabasePath),
                 path: messagesDatabasePath,
@@ -1726,7 +1748,7 @@ final class MessageService: NSObject, Service, NSOpenSavePanelDelegate {
             )
         }
 
-        let grant = try resolveBookmarkedGrant()
+        let grant = try resolved.get()
         guard grant.url.startAccessingSecurityScopedResource() else {
             log.error("Failed to start accessing security-scoped resource")
             throw DatabaseAccessError.securityScopeAccessFailed
