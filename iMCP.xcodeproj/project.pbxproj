@@ -54,7 +54,9 @@
 		5A1F00000000000000000047 /* ../../Shared/Services/Contacts.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A1F00000000000000000017 /* ../../Shared/Services/Contacts.swift */; };
 		5A1F00000000000000000048 /* ../../Shared/Services/ContactsExtensions.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A1F00000000000000000018 /* ../../Shared/Services/ContactsExtensions.swift */; };
 		5B00000000000000000B0201 /* ../../Shared/VoiceMemos/VoiceMemoWriter.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5B00000000000000000B0101 /* ../../Shared/VoiceMemos/VoiceMemoWriter.swift */; };
+		5B00000000000000000B0401 /* ../../App/Extensions/FileManager+Library.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5B00000000000000000B0301 /* ../../App/Extensions/FileManager+Library.swift */; };
 		5B00000000000000000B0203 /* VoiceMemoWriterTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5B00000000000000000B0103 /* VoiceMemoWriterTests.swift */; };
+		5B00000000000000000B0403 /* LibraryAccessTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5B00000000000000000B0303 /* LibraryAccessTests.swift */; };
 		5C0C7A000000000000000011 /* ../../App/Services/ShortcutRunConfirmation.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5C0C7A000000000000000010 /* ../../App/Services/ShortcutRunConfirmation.swift */; };
 		5C1115000000000000000002 /* ../../App/Controllers/ServerSkills.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5C1115000000000000000001 /* ../../App/Controllers/ServerSkills.swift */; };
 		5C1115000000000000000004 /* ServerSkillsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5C1115000000000000000003 /* ServerSkillsTests.swift */; };
@@ -449,7 +451,9 @@
 		5A1F00000000000000000017 /* ../../Shared/Services/Contacts.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../Shared/Services/Contacts.swift; sourceTree = "<group>"; };
 		5A1F00000000000000000018 /* ../../Shared/Services/ContactsExtensions.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../Shared/Services/ContactsExtensions.swift; sourceTree = "<group>"; };
 		5B00000000000000000B0101 /* ../../Shared/VoiceMemos/VoiceMemoWriter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../Shared/VoiceMemos/VoiceMemoWriter.swift; sourceTree = "<group>"; };
+		5B00000000000000000B0301 /* ../../App/Extensions/FileManager+Library.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "../../App/Extensions/FileManager+Library.swift"; sourceTree = "<group>"; };
 		5B00000000000000000B0103 /* VoiceMemoWriterTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VoiceMemoWriterTests.swift; sourceTree = "<group>"; };
+		5B00000000000000000B0303 /* LibraryAccessTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LibraryAccessTests.swift; sourceTree = "<group>"; };
 		5C0C7A000000000000000010 /* ../../App/Services/ShortcutRunConfirmation.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../App/Services/ShortcutRunConfirmation.swift; sourceTree = "<group>"; };
 		5C1115000000000000000001 /* ../../App/Controllers/ServerSkills.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../App/Controllers/ServerSkills.swift; sourceTree = "<group>"; };
 		5C1115000000000000000003 /* ServerSkillsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ServerSkillsTests.swift; sourceTree = "<group>"; };
@@ -1190,7 +1194,9 @@
 				4D5347000000000000000D11 /* ../../App/Services/MessageDrafts.swift */,
 				4D5347000000000000000012 /* ../../App/Services/MessagesStore.swift */,
 				5B00000000000000000B0101 /* ../../Shared/VoiceMemos/VoiceMemoWriter.swift */,
+				5B00000000000000000B0301 /* ../../App/Extensions/FileManager+Library.swift */,
 				5B00000000000000000B0103 /* VoiceMemoWriterTests.swift */,
+				5B00000000000000000B0303 /* LibraryAccessTests.swift */,
 				4D5347000000000000000014 /* ../../App/Services/MessagesMore.swift */,
 				4D5347000000000000000013 /* MessagesStoreTests.swift */,
 				B13400000000000000000010 /* AppleScriptTests.swift */,
@@ -1903,7 +1909,9 @@
 				4D5347000000000000000D21 /* ../../App/Services/MessageDrafts.swift in Sources */,
 				4D5347000000000000000022 /* ../../App/Services/MessagesStore.swift in Sources */,
 				5B00000000000000000B0201 /* ../../Shared/VoiceMemos/VoiceMemoWriter.swift in Sources */,
+				5B00000000000000000B0401 /* ../../App/Extensions/FileManager+Library.swift in Sources */,
 				5B00000000000000000B0203 /* VoiceMemoWriterTests.swift in Sources */,
+				5B00000000000000000B0403 /* LibraryAccessTests.swift in Sources */,
 				4D5347000000000000000024 /* ../../App/Services/MessagesMore.swift in Sources */,
 				4D5347000000000000000023 /* MessagesStoreTests.swift in Sources */,
 				B13400000000000000000020 /* AppleScriptTests.swift in Sources */,

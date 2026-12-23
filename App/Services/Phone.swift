@@ -233,7 +233,7 @@ final class PhoneService: NSObject, Service, NSOpenSavePanelDelegate {
                 ? DatabaseAccessError.accessNotGranted : DatabaseAccessError.userDeclinedAccess
         }
 
-        guard FileManager.default.isReadableFile(atPath: databaseURL(in: selectedURL).path) else {
+        guard FileManager.default.canAccessLibrary(in: selectedURL, database: callHistoryDatabaseName) else {
             throw DatabaseAccessError.fileNotReadable
         }
 
@@ -264,14 +264,20 @@ final class PhoneService: NSObject, Service, NSOpenSavePanelDelegate {
     }
 
     private var canAccessDatabaseAtDefaultPath: Bool {
-        return FileManager.default.isReadableFile(atPath: callHistoryDatabasePath)
+        return FileManager.default.canAccessLibrary(
+            in: URL(fileURLWithPath: callHistoryDirectoryPath),
+            database: callHistoryDatabaseName
+        )
     }
 
     private var canAccessDatabaseUsingBookmark: Bool {
         do {
             let grant = try resolveBookmarkedGrant()
             return try withSecurityScopedAccess(grant.url) { _ in
-                FileManager.default.isReadableFile(atPath: grant.databaseURL.path)
+                FileManager.default.canAccessLibrary(
+                    in: grant.databaseURL.deletingLastPathComponent(),
+                    database: callHistoryDatabaseName
+                )
             }
         } catch {
             log.error("Error accessing database with bookmark: \(error.localizedDescription)")
@@ -363,6 +369,10 @@ final class PhoneService: NSObject, Service, NSOpenSavePanelDelegate {
     /// and the folder is read-only, it reads the main file alone instead.
     /// Nothing is lost then: without a log, every record is already in the main file.
     private func read<T>(at path: String, _ operation: (CallHistoryDatabase) throws -> T) throws -> T {
+        let directory = URL(fileURLWithPath: path).deletingLastPathComponent()
+        if FileManager.default.hasNoLibrary(in: directory, database: callHistoryDatabaseName) {
+            throw DatabaseAccessError.noLibrary
+        }
         do {
             return try operation(CallHistoryDatabase(path: path, immutable: false))
         } catch let error as SQLiteError where !error.isBusy {
@@ -384,6 +394,8 @@ final class PhoneService: NSObject, Service, NSOpenSavePanelDelegate {
         case accessNotGranted
         case invalidFileSelected
         case fileNotReadable
+        /// The folder is readable, but the Mac has never kept call history in it.
+        case noLibrary
 
         var errorDescription: String? {
             switch self {
@@ -404,6 +416,8 @@ final class PhoneService: NSObject, Service, NSOpenSavePanelDelegate {
                     "Call history database access denied or the selection is not the CallHistoryDB folder"
             case .fileNotReadable:
                 return "The selected folder has no readable \(callHistoryDatabaseName)"
+            case .noLibrary:
+                return "This Mac has no call history yet, so calls can't be read here"
             }
         }
     }

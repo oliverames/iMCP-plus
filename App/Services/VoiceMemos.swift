@@ -347,7 +347,7 @@ final class VoiceMemosService: NSObject, Service, NSOpenSavePanelDelegate {
                 ? RecordingsAccessError.accessNotGranted : RecordingsAccessError.userDeclinedAccess
         }
 
-        guard FileManager.default.isReadableFile(atPath: databaseURL(in: selectedURL).path) else {
+        guard FileManager.default.canAccessLibrary(in: selectedURL, database: databaseFileName) else {
             throw RecordingsAccessError.fileNotReadable
         }
 
@@ -393,14 +393,14 @@ final class VoiceMemosService: NSObject, Service, NSOpenSavePanelDelegate {
     }
 
     private var canAccessStoreAtDefaultPath: Bool {
-        return FileManager.default.isReadableFile(atPath: databaseURL(in: defaultRecordingsDirectory).path)
+        return FileManager.default.canAccessLibrary(in: defaultRecordingsDirectory, database: databaseFileName)
     }
 
     private var canAccessStoreUsingBookmark: Bool {
         do {
             let url = try resolveBookmarkedRecordingsDirectory()
             return try withSecurityScopedAccess(url) { _ in
-                FileManager.default.isReadableFile(atPath: databaseURL(in: url).path)
+                FileManager.default.canAccessLibrary(in: url, database: databaseFileName)
             }
         } catch {
             log.error(
@@ -408,10 +408,6 @@ final class VoiceMemosService: NSObject, Service, NSOpenSavePanelDelegate {
             )
             return false
         }
-    }
-
-    private func databaseURL(in directory: URL) -> URL {
-        return directory.appendingPathComponent(databaseFileName)
     }
 
     private func resolveBookmarkedRecordingsDirectory() throws -> URL {
@@ -574,7 +570,7 @@ final class VoiceMemosService: NSObject, Service, NSOpenSavePanelDelegate {
             switch underlying {
             case .storeNotFound:
                 return
-                    "The selected folder has no Voice Memos library; switch Voice Memos off and on in the iMCP+ menu and select the Recordings folder"
+                    "Voice Memos has no library on this Mac yet, so its recordings can't be read here. Open Voice Memos on the Mac once and let it sync"
             case .storeNotReadable:
                 return
                     "The Voice Memos library or its write-ahead log files cannot be read; switch Voice Memos off and on in the iMCP+ menu to grant the Recordings folder again"

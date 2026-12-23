@@ -23,10 +23,6 @@ final class VoicemailService: NSObject, Service, NSOpenSavePanelDelegate {
         return false
     }
 
-    private static var defaultDatabasePath: String {
-        dataStoreDirectoryPath + "/" + VoicemailStore.databaseFileName
-    }
-
     func activate() async throws {
         log.debug("Starting voicemail service activation")
         try await requestDataStoreAccess()
@@ -272,7 +268,7 @@ final class VoicemailService: NSObject, Service, NSOpenSavePanelDelegate {
                 ? DataStoreAccessError.accessNotGranted : DataStoreAccessError.userDeclinedAccess
         }
 
-        guard FileManager.default.isReadableFile(atPath: databaseURL(in: selectedURL).path) else {
+        guard FileManager.default.canAccessLibrary(in: selectedURL, database: VoicemailStore.databaseFileName) else {
             throw DataStoreAccessError.fileNotReadable
         }
 
@@ -308,14 +304,17 @@ final class VoicemailService: NSObject, Service, NSOpenSavePanelDelegate {
     }
 
     private var canAccessStoreAtDefaultPath: Bool {
-        return FileManager.default.isReadableFile(atPath: VoicemailService.defaultDatabasePath)
+        return FileManager.default.canAccessLibrary(
+            in: URL(fileURLWithPath: dataStoreDirectoryPath),
+            database: VoicemailStore.databaseFileName
+        )
     }
 
     private var canAccessStoreUsingBookmark: Bool {
         do {
             let url = try resolveBookmarkedStoreDirectory()
             return try withSecurityScopedAccess(url) { _ in
-                FileManager.default.isReadableFile(atPath: databaseURL(in: url).path)
+                FileManager.default.canAccessLibrary(in: url, database: VoicemailStore.databaseFileName)
             }
         } catch {
             log.error(
@@ -323,10 +322,6 @@ final class VoicemailService: NSObject, Service, NSOpenSavePanelDelegate {
             )
             return false
         }
-    }
-
-    private func databaseURL(in directory: URL) -> URL {
-        return directory.appendingPathComponent(VoicemailStore.databaseFileName)
     }
 
     private func resolveBookmarkedStoreDirectory() throws -> URL {
@@ -373,7 +368,7 @@ final class VoicemailService: NSObject, Service, NSOpenSavePanelDelegate {
     /// so each call holds a grant of its own.
     private func withStore<T>(_ operation: (VoicemailStore) throws -> T) throws -> T {
         guard UserDefaults.standard.data(forKey: dataStoreBookmarkKey) != nil else {
-            return try operation(VoicemailStore(directoryPath: dataStoreDirectoryPath))
+            return try operation(checkedStore(in: URL(fileURLWithPath: dataStoreDirectoryPath)))
         }
 
         let directory = try resolveBookmarkedStoreDirectory()
@@ -381,8 +376,16 @@ final class VoicemailService: NSObject, Service, NSOpenSavePanelDelegate {
         // The grant must stay open until the last read:
         // SQLite opens the write-ahead log lazily on the first statement.
         return try withSecurityScopedAccess(directory) { url in
-            try operation(VoicemailStore(directoryPath: url.path))
+            try operation(checkedStore(in: url))
         }
+    }
+
+    /// The store in a folder, or an error that says so when the Mac has no voicemail yet.
+    private func checkedStore(in directory: URL) throws -> VoicemailStore {
+        if FileManager.default.hasNoLibrary(in: directory, database: VoicemailStore.databaseFileName) {
+            throw DataStoreAccessError.noLibrary
+        }
+        return VoicemailStore(directoryPath: directory.path)
     }
 
     // MARK: - Errors
@@ -395,6 +398,8 @@ final class VoicemailService: NSObject, Service, NSOpenSavePanelDelegate {
         case accessNotGranted
         case invalidFolderSelected
         case fileNotReadable
+        /// The folder is readable, but the Mac has never kept voicemail in it.
+        case noLibrary
 
         var isDeclined: Bool {
             if case .userDeclinedAccess = self { true } else { false }
@@ -416,6 +421,8 @@ final class VoicemailService: NSObject, Service, NSOpenSavePanelDelegate {
                     "Voicemail store access denied or the selection is not the Data Store folder"
             case .fileNotReadable:
                 return "The selected folder has no readable \(VoicemailStore.databaseFileName)"
+            case .noLibrary:
+                return "This Mac has no voicemail library yet, so voicemails can't be read here"
             }
         }
     }
