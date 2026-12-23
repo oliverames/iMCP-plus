@@ -1,3 +1,9 @@
+## 2026-12-23 - Build 126 on both Macs
+
+**Installed**: build 126 on the MacBook Pro and home-server, from identical copies, with the #137 and #138 fixes below and the fix for a helper that was loaded by hand.
+
+**Checks**: both answer through their tunnels and the hub. On the MacBook Pro, Messages and Phone read through the new build. The Music, Reminders and Contacts fixes haven't been tried live. The helper on home-server is loaded but wasn't running right after the install.
+
 ## 2026-12-23 - The bugs shared with upstream (#137, #138)
 
 **Music (#137)**: a playlist or folder is matched to Apple Music's by its global ID, or by its name and a date added within ten minutes, with one possible match in a complete list. The name alone used to be enough, so songs could go to another playlist. A new playlist gets its ID only once it is checked against the one that Apple Music made, also after a restart. When iMCP+ can't tell, it refuses.
