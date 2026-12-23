@@ -361,7 +361,7 @@ enum MessagesDecoding {
     /// Message text without the placeholders Messages leaves where attachments sit:
     /// U+FFFC, and an attachment guid (`at_0_<UUID>`) alone on its line.
     static func displayText(_ text: String, attachmentGUIDs: Set<String> = []) -> String {
-        text.replacingOccurrences(of: "\u{FFFC}", with: "")
+        withoutPlaceholders(text)
             .split(separator: "\n", omittingEmptySubsequences: false)
             .map(String.init)
             .filter { line in
@@ -370,6 +370,32 @@ enum MessagesDecoding {
             }
             .joined(separator: "\n")
             .trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// Replaces each run of U+FFFC between two pieces of text, with the whitespace around it,
+    /// by a line break or a space, so the words beside an attachment don't run together.
+    private static func withoutPlaceholders(_ text: String) -> String {
+        var result = String.UnicodeScalarView()
+        var gap = String.UnicodeScalarView()
+        var gapHasAttachment = false
+        for scalar in text.unicodeScalars {
+            if scalar == "\u{FFFC}" {
+                gapHasAttachment = true
+            } else if scalar.properties.isWhitespace {
+                gap.append(scalar)
+            } else {
+                if !gapHasAttachment {
+                    result.append(contentsOf: gap)
+                } else if !result.isEmpty {
+                    result.append(gap.contains(where: CharacterSet.newlines.contains) ? "\n" : " ")
+                }
+                gap.removeAll()
+                gapHasAttachment = false
+                result.append(scalar)
+            }
+        }
+        if !gapHasAttachment { result.append(contentsOf: gap) }
+        return String(result)
     }
 
     /// `at_<n>_<UUID>`: the attachment guid Messages may leave in place of a placeholder.

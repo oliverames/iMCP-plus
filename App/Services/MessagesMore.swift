@@ -53,13 +53,13 @@ extension MessageService {
             )
         ) { arguments in
             try await self.activate(offeringUpgrade: false)
-            let limit = max(1, min(arguments["limit"]?.intValue ?? 50, 500))
-            let participants = try Self.strings("participants", in: arguments)
+            let limit = max(1, min(try arguments.integer("limit") ?? 50, 500))
+            let participants = try Self.participants(from: arguments)
             let names = MessagesContactNames.isAuthorized ? MessagesContactNames.shared : nil
             var filter = MessagesStore.MessageFilter()
             if let chatID = try Self.string("chatId", in: arguments) { filter.chatGUIDs = [chatID] }
             filter.dateRange = try Self.dateRange(from: arguments)
-            filter.isFromMe = arguments["isFromMe"]?.boolValue
+            filter.isFromMe = try arguments.bool("isFromMe")
             let kinds = try Self.attachmentKinds(from: arguments)
             filter.attachmentKinds = kinds.isEmpty ? Set(MessagesDecoding.AttachmentKind.allCases) : kinds
 
@@ -143,7 +143,7 @@ extension MessageService {
             guard format == "markdown" || format == "json" else {
                 throw MessagesArgumentError(message: "format must be markdown or json")
             }
-            let limit = max(1, min(arguments["limit"]?.intValue ?? 2000, 20_000))
+            let limit = max(1, min(try arguments.integer("limit") ?? 2000, 20_000))
             let names = MessagesContactNames.isAuthorized ? MessagesContactNames.shared : nil
             var filter = MessagesStore.MessageFilter()
             filter.chatGUIDs = [chatID]
@@ -212,13 +212,16 @@ extension MessageService {
 
     // MARK: Arguments
 
+    /// A string argument without the spaces around it, or `nil` when the caller gave none.
+    /// A blank one is refused, because leaving out a filter would return other conversations too.
     static func string(_ name: String, in arguments: [String: Value]) throws -> String? {
         guard let value = arguments[name], !value.isNull else { return nil }
         guard let string = value.stringValue else {
             throw MessagesArgumentError(message: "\(name) must be a string")
         }
         let trimmed = string.trimmingCharacters(in: .whitespacesAndNewlines)
-        return trimmed.isEmpty ? nil : trimmed
+        guard !trimmed.isEmpty else { throw MessagesArgumentError(message: "\(name) must not be blank") }
+        return trimmed
     }
 
     static func strings(_ name: String, in arguments: [String: Value]) throws -> [String] {
@@ -226,9 +229,25 @@ extension MessageService {
         guard let items = value.arrayValue else {
             throw MessagesArgumentError(message: "\(name) must be an array of strings")
         }
-        return items.compactMap(\.stringValue)
-            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-            .filter { !$0.isEmpty }
+        return try items.map { item in
+            guard let string = item.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines) else {
+                throw MessagesArgumentError(message: "\(name) must be an array of strings")
+            }
+            guard !string.isEmpty else {
+                throw MessagesArgumentError(message: "\(name) must not contain a blank value")
+            }
+            return string
+        }
+    }
+
+    /// The participants to filter by, or an empty array when the caller gave none.
+    static func participants(from arguments: [String: Value]) throws -> [String] {
+        let participants = try strings("participants", in: arguments)
+        // Phone number punctuation alone can't name anyone.
+        guard !participants.contains(where: { $0.replacing(#/[\s\(\)\-]/#, with: "").isEmpty }) else {
+            throw MessagesArgumentError(message: "participants must not contain a blank value")
+        }
+        return participants
     }
 
     /// The `start`/`end` range. Either bound may be given alone; chat.db stores dates as

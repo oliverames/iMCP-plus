@@ -62,7 +62,7 @@ final class MessagesStoreTests: XCTestCase {
         XCTAssertEqual(body.partCount, 2)
         XCTAssertEqual(
             MessagesDecoding.displayText(body.text, attachmentGUIDs: Set(body.attachmentGUIDs)),
-            "Hey @Jane see https://apple.com  ok"
+            "Hey @Jane see https://apple.com ok"
         )
     }
 
@@ -948,6 +948,29 @@ final class MessagesFileStagingTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: path))
         XCTAssertNotNil(MessagesFileStaging.perform(.init(operation: .stage, name: "a.png"), in: directory).error)
         XCTAssertNotNil(MessagesFileStaging.perform(.init(operation: .remove, path: "/etc/hosts"), in: directory).error)
+    }
+
+    // MARK: - Filters
+
+    /// A filter that was dropped would return messages from every conversation.
+    func testAnInvalidFilterIsRefusedInsteadOfDropped() throws {
+        for participants: Value in [[5], ["  "], ["+15551234567", " "], ["+15551234567", true], ["( ) -"], "Jane"] {
+            XCTAssertThrowsError(try MessageService.participants(from: ["participants": participants]))
+        }
+        for id: Value in ["", "  ", 5] {
+            XCTAssertThrowsError(try MessageService.string("chatId", in: ["chatId": id]))
+        }
+        XCTAssertEqual(try MessageService.participants(from: [:]), [])
+        XCTAssertEqual(try MessageService.participants(from: ["participants": .null]), [])
+        XCTAssertEqual(try MessageService.participants(from: ["participants": [" Jane "]]), ["Jane"])
+    }
+
+    func testWordsBesideAnAttachmentStayApart() {
+        XCTAssertEqual(MessagesDecoding.displayText("Before\u{FFFC}after"), "Before after")
+        XCTAssertEqual(MessagesDecoding.displayText("Before\n\u{FFFC}\nafter"), "Before\nafter")
+        XCTAssertEqual(MessagesDecoding.displayText("\u{FFFC} Only this"), "Only this")
+        XCTAssertEqual(MessagesDecoding.displayText("\u{FFFC}"), "")
+        XCTAssertEqual(MessagesDecoding.displayText("No  change\n\nhere"), "No  change\n\nhere")
     }
 
     func testTheHelperInterfaceStillCarriesOnlyDataAndClosures() {

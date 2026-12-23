@@ -215,12 +215,12 @@ final class MessageService: NSObject, Service, NSOpenSavePanelDelegate {
             )
         ) { arguments in
             try await self.activate(offeringUpgrade: false)
-            let query = arguments["query"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let query = try arguments.string("query")?.trimmingCharacters(in: .whitespacesAndNewlines)
                 .lowercased()
-            let service = arguments["service"]?.stringValue
-            let isGroup = arguments["isGroup"]?.boolValue
-            let unreadOnly = arguments["unreadOnly"]?.boolValue ?? false
-            let limit = max(1, min(arguments["limit"]?.intValue ?? defaultLimit, 500))
+            let service = try arguments.string("service")
+            let isGroup = try arguments.bool("isGroup")
+            let unreadOnly = try arguments.bool("unreadOnly") ?? false
+            let limit = max(1, min(try arguments.integer("limit") ?? defaultLimit, 500))
             let names = MessagesContactNames.isAuthorized ? MessagesContactNames.shared : nil
 
             let chats = try self.withStore { store in try store.snapshot { try store.chats() } }
@@ -351,15 +351,7 @@ final class MessageService: NSObject, Service, NSOpenSavePanelDelegate {
             log.debug("Starting message fetch with arguments: \(arguments)")
             try await self.activate(offeringUpgrade: false)
 
-            var participants: [String] = []
-            if let value = arguments["participants"], !value.isNull {
-                guard let items = value.arrayValue else {
-                    throw ArgumentError.invalid("participants must be an array of strings")
-                }
-                participants = items.compactMap(\.stringValue)
-                    .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-                    .filter { !$0.isEmpty }
-            }
+            let participants = try Self.participants(from: arguments)
 
             var requestedChatID: String?
             if let value = arguments["chatId"], !value.isNull {
@@ -371,8 +363,8 @@ final class MessageService: NSObject, Service, NSOpenSavePanelDelegate {
 
             let dateRange = try Self.dateRange(from: arguments)
 
-            let limit = max(1, min(arguments["limit"]?.intValue ?? defaultLimit, 500))
-            let includeAttachments = arguments["attachments"]?.boolValue ?? false
+            let limit = max(1, min(try arguments.integer("limit") ?? defaultLimit, 500))
+            let includeAttachments = try arguments.bool("attachments") ?? false
             let names = MessagesContactNames.isAuthorized ? MessagesContactNames.shared : nil
 
             var filter = MessagesStore.MessageFilter()
@@ -387,11 +379,11 @@ final class MessageService: NSObject, Service, NSOpenSavePanelDelegate {
             }
             filter.threadOriginatorGUID = threadRootID
             filter.dateRange = dateRange
-            filter.search = arguments["query"]?.stringValue
-            filter.isRead = arguments["isRead"]?.boolValue
-            filter.isFromMe = arguments["isFromMe"]?.boolValue
+            filter.search = try arguments.string("query")
+            filter.isRead = try arguments.bool("isRead")
+            filter.isFromMe = try arguments.bool("isFromMe")
             filter.attachmentKinds = try Self.attachmentKinds(from: arguments)
-            filter.includeEvents = arguments["includeEvents"]?.boolValue ?? false
+            filter.includeEvents = try arguments.bool("includeEvents") ?? false
 
             let parts: [[String: Value]]? = try self.withStore { store -> [[String: Value]]? in
                 try store.snapshot { () -> [[String: Value]]? in
