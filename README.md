@@ -1683,6 +1683,9 @@ iMCP+ opens that pane and turns Home off until you do.
 Once the agent is registered, launchd starts the helper in your login session
 the first time iMCP+ connects to its Mach service,
 and the helper serves HomeKit calls from there.
+If macOS refuses to register the agent,
+Settings > iMCP+ Helper offers **Copy Setup Command**.
+Run it in Terminal, and the helper starts from then on whenever you log in.
 The prompt names iMCP+, not the helper:
 macOS attributes the helper's HomeKit request to the app that contains it,
 which is why iMCP+'s own Info.plist carries `NSHomeKitUsageDescription`.
