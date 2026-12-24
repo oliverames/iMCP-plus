@@ -11,30 +11,28 @@ import OrderedCollections
 /// Note ids are the ones the other Notes tools return (`x-coredata://…/ICNote/pN`).
 enum NotesPrivateTools {
     private static let idHelp =
-        "Note id from notes_get, notes_list_recent, notes_fetch, or notes_create (x-coredata://…/ICNote/pN), or the note's UUID"
+        "The note's UUID or x-coredata:// id"
 
     private static let hashHelp: JSONSchema =
         .string(
             description:
-                "The contentHash that notes_get returned for the note. The change is refused if the note changed since. Checking it reads the note through the Notes app"
+                "The contentHash from notes_get. The change is refused if the note changed since"
         )
 
     private static let folderGuardHelp =
-        "Refuse the change unless the note is still in this folder, by its @id or x-coredata:// id from notes_folders"
+        "Refuse the change unless the note is still in this folder (its @id or x-coredata:// id from notes_folders)"
 
     /// The engine's scope guard, as notes_edit and the bridge-side writes take it.
     private static let scopeGuardSchema: JSONSchema = .object(
         description:
-            "Refuse the change unless the named notes and folders are where you expect, checked in a dry run and again in the call that writes. Name the note being changed in notes. Not with folderIdentifier",
+            "Refuse the change unless the named notes and folders are where you expect. Checked in a dry run and again when writing. Name the note being changed in notes. Not with folderIdentifier",
         properties: [
             "notes": .array(
-                description: "Notes that must each be in the folder given",
+                description: "Notes, by id or UUID, and the identifier of the folder each must be in",
                 items: .object(
                     properties: [
-                        "identifier": .string(description: "The note's id or UUID"),
-                        "expectedFolderIdentifier": .string(
-                            description: "The identifier of the folder it must be in"
-                        ),
+                        "identifier": .string(),
+                        "expectedFolderIdentifier": .string(),
                     ],
                     required: ["identifier", "expectedFolderIdentifier"],
                     additionalProperties: false
@@ -45,7 +43,7 @@ enum NotesPrivateTools {
                 items: .string()
             ),
             "forbiddenFolderIdentifiers": .array(
-                description: "Folders that none of the notes and folders may be in, at any depth",
+                description: "Folders that no note or folder here may be in, at any depth",
                 items: .string()
             ),
         ],
@@ -184,12 +182,12 @@ enum NotesPrivateTools {
             name: NotesRecover.toolName,
             title: "Recover Note",
             description:
-                "Take a note out of Recently Deleted and put it back in a folder, using Notes' own recover code, so its attachments (images, files, link cards, scans) are kept. notes_move would lose them: Notes marks the attachments of a note that another program moves out of Recently Deleted and removes them when it quits. The note goes to folder (written as Parent/Child, or an x-coredata:// folder id from notes_folders) in its own account, or to its account's default folder. The attachments' details are saved first (attachmentBackup), any mark for deletion on them is cleared, and iMCP+ reads them for about half a minute afterwards, clearing a mark that comes back; an error says if one is missing or still marked, and then Notes must not be quit. Takes about 30 seconds for a note with attachments. Needs Private Notes features and Allow tools that make changes.",
+                "Take a note out of Recently Deleted and put it in a folder with Notes' own recover code, so its attachments are kept. The note goes to folder in its own account, or to its account's default folder. The attachments' details are saved first (attachmentBackup). If an error says that an attachment is missing or still marked for deletion, Notes must not be quit. Takes about 30 seconds for a note with attachments. Needs Private Notes features and Allow tools that make changes.",
             properties: [
                 "id": .string(description: idHelp),
                 "folder": .string(
                     description:
-                        "The folder to put the note in, written as Parent/Child, or its x-coredata:// id. Its account's default folder when left out"
+                        "The folder, as Parent/Child or its x-coredata:// id from notes_folders. Left out, its account's default folder"
                 ),
                 "account": .string(description: "Account name, to choose among folders with the same name"),
                 "expectedContentHash": hashHelp,
@@ -210,7 +208,7 @@ enum NotesPrivateTools {
         return Tool(
             name: "notes_status",
             description:
-                "Report how the private Notes tools stand, without reading any note: whether the Notes store opens, whether this Mac's private Notes selectors are all present, and which native features (deep edits, tags, smart folders, links, drawings) are available, with a reason for each that is not, and whether iMCP+ may control the Notes app (notesAppAccess) and transcribe audio (speechRecognition: authorized, notDetermined, denied, or restricted).",
+                "Say which private Notes features work on this Mac, with a reason for each that doesn't, without reading any note: the Notes store, the private selectors, the native features (deep edits, tags, smart folders, links, drawings), and whether iMCP+ may control the Notes app and transcribe audio.",
             inputSchema: .object(properties: [:], additionalProperties: false),
             annotations: .init(title: "Notes Status", readOnlyHint: true, openWorldHint: false)
         ) { _ in
@@ -237,13 +235,13 @@ enum NotesPrivateTools {
             name: "notes_structure",
             title: "Read Note Structure",
             description:
-                "Read a note's native structure from Notes itself: pinned state, native tags, checklist items with their done state, tables with their cells, links to other notes, drawings and Paper attachments (kind drawing and paper in objects; read their strokes and SVG with notes_list_drawings), and (with blocks) every paragraph with its style (title, heading, subheading, body, monospaced, bulleted, dashed, numbered, checklist). Also returns the note's notes:// link and cloudSync, the note's upload state as Notes holds it on this Mac (read only, never forces a sync): notePending, attachmentsPending (a count, inline tags and note links included), everPushed (the note has a server record), inICloudAccount, and uploadPending (true while the note or an attachment waits to upload). After an edit, call this again until uploadPending is false and confirm the upload; any value that can't be read is \"unknown\", not a guess. Password protected notes are refused. Requires Private Notes features.",
+                "Read a note's native structure: pinned state, native tags, checklist items with their done state, tables with their cells, links to other notes, drawings (read their strokes with notes_list_drawings), and, with blocks, every paragraph with its style. cloudSync is the note's upload state on this Mac; reading it never forces a sync. After an edit, call this again until uploadPending is false to confirm the upload. A value that can't be read is \"unknown\", not a guess. Password protected notes are refused. Requires Private Notes features.",
             properties: [
                 "id": .string(description: idHelp),
                 "blocks": .boolean(description: "Also return every paragraph as a typed block", default: false),
                 "paragraphs": .boolean(
                     description:
-                        "Also return a paragraphs list numbered the way notes_edit counts them: index, style, text (cut at 200 characters, U+FFFC marks an attachment), hasAttachment, links, and checked for checklist items. Use it to find indexes for notes_edit",
+                        "Also return the paragraphs numbered as notes_edit counts them, with style, text (cut at 200 characters, U+FFFC marks an attachment), and links. Use it to find indexes for notes_edit",
                     default: false
                 ),
             ],
@@ -258,12 +256,12 @@ enum NotesPrivateTools {
             name: "notes_native_tags",
             title: "Native Note Tags",
             description:
-                "Read or change a note's real native tags (the tag chips Notes keeps, not plain #text). Actions: list (the tags of one note with id, the tags used in a folder with folder, or the account-wide inventory with neither), add, remove (only that note's tags; tag definitions stay), and replace (ids or id, old, new: adds the new tag, reads it back, then removes the old one). Tags are single words with or without a leading #. Pass expectedContentHash (or expectedContentHashes for replace on several notes) to refuse a change to a note that changed since it was read. add and remove also take the guarded two-step: with dryRun nothing is written and the result carries revisionBefore (binding the note, its folder, its text hash, and a digest of the change's own arguments), and passing it back applies only if all still match and the arguments are the previewed ones; a dry run works while Allow tools that make changes is off. Changes are verified by reading the tags back. Changes need Allow tools that make changes.",
+                "Read or change a note's native tags (the tag chips Notes keeps, not plain #text). Actions: list (one note's tags with id, a folder's with folder, or the whole account's with neither), add, remove (only from that note; the tag itself stays), and replace (old with new, in id or ids). A tag is a single word, with or without a leading #. To guard a change, pass expectedContentHash (or expectedContentHashes for replace on several notes). Or, for add and remove, preview with dryRun, then repeat the call with the revisionBefore it returned; a dry run works while Allow tools that make changes is off. Changes are read back and need Allow tools that make changes.",
             properties: [
                 "action": actions(["list", "add", "remove", "replace"]),
                 "id": .string(description: idHelp),
                 "ids": .array(description: "Notes to change, for replace (up to 100)", items: .string()),
-                "folder": .string(description: "Folder, written as Parent/Child, for list"),
+                "folder": .string(description: "For list: the folder, written as Parent/Child"),
                 "account": .string(description: "Account name, to choose among folders with the same name"),
                 "tags": .array(description: "Tag names for add and remove", items: .string()),
                 "old": .string(description: "Tag to remove, for replace"),
@@ -271,19 +269,19 @@ enum NotesPrivateTools {
                 "expectedContentHash": hashHelp,
                 "expectedContentHashes": .object(
                     description:
-                        "For replace on several notes: each note's contentHash from notes_get, keyed by its id as given in ids. Covers every note; the whole call is refused if one changed",
+                        "For replace on several notes: each note's contentHash from notes_get, keyed by its id as given in ids. It must cover every note; the whole call is refused if one changed",
                     additionalProperties: .schema(.string())
                 ),
                 "folderIdentifier": .string(description: folderGuardHelp),
                 "scopeGuard": scopeGuardSchema,
                 "dryRun": .boolean(
                     description:
-                        "add and remove: preview the change without writing; the result carries revisionBefore for the real change",
+                        "add and remove: preview without writing; the result carries revisionBefore",
                     default: false
                 ),
                 "revisionBefore": .string(
                     description:
-                        "The revisionBefore a dryRun of this add or remove returned; the change is refused unless the note, its folder, its text, and its previewed arguments still match it"
+                        "The revisionBefore from a dry run of this same change. Refused unless the note, its folder, its text, and the arguments still match it"
                 ),
             ],
             required: ["action"],
@@ -296,7 +294,7 @@ enum NotesPrivateTools {
             name: "notes_pin",
             title: "Pin or Unpin Note",
             description:
-                "Pin a note to the top of its list or unpin it, without touching its text. Pass expected_pinned to refuse the change if the note is not in the state you last saw, or expectedContentHash to refuse it if the note's text changed since you read it. With dryRun, nothing is written and the result carries revisionBefore (binding the note, its folder, its text, and the pinned state it read, as currentlyPinned); passing it back applies the pin only if all still match. Verified by reading the state back. Needs Allow tools that make changes; a dry run writes nothing and works while they are off.",
+                "Pin a note to the top of its list or unpin it, without touching its text. To guard it, pass expected_pinned, expectedContentHash, or the revisionBefore that a dryRun returned. The pinned state is read back. Needs Allow tools that make changes; a dry run works while they are off.",
             properties: [
                 "id": .string(description: idHelp),
                 "pinned": .boolean(description: "true to pin, false to unpin"),
@@ -307,12 +305,12 @@ enum NotesPrivateTools {
                 "folderIdentifier": .string(description: folderGuardHelp),
                 "scopeGuard": scopeGuardSchema,
                 "dryRun": .boolean(
-                    description: "Preview the pin change without writing; the result carries revisionBefore",
+                    description: "Preview without writing; the result carries revisionBefore",
                     default: false
                 ),
                 "revisionBefore": .string(
                     description:
-                        "The revisionBefore a dryRun of this pin returned; the change is refused unless the note, its folder, its text, and its pinned state still match it"
+                        "The revisionBefore from a dry run of this pin. Refused unless the note, its folder, its text, and its pinned state still match it"
                 ),
             ],
             required: ["id", "pinned"],
@@ -325,7 +323,7 @@ enum NotesPrivateTools {
             name: "notes_checklist",
             title: "Note Checklist",
             description:
-                "Work with a note's real checklist items (the tappable circles in Notes). Actions: get (every item with its done state), add (append 1 to 128 one-line items at the end, or with replace: true first remove the existing items and put the new list where the first one was; existing text and styles are otherwise untouched, and an item that holds a tag, link, or attachment refuses a replace; web and mail addresses in the items become tappable links unless linkify is false), and set (mark one item done or not done, chosen by index from 0 or by text: the item whose whole text it is, ignoring case, otherwise the only item that contains it; a dry run returns the item it found). Pass expectedContentHash to add or set to refuse the change if the note changed since it was read, or dryRun: with it nothing is written and the result carries revisionBefore (binding the note, its folder, its text hash, and a digest of the change's own arguments), and passing it back applies only if all still match and the arguments are the previewed ones; a dry run of set also refuses a missing or ambiguous item, or an index past the last item, before anything is minted; a dry run works while Allow tools that make changes is off. Verified by reading the checklist back. add and set need Allow tools that make changes.",
+                "Work with a note's real checklist items. Actions: get (every item with its done state), add (append 1 to 128 one-line items at the end), and set (mark one item done or not done, by index or text). To guard add or set, pass expectedContentHash, or preview with dryRun and repeat the call with the revisionBefore it returned. A dry run of set also refuses a missing or ambiguous item. Dry runs work while Allow tools that make changes is off; add and set need it on. Changes are read back.",
             properties: [
                 "action": actions(["get", "add", "set"]),
                 "id": .string(description: idHelp),
@@ -334,15 +332,15 @@ enum NotesPrivateTools {
                     description: "For add, whether the new items start done (default false). For set, the state to set"
                 ),
                 "index": .integer(
-                    description: "Checklist item number counted from 0, as get returns it, for set"
+                    description: "For set: the item's number from 0, as get returns it"
                 ),
                 "text": .string(
                     description:
-                        "For set, when index is not used: the item's whole text, or a part that only one item contains (case-insensitive)"
+                        "For set, instead of index: the item's whole text, or a part that only one item contains (case-insensitive)"
                 ),
                 "linkify": .boolean(
                     description:
-                        "Make web and mail addresses in the text into links that open when tapped (default true). Notes links an address by itself only while someone types it. A bare domain such as example.com is not linked. Pass false to keep them as plain text",
+                        "Turn web and mail addresses in the text into links (default true). A bare domain such as example.com is not linked. false keeps plain text",
                     default: true
                 ),
                 "expectedContentHash": hashHelp,
@@ -350,17 +348,17 @@ enum NotesPrivateTools {
                 "scopeGuard": scopeGuardSchema,
                 "replace": .boolean(
                     description:
-                        "For add: remove the existing checklist items first and put the new list where the first one was (default false, append)",
+                        "For add: remove the existing items first and put the new list where the first one was. Refused if an item holds a tag, link, or attachment",
                     default: false
                 ),
                 "dryRun": .boolean(
                     description:
-                        "add and set: preview the change without writing; the result carries revisionBefore (for add, with the new items and whether they replace)",
+                        "add and set: preview without writing; the result carries revisionBefore",
                     default: false
                 ),
                 "revisionBefore": .string(
                     description:
-                        "The revisionBefore a dryRun of this add or set returned; the change is refused unless the note, its folder, its text, and its previewed arguments still match it"
+                        "The revisionBefore from a dry run of this same change. Refused unless the note, its folder, its text, and the arguments still match it"
                 ),
             ],
             required: ["action", "id"],
@@ -374,23 +372,23 @@ enum NotesPrivateTools {
             name: "notes_table",
             title: "Note Table",
             description:
-                "Work with a note's native tables. Actions: get (every table with its cells), create (append a new native table from rows of one-line strings, or an empty table of two rows and two columns when rows is left out; 1 to 1000 rows of up to 1000 cells and 10,000 cells in all; a short row is filled out with empty cells), append_rows (add rows after the last row of an existing table), insert_rows (add rows before row at, from 0), and set_cell (change one cell's text; empty clears it). append_rows and insert_rows take rows with exactly as many cells as the table has columns. The three edits name the table by table (its number among the note's tables, from 0 in text order; default 0) or attachment (its identifier from notes_structure), need expectedContentHash from notes_get (or revisionBefore from a dry run, which also binds the table), go through Notes' own table code, back up the table's cells first (tableBackup), and read every cell and the note's text back (verified); they return the new contentHash. Pass dryRun: true to an edit to see the table before and after without saving, or to create to preview it (with its row and column counts, after the rows' shape is checked: at most 1000 rows, 1000 columns and 10,000 cells) without writing: both results carry revisionBefore, binding the note and its folder and its text hash, and for create also a digest of the rows, and passing it back applies only if all still match. Addresses in cells become links unless linkify is false. Pass expectedContentHash to create to refuse the change if the note changed since it was read, and folderIdentifier to refuse it unless the note is still in that folder. Every change needs Allow tools that make changes; a dry run of create works while they are off.",
+                "Work with a note's native tables. Actions: get (every table with its cells), create (append a table of rows, or an empty two by two table without rows), append_rows (after the last row), insert_rows (before row at), and set_cell. A table has at most 1000 rows, 1000 columns, and 10,000 cells. create fills a short row with empty cells; append_rows and insert_rows need exactly one cell for each column. append_rows, insert_rows, and set_cell need expectedContentHash from notes_get, or revisionBefore from a dry run. They save the table's cells first (tableBackup), then read every cell and the note's text back (verified). With dryRun: true, create and these edits write nothing and return revisionBefore. Every change needs Allow tools that make changes; a dry run of create works while they are off.",
             properties: [
                 "action": actions(["get", "create", "append_rows", "insert_rows", "set_cell"]),
                 "id": .string(description: idHelp),
                 "rows": .array(
                     description:
-                        "create, append_rows, insert_rows: cell text, row by row; every row the same length; no tabs or line breaks. create without rows makes an empty table",
+                        "create, append_rows, insert_rows: cell text, row by row, with no tabs or line breaks",
                     items: .array(items: .string())
                 ),
                 "table": .integer(
                     description:
-                        "append_rows, insert_rows, set_cell: which table, by its number among the note's tables, from 0 in text order (default 0)",
+                        "append_rows, insert_rows, set_cell: which of the note's tables, from 0 in text order (default 0)",
                     minimum: 0
                 ),
                 "attachment": .string(
                     description:
-                        "append_rows, insert_rows, set_cell (instead of table): the table's identifier (objects[].identifier from notes_structure)"
+                        "The table's identifier (objects[].identifier from notes_structure), instead of table"
                 ),
                 "at": .integer(description: "insert_rows: the row the new rows go before, from 0", minimum: 0),
                 "row": .integer(description: "set_cell: the cell's row, from 0", minimum: 0),
@@ -400,16 +398,16 @@ enum NotesPrivateTools {
                 "scopeGuard": scopeGuardSchema,
                 "dryRun": .boolean(
                     description:
-                        "create: preview the table without writing, carrying revisionBefore. append_rows, insert_rows, set_cell: describe the change and save nothing",
+                        "Preview create or an edit without writing; the result carries revisionBefore",
                     default: false
                 ),
                 "revisionBefore": .string(
                     description:
-                        "The revisionBefore a dryRun of this create or edit returned; the change is refused unless the note, its folder, its text, and (for a create, its previewed rows; for an edit, its table) still match it"
+                        "The revisionBefore from a dry run of this same change. Refused unless the note, its folder, its text, and the table or new rows still match it"
                 ),
                 "linkify": .boolean(
                     description:
-                        "Make web and mail addresses in the text into links that open when tapped (default true). Notes links an address by itself only while someone types it. A bare domain such as example.com is not linked. Pass false to keep them as plain text",
+                        "Turn web and mail addresses in the text into links (default true). A bare domain such as example.com is not linked. false keeps plain text",
                     default: true
                 ),
                 "expectedContentHash": hashHelp,
@@ -425,63 +423,63 @@ enum NotesPrivateTools {
             name: "notes_link",
             title: "Note Links",
             description:
-                "Links between notes, and web links. Actions: get (the note's real notes://showNote link, which opens it in Notes on Mac and iPhone), list (the links to other notes inside a note), insert (add a native link chip to another note at the end of the note; label sets the visible text; afterMatch, a whole paragraph's text, puts it right after that paragraph instead), insert_section (add a section-link chip naming one heading or paragraph of a note: target defaults to this note, heading its text or paragraphId its UUID, neither its first heading; position end (default) or below_title puts it under any existing section chips; clearExistingSectionLinks first removes the note's section-link chips; a target other than this note needs targetFolderIdentifier), and insert_url (append an address to the end of the note on its own line, or with card false and afterMatch right after that paragraph). A card takes an http or https address; with card false any address with a scheme works, except about, blob, data, file, filesystem and javascript. insert_url makes a link card, with the page's title, summary, and picture, like the one Notes makes when a link is pasted. iMCP+ fetches the preview from the web (about 10 seconds at most) and, when it can't, or when card is false, adds the address as a text that is a tappable link, and says so in cardNote. The card goes at the end of the note, not inside a paragraph; to link words inside text, write the address in the text (the other Notes write tools link it). Pass expectedContentHash to a change to refuse it if the note (not the target) changed since it was read, folderIdentifier to refuse it unless the note is still in that folder, or dryRun: with it nothing is written and the result carries revisionBefore (binding the note, its folder, its text hash, and a digest of the change's own arguments; a section link into another note also binds that note's folder and text), and passing it back applies only if all still match and the arguments are the previewed ones. A dry run resolves its note-dependent targets before minting: the after-match paragraph, a section link's target note, its folder, and its heading or paragraph, refusing a missing or ambiguous one up front; a dry run works while Allow tools that make changes is off. Changes are verified by reading the result back and need Allow tools that make changes.",
+                "Links between notes, and web links. Actions: get (the note's notes://showNote link, for Mac and iPhone), list (the links to other notes inside a note), insert (add a link chip to another note, at the end or after a paragraph), insert_section (add a chip that links to one heading or paragraph of a note: by heading, by paragraphId, or its first heading with neither), and insert_url (add a web address at the end as a link card, with a preview that iMCP+ fetches from the web; if it can't, the address is added as a text link and cardNote says so). To link words inside text, write the address in the text with another write tool. To guard a change, pass expectedContentHash (of the note, not the target), folderIdentifier, or the revisionBefore that a dryRun returned. A dry run also refuses a missing or ambiguous paragraph, heading, or target, and works while Allow tools that make changes is off. Changes are read back and need Allow tools that make changes.",
             properties: [
                 "action": actions(["get", "list", "insert", "insert_url", "insert_section"]),
                 "id": .string(description: idHelp),
                 "target": .string(
                     description:
-                        "The note to link to, for insert, or the note whose section insert_section names (default: this note). Same forms as id"
+                        "insert: the note to link to. insert_section: the note that holds the section (default: this note). Same forms as id"
                 ),
                 "label": .string(
                     description:
-                        "Visible text of the link, for insert (default: the target's title), or for insert_url's plain link (default: the address)"
+                        "The link's visible text, for insert (default: the target's title) or insert_url with card false (default: the address)"
                 ),
                 "url": .string(
                     description:
-                        "The address, for insert_url: http or https for a card, or with card false any scheme but about, blob, data, file, filesystem and javascript"
+                        "insert_url: an http or https address, or with card false any scheme but about, blob, data, file, filesystem and javascript"
                 ),
                 "card": .boolean(
                     description:
-                        "For insert_url: make a link card (default true). false adds a line of text that is a link",
+                        "insert_url: make a link card (default true). false adds a line of text that is a link",
                     default: true
                 ),
                 "afterMatch": .string(
                     description:
-                        "For insert, or insert_url with card false: the whole paragraph (by its visible text) to put the link right after, instead of at the end. Refused if no paragraph or several match"
+                        "insert, or insert_url with card false: the whole visible text of the paragraph to put the link right after, instead of at the end. Refused if none or several match"
                 ),
                 "heading": .string(
                     description:
-                        "For insert_section: the heading or subheading of the target to name, by its text (exact, else the one containing it). Omit with paragraphId for the target's first heading"
+                        "insert_section: the text of the target's heading or subheading (exact, else the one containing it)"
                 ),
                 "paragraphId": .string(
-                    description: "For insert_section instead of heading: the target paragraph's UUID"
+                    description: "insert_section, instead of heading: the target paragraph's UUID"
                 ),
                 "position": .string(
                     description:
-                        "For insert_section: end (default) or below_title (right under the title, after any existing section-link chips)",
+                        "insert_section: end (default) or below_title (under the title and any section chips there)",
                     default: .string("end"),
                     enum: [.string("end"), .string("below_title")]
                 ),
                 "clearExistingSectionLinks": .boolean(
-                    description: "For insert_section: first remove the note's existing section-link chips",
+                    description: "insert_section: first remove the note's existing section-link chips",
                     default: false
                 ),
                 "targetFolderIdentifier": .string(
                     description:
-                        "For insert_section into another note: the folder that note must still be in, by its @id or x-coredata:// id"
+                        "insert_section into another note, where it is required: the folder that note must still be in, by its @id or x-coredata:// id"
                 ),
                 "expectedContentHash": hashHelp,
                 "folderIdentifier": .string(description: folderGuardHelp),
                 "scopeGuard": scopeGuardSchema,
                 "dryRun": .boolean(
                     description:
-                        "insert, insert_url, insert_section: preview the change without writing; the result carries revisionBefore",
+                        "insert, insert_url, insert_section: preview without writing; the result carries revisionBefore",
                     default: false
                 ),
                 "revisionBefore": .string(
                     description:
-                        "The revisionBefore a dryRun of this link change returned; the change is refused unless the note, its folder, its text, and its previewed arguments still match it"
+                        "The revisionBefore from a dry run of this same change. Refused unless the note, its folder, its text, and the arguments still match it. A section link into another note is also held to that note's folder and text"
                 ),
             ],
             required: ["action", "id"],
@@ -494,11 +492,11 @@ enum NotesPrivateTools {
             name: "notes_stored_transcript",
             title: "Read Stored Transcripts",
             description:
-                "Read the transcript Apple Notes already stored for a note's voice recordings, one entry per recording with its transcript (null, with needsTranscription, when Notes has not made one yet). This does not run speech recognition. Pass attachmentIdentifier to read one recording only. Requires Private Notes features.",
+                "Read the transcripts that Apple Notes already stored for a note's voice recordings (null, with needsTranscription, when there is none yet). This does not run speech recognition. Requires Private Notes features.",
             properties: [
                 "id": .string(description: idHelp),
                 "attachmentIdentifier": .string(
-                    description: "The identifier of one audio attachment, as notes_attachments lists it"
+                    description: "Read only this audio attachment, by its identifier from notes_attachments"
                 ),
             ],
             required: ["id"],
@@ -512,12 +510,12 @@ enum NotesPrivateTools {
             name: "notes_list_drawings",
             title: "Read Note Drawings",
             description:
-                "Read a note's drawings as vector strokes: every classic PencilKit drawing (com.apple.drawing) and Paper drawing (com.apple.paper) in body order, one entry per attachment with its identifier, kind, strokeCount, and strokes (each stroke's inkType, color as red/green/blue from 0 to 255 and alpha from 0 to 1, width, and points with x, y, width, opacity, and force). Each entry that carries strokes also has svg, and the result's svg joins those documents in body order with drawingCount. Pass attachmentIdentifier to read one drawing only. Classic drawings decode in full. Paper drawings decode through NotesShared's drawings helper, which carries strokes but not Paper shapes, so a Paper entry with strokes is marked vectorDecode strokes-only and one with none is marked raster-fallback. A Paper drawing read alone with attachmentIdentifier also carries pdfBase64, NotesShared's fallback PDF of the whole drawing, when NotesShared makes one, and the shapes that PDF draws: each one's shape (rectangle, ellipse, line, or path), frame, svgPath, fill, stroke, and lineWidth, with shapeCount and shapesSvg, the shapes alone as SVG. They are placed on the PDF's page (shapesPage), which need not match the strokes' coordinates, so svg holds strokes only. vectorDecode is then strokes+shapes or shapes-only, and shapesIncomplete marks a PDF with text or other content that is not read as a shape. A raster-fallback entry carries the PDF whenever it can be made, and otherwise an error. A fallback picture is never returned as SVG; notes_attachment_image returns the picture Notes keeps of a drawing. Requires Private Notes features.",
+                "Read a note's classic (PencilKit) and Paper drawings as vector strokes and SVG, in body order. Classic drawings decode in full. For a Paper drawing, svg holds strokes only. To also get its shapes (shapesSvg) and a PDF of the whole drawing (pdfBase64), read it alone with attachmentIdentifier. The shapes are placed on the PDF's page, which need not match the strokes' coordinates, and shapesIncomplete marks a PDF with content that is not read as a shape. notes_attachment_image returns the picture Notes keeps of a drawing. Requires Private Notes features.",
             properties: [
                 "id": .string(description: idHelp),
                 "attachmentIdentifier": .string(
                     description:
-                        "The identifier of one drawing or Paper attachment, as notes_structure lists it in objects"
+                        "Read only this drawing, by its identifier from notes_structure's objects"
                 ),
             ],
             required: ["id"],
@@ -531,22 +529,22 @@ enum NotesPrivateTools {
             name: "notes_sync_nudge",
             title: "Nudge Notes Sync",
             description:
-                "Ask Notes to upload, now, the notes that wait to upload. It finds every note whose upload is pending (or only the notes named by ids), asks Notes itself to save each one by moving it into the folder it is already in — the same touch iMCP+ makes after its own writes, which changes no text — then polls until none of them is pending or timeout passes. It leaves nothing behind. wait (default 3, at most 60) is the pause after touching before the first check. timeout (default 120, at most 600) bounds the whole wait. verified is true only when nothing is left pending; a timed-out result lists the still-pending notes under pending. Refuses when Notes is not running (its next launch uploads everything) or when the pending notes cannot be read. Needs Private Notes features and Allow tools that make changes.",
+                "Ask Notes to upload now the notes that wait to upload, or only the ones in ids. Notes saves each one by moving it into the folder it is already in, which changes no text, and the tool then checks until none is pending or timeout passes. verified is true only when nothing is left pending; notes that still wait are listed under pending. Refused when Notes is not running (its next launch uploads everything) or when the pending notes cannot be read. Needs Private Notes features and Allow tools that make changes.",
             properties: [
                 "ids": .array(
                     description:
-                        "Only nudge these notes (ids as the other Notes tools return them, up to 200). Left out, every note that waits to upload is nudged",
+                        "Only nudge these notes, up to 200",
                     items: .string()
                 ),
                 "timeout": .integer(
-                    description: "How long, in seconds, to wait for the uploads to finish (1 to 600, default 120)",
+                    description: "Seconds to wait for the uploads to finish",
                     default: .int(120),
                     minimum: 1,
                     maximum: 600
                 ),
                 "wait": .integer(
                     description:
-                        "Seconds to wait after touching the notes before the first check (0 to 60, default 3)",
+                        "Seconds to wait before the first check",
                     default: .int(3),
                     minimum: 0,
                     maximum: 60
@@ -562,27 +560,27 @@ enum NotesPrivateTools {
             name: "notes_sync_push",
             title: "Relaunch Notes to Sync",
             description:
-                "Quit and relaunch the Notes app so its launch-time sync picks up changes written outside Notes. This quits Notes.app gracefully, like quitting it by hand, and relaunches it hidden: Notes windows close and reopen, and unsaved editing state in Notes can be lost if Notes cannot save it on quit. Ask the person before using it. When Notes is not running, it launches Notes in the background instead and goes on to the same checks (notesWasRunning false). It never forces Notes to quit. Afterwards it verifies that Notes quit, relaunched, and that the sync status can be read; uploadVerified is always false, because a relaunch starts the sweep without proving any upload finished — check the change on another device before calling it synced. verifyFolder (or verifyFolders for several, up to 200) names a folder already saved in the Notes database, by its @id from notes_folders, its exact name, or a path such as Parent/Child, optionally scoped by account: a folder that is not in the database, matches more than one folder, or is in another account is refused before Notes is quit. After the relaunch and the sync status readback, each folderVerification entry reports whether the running Notes app shows that folder by exact name in its account (adoptedByNotes, with parentVerified for its parent placement and a reason such as not_adopted or scripting_unavailable); saved in the database and adopted by the app stay separate claims, and neither proves an upload. A folder the app has not adopted within timeout makes status verification_failed and verified false, with the reason in warnings. timeout (default 60, at most 600) bounds each wait: for Notes to quit, to relaunch, and for a verified folder to be adopted. Needs Private Notes features and Allow tools that make changes.",
+                "Quit and relaunch the Notes app so its launch-time sync picks up changes written outside Notes. This quits Notes.app gracefully and relaunches it hidden: Notes windows close and reopen, and unsaved editing can be lost if Notes cannot save it on quit. Ask the person before using it. It never forces Notes to quit. When Notes is not running, it launches Notes in the background instead. uploadVerified is always false, because a relaunch doesn't prove that any upload finished: check the change on another device before calling it synced. A folder in verifyFolder or verifyFolders that is not in the Notes database, matches more than one, or is in another account is refused before Notes is quit. Afterwards folderVerification says whether the running app shows each folder (adoptedByNotes), which doesn't prove an upload either; one not shown within timeout makes verified false. Needs Private Notes features and Allow tools that make changes.",
             properties: [
                 "timeout": .integer(
                     description:
-                        "How long, in seconds, each wait may take: for Notes to quit, to relaunch, and for a verified folder to be adopted (1 to 600, default 60)",
+                        "Seconds that each wait may take: for Notes to quit, to relaunch, and to show a verified folder",
                     default: .int(60),
                     minimum: 1,
                     maximum: 600
                 ),
                 "verifyFolder": .string(
                     description:
-                        "One saved folder to verify after the relaunch, by its @id from notes_folders, its exact name, or a path such as Parent/Child. Pass verifyFolder or verifyFolders, not both"
+                        "One folder to verify after the relaunch, by its @id from notes_folders, its exact name, or a path such as Parent/Child. Not with verifyFolders"
                 ),
                 "verifyFolders": .array(
                     description:
-                        "Saved folders to verify after the relaunch, each by its @id from notes_folders, its exact name, or a path such as Parent/Child (up to 200). Pass verifyFolder or verifyFolders, not both",
+                        "Several folders to verify, up to 200, in the same forms. Not with verifyFolder",
                     items: .string()
                 ),
                 "account": .string(
                     description:
-                        "The account the folder named by verifyFolder or verifyFolders is in, such as iCloud. Only applies with a folder to verify; a folder in another account is refused before Notes is quit"
+                        "The account the folders to verify are in, such as iCloud"
                 ),
             ],
             required: [],
@@ -596,29 +594,29 @@ enum NotesPrivateTools {
             name: "notes_append_rich",
             title: "Append to Note Without Rewriting It",
             description:
-                "Append text to a note through Notes' own editor, so its checklists, tags, tables, links and attachments are kept (notes_append rewrites the whole body). Pass content, as plaintext or markdown, or blocks, built as notes_edit builds them and saved in one change. A link block makes a link card by default (linkMode rich; raw or hyperlink for a text link). Attachment and title blocks are refused. position end (default) adds after the existing body; start adds below the title. The write is refused unless expectedContentHash or revisionBefore from a dryRun of this tool still matches the note; unguarded: true skips that check. The result is read back: the old text has to be intact, the new text present, and attachmentsPreserved says whether every attachment is as it was. Needs Allow tools that make changes; a dry run works while they are off.",
+                "Append text to a note through Notes' own editor, so its checklists, tags, tables, links and attachments are kept (notes_append rewrites the whole body). Pass content or blocks. The write is refused unless expectedContentHash, or revisionBefore from a dryRun of this tool, still matches the note; unguarded: true skips that check. The result is read back, and attachmentsPreserved says whether every attachment is as it was. Needs Allow tools that make changes; a dry run works while they are off.",
             properties: [
                 "id": .string(description: idHelp),
                 "content": .string(description: "The text to append. Pass content or blocks, not both"),
                 "blocks": .array(
                     description:
-                        "Ordered compose blocks instead of content: objects with a type (body, heading, subheading, quote, code, bulleted, dashed, numbered, checklist, divider, link, table) and text or runs, items, or rows as that type takes, built as notes_edit builds blocks. A run {\"noteLink\": UUID} becomes a link chip that shows that note's title. Attachment blocks are refused, as are a title block",
+                        "Blocks instead of content, saved in one change: objects with a type (body, heading, subheading, quote, code, bulleted, dashed, numbered, checklist, divider, link, table) and text or runs, items, or rows as that type takes. A link block makes a link card unless its linkMode is raw or hyperlink. A run {\"noteLink\": UUID} becomes a link chip that shows that note's title. Attachment and title blocks are refused",
                     items: .object(properties: [:], additionalProperties: true)
                 ),
                 "format": .string(
-                    description: "plaintext (default) or markdown, for content. Leave it out with blocks",
+                    description: "How content is written. Leave it out with blocks",
                     default: .string("plaintext"),
                     enum: [.string("plaintext"), .string("markdown")]
                 ),
                 "position": .string(
                     description:
-                        "end (default) adds after the existing body; start adds below the title, above the existing body. append and prepend mean the same as end and start",
+                        "Add after the existing body (end, the same as append) or below the title (start, the same as prepend)",
                     default: .string("end"),
                     enum: [.string("end"), .string("start"), .string("append"), .string("prepend")]
                 ),
                 "linkify": .boolean(
                     description:
-                        "Make web and mail addresses in the text into links that open when tapped (default true). Notes links an address by itself only while someone types it. A bare domain such as example.com is not linked. Pass false to keep them as plain text",
+                        "Turn web and mail addresses in the text into links (default true). A bare domain such as example.com is not linked. false keeps plain text",
                     default: true
                 ),
                 "expectedContentHash": hashHelp,
@@ -626,26 +624,26 @@ enum NotesPrivateTools {
                 "scopeGuard": scopeGuardSchema,
                 "dryRun": .boolean(
                     description:
-                        "Preview the append without writing anything; the result carries revisionBefore for the real append",
+                        "Preview without writing; the result carries revisionBefore",
                     default: false
                 ),
                 "revisionBefore": .string(
                     description:
-                        "The revisionBefore a dryRun of this append returned; the append is refused unless the note, its folder, its text, its revision, and its attachments still match it"
+                        "The revisionBefore from a dry run of this append. Refused unless the note, its folder, its text, its revision, and its attachments still match it"
                 ),
                 "preserveAttachments": .boolean(
                     description:
-                        "Require the note's existing attachments to be digested before the append and to read back unchanged after it; the call is refused when they can't be read. With blocks, only text and inline hyperlinks are accepted then",
+                        "Refuse the append when the note's existing attachments can't be read first, and check afterwards that they are unchanged. With blocks, only text and inline hyperlinks are accepted then",
                     default: false
                 ),
                 "unguarded": .boolean(
                     description:
-                        "Write without the expectedContentHash/revisionBefore check. Can't be combined with dryRun, revisionBefore, or expectedContentHash",
+                        "Write without the expectedContentHash or revisionBefore check. Not with dryRun, revisionBefore, or expectedContentHash",
                     default: false
                 ),
                 "requireNonSystemPaper": .boolean(
                     description:
-                        "Refuse the append when the note is a Quick Note (a system Paper note). Checked in a dry run and again in the call that writes. Default false",
+                        "Refuse the append when the note is a Quick Note",
                     default: false
                 ),
             ],
@@ -657,10 +655,10 @@ enum NotesPrivateTools {
     private static let anchorHelp: JSONSchema =
         .object(
             description:
-                "A paragraph: {\"index\": n} (from 0, counted in the note as it is when this edit applies) or {\"containing\": \"text\"} (the one paragraph whose text contains it; refused if none or several do). Prefer containing, and take indexes from a dry run's paragraphs",
+                "A paragraph: index, from 0, or containing, text that exactly one paragraph contains",
             properties: [
-                "index": .integer(description: "Paragraph number from 0", minimum: 0),
-                "containing": .string(description: "Text that exactly one paragraph contains"),
+                "index": .integer(minimum: 0),
+                "containing": .string(),
             ],
             additionalProperties: false
         )
@@ -668,11 +666,11 @@ enum NotesPrivateTools {
     private static let matchHelp: JSONSchema =
         .object(
             description:
-                "Text to find: find (must match once unless occurrence is given), in_paragraph, occurrence (from 1)",
+                "Text to find, which must match once unless occurrence is given",
             properties: [
-                "find": .string(description: "The text to find"),
+                "find": .string(),
                 "in_paragraph": anchorHelp,
-                "occurrence": .integer(description: "Which match to take, from 1", minimum: 1),
+                "occurrence": .integer(description: "Which match of find to take, from 1", minimum: 1),
             ],
             required: ["find"],
             additionalProperties: false
@@ -684,14 +682,14 @@ enum NotesPrivateTools {
         attachmentGuard: NotesAttachmentGuard = .unreadable
     ) -> Tool {
         let edit: JSONSchema = .object(
-            description: "One edit. Which other properties it takes depends on op, and any other is refused",
+            description: "One edit. op decides which other properties it takes, and any other is refused",
             properties: [
                 "op": .string(
                     description:
-                        "replace_text (find or range, with), delete_text (find or range), insert_text (text and one of before, after, start_of_paragraph, end_of_paragraph, offset), replace_paragraph (paragraph, with), delete_paragraph (paragraph, through), insert_paragraphs (paragraphs, position), set_checked (paragraph, checked), set_style (paragraph, style, clear_bold: changes a paragraph's style, in any paragraph, also one that holds an attachment), format_text (paragraph, or whole_note true for the whole note with its title, optional find and occurrence, and bold, italic, underline, strikethrough as true or false, and link as an address or null: changes the formatting or link of that text or of one match in it), set_cell (table or attachment, row, column, text), insert_rows (table or attachment, rows, at), delete_row (table or attachment, and row, or key and value), delete_attachment (attachment), move_attachment (attachment, paragraph, place), insert_attachment (path, or base64 with filename; optional paragraph and place), insert_drawing (svg, or drawing, with allow_svg_loss and svg_analysis_digest for svg), prune_table (orphan_attachment, visible_table). The last eight go alone, one per call",
+                        "replace_text (find or range, with), delete_text (find or range), insert_text (text and one of before, after, start_of_paragraph, end_of_paragraph, offset), replace_paragraph (paragraph, with), delete_paragraph (paragraph, through), delete_range (from, to, keep_attachments), insert_paragraphs (paragraphs, position), set_checked (paragraph, checked), set_style (paragraph, style, clear_bold), format_text (paragraph or whole_note, optional find and occurrence, and bold, italic, underline, strikethrough, highlight or link), set_cell (table or attachment, row, column, text), insert_rows (table or attachment, rows, at), delete_row (table or attachment, and row, or key and value), delete_attachment (attachment), move_attachment (attachment, paragraph, place), insert_attachment (path, or base64 with filename; optional paragraph and place), insert_drawing (svg or drawing), prune_table (orphan_attachment, visible_table). The last eight go alone, one per call",
                     enum: NotesEdit.opProperties.keys.sorted().map { .string($0) }
                 ),
-                "find": .string(description: "replace_text and delete_text: the text to find"),
+                "find": .string(description: "The text to find"),
                 "in_paragraph": anchorHelp,
                 "occurrence": .integer(
                     description: "replace_text and delete_text: which match to take, from 1",
@@ -699,22 +697,22 @@ enum NotesPrivateTools {
                 ),
                 "range": .array(
                     description:
-                        "replace_text and delete_text, instead of find: [start, end] in the note's stored text in UTF-16 units; an attachment is one unit",
+                        "Instead of find: [start, end] in the note's stored text in UTF-16 units; an attachment is one unit",
                     items: .integer(minimum: 0)
                 ),
-                "with": .string(description: "replace_text and replace_paragraph: the new text, on one line"),
+                "with": .string(description: "The new text, on one line"),
                 "text": .string(
                     description:
                         "insert_text: the text to insert, on one line. set_cell: the cell's new text (empty clears it)"
                 ),
                 "table": .integer(
                     description:
-                        "set_cell, insert_rows: which table, by its number among the note's tables, from 0 in text order",
+                        "Which of the note's tables, from 0 in text order",
                     minimum: 0
                 ),
                 "rows": .array(
                     description:
-                        "insert_rows: the new rows, each with one cell per column of the table; no tabs or line breaks",
+                        "insert_rows: the new rows, each with one cell per column; no tabs or line breaks",
                     items: .array(items: .string())
                 ),
                 "at": .integer(
@@ -723,55 +721,55 @@ enum NotesPrivateTools {
                 ),
                 "key": .string(
                     description:
-                        "delete_row, instead of row: the exact first-cell text of the row to delete (the table must have two columns and be the note's only attachment)"
+                        "delete_row, instead of row: the exact first-cell text of the row to delete. The table must have two columns and be the note's only attachment"
                 ),
                 "value": .string(
                     description:
-                        "delete_row with key: the exact second-cell text of that row (may be empty; defaults to empty)"
+                        "delete_row with key: the exact second-cell text of that row (default empty)"
                 ),
                 "attachment": .string(
                     description:
-                        "set_cell and insert_rows (instead of table), delete_attachment, move_attachment: the attachment's identifier (objects[].identifier from notes_structure) or its x-coredata://…/ICAttachment/pN id from notes_list_attachments"
+                        "The attachment's or table's identifier (objects[].identifier from notes_structure), or its x-coredata:// id from notes_list_attachments"
                 ),
                 "svg": .string(
                     description:
-                        "insert_drawing, instead of drawing: SVG source text, at most 1 MiB. Never a file name. A dry run returns svgAnalysis with analysisDigest, requiredLosses and the issues behind them (status blocked, with the reason, when it cannot be applied as given); a file that needs losses is refused until it is called again with allow_svg_loss and svg_analysis_digest from the preview. A dry run with no id analyzes the SVG alone, without a note"
+                        "SVG source text, at most 1 MiB, never a file name. A dry run returns svgAnalysis with analysisDigest and requiredLosses, or why it is blocked. An SVG that would lose something is refused until it is called again with allow_svg_loss and svg_analysis_digest from the preview. A dry run with no id analyzes the SVG alone, without a note"
                 ),
                 "drawing": .object(
                     description:
-                        "insert_drawing, instead of svg: a drawing object with strokes and/or shapes. A stroke is {inkType (one of com.apple.ink.pen, pencil, marker, monoline, fountainPen, watercolor, crayon, reed), color {red, green, blue (0 to 255), alpha (0 to 1)}, width, optional opacity, points [{x, y, optional width, optional opacity}]}; a width is a PencilKit size, and pen and monoline ink paint twice the size minus 4 points, so sizes too small to show are raised (to 2.5, or 4 for fountain pen) and widenedStrokes counts those strokes in the result. A shape is {shape (rectangle, roundedRectangle, ellipse, line, star, regularPolygon, chatBubble or arrowShape), frame [x, y, width, height], and optional rotation, fillColor, strokeColor, lineWidth, opacity, cornerRadius, sides, starPoints, innerRadius, startLineMarker/endLineMarker (none or arrow), lineStart/lineEnd}; shapes are saved as strokes",
+                        "Instead of svg: an object with strokes and/or shapes. A stroke is {inkType (one of com.apple.ink.pen, pencil, marker, monoline, fountainPen, watercolor, crayon, reed), color {red, green, blue (0 to 255), alpha (0 to 1)}, width, optional opacity, points [{x, y, optional width, optional opacity}]}; a width is a PencilKit size (pen and monoline paint twice it minus 4 points), and sizes too small to show are raised. A shape is {shape (rectangle, roundedRectangle, ellipse, line, star, regularPolygon, chatBubble or arrowShape), frame [x, y, width, height], and optional rotation, fillColor, strokeColor, lineWidth, opacity, cornerRadius, sides, starPoints, innerRadius, startLineMarker/endLineMarker (none or arrow), lineStart/lineEnd}; shapes are saved as strokes",
                     properties: [:],
                     additionalProperties: true
                 ),
                 "allow_svg_loss": .array(
                     description:
-                        "insert_drawing with svg: the visible losses to accept, each one the preview's requiredLosses named (geometry-approximation, paint-approximation, drop-content)",
+                        "The visible losses to accept, each one named in the preview's requiredLosses",
                     items: .string(enum: NotesEdit.svgLosses.map { .string($0) }),
                     maxItems: 3
                 ),
                 "svg_analysis_digest": .string(
                     description:
-                        "insert_drawing with svg: svgAnalysis.analysisDigest from the preview, exactly as it came. Required to apply an SVG drawing"
+                        "svgAnalysis.analysisDigest from the preview, unchanged. Required to apply an SVG"
                 ),
                 "orphan_attachment": .string(
                     description:
-                        "prune_table: the identifier (a UUID from notes_structure) of the table attachment that no longer appears in the note's body"
+                        "The identifier (a UUID from notes_structure) of the table that no longer appears in the note's body"
                 ),
                 "visible_table": .string(
                     description:
-                        "prune_table: the identifier of the table attachment the body shows; the note must hold exactly these two tables"
+                        "The identifier of the table the body shows. The note must hold exactly these two tables"
                 ),
                 "orphanAttachment": .string(
-                    description: "prune_table: the same table as orphan_attachment, under its camelCase spelling."
+                    description: "The same as orphan_attachment"
                 ),
                 "visibleTable": .string(
-                    description: "prune_table: the same table as visible_table, under its camelCase spelling."
+                    description: "The same as visible_table"
                 ),
-                "row": .integer(description: "set_cell: the cell's row, from 0", minimum: 0),
-                "column": .integer(description: "set_cell: the cell's column, from 0", minimum: 0),
+                "row": .integer(description: "The cell's row, or the row to delete, from 0", minimum: 0),
+                "column": .integer(description: "The cell's column, from 0", minimum: 0),
                 "place": .string(
                     description:
-                        "move_attachment and insert_attachment: put the attachment in its own paragraph before or after paragraph (default after)",
+                        "Put the attachment in its own paragraph before or after paragraph (default after)",
                     enum: ["before", "after"].map { .string($0) }
                 ),
                 "path": .string(
@@ -779,12 +777,12 @@ enum NotesPrivateTools {
                         "insert_attachment: the absolute path of a file, up to \(NotesAttachmentStaging.maximumPathBytes / 1024 / 1024) MB, inside the attachments folder (\(NotesAttachmentFolder.defaultURL.path)). \(NotesAttachmentFolder.grantedRootsNotice)"
                 ),
                 "base64": .string(
-                    description: "insert_attachment, instead of path: the file's contents, base64 encoded"
+                    description: "Instead of path: the file's contents, base64 encoded, with filename"
                 ),
-                "filename": .string(description: "insert_attachment with base64: the file's name, with its extension"),
+                "filename": .string(description: "The file's name, with its extension, for base64"),
                 "uti": .string(
                     description:
-                        "insert_attachment: the attachment's type, such as public.png, instead of the one Notes infers from the file"
+                        "The attachment's type, such as public.png, instead of the one Notes infers"
                 ),
                 "before": matchHelp,
                 "after": matchHelp,
@@ -797,53 +795,53 @@ enum NotesPrivateTools {
                 "to": anchorHelp,
                 "keep_attachments": .boolean(
                     description:
-                        "delete_range: when the range holds attachments or tables, delete the other paragraphs and keep those, instead of refusing"
+                        "delete_range: when the range holds attachments or tables, keep those paragraphs and delete the others, instead of refusing"
                 ),
-                "checked": .boolean(description: "set_checked: whether the checklist item is done"),
+                "checked": .boolean(description: "set_checked: whether the item is done"),
                 "style": .string(
                     description:
-                        "set_style: the paragraph's new style: \(NotesEdit.paragraphStyleNames.joined(separator: ", "))",
+                        "The paragraph's new style",
                     enum: NotesEdit.paragraphStyleNames.map { .string($0) }
                 ),
                 "clear_bold": .boolean(
                     description:
-                        "set_style: also remove bold from the paragraph's text, as a heading that is also bold looks doubled"
+                        "set_style: also remove bold from the paragraph's text"
                 ),
                 "whole_note": .boolean(
                     description:
-                        "format_text, instead of paragraph: true to format all of the note's text, its title included. With find, the text is looked for in the whole note, ignoring case, and occurrence counts its matches there"
+                        "format_text, instead of paragraph: true to format all of the note's text, its title included. find then looks in the whole note, ignoring case, and occurrence counts there"
                 ),
-                "bold": .boolean(description: "format_text: true to make the text bold, false to remove bold"),
-                "italic": .boolean(description: "format_text: true to make the text italic, false to remove italic"),
-                "underline": .boolean(description: "format_text: true to underline the text, false to remove it"),
+                "bold": .boolean(description: "true for bold, false to remove it"),
+                "italic": .boolean(description: "true for italic, false to remove it"),
+                "underline": .boolean(description: "true to underline, false to remove it"),
                 "strikethrough": .boolean(
-                    description: "format_text: true to strike the text through, false to remove it"
+                    description: "true to strike through, false to remove it"
                 ),
                 "link": .anyOf([
                     .string(
                         description:
-                            "format_text: the address to link the text to (any address with a scheme, except about, blob, data, file, filesystem and javascript; http and https need a host; for a link to another note use notes_link). Pass null to remove the links on the text"
+                            "The address to link the text to, with any scheme except about, blob, data, file, filesystem and javascript (to link to another note, use notes_link). null removes the links on the text"
                     ),
                     .null,
                 ]),
                 "highlight": .anyOf([
                     .string(
                         description:
-                            "format_text: a highlight color (Purple, Pink, Orange, Mint or Blue) for the text. Pass null to remove highlighting"
+                            "A highlight color: Purple, Pink, Orange, Mint or Blue. null removes highlighting"
                     ),
                     .null,
                 ]),
                 "paragraphs": .array(
-                    description: "insert_paragraphs: 1 to \(NotesEdit.maxParagraphs) paragraphs to insert",
+                    description: "1 to \(NotesEdit.maxParagraphs) paragraphs to insert",
                     items: .object(
                         properties: [
                             "text": .string(
                                 description:
-                                    "The paragraph's text; a line feed starts another paragraph of the same style"
+                                    "A line feed starts another paragraph of the same style"
                             ),
                             "style": .string(
                                 description:
-                                    "body (default), heading, subheading, monospaced, bulleted, dashed, numbered, checklist, or quote",
+                                    "Default body",
                                 enum: NotesEdit.newParagraphStyleNames.map { .string($0) }
                             ),
                             "checked": .boolean(description: "For a checklist item, whether it is done"),
@@ -854,9 +852,9 @@ enum NotesPrivateTools {
                 ),
                 "position": .object(
                     description:
-                        "insert_paragraphs: where the paragraphs go: {\"end\": true}, {\"before\": paragraph}, or {\"after\": paragraph}",
+                        "insert_paragraphs: {\"end\": true}, {\"before\": paragraph}, or {\"after\": paragraph}",
                     properties: [
-                        "end": .boolean(description: "true to insert at the end of the note"),
+                        "end": .boolean(description: "true for the end of the note"),
                         "before": anchorHelp,
                         "after": anchorHelp,
                     ],
@@ -872,45 +870,46 @@ enum NotesPrivateTools {
             description:
                 """
                 Change part of a note in place and keep everything else byte for byte: links, checklists, tables, drawings, tags, and attachments. Give 1 to \(NotesEdit.maxEdits) edits. The notes guide has more. \
-                Preview with dryRun: true, which writes nothing and shows the paragraphs as the edits would leave them, then repeat the call with the revisionBefore it returned, or pass expectedContentHash from notes_get. A write is refused if the note changed since; folderIdentifier also refuses if it left that folder. iMCP+ can't see what someone is typing in the note, so ask them to stop first.
+                Preview with dryRun: true, which writes nothing and shows the paragraphs as the edits would leave them, then repeat the call with the revisionBefore it returned, or pass expectedContentHash from notes_get. A write is refused if the note changed since. iMCP+ can't see what someone is typing in the note, so ask them to stop first.
                 Text edits (replace_text, delete_text, insert_text, replace_paragraph, delete_paragraph, delete_range, insert_paragraphs, set_checked) apply in order, all or none. index and occurrence count in the note as each edit leaves it, so prefer text anchors, which must match exactly once. New text is one line and takes its neighbor's formatting; use insert_paragraphs for more lines. set_style and format_text (link takes an address, or null to remove its links) change looks only, and apply after the text edits, so their indexes count the edited note.
-                An attachment is U+FFFC in a paragraph's text. A text edit never deletes, adds or moves one: change the text beside it, and keep one U+FFFC in the new text for each one that replace_text or replace_paragraph covers, or the edit is refused. delete_range refuses a range that holds an attachment or table unless keep_attachments is true, which keeps those paragraphs. A table's paragraph takes neither text nor a style.
-                Tables and attachments have eight edits, each alone in its call: set_cell, insert_rows, delete_row, move_attachment, insert_attachment, insert_drawing, delete_attachment (Notes removes the file when it quits) and prune_table (removes a table that the note holds but no longer shows). Ids are objects[].identifier from notes_structure. These need Allow tools that make changes even for a dry run. An SVG that would lose something is refused until the losses that its dry run named are accepted.
-                A write first saves the attachment details and what it takes out to iMCP+'s backup folder (attachmentBackup, tableBackup, fileBackup), then reads the note back. With verified: false the change can still have landed, so read the note and don't repeat it. If an error says that an attachment is missing or still marked for deletion, Notes must not be quit. The result has the new contentHash.
+                An attachment is U+FFFC in a paragraph's text. A text edit never deletes, adds or moves one: keep one U+FFFC in the new text for each one that replace_text or replace_paragraph covers, or the edit is refused. delete_range refuses a range that holds an attachment or table unless keep_attachments is true. A table's paragraph takes neither text nor a style.
+                Tables and attachments have eight edits, each alone in its call: set_cell, insert_rows, delete_row, move_attachment, insert_attachment, insert_drawing, delete_attachment (Notes removes the file when it quits) and prune_table (removes a table that the note holds but no longer shows). These need Allow tools that make changes even for a dry run.
+                A write first saves the attachment details and what it takes out to iMCP+'s backup folder, then reads the note back. With verified: false the change can still have landed, so read the note and don't repeat it. If an error says that an attachment is missing or still marked for deletion, Notes must not be quit.
                 Private Notes features must be on. Writing needs Allow tools that make changes.
                 """,
             properties: [
                 "id": .string(description: idHelp),
                 "expectedContentHash": .string(
                     description:
-                        "The contentHash that notes_get returned for the note. Required for a write unless revisionBefore is passed instead. A write is refused if the note changed since. A dry run may omit it, and given one that is not the note's, previews the note as it is now and says so (expectedContentHashMatches)"
+                        "The contentHash from notes_get. Required for a write unless revisionBefore is passed. A dry run may omit it, and with an old one previews the note as it is now and says so (expectedContentHashMatches)"
                 ),
                 "folderIdentifier": .string(description: folderGuardHelp),
                 "revisionBefore": .string(
                     description:
-                        "The revisionBefore a dryRun of this edit returned, passed unchanged; the edit is refused unless the note is unchanged since (same note, same folder, same text, and for a table edit the same table)"
+                        "The revisionBefore from a dry run of this edit, unchanged. Refused unless the note, its folder, its text, and for a table edit the table still match it"
                 ),
                 "dryRun": .boolean(description: "Plan and preview the edits without writing anything", default: false),
                 "linkify": .boolean(
                     description:
-                        "Make web and mail addresses in the text into links that open when tapped (default true). Notes links an address by itself only while someone types it. A bare domain such as example.com is not linked. Pass false to keep them as plain text",
+                        "Turn web and mail addresses in the text into links (default true). A bare domain such as example.com is not linked. false keeps plain text",
                     default: true
                 ),
                 "requireNonSystemPaper": .boolean(
                     description:
-                        "Refuse the edit when the note is a Quick Note (a system Paper note). Checked when the edit is planned and again in the call that writes. Default false",
+                        "Refuse the edit when the note is a Quick Note",
                     default: false
                 ),
                 "scopeGuard": scopeGuardSchema,
                 "edits": .array(
-                    description: "The edits, in order",
+                    description:
+                        "The edits, in order. A paragraph given by containing is refused if none or several contain the text. Take indexes from a dry run's paragraphs",
                     items: edit,
                     minItems: 1,
                     maxItems: NotesEdit.maxEdits
                 ),
                 "operations": .array(
                     description:
-                        "Edit operations instead of edits, each matched by a selector: objects with op, a selector, a replacement (exactly one of text, runs or blocks) and expectedCount (default 1), the exact number of matches the note must have; every match is changed unless the selector's occurrence picks one. Selectors: {kind: text, text, scope: body (default), title or all, match: substring (default) or equals, occurrence}; {kind: blank, style, occurrence}, an empty paragraph of a style, which a replace with empty blocks deletes; {kind: styled, style, occurrence}, which only anchors an insert; {kind: attachment, identifier, expectedUti}, an attachment or table alone in its paragraph, which blocks replace and empty blocks delete. op is replace (the default), insert_after (blocks after the matched paragraph), or trim_line_breaks_before (no replacement: a text selector with match equals and expectedStyle, expectedLineBreaksBefore, and lineBreaksBefore, the smaller number to leave; applying it needs revisionBefore). Runs take bold, italic, underline, strikethrough, highlight, color (#RRGGBB) and link. A text replacement that spans more than one kind of formatting is refused: give runs instead. Blocks are heading, subheading, body, quote, code, bulleted, dashed, numbered, checklist, divider, table (rows of cells), attachment (file: a path inside the attachments folder or a granted folder, with an optional filename, or base64 with filename; optional uti, the type it must have) and link (linkMode rich, a link card and the default, raw or hyperlink); at most \(NotesEdit.maxEngineObjects) dividers, tables, files and cards per call. A dry run lists them (objects, removedAttachments) and makes none; a write that adds or replaces any backs up the note's attachment details first, and what it replaces (removedBackups). A title block goes alone, in place of the whole title. Every selector is matched against the note as it stands, and operations that overlap are refused. Refused by name: a noteLink run (use notes_link) and an attachment block from the clipboard (use notes_attach_clipboard). Pass edits or operations, not both",
+                        "Edit operations instead of edits: objects with op, a selector, a replacement (exactly one of text, runs or blocks) and expectedCount (default 1), the exact number of matches the note must have. Every match is changed unless the selector's occurrence picks one. Selectors: {kind: text, text, scope: body (default), title or all, match: substring (default) or equals, occurrence}; {kind: blank, style, occurrence}, an empty paragraph of a style, which a replace with empty blocks deletes; {kind: styled, style, occurrence}, which only anchors an insert; {kind: attachment, identifier, expectedUti}, an attachment or table alone in its paragraph, which blocks replace and empty blocks delete. op is replace (the default), insert_after (blocks after the matched paragraph), or trim_line_breaks_before (no replacement: a text selector with match equals and expectedStyle, expectedLineBreaksBefore, and lineBreaksBefore, the smaller number to leave; applying it needs revisionBefore). Runs take bold, italic, underline, strikethrough, highlight, color (#RRGGBB) and link. A text replacement that spans more than one kind of formatting is refused: give runs instead. Blocks are heading, subheading, body, quote, code, bulleted, dashed, numbered, checklist, divider, table (rows of cells), attachment (file: a path that insert_attachment would take, with an optional filename, or base64 with filename; optional uti, the type it must have) and link (linkMode rich, a link card and the default, raw or hyperlink); at most \(NotesEdit.maxEngineObjects) dividers, tables, files and cards per call. A title block goes alone, in place of the whole title. Selectors match the note as it stands, and operations that overlap are refused. So are a noteLink run (use notes_link) and an attachment block from the clipboard (use notes_attach_clipboard). Pass edits or operations, not both",
                     items: .object(properties: [:], additionalProperties: true),
                     minItems: 1,
                     maxItems: 256
@@ -928,29 +927,29 @@ enum NotesPrivateTools {
             name: "notes_create_markdown",
             title: "Create Note From Markdown",
             description:
-                "Create a note from Markdown with Notes' own native importer: # becomes the note's title and headings, - [ ] becomes a real checklist, bold and italic are kept. Web and mail addresses in the text become tappable links unless linkify is false. title becomes the note's first line, as a # heading: Markdown that opens with that same heading line has it taken off first, and any other opening, a different heading included, stays below the title. Pass blocks instead of markdown to create from ordered blocks (title, body, headings, lists, checklist, quote, code, divider, link, table), built directly as notes_edit builds them and saved in one change: text stays literal, runs keep their formatting and links, dashed lists stay dashed, and a link block makes a link card by default. The title is title, or a first title block; given both, they must match. Attachment blocks are refused. The note goes in the given folder (Parent/Child, its @id, or its x-coredata:// id) or the account's default folder. Verified by reading the new note back. Needs Allow tools that make changes.",
+                "Create a note from Markdown with Notes' own importer: # becomes the title and headings, - [ ] becomes a real checklist, bold and italic are kept. Markdown that opens with the same heading as title has it taken off; any other opening stays below the title. Pass blocks instead of markdown for literal text, formatted runs, dashed lists, dividers and link cards; the title is then title, or a first title block, and given both, they must match. Attachment blocks are refused. The new note is read back. Needs Allow tools that make changes.",
             properties: [
                 "markdown": .string(description: "The note's Markdown"),
                 "blocks": .array(
                     description:
-                        "Ordered compose blocks instead of markdown: objects with a type (title, body, heading, subheading, quote, code, bulleted, dashed, numbered, checklist, divider, link, table) and text or runs, items, or rows as that type takes. A run {\"noteLink\": UUID} becomes a link chip that shows that note's title. Pass markdown or blocks, not both",
+                        "Blocks instead of markdown, saved in one change: objects with a type (title, body, heading, subheading, quote, code, bulleted, dashed, numbered, checklist, divider, link, table) and text or runs, items, or rows as that type takes. A link block makes a link card unless its linkMode is raw or hyperlink. A run {\"noteLink\": UUID} becomes a link chip that shows that note's title",
                     items: .object(properties: [:], additionalProperties: true)
                 ),
                 "title": .string(
                     description:
-                        "The note's title, put first as a # heading. Markdown that opens with the same heading line has it taken off. With blocks, a title block must say the same"
+                        "The note's title, which becomes its first line"
                 ),
                 "folder": .string(
                     description:
-                        "Folder, written as Parent/Child, its @id, or its x-coredata:// id. Leave out for the default folder"
+                        "The folder, as Parent/Child, its @id, or its x-coredata:// id. Left out, the account's default folder"
                 ),
                 "account": .string(
                     description:
-                        "Account name, to choose among folders with the same name or the account for the default folder"
+                        "Account name, for the default folder or to choose among folders with the same name"
                 ),
                 "linkify": .boolean(
                     description:
-                        "Make web and mail addresses in the text into links that open when tapped (default true). Notes links an address by itself only while someone types it. A bare domain such as example.com is not linked. Pass false to keep them as plain text",
+                        "Turn web and mail addresses in the text into links (default true). A bare domain such as example.com is not linked. false keeps plain text",
                     default: true
                 ),
                 "scopeGuard": NotesOrganizeTools.scopeGuardValue,
@@ -965,18 +964,18 @@ enum NotesPrivateTools {
             name: "notes_create_smart_folder",
             title: "Create Smart Folder",
             description:
-                "Create a native smart folder in Notes: a folder that collects notes by a query and holds none of its own. queryJSON is the Notes smart-folder query, as an object or its JSON text, for example {\"entity\": \"note\", \"type\": {\"and\": [{\"tag\": \"Coding\"}]}}; a tag filter must name a tag that exists in the destination account, and a folder filter an ordinary folder there. The folder goes at the account root (account: its name or @id, or the default account when left out) or under parent (an ordinary folder, by name, Parent/Child path, or @id), never both. Repeating the same title, destination, and query returns the existing folder unchanged; a same-title folder with a different query is refused before anything changes. To change an existing smart folder's query, pass repairExisting with its current stored query (the query field from notes_smart_folders) as ifCurrentQueryJSON; it is refused if the query changed since. The result is verified by reading the folder back in a fresh context. Needs Private Notes features and Allow tools that make changes.",
+                "Create a native smart folder in Notes, which collects notes by a query and holds none of its own. queryJSON is the query, for example {\"entity\": \"note\", \"type\": {\"and\": [{\"tag\": \"Coding\"}]}}; a tag filter must name a tag that exists in the destination account, and a folder filter an ordinary folder there. Repeating the same title, destination, and query returns the existing folder unchanged; a same-title folder with a different query is refused. To change an existing smart folder's query, pass repairExisting with its current query (from notes_smart_folders) as ifCurrentQueryJSON; it is refused if the query changed since. The folder is read back. Needs Private Notes features and Allow tools that make changes.",
             properties: [
-                "title": .string(description: "The smart folder's title. Required (name also works)"),
-                "name": .string(description: "The same title as title, under the other spelling"),
+                "title": .string(description: "The smart folder's title. Required, here or as name"),
+                "name": .string(description: "The same as title"),
                 "queryJSON": smartFolderQuerySchema,
                 "account": .string(
                     description:
-                        "Account name or @id for a folder at its root. Leave out with parent for the default account"
+                        "The account (name or @id) to put the folder at the root of. Left out, the default account. Not with parent"
                 ),
                 "parent": .string(
                     description:
-                        "Parent ordinary folder, by name, Parent/Child path, or @id. Not with account"
+                        "The ordinary folder to put it in, by name, Parent/Child path, or @id. Not with account"
                 ),
                 "repairExisting": .boolean(
                     description:
@@ -996,36 +995,36 @@ enum NotesPrivateTools {
             name: "notes_delete_smart_folder",
             title: "Delete Smart Folder",
             description:
-                "Delete one empty native smart folder, in two guarded steps. Copy the guards from a fresh notes_smart_folders row: identifier is its @id, ifTitle its name, ifCurrentQueryJSON its query field, ifAccountIdentifier the @id from notes_accounts for the account that row names, and ifParentIdentifier its parentFolder @id, or ifRoot when it has no parentFolder. With dryRun nothing is deleted and the result carries revisionBefore; apply with the same guards plus ifRevision, and it is refused if anything changed since the dry run. Ordinary folders, and smart folders holding child folders or notes, are refused. The result is verified by reading the tombstoned folder back in a fresh context. Needs Private Notes features; a dry run writes nothing and works while changes are off, the delete needs Allow tools that make changes.",
+                "Delete one empty native smart folder, in two guarded steps. Copy the guards from a fresh notes_smart_folders row and call with dryRun, which deletes nothing and returns revisionBefore. Then pass the same guards with that as ifRevision; it is refused if anything changed since the dry run. Ordinary folders, and smart folders holding child folders or notes, are refused. The delete is read back. Needs Private Notes features; a dry run works while changes are off, the delete needs Allow tools that make changes.",
             properties: [
                 "identifier": .string(
                     description:
-                        "The smart folder's @id from notes_smart_folders (its identifier, or x-coredata:// id). Required (id also works)"
+                        "The smart folder's @id or x-coredata:// id from notes_smart_folders. Required, here or as id"
                 ),
-                "id": .string(description: "The same folder as identifier, under the other spelling"),
+                "id": .string(description: "The same as identifier"),
                 "ifTitle": .string(
-                    description: "Exact current title, as notes_smart_folders shows it. Required"
+                    description: "Its exact current name in notes_smart_folders. Required"
                 ),
                 "ifCurrentQueryJSON": smartFolderQuerySchema,
                 "ifAccountIdentifier": .string(
                     description:
-                        "Exact current account identifier: the @id from notes_accounts for the account notes_smart_folders names. Required"
+                        "The @id, from notes_accounts, of the account it is in. Required"
                 ),
                 "ifParentIdentifier": .string(
                     description:
-                        "Exact current parent folder identifier (parentFolder @id from notes_smart_folders). Required unless ifRoot"
+                        "Its current parentFolder @id from notes_smart_folders. Required unless ifRoot"
                 ),
                 "ifRoot": .boolean(
                     description:
-                        "Require the smart folder to be at the account root. Not with ifParentIdentifier",
+                        "The smart folder has no parentFolder and must be at the account root. Not with ifParentIdentifier",
                     default: false
                 ),
                 "dryRun": .boolean(
-                    description: "Plan only: delete nothing and return revisionBefore for the real delete",
+                    description: "Delete nothing and return revisionBefore",
                     default: false
                 ),
                 "ifRevision": .string(
-                    description: "The revisionBefore a matching dryRun returned. Required to apply"
+                    description: "The revisionBefore from the dry run. Required to delete"
                 ),
             ],
             required: [],
@@ -1039,35 +1038,35 @@ enum NotesPrivateTools {
             name: "notes_delete_folder",
             title: "Delete Folder",
             description:
-                "Delete one empty ordinary folder in two guarded steps. Copy the guards from a fresh notes_folders row and its account: identifier is the folder's @id, ifTitle its name, ifAccountIdentifier the @id from notes_accounts for the account it is in, and ifParentIdentifier its parentFolder @id, or ifRoot when it has no parentFolder. With dryRun nothing is deleted and the result carries revisionBefore; apply with the same guards plus ifRevision, and it is refused if anything changed since the dry run. Recently Deleted, smart folders, system and default folders, shared folders, and folders holding notes or child folders are refused; move or delete the contents first. The result is verified by reading the tombstoned folder back in a fresh context. Needs Private Notes features; a dry run writes nothing and works while changes are off, the delete needs Allow tools that make changes.",
+                "Delete one empty ordinary folder, in two guarded steps. Copy the guards from a fresh notes_folders row and call with dryRun, which deletes nothing and returns revisionBefore. Then pass the same guards with that as ifRevision; it is refused if anything changed since the dry run. Recently Deleted, smart folders, system and default folders, shared folders, and folders holding notes or child folders are refused; move or delete the contents first. The delete is read back. Needs Private Notes features; a dry run works while changes are off, the delete needs Allow tools that make changes.",
             properties: [
                 "identifier": .string(
                     description:
-                        "The folder's @id from notes_folders (its identifier, or x-coredata:// id). Required (id also works)"
+                        "The folder's @id or x-coredata:// id from notes_folders. Required, here or as id"
                 ),
-                "id": .string(description: "The same folder as identifier, under the other spelling"),
+                "id": .string(description: "The same as identifier"),
                 "ifTitle": .string(
-                    description: "Exact current title, as notes_folders shows it. Required"
+                    description: "Its exact current name in notes_folders. Required"
                 ),
                 "ifAccountIdentifier": .string(
                     description:
-                        "Exact current account identifier: the @id from notes_accounts for the account notes_folders names. Required"
+                        "The @id, from notes_accounts, of the account it is in. Required"
                 ),
                 "ifParentIdentifier": .string(
                     description:
-                        "Exact current parent folder identifier (parentFolder @id from notes_folders). Required unless ifRoot"
+                        "Its current parentFolder @id from notes_folders. Required unless ifRoot"
                 ),
                 "ifRoot": .boolean(
                     description:
-                        "Require the folder to be at the account root. Not with ifParentIdentifier",
+                        "The folder has no parentFolder and must be at the account root. Not with ifParentIdentifier",
                     default: false
                 ),
                 "dryRun": .boolean(
-                    description: "Plan only: delete nothing and return revisionBefore for the real delete",
+                    description: "Delete nothing and return revisionBefore",
                     default: false
                 ),
                 "ifRevision": .string(
-                    description: "The revisionBefore a matching dryRun returned. Required to apply"
+                    description: "The revisionBefore from the dry run. Required to delete"
                 ),
             ],
             required: [],

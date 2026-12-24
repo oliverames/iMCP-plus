@@ -1606,7 +1606,7 @@ enum NotesWorkspaceMutateTools {
                         enum: workspaceMutateCanonicalTools.map { .string($0) }
                     ),
                     "arguments": .object(
-                        description: "The change's own arguments, as the tool description names them",
+                        description: "The arguments of the change that tool names",
                         properties: [:],
                         additionalProperties: true
                     ),

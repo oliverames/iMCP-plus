@@ -54,7 +54,7 @@ enum NotesWriteTools {
     /// The `linkify` argument that the tools which write text through scripting share.
     static let linkifyValue: JSONSchema = .boolean(
         description:
-            "Make web and mail addresses in the text into links that open when tapped (default true). Notes links an address by itself only while someone types it. A bare domain such as example.com is not linked. Pass false to keep the addresses as plain text",
+            "Turn web and mail addresses in the text into links (default true). A bare domain such as example.com is not linked. false keeps plain text",
         default: true
     )
 
@@ -89,7 +89,7 @@ enum NotesWriteTools {
             Tool(
                 name: "notes_create",
                 description:
-                    "Create a note in the Notes app. The title becomes the note's first line, and the body follows it. The note goes in the account's default folder unless a folder is given. Creating a note never changes existing notes. The result's identifier is the note's UUID (when the Notes database can be read) and scriptIdentifier is the Notes app's id; every Notes tool accepts either. Notes keeps less than Markdown can say: a link becomes its text followed by its address, which is made a tappable link unless linkify is false, a checklist becomes bullets that start with ☐ or ☑, and a numbered list becomes lines that start with their numbers. With macPath or dataBase64, the file is attached to the new note before it reports back, and the result carries attachmentIdentifier with sha256 and size; if attaching fails the note still exists and the result carries attachmentError instead of failing. Allowed only while \"Allow tools that make changes\" is on in iMCP+'s Notes settings.",
+                    "Create a note in the Notes app. The title becomes the note's first line, and the body follows it. Creating a note never changes existing notes. Notes keeps less than Markdown can say: a link becomes its text followed by its address, a checklist becomes bullets that start with ☐ or ☑, and a numbered list becomes lines that start with their numbers. notes_create_markdown makes real ones. With macPath or dataBase64, a file is attached to the new note; if that fails the note still exists and the result carries attachmentError. Needs Allow tools that make changes.",
                 inputSchema: .object(
                     properties: [
                         "title": .string(
@@ -98,25 +98,25 @@ enum NotesWriteTools {
                         ),
                         "body": .string(
                             description:
-                                "The note's contents, written in the given format, up to \(NotesWriteInput.maximumBodyLength) characters. Leave it out for a note with only a title"
+                                "The note's contents, up to \(NotesWriteInput.maximumBodyLength) characters. Leave it out for a note with only a title"
                         ),
                         "format": .string(
                             description:
-                                "How the body is written: plaintext shows it as written, and markdown converts it",
+                                "plaintext shows the body as written, and markdown converts it",
                             default: .string(NotesContentFormat.plaintext.rawValue),
                             enum: NotesContentFormat.allCases.map { .string($0.rawValue) }
                         ),
                         "folder": .string(
                             description:
-                                "The folder for the note, written as Parent/Child for a folder inside another, or its @id (UUID, or a stored identifier such as DefaultFolder-CloudKit) or x-coredata:// id from notes_folders. Folder names can't contain \"/\". Leave it out for the account's default folder. Recently Deleted and smart folders are refused"
+                                "The folder for the note, as Parent/Child, or its @id or x-coredata:// id from notes_folders. Left out, the account's default folder. Recently Deleted and smart folders are refused"
                         ),
                         "account": .string(
                             description:
-                                "The name of the account that holds the folder, such as iCloud. Leave it out for the default account"
+                                "The account that holds the folder, such as iCloud. Left out, the default account"
                         ),
                         "createMissingFolders": .boolean(
                             description:
-                                "Create the folders of the path that don't exist. Without this, a folder that doesn't exist is an error",
+                                "Create the folders of the path that don't exist. Otherwise a missing folder is an error",
                             default: false
                         ),
                         "linkify": NotesWriteTools.linkifyValue,
@@ -128,11 +128,11 @@ enum NotesWriteTools {
                             description: "Attach this file instead: its contents, base64 encoded, with filename"
                         ),
                         "filename": .string(
-                            description: "The attached file's name, with its extension, for dataBase64 contents"
+                            description: "The attached file's name, with its extension, for dataBase64"
                         ),
                         "uti": .string(
                             description:
-                                "The attachment's type, such as public.png, instead of the one Notes infers from the file. Needs Private Notes features"
+                                "The attachment's type, such as public.png, instead of the one Notes infers. Needs Private Notes features"
                         ),
                         "scopeGuard": NotesOrganizeTools.scopeGuardValue,
                     ],
@@ -295,7 +295,7 @@ enum NotesWriteTools {
             Tool(
                 name: "notes_create_folder",
                 description:
-                    "Create a folder in the Notes app, at the top level of an account or inside a folder that exists. It is an error if the parent already has a folder with that name. The result's identifier is the folder's UUID (when the Notes database can be read) and scriptIdentifier is the Notes app's id. Allowed only while \"Allow tools that make changes\" is on in iMCP+'s Notes settings.",
+                    "Create a folder in the Notes app, at the top level of an account or inside a folder that exists. It is an error if the parent already has a folder with that name. Needs Allow tools that make changes.",
                 inputSchema: .object(
                     properties: [
                         "name": .string(
@@ -304,11 +304,11 @@ enum NotesWriteTools {
                         ),
                         "parent": .string(
                             description:
-                                "The folder that holds the new one, written as Parent/Child for a folder inside another, or as its @id or x-coredata:// id from notes_folders. It must exist. Leave it out for the top level of the account"
+                                "The folder that holds the new one, as Parent/Child, or its @id or x-coredata:// id from notes_folders. It must exist. Left out, the top level of the account"
                         ),
                         "account": .string(
                             description:
-                                "The name of the account that holds the folder, such as iCloud. Leave it out for the default account"
+                                "The account that holds the folder, such as iCloud. Left out, the default account"
                         ),
                         "scopeGuard": NotesOrganizeTools.scopeGuardValue,
                     ],

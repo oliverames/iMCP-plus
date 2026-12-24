@@ -180,15 +180,14 @@ final class MessageService: NSObject, Service, NSOpenSavePanelDelegate {
             description:
                 """
                 List Messages conversations, newest activity first: one-to-one and group chats, \
-                each with its @id (the chatId that the other Messages tools take), name, isGroup, participants, \
-                service (iMessage, SMS, or RCS), unreadCount, and last message. \
-                Participants have a contact name when iMCP can read Contacts.
+                each with its @id (the chatId that the other Messages tools take), participants, service, \
+                unread count, and last message.
                 """,
             inputSchema: .object(
                 properties: [
                     "query": .string(
                         description:
-                            "Only conversations whose name, participant handle, or participant contact name contains this text"
+                            "Only conversations whose name, participant handle, or contact name contains this text"
                     ),
                     "participants": .array(
                         description:
@@ -233,23 +232,11 @@ final class MessageService: NSObject, Service, NSOpenSavePanelDelegate {
                 """
                 Fetch messages from the Messages app, newest first: from one conversation (chatId), \
                 with people (participants), in a date range, or matching a search over the whole history. \
-                Each message has its sender (me, or a handle with a contact name when known), isFromMe, \
-                service (iMessage, SMS, or RCS), text, createdAt, isRead, and dateRead. \
-                When available, messages whose sender is me include isDelivered, \
-                deliveredAt if recorded, and error if nonzero. \
-                Messages records no delivery for group conversations or text messages, so those have no isDelivered: \
-                that means unknown, not undelivered. \
-                When present, a message also has: reaction (tapbacks, including emoji and sticker tapbacks, with who reacted), \
-                replyTo and replyCount (threaded replies), dateModified and editHistory (edits), unsent, \
-                effect (such as Loud), mention, url and linkPreview, isAudioMessage, transcript and playedAt, \
-                app (polls with options and voters, Check In, Apple Pay, Find My, Digital Touch, Handwriting, other apps), \
-                account (which of my numbers or addresses), sentAsText (an iMessage sent again as a text message), \
-                scheduled (Send Later), and attachmentCount or, with attachments=true, attachment (with its kind, \
-                and for stickers whether it is a Memoji, Genmoji, or app sticker). \
-                Give messageId to read one message by its @id, with its reactions, replyCount, edit history, and unsent state. \
-                Give threadRootId with chatId to list the native iMessage replies in that message's thread. \
-                Each message names the conversation it belongs to (isPartOf). \
-                The first message from each conversation includes its name and participants; later messages give only its @id.
+                Messages can carry reactions, replies, edits, links, polls and Send Later details. \
+                A missing isDelivered means unknown, not undelivered: \
+                Messages records no delivery for group conversations or text messages. \
+                Each message names its conversation (isPartOf); only the first message from each conversation \
+                includes that conversation's name and participants.
                 """,
             inputSchema: .object(
                 properties: [
@@ -260,30 +247,31 @@ final class MessageService: NSObject, Service, NSOpenSavePanelDelegate {
                     ),
                     "chatId": .string(
                         description:
-                            "Conversation @id from messages_chats or a message's isPartOf. Fetches only messages in that conversation"
+                            "Conversation @id from messages_chats or a message's isPartOf"
                     ),
                     "messageId": .string(
-                        description: "A message's @id. Fetches only that message, even if it was unsent or edited"
+                        description:
+                            "A message's @id. Fetches only that message, even if it was unsent or edited, with its reactions and edit history"
                     ),
                     "threadRootId": .string(
                         description:
-                            "With chatId, return only native iMessage replies whose stored thread root is this message @id in the same conversation. Results include threadRoot.@id. The root may differ from the immediate parent."
+                            "With chatId: only the threaded iMessage replies whose thread starts at this message @id. The root may differ from the message directly replied to"
                     ),
                     "start": .string(
                         description:
-                            "Start of the date range (inclusive). If timezone is omitted, local time is assumed. Date-only uses local midnight.",
+                            "Start of the date range (inclusive). Local time if no timezone is given; date-only uses local midnight",
                         format: .dateTime
                     ),
                     "end": .string(
                         description:
-                            "End of the date range (exclusive). If timezone is omitted, local time is assumed. A date-only value includes that whole day.",
+                            "End of the date range (exclusive). Local time if no timezone is given; date-only includes that whole day",
                         format: .dateTime
                     ),
                     "query": .string(
-                        description: "Text to search for in messages, case-insensitively, across the whole history"
+                        description: "Text to find in messages, ignoring case, across the whole history"
                     ),
                     "isRead": .boolean(
-                        description: "If true, fetch read messages; if false, unread incoming; if omitted, fetch all"
+                        description: "If true, only read messages; if false, only unread incoming; if omitted, both"
                     ),
                     "isFromMe": .boolean(
                         description: "If true, only my messages; if false, only others'; if omitted, both"
@@ -294,7 +282,7 @@ final class MessageService: NSObject, Service, NSOpenSavePanelDelegate {
                     ),
                     "includeEvents": .boolean(
                         description:
-                            "Also return group events (renames, people added, removed, or leaving, photo changes, location sharing) as messages with an event",
+                            "Also return group events, such as renames and people added or removed, as messages with an event",
                         default: false
                     ),
                     "limit": .integer(
@@ -303,7 +291,7 @@ final class MessageService: NSObject, Service, NSOpenSavePanelDelegate {
                     ),
                     "attachments": .boolean(
                         description:
-                            "List each message's attachments (attachment: name, encodingFormat, contentSize, @id for messages_attachment_read)",
+                            "List each message's attachments, with the @id for messages_attachment_read",
                         default: false
                     ),
                 ],
@@ -391,17 +379,14 @@ final class MessageService: NSObject, Service, NSOpenSavePanelDelegate {
                 """
                 Read one attachment of a message, by the @id that messages_fetch lists with attachments=true: \
                 the file, base64-encoded, with its name, type, and size. \
-                HEIC, HEIF, and TIFF images come back as JPEG unless convert is false. \
-                With output=content, an image or audio file comes back as MCP image or audio content instead. \
-                An image is scaled down so its longest edge is at most maxDimension pixels (\(ImageDownscale.defaultMaxDimension) by default) \
-                and returned as JPEG or PNG, so full-size photos and large screenshots fit; the result gives the original and returned sizes. \
+                Images are scaled down to maxDimension and returned as JPEG or PNG. \
                 Pass original=true for the file's own bytes, which can be too big for a client to accept.
                 """,
             inputSchema: .object(
                 properties: [
                     "id": .string(description: "The attachment @id"),
                     "maxBytes": .integer(
-                        description: "Refuse files larger than this",
+                        description: "Refuse files larger than this, in bytes",
                         default: .int(defaultAttachmentMaxBytes),
                         minimum: 1,
                         maximum: maxAttachmentMaxBytes
@@ -412,18 +397,18 @@ final class MessageService: NSObject, Service, NSOpenSavePanelDelegate {
                     ),
                     "maxDimension": .integer(
                         description:
-                            "Longest edge in pixels of a returned image; a larger image is scaled down to it. Ignored with original=true",
+                            "Longest edge of a returned image, in pixels. Ignored with original=true",
                         default: .int(ImageDownscale.defaultMaxDimension),
                         minimum: 64,
                         maximum: ImageDownscale.maximumMaxDimension
                     ),
                     "original": .boolean(
-                        description: "Return an image's original bytes, with no scaling (convert still applies)",
+                        description: "Return an image unscaled (convert still applies)",
                         default: false
                     ),
                     "output": .string(
                         description:
-                            "object: a MediaObject with base64 content. content: an image or audio file as MCP content (other files fall back to object)",
+                            "object: base64 content. content: an image or audio file as MCP content; other files fall back to object",
                         default: "object",
                         enum: ["object", "content"]
                     ),
@@ -501,7 +486,7 @@ final class MessageService: NSObject, Service, NSOpenSavePanelDelegate {
                 """
                 Show a text message to the user before it is sent, on a card with the recipient, the full text and a Send button. \
                 Use it whenever the user should look at a message first. It sends nothing itself. \
-                Takes the same destination and text as messages_send. Call it once for each message, and again for a new wording. \
+                Give either recipient or chatId. Call it once for each message, and again for a new wording. \
                 The user sends it by pressing Send on the card, so don't ask them to type that they approve, and don't call messages_send for the same message. \
                 If they say the card has no Send button, or agree in the chat instead, call messages_send. \
                 canSend false means that this client can't send messages now, and status says why.
@@ -510,15 +495,15 @@ final class MessageService: NSObject, Service, NSOpenSavePanelDelegate {
                 properties: [
                     "recipient": .string(
                         description:
-                            "Phone number (prefer E.164) or email address. Give either recipient or chatId"
+                            "Phone number (E.164 preferred) or email address"
                     ),
                     "chatId": .string(
                         description:
-                            "Conversation @id from messages_chats or messages_fetch. Give either recipient or chatId"
+                            "Conversation @id from messages_chats or messages_fetch"
                     ),
                     "text": .string(description: "The message text, exactly as it would be sent"),
                     "service": .string(
-                        description: "Service for recipient, as in messages_send; defaults to iMessage",
+                        description: "Service for recipient, as in messages_send. Default iMessage",
                         enum: SendService.allCases.map { .string($0.rawValue) } + [.string("auto")]
                     ),
                 ],
@@ -636,25 +621,18 @@ final class MessageService: NSObject, Service, NSOpenSavePanelDelegate {
             name: "messages_send",
             description:
                 """
-                Send a text message with the Messages app. \
-                Calling this tool is what sends. \
+                Send a text message with the Messages app. Calling this tool is what sends. \
                 When the user hasn't agreed to the exact text yet, call messages_draft instead: it shows the message on a card with a Send button. \
                 Once the user has agreed to the text in the chat, call this tool rather than asking them to send it themselves. \
-                Give exactly one destination: recipient (phone number or email) with an optional service, \
-                or chatId (a conversation @id from messages_chats or messages_fetch, including a group chat) without service. \
+                Give exactly one destination: recipient, with an optional service, or chatId (including a group chat), without service. \
                 Unless the user has turned on Approve automatically, they must confirm the recipient, service, and full text in iMCP. \
                 Canceling or leaving the confirmation unanswered for \(Int(OutboundConfirmation.timeout.components.seconds)) seconds sends nothing. \
-                The message goes to the conversation, not to a thread. \
-                iMCP can't send a tapback, a threaded reply, an edit, or an unsend: \
-                Messages offers no scripting or programmatic way to do them, and iMCP never drives the Messages window. \
+                iMCP can't send a tapback, a threaded reply, an edit, or an unsend. \
                 Success means Messages accepted the message, not that it was delivered. \
-                When iMCP finds the sent message in the Messages database, \
-                the result's object has its @id, createdAt, and conversation (isPartOf), \
-                the service it went out on (also instrument.name, with instrument.requested when another was asked for), \
-                and error and, for a one-to-one iMessage, isDelivered as they stood about a second after sending. \
+                The result's object has the message's @id, createdAt, and conversation (isPartOf) when iMCP finds it. \
                 The @id is the best match found in the Messages database, not a guarantee: \
-                an identical message sent elsewhere at the same moment can make it wrong or missing. \
-                To check delivery, call messages_fetch with that chatId and start set to createdAt, \
+                an identical message sent at the same moment can make it wrong or missing. \
+                To check delivery, call messages_fetch with chatId set to the isPartOf @id and start set to createdAt, \
                 then read isDelivered and error on the message with that @id. \
                 A group conversation or text message has no isDelivered, because Messages records none: \
                 without an error, treat it as sent and don't send it again. \
@@ -665,16 +643,16 @@ final class MessageService: NSObject, Service, NSOpenSavePanelDelegate {
                 properties: [
                     "recipient": .string(
                         description:
-                            "Phone number (prefer E.164) or email address. Give either recipient or chatId"
+                            "Phone number (E.164 preferred) or email address"
                     ),
                     "chatId": .string(
                         description:
-                            "Conversation @id from messages_chats or messages_fetch. Give either recipient or chatId"
+                            "Conversation @id from messages_chats or messages_fetch"
                     ),
                     "text": .string(description: "The message text, sent exactly as given"),
                     "service": .string(
                         description:
-                            "Service for recipient; defaults to iMessage. auto picks the service from your history with them (the newest one-to-one message's service, else iMessage, RCS, then SMS as Messages knows them). SMS and RCS need an iPhone with Text Message Forwarding. Omit with chatId to use the conversation's service",
+                            "Service for recipient. Default iMessage. auto uses the service of the newest one-to-one message with them, else the first of iMessage, RCS, and SMS that Messages knows them on, else iMessage. SMS and RCS need an iPhone with Text Message Forwarding. Omit with chatId",
                         enum: SendService.allCases.map { .string($0.rawValue) } + [.string("auto")]
                     ),
                 ],
@@ -753,27 +731,24 @@ final class MessageService: NSObject, Service, NSOpenSavePanelDelegate {
                 """
                 Send a file (a photo, video, audio file, or document) with the Messages app. \
                 Give the file as name and base64; iMCP doesn't read files on this Mac by path. \
-                Give exactly one destination, as for messages_send: recipient (phone number or email) with an optional service, \
-                or chatId (a conversation @id from messages_chats or messages_fetch, including a group chat) without service. \
+                Give exactly one destination: recipient, with an optional service, or chatId (including a group chat), without service. \
                 Unless the user has turned on Approve automatically, they must confirm the recipient, service, file name, type, and size in iMCP. \
                 Canceling or leaving the confirmation unanswered for \(Int(OutboundConfirmation.timeout.components.seconds)) seconds sends nothing. \
-                Success means Messages accepted the file, not that it was delivered. \
-                When iMCP finds the sent message in the Messages database, the result's object has its @id and conversation. \
-                iMCP Helper puts the file in ~/Library/Messages/Attachments/iMCP, where Messages reads it from, and removes old copies later.
+                Success means Messages accepted the file, not that it was delivered.
                 """,
             inputSchema: .object(
                 properties: [
                     "recipient": .string(
                         description:
-                            "Phone number (prefer E.164) or email address. Give either recipient or chatId"
+                            "Phone number (E.164 preferred) or email address"
                     ),
                     "chatId": .string(
                         description:
-                            "Conversation @id from messages_chats or messages_fetch. Give either recipient or chatId"
+                            "Conversation @id from messages_chats or messages_fetch"
                     ),
                     "service": .string(
                         description:
-                            "Service for recipient; defaults to iMessage. auto picks the service from your history with them (the newest one-to-one message's service, else iMessage, RCS, then SMS as Messages knows them). SMS and RCS need an iPhone with Text Message Forwarding. Omit with chatId to use the conversation's service",
+                            "Service for recipient, as in messages_send. Default iMessage. Omit with chatId",
                         enum: SendService.allCases.map { .string($0.rawValue) } + [.string("auto")]
                     ),
                     "name": .string(description: "The file name, with its extension, such as photo.jpg"),

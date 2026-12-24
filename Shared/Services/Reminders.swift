@@ -28,12 +28,11 @@ private let monthNames = [
 
 /// The recurrence object that `reminders_create`, `reminders_update`, and
 /// `events_create` accept, as `RemindersService.recurrenceRule(from:)` reads it.
-func recurrenceRuleSchema(for noun: String, description: String) -> JSONSchema {
+func recurrenceRuleSchema(description: String) -> JSONSchema {
     .object(
         description: description,
         properties: [
             "frequency": .string(
-                description: "How often the \(noun) repeats",
                 enum: [
                     .string("daily"), .string("weekly"), .string("monthly"),
                     .string("yearly"),
@@ -45,41 +44,33 @@ func recurrenceRuleSchema(for noun: String, description: String) -> JSONSchema {
                 minimum: 1
             ),
             "daysOfTheWeek": .array(
-                description:
-                    "Days of the week the \(noun) repeats on; prefix an ordinal (first through fifth, last, or second-to-last through fifth-to-last) to repeat on one weekday of the month, e.g. \"second tuesday\"",
+                description: "An ordinal picks one weekday of the month, such as \"second tuesday\"",
                 items: .string(enum: recurrenceDayValues.map { .string($0) })
             ),
             "daysOfTheMonth": .array(
-                description:
-                    "Days of the month the \(noun) repeats on; nonzero, with negatives counting from the end (-1 is the last day)",
+                description: "Nonzero; negatives count from the end (-1 is the last day)",
                 items: .integer(minimum: -31, maximum: 31)
             ),
             "monthsOfTheYear": .array(
-                description: "Months the \(noun) repeats in",
                 items: .string(enum: monthNames.map { .string($0) })
             ),
             "weeksOfTheYear": .array(
-                description:
-                    "Weeks of the year the \(noun) repeats in; nonzero, with negatives counting from the end",
+                description: "Nonzero; negatives count from the end",
                 items: .integer(minimum: -53, maximum: 53)
             ),
             "daysOfTheYear": .array(
-                description:
-                    "Days of the year the \(noun) repeats on; nonzero, with negatives counting from the end",
+                description: "Nonzero; negatives count from the end",
                 items: .integer(minimum: -366, maximum: 366)
             ),
             "setPositions": .array(
-                description:
-                    "Which of the matched occurrences to keep; nonzero, e.g. -1 for the last one of each period",
+                description: "Which matches in each period to keep; nonzero, and -1 is the last one",
                 items: .integer(minimum: -366, maximum: 366)
             ),
             "end": .object(
-                description:
-                    "End condition; omit to repeat indefinitely. Pass date or count, not both.",
+                description: "Omit to repeat indefinitely. Pass date or count, not both.",
                 properties: [
                     "date": .string(
-                        description:
-                            "Date of the last occurrence (inclusive; a date-only value includes that whole day)",
+                        description: "Last occurrence, inclusive; a date alone includes that whole day",
                         format: .dateTime
                     ),
                     "count": .integer(
@@ -95,30 +86,33 @@ func recurrenceRuleSchema(for noun: String, description: String) -> JSONSchema {
     )
 }
 
+/// The `operation_id` that every Reminders tool that changes something accepts.
+let reminderOperationID: JSONSchema = .string(
+    description:
+        "A unique ID for this change (12 to 128 letters, digits, - or _). Repeating the same call with it returns the first result instead of changing anything again."
+)
+
 /// Reminder properties accepted by both `reminders_create` and `reminders_update`.
 /// Passing `null` for an optional property in `reminders_update` clears it.
 private let reminderProperties: OrderedDictionary<String, JSONSchema> = [
     "title": .string(),
     "notes": .anyOf([
-        .string(description: "Notes for the reminder. Pass null to clear."),
+        .string(),
         .null,
     ]),
     "url": .anyOf([
-        .string(description: "URL attached to the reminder. Pass null to clear.", format: .uri),
+        .string(format: .uri),
         .null,
     ]),
     "list": .string(
         description:
             "Reminder list name, or the identifier of one of several lists sharing a name"
     ),
-    "list_id": .string(
-        description:
-            "Reminder list identifier, as returned by reminders_lists. Pass list or list_id, not both."
-    ),
+    "list_id": .string(description: "Identifier from reminders_lists. Pass list or list_id, not both."),
     "start": .anyOf([
         .string(
             description:
-                "Start date/time for the reminder. YYYY-MM-DD is a date-only start with no time; a datetime without a timezone uses local time. Pass null to clear.",
+                "YYYY-MM-DD is a date-only start with no time; a datetime without a time zone uses local time.",
             format: .dateTime
         ),
         .null,
@@ -126,7 +120,7 @@ private let reminderProperties: OrderedDictionary<String, JSONSchema> = [
     "due": .anyOf([
         .string(
             description:
-                "Due date. YYYY-MM-DD is all-day; YYYY-MM-DD HH:MM is timed in local time; an ISO 8601 datetime with an offset such as Z or +02:00 is also accepted. Pass null to clear (a repeating reminder must keep its due date)."
+                "YYYY-MM-DD is all-day; YYYY-MM-DD HH:MM is timed in local time; an ISO 8601 datetime with an offset such as Z or +02:00 also works. A repeating reminder must keep its due date."
         ),
         .null,
     ]),
@@ -136,14 +130,12 @@ private let reminderProperties: OrderedDictionary<String, JSONSchema> = [
                 "Recurrence spec: daily, weekly, monthly, or yearly, then optionally an interval xN and details. Examples: \"weekly mon,wed,fri\", \"monthly 1,15\", \"monthly 4th-fri\", \"monthly last-fri\", \"daily x2\", \"monthly x2 last-fri\". \"clear\", \"none\", or \"never\" stops repeating. A repeating reminder needs a due date."
         ),
         recurrenceRuleSchema(
-            for: "reminder",
-            description: "Recurrence rule for a repeating reminder. Pass null to stop repeating."
+            description: "The rule as an object. Pass null to stop repeating."
         ),
         .null,
     ]),
     "priority": .anyOf([
         .string(
-            description: "Priority name",
             enum: EKReminderPriority.allCases.map { .string($0.stringValue) }
         ),
         .integer(
@@ -155,14 +147,14 @@ private let reminderProperties: OrderedDictionary<String, JSONSchema> = [
     ]),
     "alarms": .anyOf([
         .array(
-            description: "Alarm configurations for the reminder. Pass null to remove all alarms.",
+            description: "Pass null to remove all alarms.",
             items: .anyOf([
                 // Relative alarm in minutes, as accepted before alarms took
                 // structured configurations (kept for compatibility)
                 .integer(description: "Minutes before the due date"),
                 .string(
                     description:
-                        "15m, 1h, 1d, or 1w before the due date (needs a due date), or a date such as 2026-05-27 09:30 for an absolute alarm"
+                        "15m, 1h, 1d, or 1w before the due date (needs a due date), or a date such as 2026-05-27 09:30"
                 ),
                 // Relative alarm (minutes before due date)
                 .object(
@@ -170,16 +162,11 @@ private let reminderProperties: OrderedDictionary<String, JSONSchema> = [
                         "type": .string(
                             const: "relative"
                         ),
-                        "minutes": .integer(
-                            description: "Minutes offset from the due date (positive is before)"
-                        ),
+                        "minutes": .integer(description: "Minutes before the due date; negative is after"),
                         "sound": .string(
-                            description: "Sound name to play when alarm triggers",
                             enum: Sound.allCases.map { .string($0.rawValue) }
                         ),
-                        "emailAddress": .string(
-                            description: "Email address to send notification to. The user approves it on the Mac"
-                        ),
+                        "emailAddress": .string(description: "Address to notify. The user approves it on the Mac"),
                     ],
                     required: ["minutes"],
                     additionalProperties: false
@@ -191,17 +178,13 @@ private let reminderProperties: OrderedDictionary<String, JSONSchema> = [
                             const: "absolute"
                         ),
                         "datetime": .string(
-                            description:
-                                "Alarm date/time. If timezone is omitted, local time is assumed.",
+                            description: "Local time unless a time zone is given",
                             format: .dateTime
                         ),
                         "sound": .string(
-                            description: "Sound name to play when alarm triggers",
                             enum: Sound.allCases.map { .string($0.rawValue) }
                         ),
-                        "emailAddress": .string(
-                            description: "Email address to send notification to. The user approves it on the Mac"
-                        ),
+                        "emailAddress": .string(description: "Address to notify. The user approves it on the Mac"),
                     ],
                     required: ["type", "datetime"],
                     additionalProperties: false
@@ -215,28 +198,21 @@ private let reminderProperties: OrderedDictionary<String, JSONSchema> = [
                                 const: "proximity"
                             ),
                             "proximity": .string(
-                                description: "Proximity trigger type",
                                 default: .string("enter"),
                                 enum: [
                                     .string("enter"), .string("leave"), .string("arriving"),
                                     .string("leaving"),
                                 ]
                             ),
-                            "location": .string(
-                                description:
-                                    "Place name or address to trigger on, resolved with Maps"
-                            ),
+                            "location": .string(description: "Place name or address, resolved with Maps"),
                             "radius": .number(
-                                description: "Radius in meters. Omit to use the system default.",
+                                description: "In meters; omit for the system default",
                                 minimum: 0
                             ),
                             "sound": .string(
-                                description: "Sound name to play when alarm triggers",
                                 enum: Sound.allCases.map { .string($0.rawValue) }
                             ),
-                            "emailAddress": .string(
-                                description: "Email address to send notification to. The user approves it on the Mac"
-                            ),
+                            "emailAddress": .string(description: "Address to notify. The user approves it on the Mac"),
                         ],
                         required: ["type", "location"],
                         additionalProperties: false
@@ -247,17 +223,13 @@ private let reminderProperties: OrderedDictionary<String, JSONSchema> = [
                                 const: "proximity"
                             ),
                             "proximity": .string(
-                                description: "Proximity trigger type",
                                 default: .string("enter"),
                                 enum: [
                                     .string("enter"), .string("leave"), .string("arriving"),
                                     .string("leaving"),
                                 ]
                             ),
-                            "locationTitle": .string(
-                                description:
-                                    "Title of the place (for example Apple Park); used with latitude and longitude"
-                            ),
+                            "locationTitle": .string(description: "Title of the place, such as Apple Park"),
                             "latitude": .number(
                                 minimum: -90,
                                 maximum: 90
@@ -267,16 +239,13 @@ private let reminderProperties: OrderedDictionary<String, JSONSchema> = [
                                 maximum: 180
                             ),
                             "radius": .number(
-                                description: "Radius in meters. Omit to use the system default.",
+                                description: "In meters; omit for the system default",
                                 minimum: 0
                             ),
                             "sound": .string(
-                                description: "Sound name to play when alarm triggers",
                                 enum: Sound.allCases.map { .string($0.rawValue) }
                             ),
-                            "emailAddress": .string(
-                                description: "Email address to send notification to. The user approves it on the Mac"
-                            ),
+                            "emailAddress": .string(description: "Address to notify. The user approves it on the Mac"),
                         ],
                         required: ["type", "locationTitle", "latitude", "longitude"],
                         additionalProperties: false
@@ -287,7 +256,6 @@ private let reminderProperties: OrderedDictionary<String, JSONSchema> = [
                                 const: "proximity"
                             ),
                             "proximity": .string(
-                                description: "Proximity trigger type",
                                 default: .string("enter"),
                                 enum: [
                                     .string("enter"), .string("leave"), .string("arriving"),
@@ -296,23 +264,18 @@ private let reminderProperties: OrderedDictionary<String, JSONSchema> = [
                             ),
                             "address": .string(
                                 description:
-                                    "Street address with a town or postal code. Geocoded strictly: an ambiguous, imprecise, or unconfirmed match is refused. Use reminders_resolve_location to preview the match."
+                                    "Street address with a town or postal code. An ambiguous, imprecise, or unconfirmed match is refused; preview it with reminders_resolve_location."
                             ),
-                            "locationTitle": .string(
-                                description: "Title for the alarm; defaults to the match's name"
-                            ),
+                            "locationTitle": .string(description: "Defaults to the match's name"),
                             "radius": .number(
-                                description: "Radius in meters, 1 to 100000; default 100",
+                                description: "In meters (default 100)",
                                 minimum: 1,
                                 maximum: 100_000
                             ),
                             "sound": .string(
-                                description: "Sound name to play when alarm triggers",
                                 enum: Sound.allCases.map { .string($0.rawValue) }
                             ),
-                            "emailAddress": .string(
-                                description: "Email address to send notification to. The user approves it on the Mac"
-                            ),
+                            "emailAddress": .string(description: "Address to notify. The user approves it on the Mac"),
                         ],
                         required: ["type", "address"],
                         additionalProperties: false
@@ -324,70 +287,57 @@ private let reminderProperties: OrderedDictionary<String, JSONSchema> = [
     ]),
     "tags": .array(
         description:
-            "Synced tags. On create they become the reminder's tags; on update they are added to its tags (use set_tags to replace). Needs Private Reminders features.",
-        items: .string(description: "One tag, with or without a leading #")
+            "Synced tags, with or without a leading #. On an update they are added to the reminder's tags; set_tags replaces them (private)",
+        items: .string()
     ),
     "links": .array(
         description:
-            "Rich links to add beside the reminder's existing ones. Each is a public http or https page or an app link. Needs Private Reminders features.",
-        items: .string(description: "A link", format: .uri)
+            "Rich links to add beside existing ones, each a public http or https page or an app link (private)",
+        items: .string(format: .uri)
     ),
-    "flagged": .boolean(
-        description: "Flag (true) or unflag (false) the reminder. Needs Private Reminders features."
-    ),
-    "urgent": .boolean(
-        description: "Turn the reminder's urgent state on (true) or off (false). Needs Private Reminders features."
-    ),
+    "flagged": .boolean(description: "Flag (true) or unflag (false) (private)"),
+    "urgent": .boolean(description: "Turn the urgent state on or off (private)"),
     "section": .string(
         description:
-            "Name of the section in the reminder's list (or in the smart_list when smart_list or smart_list_id is also passed) to put the reminder in. Needs Private Reminders features."
+            "Name of the section to put the reminder in, in its list or in the smart list if you pass one (private)"
     ),
     "section_id": .string(
-        description:
-            "Identifier of the section to put the reminder in, from reminders_sections or reminders_smart_lists. Needs Private Reminders features."
+        description: "Identifier of that section, from reminders_sections or reminders_smart_lists (private)"
     ),
-    "new_section": .string(
-        description:
-            "Name of a new section to create in the reminder's list (or smart list) and put the reminder in. Needs Private Reminders features."
-    ),
+    "new_section": .string(description: "Name of a new section to create there and put the reminder in (private)"),
     "smart_list": .string(
         description:
-            "Name of a custom smart list: with section, section_id, or new_section, the section is in this smart list instead of the reminder's list. Needs Private Reminders features."
+            "Name of a custom smart list that has the section, instead of the reminder's list. Only together with a section property (private)"
     ),
-    "smart_list_id": .string(
-        description:
-            "Identifier of a custom smart list, from reminders_smart_lists. Needs Private Reminders features."
-    ),
+    "smart_list_id": .string(description: "Identifier of that smart list, from reminders_smart_lists (private)"),
     "subtasks": .array(
         description:
-            "Subtasks to add under this reminder, in order, at most 20. Each needs a title; notes, due, start, priority, alarms, recurrence, and url are EventKit fields, and tags, links, flagged, urgent, and early_reminder are private ones. Subtasks cannot have subtasks of their own.",
+            "Subtasks to add under this reminder, in order, at most 20. Their properties take the same values as the reminder's own; tags, links, flagged, urgent, and early_reminder are private there too. Subtasks cannot have subtasks of their own.",
         items: .object(
             properties: [
-                "title": .string(description: "The subtask's title"),
-                "notes": .anyOf([.string(description: "Notes"), .null]),
-                "due": .anyOf([.string(description: "Due date, as on reminders_create"), .null]),
-                "start": .anyOf([.string(description: "Start date/time"), .null]),
+                "title": .string(),
+                "notes": .anyOf([.string(), .null]),
+                "due": .anyOf([.string(), .null]),
+                "start": .anyOf([.string(), .null]),
                 "priority": .anyOf([
                     .string(
-                        description: "Priority name",
                         enum: EKReminderPriority.allCases.map { .string($0.stringValue) }
                     ),
-                    .integer(description: "Apple priority number: 0 none, 1 to 4 high, 5 medium, 6 to 9 low"),
+                    .integer(),
                 ]),
                 "alarms": .array(
-                    description: "Alarms, as on reminders_create",
                     items: .anyOf([.integer(), .string(), .object(properties: [:], additionalProperties: true)])
                 ),
                 "recurrence": .anyOf([
-                    .string(description: "Recurrence spec, as on reminders_create"),
+                    .string(),
                     .object(properties: [:], additionalProperties: true), .null,
                 ]),
-                "url": .anyOf([.string(description: "URL attached to the subtask"), .null]),
-                "tags": .array(description: "Synced tags for the subtask (private)", items: .string()),
-                "links": .array(description: "Rich links for the subtask (private)", items: .string(format: .uri)),
-                "flagged": .boolean(description: "Flag the subtask (private)"),
-                "urgent": .boolean(description: "Mark the subtask urgent (private)"),
-                "early_reminder": .string(description: "Early reminder like 15m or 1h, or clear (private)"),
+                "url": .anyOf([.string(), .null]),
+                "tags": .array(items: .string()),
+                "links": .array(items: .string(format: .uri)),
+                "flagged": .boolean(),
+                "urgent": .boolean(),
+                "early_reminder": .string(),
             ],
             required: ["title"],
             additionalProperties: false
@@ -395,20 +345,19 @@ private let reminderProperties: OrderedDictionary<String, JSONSchema> = [
     ),
     "assign": .string(
         description:
-            "Assign the reminder to a person the list is shared with: their sharee_id from reminders_sharees, their email address or phone number, their name, or me on a list you own (on someone else's list, pass sharee_id if me is refused). Needs Private Reminders features and a shared list."
+            "Person to assign, whom the list is shared with: their sharee_id from reminders_sharees, email address, phone number, or name, or me on a list you own (on someone else's list, pass sharee_id if me is refused). Needs a shared list (private)"
     ),
     "early_reminder": .string(
         description:
-            "Early reminder before the due date: 15m, 1h, 2d, 1w, 1mo, or clear. The reminder needs a due date. Needs Private Reminders features."
+            "Extra alert before the due date, which the reminder must have: 15m, 1h, 2d, 1w, 1mo, or clear (private)"
     ),
     "messaging_contact": .array(
         description:
-            "Who Reminders suggests when messaging a person about this reminder (its When Messaging a Person trigger): up to 10 names, phone numbers, or email addresses. A name, or a contact identifier from contacts_search, is looked up in Contacts; a name that several contacts share is refused. Needs Private Reminders features.",
-        items: .string(description: "A name, phone number, or email address")
+            "Who Reminders suggests when messaging a person about this reminder (its When Messaging a Person trigger): up to 10 names, phone numbers, email addresses, or contact identifiers from contacts_search. A name that several contacts share is refused (private)",
+        items: .string()
     ),
     "grocery": .boolean(
-        description:
-            "Ask Reminders to categorize this reminder as a grocery item. The target list must be a Groceries list. Needs Private Reminders features."
+        description: "Have Reminders categorize this as a grocery item. The list must be a Groceries list (private)"
     ),
     "alarm": .string(
         description:
@@ -416,28 +365,21 @@ private let reminderProperties: OrderedDictionary<String, JSONSchema> = [
     ),
     "location_address": .string(
         description:
-            "Street address with a town or postal code for a location alarm. Resolved strictly before anything is written. Not together with latitude and longitude. Needs a proximity alarm: pass radius or proximity, or neither for the defaults."
+            "Street address with a town or postal code for a location alarm. Resolved strictly before anything is written. Not together with latitude and longitude. location_title, radius, and proximity need one or the other."
     ),
-    "location_title": .string(
-        description: "Title for the location alarm, used with location_address, latitude, or longitude"
-    ),
-    "latitude": .number(description: "Latitude for a location alarm, with longitude", minimum: -90, maximum: 90),
-    "longitude": .number(description: "Longitude for a location alarm, with latitude", minimum: -180, maximum: 180),
+    "location_title": .string(description: "Title for the location alarm"),
+    "latitude": .number(description: "For a location alarm, with longitude", minimum: -90, maximum: 90),
+    "longitude": .number(description: "For a location alarm, with latitude", minimum: -180, maximum: 180),
     "radius": .number(
-        description:
-            "Location alarm radius in meters, 1 to 100000 (default 100), with location_address, latitude, or longitude",
+        description: "Location alarm radius in meters (default 100)",
         minimum: 1,
         maximum: 100_000
     ),
     "proximity": .string(
-        description:
-            "Location alarm trigger: arriving or leaving (default arriving), with location_address, latitude, or longitude",
+        description: "Location alarm trigger (default arriving)",
         enum: [.string("arriving"), .string("leaving"), .string("enter"), .string("leave")]
     ),
-    "operation_id": .string(
-        description:
-            "A unique ID for this change (12 to 128 letters, digits, hyphens, or underscores). Repeating the same call with the same operation_id returns the first result instead of changing anything again."
-    ),
+    "operation_id": reminderOperationID,
 ]
 
 final class RemindersService: Service {
@@ -467,10 +409,13 @@ final class RemindersService: Service {
         Tool(
             name: "reminders_lists",
             description:
-                "List available reminder lists with their color and whether they are editable. With Private Reminders features on, each list also carries its icon (symbol) or emoji, group, whether it is a Groceries list, whether it is pinned, and its sharing state; without it, a list says details is basic. An iCloud list has deepLink, which opens it in Reminders, and infoLink, which opens its List Info. counts true adds the number of active, completed, and overdue reminders in each list, subtasks included.",
+                "List reminder lists with their color and whether they are editable. With Private Reminders features on, each also has its icon (symbol) or emoji, group, Groceries setting, pin, and sharing state; without it, a list says details is basic. An iCloud list has deepLink, which opens it in Reminders, and infoLink, which opens its List Info.",
             inputSchema: .object(
                 properties: [
-                    "counts": .boolean(description: "Include the number of reminders in each list by status")
+                    "counts": .boolean(
+                        description:
+                            "Add the number of active, completed, and overdue reminders in each list, subtasks included"
+                    )
                 ],
                 additionalProperties: false
             ),
@@ -534,7 +479,7 @@ final class RemindersService: Service {
         Tool(
             name: "reminders_list_icons",
             description:
-                "List the icon names that Reminders' list picker offers, for the symbol option of reminders_lists_create and reminders_lists_update. Reads nothing from Reminders. Using an icon needs Private Reminders features.",
+                "List the icon names for the symbol option of reminders_lists_create and reminders_lists_update. Using an icon needs Private Reminders features.",
             inputSchema: .object(
                 properties: [:],
                 additionalProperties: false
@@ -552,47 +497,42 @@ final class RemindersService: Service {
         Tool(
             name: "reminders_fetch",
             description:
-                "Get reminders from the reminders app with flexible filtering options. With Private Reminders features on, up to 200 matches also carry tags, links, flag, urgent state, section, and parent; privateNote says when some or all of them don't.",
+                "Get reminders, filtered by list, date, completion, or title. With Private Reminders features on, up to 200 matches also carry tags, links, flag, urgent state, section, and parent; privateNote says when some or all of them don't.",
             inputSchema: .object(
                 properties: [
-                    "completed": .boolean(
-                        description:
-                            "If true, fetch completed reminders; if false, fetch incomplete; if omitted, fetch all"
-                    ),
+                    "completed": .boolean(description: "true for completed, false for incomplete; omit for all"),
                     "start": .string(
                         description:
-                            "Start date/time range for fetching reminders. If timezone is omitted, local time is assumed. Date-only uses local midnight.",
+                            "Start of the date range. Local time unless a time zone is given; a date alone means local midnight.",
                         format: .dateTime
                     ),
                     "end": .string(
                         description:
-                            "End date/time range for fetching reminders. If timezone is omitted, local time is assumed. A date-only value includes that whole day.",
+                            "End of the date range. Local time unless a time zone is given; a date alone includes that whole day.",
                         format: .dateTime
                     ),
                     "lists": .array(
                         description:
-                            "Names of reminder lists to fetch from, as reminders_lists gives them; if empty, fetches from all lists. The call fails when none of them exists, and listsNotFound names the missing ones when only some do.",
+                            "List names; if empty, fetches from all lists. The call fails when none of them exists, and listsNotFound names the missing ones when only some do.",
                         items: .string()
                     ),
                     "list_ids": .array(
-                        description: "Identifiers of reminder lists to fetch from, besides any in lists",
+                        description: "List identifiers, besides any in lists",
                         items: .string()
                     ),
-                    "query": .string(
-                        description: "Text to search for in reminder titles"
-                    ),
+                    "query": .string(description: "Text to find in titles"),
                     "order": .string(
                         description:
-                            "manual: one list in the order the person arranged it in Reminders. Needs Private Reminders features.",
+                            "manual gives one list in the order the person arranged it. Needs Private Reminders features.",
                         enum: [.string("manual")]
                     ),
                     "limit": .integer(
                         description:
-                            "Page size, 1 to 500. With limit or offset the result adds total, hasMore, and nextOffset, and is by due date unless order is manual.",
+                            "Page size. With limit or offset the result adds total, hasMore, and nextOffset, and is by due date unless order is manual.",
                         minimum: 1,
                         maximum: 500
                     ),
-                    "offset": .integer(description: "Reminders to skip", minimum: 0),
+                    "offset": .integer(minimum: 0),
                 ],
                 additionalProperties: false
             ),
@@ -723,7 +663,7 @@ final class RemindersService: Service {
 
         Tool(
             name: "reminders_create",
-            description: "Create a new reminder with specified properties",
+            description: "Create a reminder. Properties marked (private) need Private Reminders features.",
             inputSchema: .object(
                 properties: reminderProperties.merging(
                     [
@@ -732,7 +672,7 @@ final class RemindersService: Service {
                         // strict about unmatched names.
                         "list": .string(
                             description:
-                                "Reminder list name, or the identifier of one of several lists sharing a name. An unmatched name uses the default list, and the result says so in listNotFound."
+                                "List name, or the identifier of one of several lists sharing a name. An unmatched name uses the default list, and the result says so in listNotFound."
                         )
                     ] as OrderedDictionary,
                     uniquingKeysWith: { _, new in new }
@@ -858,38 +798,19 @@ final class RemindersService: Service {
         Tool(
             name: "reminders_update",
             description:
-                "Update an existing reminder. Only provide values for properties that need to be changed; omit any properties that should remain unchanged. Pass null to clear an optional property.",
+                "Update a reminder. Omit properties that should stay unchanged, and pass null to clear an optional one. Properties marked (private) need Private Reminders features.",
             inputSchema: .object(
                 properties: ([
-                    "identifier": .string(
-                        description:
-                            "Identifier of the reminder to update, as returned by reminders_fetch or reminders_create, or its deepLink (x-apple-reminderkit://REMCDReminder/<UUID>)"
-                    )
+                    "identifier": .string(description: "Reminder identifier or deepLink")
                 ] as OrderedDictionary)
                 .merging(reminderProperties, uniquingKeysWith: { _, new in new })
                 .merging(
                     [
-                        // The shared entries carry create-specific behavior;
-                        // for an update, omission means "leave unchanged", so
-                        // advertising create's priority default would have
-                        // clients wipe priorities they never meant to touch,
-                        // and create's unmatched-list fallback is an error.
-                        "priority": .anyOf([
-                            .string(
-                                description: "Priority name; omit to leave unchanged",
-                                enum: EKReminderPriority.allCases.map { .string($0.stringValue) }
-                            ),
-                            .integer(
-                                description:
-                                    "Apple priority number: 0 none, 1 to 4 high, 5 medium, 6 to 9 low; omit to leave unchanged",
-                                minimum: 0,
-                                maximum: 9
-                            ),
-                        ]),
+                        // Create's fallback for an unmatched list is an error here.
                         "list": .string(
                             description:
-                                "Reminder list name, or the identifier of one of several lists sharing a name. Must match an existing list."
-                        ),
+                                "List name, or the identifier of one of several lists sharing a name. Must match an existing list."
+                        )
                     ] as OrderedDictionary,
                     uniquingKeysWith: { _, new in new }
                 )
@@ -897,43 +818,36 @@ final class RemindersService: Service {
                     [
                         "set_tags": .array(
                             description:
-                                "Replace all of the reminder's synced tags with these. Cannot be combined with tags, remove_tags, or clear_tags. Needs Private Reminders features.",
-                            items: .string(description: "One tag, with or without a leading #")
+                                "Replace all synced tags with these. Pass only one of tags, set_tags, remove_tags, and clear_tags (private)",
+                            items: .string()
                         ),
                         "remove_tags": .array(
-                            description:
-                                "Remove these synced tags from the reminder, keeping the rest. Cannot be combined with tags, set_tags, or clear_tags. Needs Private Reminders features.",
-                            items: .string(description: "One tag, with or without a leading #")
+                            description: "Synced tags to remove, keeping the rest (private)",
+                            items: .string()
                         ),
-                        "clear_tags": .boolean(
-                            description:
-                                "Remove all of the reminder's synced tags. Cannot be combined with tags, set_tags, or remove_tags. Needs Private Reminders features."
-                        ),
+                        "clear_tags": .boolean(description: "Remove all synced tags (private)"),
                         "set_links": .array(
                             description:
-                                "Replace all of the reminder's rich links with these; an empty array removes them all. Cannot be combined with links or url. Needs Private Reminders features.",
-                            items: .string(description: "A link", format: .uri)
+                                "Replace all rich links with these; an empty array removes them all. Not together with links or url (private)",
+                            items: .string(format: .uri)
                         ),
                         "no_section": .boolean(
                             description:
-                                "Take the reminder out of its section, keeping it in its list. Cannot be combined with section, section_id, or new_section. Needs Private Reminders features."
+                                "Take the reminder out of its section, keeping it in its list. Not together with section, section_id, or new_section (private)"
                         ),
-                        "unassign": .boolean(
-                            description:
-                                "Clear the reminder's assignment. Cannot be combined with assign. Needs Private Reminders features."
-                        ),
+                        "unassign": .boolean(description: "Clear the assignment. Not together with assign (private)"),
                         "clear_messaging_contact": .boolean(
                             description:
-                                "Clear the reminder's When Messaging a Person trigger. Cannot be combined with messaging_contact. Needs Private Reminders features."
+                                "Clear the When Messaging a Person trigger. Not together with messaging_contact (private)"
                         ),
                         "expected_modified_at": .string(
                             description:
-                                "Refuse the update when the reminder changed since this time (its modifiedAt from reminders_get, as an ISO 8601 date). Nothing is changed or journaled on a conflict.",
+                                "Refuse the update, changing nothing, when the reminder changed since this time (its modifiedAt from reminders_get)",
                             format: .dateTime
                         ),
                         "completed": .boolean(
                             description:
-                                "Completion state. Setting true records completion at the current time and advances recurring reminders; false clears the completion date."
+                                "true completes it now and advances a repeating reminder; false clears the completion date"
                         ),
                         "completion_date": .string(
                             description:
@@ -942,7 +856,7 @@ final class RemindersService: Service {
                         "location_alarm": .anyOf([
                             .object(
                                 description:
-                                    "A proximity alarm, with the same properties as a proximity entry of alarms. Replaces only the reminder's location alarms; its time alarms stay. Not together with alarms. Pass null to remove only the location alarms.",
+                                    "A proximity alarm, as in alarms. Replaces only the location alarms; time alarms stay. Not together with alarms. Pass null to remove only the location alarms.",
                                 properties: [
                                     "type": .string(enum: [.string("proximity")]),
                                     "proximity": .string(enum: [.string("enter"), .string("leave")]),
@@ -954,8 +868,7 @@ final class RemindersService: Service {
                                     "radius": .number(),
                                     "sound": .string(),
                                     "emailAddress": .string(
-                                        description:
-                                            "Email address to send notification to. The user approves it on the Mac"
+                                        description: "Address to notify. The user approves it on the Mac"
                                     ),
                                 ],
                                 additionalProperties: true
@@ -1264,17 +1177,11 @@ final class RemindersService: Service {
 
         Tool(
             name: "reminders_delete",
-            description: "Delete a reminder by identifier",
+            description: "Delete a reminder",
             inputSchema: .object(
                 properties: [
-                    "identifier": .string(
-                        description:
-                            "Identifier of the reminder to delete, or its deepLink (x-apple-reminderkit://REMCDReminder/<UUID>)"
-                    ),
-                    "operation_id": .string(
-                        description:
-                            "A unique ID for this change (12 to 128 letters, digits, hyphens, or underscores). Repeating the same call with the same operation_id returns the first result instead of changing anything again."
-                    ),
+                    "identifier": .string(description: "Reminder identifier or deepLink"),
+                    "operation_id": reminderOperationID,
                 ],
                 required: ["identifier"],
                 additionalProperties: false
@@ -1362,10 +1269,10 @@ final class RemindersService: Service {
         Tool(
             name: "reminders_lists_create",
             description:
-                "Create a new reminder list. symbol, emoji, group or group_id, and groceries with grocery_locale also set the list's icon, emoji badge, group, and Groceries mode; they need Private Reminders features, and are checked before the list is made. If they fail after the list is made, the list is deleted again.",
+                "Create a reminder list. Properties marked (private) need Private Reminders features and are checked before the list is made. If they fail after the list is made, the list is deleted again.",
             inputSchema: .object(
                 properties: [
-                    "title": .string(description: "Title of the new reminder list"),
+                    "title": .string(),
                     "color": .string(
                         description:
                             "red, orange, yellow, green, blue, purple, brown, gray, cyan, teal, or #RRGGBB"
@@ -1373,17 +1280,14 @@ final class RemindersService: Service {
                     "symbol": .string(
                         description: "An icon name from reminders_list_icons, such as education3 (private)"
                     ),
-                    "emoji": .string(description: "A single emoji as the list's badge (private)"),
-                    "group": .string(description: "Name of the list group to create the list in (private)"),
+                    "emoji": .string(description: "A single emoji as the badge (private)"),
+                    "group": .string(description: "Name of the group to create the list in (private)"),
                     "group_id": .string(description: "Identifier of that group, from reminders_groups (private)"),
                     "groceries": .boolean(description: "Make it a Groceries list (private)"),
                     "grocery_locale": .string(
                         description: "Groceries language such as en_US, the default with groceries (private)"
                     ),
-                    "operation_id": .string(
-                        description:
-                            "A unique ID for this change (12 to 128 letters, digits, hyphens, or underscores). Repeating the same call with the same operation_id returns the first result instead of changing anything again."
-                    ),
+                    "operation_id": reminderOperationID,
                 ],
                 required: ["title"],
                 additionalProperties: false
@@ -1484,15 +1388,9 @@ final class RemindersService: Service {
             description: "Rename a reminder list. Either identifier or name is required.",
             inputSchema: .object(
                 properties: [
-                    "identifier": .string(
-                        description:
-                            "Identifier of the reminder list to rename, as returned by reminders_lists (preferred)"
-                    ),
-                    "name": .string(
-                        description:
-                            "Current name of the reminder list, used when identifier is omitted"
-                    ),
-                    "title": .string(description: "New title for the reminder list"),
+                    "identifier": .string(description: "Identifier from reminders_lists (preferred)"),
+                    "name": .string(description: "Current name, used when identifier is omitted"),
+                    "title": .string(description: "New title"),
                 ],
                 required: ["title"],
                 additionalProperties: false
@@ -1555,14 +1453,8 @@ final class RemindersService: Service {
                 "Delete a reminder list and every reminder it contains. This cannot be undone. Either identifier or name is required.",
             inputSchema: .object(
                 properties: [
-                    "identifier": .string(
-                        description:
-                            "Identifier of the reminder list to delete, as returned by reminders_lists (preferred)"
-                    ),
-                    "name": .string(
-                        description:
-                            "Name of the reminder list to delete, used when identifier is omitted"
-                    ),
+                    "identifier": .string(description: "Identifier from reminders_lists (preferred)"),
+                    "name": .string(description: "Name, used when identifier is omitted"),
                 ],
                 additionalProperties: false
             ),
@@ -1621,11 +1513,10 @@ final class RemindersService: Service {
         Tool(
             name: "reminders_today",
             description:
-                "Incomplete reminders due today, plus overdue ones unless include_overdue is false. Placed at the display date when a reminder has one, and sorted by it. Each is the complete reminder record (tags, links, flag, urgent state, section, and subtask count with Private Reminders features on).",
+                "Incomplete reminders due today, plus overdue ones unless include_overdue is false. Placed at the display date when a reminder has one, and sorted by it. Each is the complete reminder record.",
             inputSchema: .object(
                 properties: [
                     "include_overdue": .boolean(
-                        description: "Include reminders due before today (default true)",
                         default: .bool(true)
                     )
                 ],
@@ -1646,7 +1537,6 @@ final class RemindersService: Service {
             inputSchema: .object(
                 properties: [
                     "days": .integer(
-                        description: "Days ahead, 1 to 365 (default 7)",
                         default: .int(7),
                         minimum: 1,
                         maximum: 365
@@ -1689,32 +1579,26 @@ final class RemindersService: Service {
         Tool(
             name: "reminders_search",
             description:
-                "Search reminder titles, notes, URLs, and (with Private Reminders features on) saved links. Ignores case and accents (cafe finds Café); % _ and \\ are ordinary characters. Newest first, with paging: pass nextOffset as offset until hasMore is false. query or modified_since is required. Deleted reminders are in reminders_recently_deleted.",
+                "Search reminder titles, notes, URLs, and (with Private Reminders features on) saved links, ignoring case and accents. Newest first, in pages: pass nextOffset as offset until hasMore is false. query or modified_since is required. Deleted reminders are in reminders_recently_deleted.",
             inputSchema: .object(
                 properties: [
-                    "query": .string(
-                        description:
-                            "Text to find in titles, notes, URLs, or saved links. Empty text gives every reminder in the list, or in all lists."
-                    ),
+                    "query": .string(description: "Empty text gives every reminder in the list, or in all lists."),
                     "modified_since": .string(
                         description:
                             "Only reminders added or changed at or after this time, last changed first: a date or date and time as due takes, such as today"
                     ),
                     "include_completed": .boolean(
-                        description: "Also search completed reminders (default false)",
                         default: .bool(false)
                     ),
-                    "list": .string(description: "Limit to the list with this name"),
-                    "list_id": .string(
-                        description: "Limit to the list with this identifier, as returned by reminders_lists"
-                    ),
+                    "list": .string(description: "List name"),
+                    "list_id": .string(),
                     "limit": .integer(
-                        description: "Page size, 1 to 500 (default 100)",
+                        description: "Page size",
                         default: .int(100),
                         minimum: 1,
                         maximum: 500
                     ),
-                    "offset": .integer(description: "Items to skip (default 0)", minimum: 0),
+                    "offset": .integer(minimum: 0),
                 ],
                 additionalProperties: false
             ),
@@ -1802,13 +1686,10 @@ final class RemindersService: Service {
         Tool(
             name: "reminders_get",
             description:
-                "Get one reminder by identifier with every field: list, notes, dates, display date, all-day flag, priority, URL, alarms (relative, absolute, location), every recurrence rule, and completion. With Private Reminders features on it also has tags, links, flag, urgent state, section, parent, and its subtasks with their own fields.",
+                "Get one reminder with every field. With Private Reminders features on, that includes tags, links, flag, urgent state, section, parent, and its subtasks with their own fields.",
             inputSchema: .object(
                 properties: [
-                    "identifier": .string(
-                        description:
-                            "Reminder identifier, as returned by any reminders tool, or its deepLink (x-apple-reminderkit://REMCDReminder/<UUID>)"
-                    )
+                    "identifier": .string(description: "Reminder identifier or deepLink")
                 ],
                 required: ["identifier"],
                 additionalProperties: false
@@ -1836,13 +1717,11 @@ final class RemindersService: Service {
         Tool(
             name: "reminders_lists_get",
             description:
-                "Get one reminder list by identifier or name with its color and counts of active, completed, and overdue reminders. With Private Reminders features on it also carries the list's icon or emoji, group, Groceries setting, pin, sections, sharees, and sharing state. Either identifier or name is required.",
+                "Get one reminder list with its color and counts of active, completed, and overdue reminders. With Private Reminders features on it also has the icon or emoji, group, Groceries setting, pin, sections, sharees, and sharing state. Either identifier or name is required.",
             inputSchema: .object(
                 properties: [
-                    "identifier": .string(
-                        description: "Identifier of the list, as returned by reminders_lists (preferred)"
-                    ),
-                    "name": .string(description: "Name of the list, used when identifier is omitted"),
+                    "identifier": .string(description: "Identifier from reminders_lists (preferred)"),
+                    "name": .string(description: "Name, used when identifier is omitted"),
                 ],
                 additionalProperties: false
             ),
@@ -1907,23 +1786,20 @@ final class RemindersService: Service {
             inputSchema: .object(
                 properties: [
                     "identifiers": .array(
-                        description: "Reminder identifiers or deepLinks, 1 to 50",
+                        description: "Reminder identifiers or deepLinks",
                         items: .string(),
                         minItems: 1,
                         maxItems: 50
                     ),
                     "completed": .boolean(
-                        description: "true to complete (default), false to uncomplete",
+                        description: "false uncompletes them",
                         default: .bool(true)
                     ),
                     "completion_date": .string(
                         description:
                             "When it was completed: YYYY-MM-DD or YYYY-MM-DD HH:MM. Not allowed for repeating reminders or when uncompleting."
                     ),
-                    "operation_id": .string(
-                        description:
-                            "A unique ID for this change (12 to 128 letters, digits, hyphens, or underscores). Repeating the same call with the same operation_id returns the first result instead of changing anything again."
-                    ),
+                    "operation_id": reminderOperationID,
                 ],
                 required: ["identifiers"],
                 additionalProperties: false
@@ -2034,15 +1910,12 @@ final class RemindersService: Service {
             inputSchema: .object(
                 properties: [
                     "identifiers": .array(
-                        description: "Reminder identifiers or deepLinks, 1 to 50",
+                        description: "Reminder identifiers or deepLinks",
                         items: .string(),
                         minItems: 1,
                         maxItems: 50
                     ),
-                    "operation_id": .string(
-                        description:
-                            "A unique ID for this change (12 to 128 letters, digits, hyphens, or underscores). Repeating the same call with the same operation_id returns the first result instead of changing anything again."
-                    ),
+                    "operation_id": reminderOperationID,
                 ],
                 required: ["identifiers"],
                 additionalProperties: false
@@ -2104,7 +1977,7 @@ final class RemindersService: Service {
         Tool(
             name: "reminders_resolve_location",
             description:
-                "Geocode a street address without writing anything, so you can review the match before using it in a location alarm. Refuses a match that is ambiguous, covers more than about a kilometer, does not carry the street or place you typed, or has no town or postal code in the query. Apple's geocoder resolves addresses better than business names.",
+                "Geocode a street address without writing anything, to review the match before using it in a location alarm. Refuses a match that is ambiguous, covers more than about a kilometer, does not carry the street or place you typed, or has no town or postal code in the query. Addresses resolve better than business names.",
             inputSchema: .object(
                 properties: [
                     "query": .string(
@@ -2143,13 +2016,11 @@ final class RemindersService: Service {
         Tool(
             name: "reminders_lists_update",
             description:
-                "Change a reminder list's title or color, and with Private Reminders features on its icon (symbol), emoji badge, Groceries mode (groceries, standard, grocery_locale), or group (group, group_id, or ungroup true). Either identifier or name selects the list; pass at least one change. Everything is checked before anything is saved; title and color are saved first, then the private changes in one save that is read back; if the private changes fail, the title and color are put back.",
+                "Change a reminder list. Either identifier or name selects it; pass at least one change. Properties marked (private) need Private Reminders features. Everything is checked before anything is saved; if the private changes fail, the title and color are put back.",
             inputSchema: .object(
                 properties: [
-                    "identifier": .string(
-                        description: "Identifier of the list, as returned by reminders_lists (preferred)"
-                    ),
-                    "name": .string(description: "Current name of the list, used when identifier is omitted"),
+                    "identifier": .string(description: "Identifier from reminders_lists (preferred)"),
+                    "name": .string(description: "Current name, used when identifier is omitted"),
                     "title": .string(description: "New title"),
                     "color": .string(
                         description:
@@ -2158,8 +2029,8 @@ final class RemindersService: Service {
                     "symbol": .string(
                         description: "An icon name from reminders_list_icons, such as education3 (private)"
                     ),
-                    "emoji": .string(description: "A single emoji as the list's badge (private)"),
-                    "group": .string(description: "Name of the list group to move the list into (private)"),
+                    "emoji": .string(description: "A single emoji as the badge (private)"),
+                    "group": .string(description: "Name of the group to move the list into (private)"),
                     "group_id": .string(description: "Identifier of that group, from reminders_groups (private)"),
                     "ungroup": .boolean(description: "true takes the list out of its group (private)"),
                     "groceries": .boolean(description: "true makes it a Groceries list (private)"),
@@ -2167,10 +2038,7 @@ final class RemindersService: Service {
                         description: "true turns a Groceries list back into a standard list (private)"
                     ),
                     "grocery_locale": .string(description: "Groceries language such as en_US (private)"),
-                    "operation_id": .string(
-                        description:
-                            "A unique ID for this change (12 to 128 letters, digits, hyphens, or underscores). Repeating the same call with the same operation_id returns the first result instead of changing anything again."
-                    ),
+                    "operation_id": reminderOperationID,
                 ],
                 additionalProperties: false
             ),
@@ -2272,7 +2140,7 @@ final class RemindersService: Service {
         Tool(
             name: "reminders_status",
             description:
-                "Report how the Reminders tools stand, without reading any reminder: whether iMCP+ may use Reminders, whether tools that make changes are allowed, how many reminder lists there are and how many are shared, whether Private Reminders features are on and, when they are, whether this Mac's ReminderKit still has every class and selector that iMCP+ uses, which Reminders tools are switched off (the engine's included), and what the Reminders engine covers and has retired.",
+                "Report how the Reminders tools stand, without reading any reminder: access, whether changes are allowed, how many lists there are and how many are shared, whether Private Reminders features are on and work on this Mac, and which Reminders tools are switched off or retired.",
             inputSchema: .object(
                 properties: [:],
                 additionalProperties: false

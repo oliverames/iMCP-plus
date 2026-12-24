@@ -93,7 +93,7 @@ final class ShortcutsService: Service {
                             "Optional icon color: \(ShortcutsCreate.colors.keys.sorted().joined(separator: ", "))"
                     ),
                     "glyph": .integer(
-                        description: "Optional icon glyph number, from 0 to 65535. Leave it out for the default icon",
+                        description: "Optional icon glyph number. Leave it out for the default icon",
                         minimum: 0,
                         maximum: 65_535
                     ),
@@ -102,7 +102,7 @@ final class ShortcutsService: Service {
                         items: .object(
                             properties: [
                                 "identifier": .string(
-                                    description: "The action identifier, such as is.workflow.actions.gettext"
+                                    description: "The full action identifier, such as is.workflow.actions.gettext"
                                 ),
                                 "parameters": .object(
                                     description:
@@ -182,7 +182,7 @@ final class ShortcutsService: Service {
     // MARK: - Private Implementation
 
     private static let createDescription =
-        "Start creating a shortcut. iMCP+ builds it, signs it, and opens it in Shortcuts, which shows its Add Shortcut sheet. The shortcut is not added until the person clicks Add Shortcut there, so tell them to confirm it. Each action is an identifier plus parameters in Shortcuts' file format, which Apple doesn't document, so keep a first shortcut simple and open it with shortcuts_view to check it. Common identifiers and parameters: is.workflow.actions.gettext (WFTextActionText), is.workflow.actions.showresult (Text), is.workflow.actions.alert (WFAlertActionTitle, WFAlertActionMessage), is.workflow.actions.notification (WFNotificationActionTitle, WFNotificationActionBody), is.workflow.actions.url (WFURLActionURL), is.workflow.actions.openurl, is.workflow.actions.openapp (WFAppIdentifier), is.workflow.actions.speaktext (WFText), is.workflow.actions.wait (WFDelayTime), is.workflow.actions.ask (WFAskActionPrompt), is.workflow.actions.getclipboard, is.workflow.actions.setclipboard, is.workflow.actions.comment (WFCommentActionText). Each action receives the previous action's output."
+        "Start creating a shortcut. iMCP+ opens it in Shortcuts, which shows its Add Shortcut sheet. The shortcut is not added until the person clicks Add Shortcut there, so tell them to confirm it. Each action receives the previous action's output. Apple doesn't document the actions, so keep a first shortcut simple and open it with shortcuts_view to check it. Common actions, with their parameters in parentheses, each starting with is.workflow.actions.: gettext (WFTextActionText), showresult (Text), alert (WFAlertActionTitle, WFAlertActionMessage), notification (WFNotificationActionTitle, WFNotificationActionBody), url (WFURLActionURL), openurl, openapp (WFAppIdentifier), speaktext (WFText), wait (WFDelayTime), ask (WFAskActionPrompt), getclipboard, setclipboard, comment (WFCommentActionText)."
 
     private func runCLI(_ arguments: [String]) async throws -> ProcessOutput {
         let process = Process()
