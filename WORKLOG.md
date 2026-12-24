@@ -1,3 +1,9 @@
+## 2026-12-24 - Two fixes before 2.0.0-beta.13
+
+**Fixed**: a sleep notice that arrives while a hub sync is running is now said once. The running sync could say it, and a second one said it again, which failed `testASleepingMacSaysSoOnceAndSyncsAgainOnlyWhenItWakes` on GitHub now and then. A new test posts the notice during a sync.
+
+**Fixed**: the Mac archive failed with "Unable to resolve module dependency: 'CYaml'" in `imcp-server`. It was the first archive since swift-sdk 1.0.0 added Yams. The scheme now builds `imcp-server` for archiving too, and the archive still holds only `iMCP.app`. CI makes no Mac archive, so only a release run shows this kind of failure.
+
 ## 2026-12-24 - iMCP+ in the Homebrew tap
 
 **Added**: `brew install --cask oliverames/tap/imcp-plus` installs the published release, starting with 2.0.0-beta.12. `Scripts/release.sh publish` now updates the cask after the release is live, and `Scripts/release.sh tap` does only that. It hashes the public download, refuses a release that isn't the latest, and works in a fresh clone of the tap.
