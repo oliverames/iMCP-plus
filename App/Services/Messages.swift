@@ -1504,7 +1504,7 @@ final class MessageService: NSObject, Service, NSOpenSavePanelDelegate {
                 ? [URLQueryItem(name: "immutable", value: "1")]
                 : [URLQueryItem(name: "mode", value: "ro")]
             guard let uri = components.string else {
-                throw DatabaseAccessError.queryFailed("cannot build SQLite URI for \(access.path)")
+                throw DatabaseAccessError.queryFailed("cannot build SQLite URI for the database")
             }
             var h: OpaquePointer?
             let rc = sqlite3_open_v2(uri, &h, SQLITE_OPEN_READONLY | SQLITE_OPEN_URI | SQLITE_OPEN_NOMUTEX, nil)
@@ -1709,7 +1709,7 @@ final class MessageService: NSObject, Service, NSOpenSavePanelDelegate {
             canAccessDatabaseAtDefaultPath
         {
             return DatabaseAccess(
-                database: try iMessage.Database(path: messagesDatabasePath),
+                database: try Self.reportingFailure { try iMessage.Database(path: messagesDatabasePath) },
                 path: messagesDatabasePath,
                 scopedURL: nil
             )
@@ -1722,13 +1722,14 @@ final class MessageService: NSObject, Service, NSOpenSavePanelDelegate {
         }
 
         do {
-            let database: iMessage.Database
-            switch grant {
-            case .directory:
-                database = try iMessage.Database(path: grant.databaseURL.path, mode: .live)
-            case .file:
-                // Warned about once, in activate(offeringUpgrade:).
-                database = try iMessage.Database(path: grant.databaseURL.path, mode: .immutable)
+            let database = try Self.reportingFailure {
+                switch grant {
+                case .directory:
+                    try iMessage.Database(path: grant.databaseURL.path, mode: .live)
+                case .file:
+                    // Warned about once, in activate(offeringUpgrade:).
+                    try iMessage.Database(path: grant.databaseURL.path, mode: .immutable)
+                }
             }
             return DatabaseAccess(
                 database: database,
@@ -1738,6 +1739,19 @@ final class MessageService: NSObject, Service, NSOpenSavePanelDelegate {
         } catch {
             grant.url.stopAccessingSecurityScopedResource()
             throw error
+        }
+    }
+
+    /// Opens Madrid's database, with its error in words that a client may read.
+    private static func reportingFailure(_ open: () throws -> iMessage.Database) throws -> iMessage.Database {
+        do {
+            return try open()
+        } catch iMessage.Database.Error.databaseNotFound {
+            throw DatabaseAccessError.fileNotReadable
+        } catch iMessage.Database.Error.failedToOpen(let message) {
+            throw DatabaseAccessError.queryFailed(message)
+        } catch iMessage.Database.Error.queryError(let message) {
+            throw DatabaseAccessError.queryFailed(message)
         }
     }
 

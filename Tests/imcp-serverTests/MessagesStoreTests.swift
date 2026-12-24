@@ -249,7 +249,7 @@ final class MessagesStoreTests: XCTestCase {
 
     /// A chat.db with the tables iMCP reads. Some newer columns are left out on purpose,
     /// as an older macOS lacks them, and the store must read them as NULL.
-    private func makeDatabase() throws -> String {
+    private func makeDatabase(adding extraSQL: String = "") throws -> String {
         let path = FileManager.default.temporaryDirectory
             .appendingPathComponent("chat-\(UUID().uuidString).db").path
         addTeardownBlock { try? FileManager.default.removeItem(atPath: path) }
@@ -312,6 +312,7 @@ final class MessagesStoreTests: XCTestCase {
             INSERT INTO chat_message_join VALUES (1, 1), (1, 2), (1, 3), (1, 4), (1, 5), (1, 6), (2, 7), (2, 8);
             """
         )
+        exec(extraSQL)
         // The RCS message keeps its text only in attributedBody.
         var stmt: OpaquePointer?
         XCTAssertEqual(
@@ -415,8 +416,8 @@ final class MessagesStoreTests: XCTestCase {
     }
 
     /// The @ids that `messages_chats` lists, in order.
-    private func listedChats(_ arguments: [String: Value]) throws -> [String] {
-        let store = try MessagesStore(path: try makeDatabase(), immutable: false)
+    private func listedChats(_ arguments: [String: Value], adding sql: String = "") throws -> [String] {
+        let store = try MessagesStore(path: try makeDatabase(adding: sql), immutable: false)
         defer { store.close() }
         let result = try MessageService.conversations(from: arguments, in: store)
         let graph = try XCTUnwrap(result.objectValue?["@graph"]?.arrayValue)
@@ -462,17 +463,137 @@ final class MessagesStoreTests: XCTestCase {
         XCTAssertEqual(properties["limit"]?.objectValue?["maximum"], 500)
     }
 
+    func testBusinessSendersAreFoundByTheirHandle() throws {
+        // Neither is a phone number or an email address, and the second loses its hyphens as one.
+        let business = """
+            INSERT INTO handle VALUES (3, 'AMAZON', NULL, 'SMS'), (4, 'urn:biz:1a2b-3c4d.E', NULL, 'iMessage');
+            INSERT INTO chat VALUES (3, 'SMS;-;AMAZON', NULL, 'AMAZON', 45, 'SMS');
+            INSERT INTO chat VALUES (4, 'iMessage;-;urn:biz', NULL, 'urn:biz:1a2b-3c4d.E', 45, 'iMessage');
+            INSERT INTO chat_handle_join VALUES (3, 3), (4, 4);
+            """
+        for name: Value in ["AMAZON", "amazon", " Amazon "] {
+            XCTAssertEqual(try listedChats(["participants": [name]], adding: business), ["SMS;-;AMAZON"], "\(name)")
+        }
+        XCTAssertEqual(
+            try listedChats(["participants": ["urn:biz:1a2b-3c4d.E"]], adding: business),
+            ["iMessage;-;urn:biz"]
+        )
+        XCTAssertEqual(try listedChats(["participants": ["amaz"]], adding: business), [])
+    }
+
+    func testConversationsWithoutAMessageComeLast() throws {
+        let empty = """
+            INSERT INTO chat VALUES (3, 'iMessage;+;empty1', '', 'empty1', 43, 'iMessage');
+            INSERT INTO chat VALUES (4, 'iMessage;+;empty2', '', 'empty2', 43, 'iMessage');
+            """
+        XCTAssertEqual(
+            try listedChats([:], adding: empty),
+            ["RCS;-;+15551230002", "iMessage;+;chat100", "iMessage;+;empty2", "iMessage;+;empty1"]
+        )
+    }
+
+    func testEveryMemberOfALargeGroupIsMatched() throws {
+        let large = """
+            INSERT INTO chat VALUES (5, 'iMessage;+;large', 'Neighborhood', 'large', 43, 'iMessage');
+            WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 101)
+            INSERT INTO handle SELECT 100 + i, printf('member%03d@example.org', i), NULL, 'iMessage' FROM n;
+            INSERT INTO chat_handle_join SELECT 5, ROWID FROM handle WHERE ROWID > 100;
+            """
+        for query: Value in ["member001", "MEMBER101"] {
+            XCTAssertEqual(try listedChats(["query": query], adding: large), ["iMessage;+;large"], "\(query)")
+        }
+        XCTAssertEqual(try listedChats(["query": "member102"], adding: large), [])
+        XCTAssertEqual(
+            try listedChats(["participants": ["member101@example.org"]], adding: large),
+            ["iMessage;+;large"]
+        )
+    }
+
+    func testParticipantsMatchAWholeAddressAndNoWildcards() throws {
+        let store = try MessagesStore(
+            path: try makeDatabase(
+                adding: """
+                    INSERT INTO handle VALUES (3, 'carol@example.com', NULL, 'iMessage'),
+                        (4, 'xcarol@example.com', NULL, 'iMessage');
+                    """
+            ),
+            immutable: false
+        )
+        defer { store.close() }
+        XCTAssertEqual(try store.handles(matching: ["Carol@Example.com"]), ["carol@example.com"])
+        for alias in ["%", "_carol@example.com", "+1555123000_", "%1230001", "example.com"] {
+            XCTAssertEqual(try store.handles(matching: [alias]), [], alias)
+        }
+    }
+
+    /// Counts the queries that look up the handles of a requested participant.
+    private final class HandleLookups {
+        private(set) var count = 0
+        private let store: MessagesStore
+        private let onLookup: () -> Void
+
+        init(in store: MessagesStore, onLookup: @escaping () -> Void = {}) {
+            self.store = store
+            self.onLookup = onLookup
+            sqlite3_trace_v2(
+                store.handle,
+                UInt32(SQLITE_TRACE_STMT),
+                { _, context, _, sql in
+                    guard let context, let sql else { return 0 }
+                    if String(cString: sql.assumingMemoryBound(to: CChar.self)).contains("SELECT DISTINCT h.id") {
+                        let lookups = Unmanaged<HandleLookups>.fromOpaque(context).takeUnretainedValue()
+                        lookups.count += 1
+                        lookups.onLookup()
+                    }
+                    return 0
+                },
+                Unmanaged.passUnretained(self).toOpaque()
+            )
+        }
+
+        deinit {
+            if let handle = store.handle { sqlite3_trace_v2(handle, 0, nil, nil) }
+        }
+    }
+
+    func testParticipantsAreLookedUpOnceEachAndNotOverTheMaximum() throws {
+        let store = try MessagesStore(path: try makeDatabase(), immutable: false)
+        defer { store.close() }
+        let pair: [Value] = ["+15551230001", "+15551230002"]
+
+        let tooMany = HandleLookups(in: store)
+        XCTAssertThrowsError(
+            try MessageService.conversations(
+                from: ["participants": .array(Array(repeating: pair[0], count: 101))],
+                in: store
+            )
+        )
+        XCTAssertEqual(tooMany.count, 0)
+
+        let repeated = HandleLookups(in: store)
+        _ = try MessageService.conversations(
+            from: ["participants": .array(Array(repeating: pair, count: 50).flatMap { $0 })],
+            in: store
+        )
+        XCTAssertEqual(repeated.count, 2)
+    }
+
     func testCancellationStopsParticipantLookups() async throws {
         let path = try makeDatabase()
         let task = Task {
-            withUnsafeCurrentTask { $0?.cancel() }
             let store = try MessagesStore(path: path, immutable: false)
             defer { store.close() }
+            // The first lookup cancels the task, so the second must not start.
+            let lookups = HandleLookups(in: store) { withUnsafeCurrentTask { $0?.cancel() } }
             XCTAssertThrowsError(
-                try MessageService.conversations(from: ["participants": ["+15551230001"]], in: store)
+                try MessageService.conversations(
+                    from: ["participants": ["+15551230001", "+15551230002", "+15559999999"]],
+                    in: store
+                )
             ) { error in
                 XCTAssertTrue(error is CancellationError, "\(error)")
             }
+            XCTAssertEqual(lookups.count, 1)
         }
         try await task.value
     }

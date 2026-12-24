@@ -21,6 +21,7 @@ description: Read, search, export and send iMessage, SMS and RCS conversations w
 ## Read
 
 - A conversation's `@id` from `messages_chats` is the `chatId` that the other tools take. People can also be named in `participants` by phone number, email or contact name.
+- `messages_chats` takes a `limit` from 1 to 500 (30 if left out) and up to 100 `participants`, and refuses more.
 - `query` in `messages_fetch` searches the whole history.
 - No `isDelivered` on a message means unknown, not undelivered. Messages records none for groups and text messages.
 - If the newest messages are missing, the user turns Messages off and on again in iMCP+, so that it asks for the Messages folder again.

@@ -772,6 +772,24 @@ final class ToolDefinitionTests: XCTestCase {
             ToolErrorText.message(for: Music()),
             "Apple Music refused the request: Invalid Parameter Value. Value must be an integer less than or equal to 25"
         )
+        // Apple's fixed sentences say what to do next, and a file error's text can name a file.
+        for domain in ["EKErrorDomain", "MKErrorDomain", "com.apple.healthkit", "WeatherKit.WeatherError"] {
+            let refusal = NSError(domain: domain, code: 2, userInfo: [NSLocalizedDescriptionKey: "Not available."])
+            XCTAssertEqual(ToolErrorText.message(for: refusal), "Not available. (\(domain) 2)")
+        }
+        XCTAssertEqual(
+            ToolErrorText.message(
+                for: CocoaError(
+                    .fileReadNoPermission,
+                    userInfo: [NSLocalizedDescriptionKey: "/Users/example/private.txt can't be read."]
+                )
+            ),
+            "The operation failed (NSCocoaErrorDomain 257)"
+        )
+        XCTAssertEqual(
+            ToolErrorText.message(for: JournalStorage.NotReplaced(fileName: "operations.json")),
+            "could not replace operations.json"
+        )
         // What iMCP+ writes about an unclear change stays, and the system's text in it doesn't.
         let unclear = NotesUnclearOutcome(
             underlying: CocoaError(.fileNoSuchFile, userInfo: [NSFilePathErrorKey: "/Users/example/private.txt"]),

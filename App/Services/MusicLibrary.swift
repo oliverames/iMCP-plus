@@ -695,6 +695,11 @@ enum MusicCloudLibrary {
         MusicService.libraryAddOutcome(error: error).0 == .failed || (!canEdit && error is MusicDataRequest.Error)
     }
 
+    /// Why a request failed. A connection's error says so in a fixed sentence, such as that the Mac is offline.
+    static func reason(_ error: any Error) -> String {
+        (error as? URLError)?.localizedDescription ?? ToolErrorText.message(for: error)
+    }
+
     /// Every library playlist, the ones inside folders too: the playlists endpoint lists only the top level,
     /// so each folder's children are read as well. `created` is one that the list can lack at first.
     ///

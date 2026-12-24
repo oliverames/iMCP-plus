@@ -283,7 +283,7 @@ extension MessageService {
     }
 
     /// The chat.db handles for phone numbers, email addresses, or contact names.
-    /// A name that isn't a phone number or email address is looked up in Contacts.
+    /// Anything else is a name to look up in Contacts, or the handle of a sender that has neither, such as a business.
     static func handles(
         for participants: [String],
         in store: MessagesStore,
@@ -291,7 +291,7 @@ extension MessageService {
     ) throws -> [String] {
         let aliases = participants.flatMap { participant in
             SendRequest.normalizedRecipient(participant) != nil
-                ? [participant] : (names?.handles(forName: participant) ?? [])
+                ? [participant] : [participant] + (names?.handles(forName: participant) ?? [])
         }
         return try store.handles(matching: aliases)
     }

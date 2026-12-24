@@ -89,12 +89,13 @@ enum MailWriteError: ClientReadableError, CustomStringConvertible, Equatable {
     case templateUnreadable(String)
     case requestIDReused(String)
     case draftStateUncertain(String)
+    case requestClaimFailed(String)
 
     /// Whether Mail provably did nothing: the Apple event was not permitted,
     /// Mail was not running, user consent was required, or the script never compiled or started.
     var isProvablyNothing: Bool {
         switch self {
-        case .automationDenied, .mailNotRunning, .scriptsBusy, .messageNotFound:
+        case .automationDenied, .mailNotRunning, .scriptsBusy, .messageNotFound, .requestClaimFailed:
             return true
         case .scriptFailedNumber(let number, _):
             guard let number else { return true }
@@ -176,6 +177,8 @@ enum MailWriteError: ClientReadableError, CustomStringConvertible, Equatable {
             return "request_id_reused: \(message)"
         case .draftStateUncertain(let message):
             return "draft_state_uncertain: \(message)"
+        case .requestClaimFailed(let message):
+            return "could not record the request id, so Mail wasn't asked to do anything: \(message)"
         }
     }
 }

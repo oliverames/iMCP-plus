@@ -435,6 +435,7 @@ enum ToolErrorText {
     ///
     /// A ``ClientReadableError``, or an `NSError` in one of iMCP's own domains,
     /// is described by its message, then its reason and suggestion, when it has them.
+    /// So is one from an Apple framework whose messages are fixed sentences.
     /// Any other error is described by its domain and code only,
     /// because its text can hold file paths or other private data.
     /// The domain and code of an error, and those of the error that caused it, identify it in a bug report.
@@ -446,7 +447,7 @@ enum ToolErrorText {
         let systemError = error as NSError
         let (domain, code) = (systemError.domain, systemError.code)
         var message = "The operation failed"
-        if clientReadableDomains.contains(domain) {
+        if clientReadableDomains.contains(domain) || frameworkDomains.contains(domain) {
             message = systemError.localizedDescription
                 .adding(systemError.localizedFailureReason)
                 .adding(systemError.localizedRecoverySuggestion)
@@ -479,6 +480,21 @@ enum ToolErrorText {
         "SoundError",
         "VoicemailStoreError",
         "WeatherServiceError",
+    ]
+
+    /// The domains of Apple's frameworks whose messages are fixed sentences, such as "Directions Not Available"
+    /// or "Attendees cannot be changed.", so they hold nothing private and say what to do next.
+    ///
+    /// Leave out any domain whose messages can name a file, such as `NSCocoaErrorDomain`.
+    private static let frameworkDomains: Set<String> = [
+        "AVFoundationErrorDomain",
+        "EKErrorDomain",
+        "MKErrorDomain",
+        "MusicKit.MusicSubscription.Error",
+        "MusicKit.MusicTokenRequestError",
+        "WeatherKit.WeatherError",
+        "com.apple.ScreenCaptureKit.SCStreamErrorDomain",
+        "com.apple.healthkit",
     ]
 
     /// Apple Music's own answer to a request it refused, which holds nothing from this Mac.

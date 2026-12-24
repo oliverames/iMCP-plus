@@ -2540,7 +2540,7 @@ final class PhotosService: Service {
         let url = directory.appendingPathComponent(UUID().uuidString)
             .appendingPathExtension(format.pathExtensions[0])
         guard FileManager.default.createFile(atPath: url.path, contents: nil) else {
-            throw PhotosError.fileNotWritten(url.path)
+            throw PhotosError.fileNotWritten
         }
         return url
     }
@@ -2765,7 +2765,7 @@ final class PhotosService: Service {
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
             let url = directory.appendingPathComponent(UUID().uuidString).appendingPathExtension(pathExtension)
             guard FileManager.default.createFile(atPath: url.path, contents: nil) else {
-                throw PhotosError.fileNotWritten(url.path)
+                throw PhotosError.fileNotWritten
             }
             return url
         }
@@ -2886,7 +2886,7 @@ final class PhotosService: Service {
         case requestFailed(String, String?)
         case timedOut(String)
         case encodingFailed
-        case fileNotWritten(String)
+        case fileNotWritten
         case connectionClosed
         case pickerOpen
         case pickerTimedOut(Duration)
@@ -2963,8 +2963,8 @@ final class PhotosService: Service {
                 return "The image could not be encoded"
             case .connectionClosed:
                 return "The client connection closed before the file was written"
-            case .fileNotWritten(let path):
-                return "The file at \(path) could not be written"
+            case .fileNotWritten:
+                return "The image file could not be written"
             case .pickerOpen:
                 return
                     "The photo picker is already open for another photos_pick call; wait for that call to finish, then try again"

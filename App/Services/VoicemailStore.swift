@@ -655,7 +655,7 @@ private final class VoicemailStoreDatabase {
             components.path = path
             components.queryItems = [URLQueryItem(name: "immutable", value: "1")]
             guard let uri = components.string else {
-                throw SQLiteError(message: "cannot build a URI for \(path)")
+                throw SQLiteError(message: "cannot build a URI for the database")
             }
             filename = uri
             flags |= SQLITE_OPEN_URI

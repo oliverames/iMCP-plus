@@ -146,7 +146,7 @@ enum VoiceMemoWriter {
     ) throws -> NSPersistentStoreCoordinator {
         let url = storeURL(in: directory)
         guard FileManager.default.fileExists(atPath: url.path) else {
-            throw Refusal("The Voice Memos library isn't at \(url.path).")
+            throw Refusal("The Voice Memos library isn't on this Mac.")
         }
         let metadata: [String: Any]
         do {

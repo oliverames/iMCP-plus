@@ -134,7 +134,7 @@ struct TerminalRunner: Sendable {
         let directory = URL(fileURLWithPath: requested).resolvingSymlinksInPath().path
         var isDirectory: ObjCBool = false
         guard FileManager.default.fileExists(atPath: directory, isDirectory: &isDirectory), isDirectory.boolValue
-        else { throw TerminalError("The folder \(directory) doesn't exist.") }
+        else { throw TerminalError("The folder \(Self.abbreviatingHome(directory)) doesn't exist.") }
         // The app holds a run to the limit set in Terminal's settings; the helper only keeps it finite.
         let seconds = min(max(request.timeoutSeconds, 1), TerminalLimits.hardMaximumTimeout)
         let child = try Self.spawn(
@@ -245,7 +245,7 @@ struct TerminalRunner: Sendable {
         let status = posix_spawn(&pid, path, &actions, &attributes, argv, envp)
         guard status == 0 else {
             closeAll()
-            throw TerminalError("Couldn't start \(path): \(String(cString: strerror(status))).")
+            throw TerminalError("Couldn't start \(abbreviatingHome(path)): \(String(cString: strerror(status))).")
         }
         Darwin.close(outputPipe[1])
         Darwin.close(errorPipe[1])
@@ -265,7 +265,17 @@ struct TerminalRunner: Sendable {
     ) throws {
         guard let symbol = dlsym(anyImage, "posix_spawn_file_actions_addchdir_np"),
             unsafeBitCast(symbol, to: AddChangeDirectory.self)(&actions, directory) == 0
-        else { throw TerminalError("Couldn't start the program in \(directory).") }
+        else { throw TerminalError("Couldn't start the program in \(abbreviatingHome(directory)).") }
+    }
+
+    /// The path with the home folder as `~`, because a client reads it and it may come from the person's settings.
+    static func abbreviatingHome(_ path: String) -> String {
+        // The folder that runs is canonical, so the home folder has to be too.
+        for home in [NSHomeDirectory(), URL(fileURLWithPath: NSHomeDirectory()).resolvingSymlinksInPath().path] {
+            if path == home { return "~" }
+            if path.hasPrefix(home + "/") { return "~" + path.dropFirst(home.count) }
+        }
+        return path
     }
 
     /// `RTLD_DEFAULT`, which Swift doesn't import.

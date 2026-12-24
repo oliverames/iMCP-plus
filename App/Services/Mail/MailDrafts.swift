@@ -694,13 +694,7 @@ final class MailDraftRequestStore: @unchecked Sendable {
         let descriptor = open(url.path, O_WRONLY | O_CREAT | O_EXCL, 0o600)
         guard descriptor >= 0 else {
             if errno == EEXIST { throw ClaimAlreadyExists.alreadyExists }
-            throw NSError(
-                domain: NSPOSIXErrorDomain,
-                code: Int(errno),
-                userInfo: [
-                    NSLocalizedDescriptionKey: "could not claim the request id: \(String(cString: strerror(errno)))"
-                ]
-            )
+            throw MailWriteError.requestClaimFailed(String(cString: strerror(errno)))
         }
         var succeeded = false
         defer {
@@ -715,11 +709,7 @@ final class MailDraftRequestStore: @unchecked Sendable {
                 let count = Darwin.write(descriptor, buffer.baseAddress!.advanced(by: written), buffer.count - written)
                 if count < 0 && errno == EINTR { continue }
                 guard count > 0 else {
-                    throw NSError(
-                        domain: NSPOSIXErrorDomain,
-                        code: Int(errno),
-                        userInfo: [NSLocalizedDescriptionKey: "could not write the request claim"]
-                    )
+                    throw MailWriteError.requestClaimFailed(String(cString: strerror(errno)))
                 }
                 written += count
             }
