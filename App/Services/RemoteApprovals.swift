@@ -139,12 +139,15 @@ extension OAuthApprovalRequest {
     /// What the owner decides when the iPhone answers, with the code typed there.
     /// An approval grants full access only when the Mac's setting allows it, the phone chose it,
     /// and the app didn't ask for read-only. An approval without a code is a denial; the authority checks
-    /// the code itself (see ``OAuthAuthority/setDecision(_:for:)``).
+    /// the code itself (see ``OAuthAuthority/setDecision(_:for:)``). The phone can't choose services, so an app
+    /// that connects again keeps the ones it had, and a new app gets every service.
     func phoneDecision(for outcome: RemoteApprovalOutcome, code: String?, allowsFullAccess: Bool) -> OAuthDecision {
         guard let code, !code.isEmpty else { return .denied }
         switch outcome {
-        case .approved: return .approved(readOnly: true, code: code)
-        case .approvedFullAccess: return .approved(readOnly: !(allowsFullAccess && canGrantFullAccess), code: code)
+        case .approved: return .approved(readOnly: true, services: earlierServices, code: code)
+        case .approvedFullAccess:
+            let readOnly = !(allowsFullAccess && canGrantFullAccess)
+            return .approved(readOnly: readOnly, services: earlierServices, code: code)
         case .denied, .expired: return .denied
         }
     }

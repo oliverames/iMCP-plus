@@ -3,7 +3,8 @@ import SwiftUI
 
 /// Asks the owner to let a cloud app use iMCP, in the same alert as ``ConnectionApprovalView``:
 /// the app's icon, a bold question, where the approval goes back to, a field for the code that the
-/// owner's browser shows, a checkbox that lets it make changes, and Don't Allow and Allow.
+/// owner's browser shows, a checkbox that lets it make changes, the services that it may use, and Don't Allow
+/// and Allow.
 ///
 /// Registration is open, so the name, and even a claude.ai redirect, can come from anyone: the authorization
 /// code goes to whoever polls for it, not to the redirect's site. The window therefore shows the name only as
@@ -11,11 +12,12 @@ import SwiftUI
 /// types the code from their own browser, and the authority, not this view, compares it.
 struct OAuthApprovalView: View {
     let request: OAuthApprovalRequest
-    let enabledServiceNames: [String]
+    let services: [ServiceAccessList.Item]
     /// Compares a typed code with the request's code, in the authority.
     let checkCode: (String) -> OAuthCodeCheck
-    /// The parameters are whether the app may only read, and the code that the owner typed.
-    let onApprove: (Bool, String) -> Void
+    /// The parameters are whether the app may only read, the services that it may use (`nil` for every service),
+    /// and the code that the owner typed.
+    let onApprove: (Bool, Set<String>?, String) -> Void
     let onDeny: () -> Void
 
     private enum CodeState: Equatable {
@@ -25,24 +27,29 @@ struct OAuthApprovalView: View {
     }
 
     @State private var readOnly: Bool
+    @State private var chosenServices: Set<String>?
+    @State private var showsServices: Bool
     @State private var canAllow = false
     @State private var typedCode = ""
     @State private var codeState = CodeState.incomplete
 
     init(
         request: OAuthApprovalRequest,
-        enabledServiceNames: [String],
+        services: [ServiceAccessList.Item],
         checkCode: @escaping (String) -> OAuthCodeCheck,
-        onApprove: @escaping (Bool, String) -> Void,
+        onApprove: @escaping (Bool, Set<String>?, String) -> Void,
         onDeny: @escaping () -> Void
     ) {
         self.request = request
-        self.enabledServiceNames = enabledServiceNames
+        self.services = services
         self.checkCode = checkCode
         self.onApprove = onApprove
         self.onDeny = onDeny
         // Starts read-only by default (matching `OAuthApprovalRequest.defaultReadOnly`).
         _readOnly = State(initialValue: request.defaultReadOnly)
+        // An app that connects again keeps the services that the owner chose for it, and the window shows them.
+        _chosenServices = State(initialValue: request.earlierServices)
+        _showsServices = State(initialValue: request.earlierServices != nil)
     }
 
     var body: some View {
@@ -107,13 +114,16 @@ struct OAuthApprovalView: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
 
+            DisclosureGroup(isExpanded: $showsServices) {
+                ServiceAccessList(items: services, services: $chosenServices, maximumListHeight: 180)
+                    .padding(.top, 6)
+            } label: {
+                Text("Services: \(servicesSummary)")
+            }
+            .font(.callout)
+
             DisclosureGroup("Details") {
                 VStack(alignment: .leading, spacing: 8) {
-                    Text(servicesSummary)
-                    if !enabledServiceNames.isEmpty {
-                        Text(ListFormatter.localizedString(byJoining: enabledServiceNames))
-                            .foregroundStyle(.secondary)
-                    }
                     LabeledContent("Returns to", value: request.redirectURI)
                     LabeledContent("Client ID", value: request.clientID)
                     if request.usesMetadataDocument {
@@ -138,11 +148,11 @@ struct OAuthApprovalView: View {
                 .keyboardShortcut(.cancelAction)
 
                 Button {
-                    onApprove(readOnly || !request.canGrantFullAccess, typedCode)
+                    onApprove(readOnly || !request.canGrantFullAccess, chosenServices, typedCode)
                 } label: {
                     Text("Allow").frame(maxWidth: .infinity)
                 }
-                .disabled(!canAllow || codeState != .matched)
+                .disabled(!canAllow || codeState != .matched || chosenServices?.isEmpty == true)
             }
             .alertButtons()
             .padding(.top, 4)
@@ -219,10 +229,15 @@ struct OAuthApprovalView: View {
     }
 
     private var servicesSummary: String {
-        switch enabledServiceNames.count {
-        case 0: "No services are turned on in iMCP+, so it can’t use any tools yet."
-        case 1: "It can use 1 service:"
-        default: "It can use \(enabledServiceNames.count) services:"
+        guard let chosenServices else {
+            let count = services.count(where: \.isOn)
+            return count == 0 ? "All (none are on yet)" : "All (\(count) on now)"
+        }
+        let names = services.filter { chosenServices.contains($0.id) }.map(\.name)
+        return switch names.count {
+        case 0: "None"
+        case 1, 2: ListFormatter.localizedString(byJoining: names)
+        default: "\(names.count) of \(services.count)"
         }
     }
 }
@@ -239,9 +254,9 @@ struct OAuthApprovalView: View {
             redirectURI: "https://claude.ai/api/mcp/auth_callback",
             isNewSelfRegisteredApp: true
         ),
-        enabledServiceNames: ["Calendar", "Contacts", "Mail", "Notes", "Reminders"],
+        services: ServerController().computedServiceConfigs.map(ServiceAccessList.Item.init),
         checkCode: { $0 == "292982" ? .accepted : .rejected(attemptsLeft: 4) },
-        onApprove: { _, _ in },
+        onApprove: { _, _, _ in },
         onDeny: {}
     )
 }
@@ -259,9 +274,9 @@ struct OAuthApprovalView: View {
             isNewSelfRegisteredApp: true,
             requestedScope: "mcp:read"
         ),
-        enabledServiceNames: ["Calendar"],
+        services: [],
         checkCode: { _ in .rejected(attemptsLeft: 4) },
-        onApprove: { _, _ in },
+        onApprove: { _, _, _ in },
         onDeny: {}
     )
 }

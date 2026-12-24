@@ -85,7 +85,8 @@ enum OAuthScope {
 enum OAuthDecision: Equatable, Sendable {
     /// `readOnly` limits the grant to tools that don't change anything. `code` is the six-digit code that the
     /// owner typed from the browser that started the request; an approval whose code doesn't match is a denial.
-    case approved(readOnly: Bool, code: String)
+    /// `services` holds the IDs of the services that the app may use, or `nil` for every service.
+    case approved(readOnly: Bool, services: Set<String>? = nil, code: String)
     case denied
 }
 
@@ -153,6 +154,9 @@ struct OAuthApprovalRequest: Equatable, Sendable {
     var isNewSelfRegisteredApp: Bool = false
     /// The scopes that the app asked for, normalized (see ``OAuthScope``). No `scope` parameter means `mcp`.
     var requestedScope: String = OAuthScope.base
+    /// The services that the owner chose for this app's grant for the same address, which this approval would
+    /// replace, or `nil` if it has none or may use every service. The approval starts from the same choice.
+    var earlierServices: Set<String>? = nil
 
     var requestedScopes: Set<String> { Set(requestedScope.split(separator: " ").map(String.init)) }
 
@@ -338,7 +342,7 @@ final class OAuthAuthority: @unchecked Sendable {
         var redirectURI: String
         var challenge: String
         var resource: String
-        var readOnly: Bool
+        var access: ServiceAccess
         var redirectHost: String
         var expires: Date
     }
@@ -422,6 +426,9 @@ final class OAuthAuthority: @unchecked Sendable {
     /// Whether the saved access token hashes couldn't be read. Saving waits for a read to work so it can't drop them.
     private var accessTokensUnreadable = false
     private var changeHandler: (@Sendable () -> Void)?
+    private var accessChangeHandler: (@Sendable (Set<UUID>) -> Void)?
+    /// Which services offer which tools, for a grant whose owner chose services.
+    private var serviceTools = ServiceToolIndex.empty
     private var tokenFailures = FailedAuthLimiter()
     /// Registrations from each known sender.
     private var registrations = KeyedAuthLimiter(maximumFailures: 20, window: 60, blockDuration: 60)
@@ -459,6 +466,25 @@ final class OAuthAuthority: @unchecked Sendable {
     /// Sets a function that runs after the list of grants changes, such as for Settings to refresh.
     func setChangeHandler(_ handler: (@Sendable () -> Void)?) {
         lock.withLock { changeHandler = handler }
+    }
+
+    /// Sets a function that runs with the grants whose access a peer Mac's copy changed,
+    /// so that only those apps are told to fetch their tools again.
+    func setAccessChangeHandler(_ handler: (@Sendable (Set<UUID>) -> Void)?) {
+        lock.withLock { accessChangeHandler = handler }
+    }
+
+    func setServiceTools(_ index: ServiceToolIndex) {
+        lock.withLock { serviceTools = index }
+    }
+
+    /// Whether the grant allows the tool now. A grant that ended allows nothing.
+    func allows(_ tool: Tool, grant id: UUID) -> Bool {
+        let (grant, index) = lock.withLock {
+            (suspended.contains(id) ? nil : grants.first { $0.id == id }, serviceTools)
+        }
+        // Outside the lock, because the index may have to build every tool.
+        return grant?.allows(tool, in: index) ?? false
     }
 
     private func notifyChange() {
@@ -809,7 +835,10 @@ final class OAuthAuthority: @unchecked Sendable {
                 redirectsToCustomScheme: Self.usesCustomScheme(redirectURI),
                 isNewSelfRegisteredApp: client.id.hasPrefix(Self.clientPrefix)
                     && !grants.contains { $0.clientID == client.id },
-                requestedScope: scope
+                requestedScope: scope,
+                earlierServices: grants.last {
+                    $0.clientID == client.id && $0.resource == resource && !suspended.contains($0.id)
+                }?.serviceAccess?.services
             )
             let secret = Self.makeSecret(prefix: "")
             pollSecrets[request.id] = secret
@@ -837,12 +866,12 @@ final class OAuthAuthority: @unchecked Sendable {
         lock.withLock {
             guard let entry = pending[id] else { return }
             var decision = decision
-            if case .approved(let readOnly, let code) = decision {
+            if case .approved(let readOnly, let services, let code) = decision {
                 if checkCodeLocked(code, forPending: id) != .accepted {
                     decision = .denied
                 } else if entry.request.requestsReadOnlyOnly, !readOnly {
                     // An app that asked for read-only access gets nothing more, whatever answers for the owner.
-                    decision = .approved(readOnly: true, code: code)
+                    decision = .approved(readOnly: true, services: services, code: code)
                 }
             }
             decideLocked(id, decision: decision)
@@ -912,7 +941,7 @@ final class OAuthAuthority: @unchecked Sendable {
             case .denied:
                 pending.removeValue(forKey: id)
                 return .denied(redirectURI: entry.redirectURI, state: entry.state, clientID: entry.client.id)
-            case .approved(let readOnly, _):
+            case .approved(let readOnly, let services, _):
                 // ``setDecision(_:for:)`` stores an approval only after its code matched.
                 pending.removeValue(forKey: id)
                 let code = Self.makeSecret(prefix: "imcpx_")
@@ -922,7 +951,7 @@ final class OAuthAuthority: @unchecked Sendable {
                     redirectURI: entry.redirectURI,
                     challenge: entry.challenge,
                     resource: entry.resource,
-                    readOnly: readOnly,
+                    access: ServiceAccess(readOnly: readOnly, services: services),
                     redirectHost: entry.request.redirectHost,
                     expires: time.addingTimeInterval(Self.codeLifetime)
                 )
@@ -997,11 +1026,12 @@ final class OAuthAuthority: @unchecked Sendable {
                 clientName: entry.client.name,
                 redirectHost: entry.redirectHost,
                 resource: entry.resource,
-                permissions: entry.readOnly ? .readOnly : .allTools,
+                permissions: entry.access.fallback(in: serviceTools),
                 createdAt: time,
                 refreshHash: Self.hash(refresh),
-                scope: OAuthScope.granted(readOnly: entry.readOnly),
-                refreshUsedAt: time
+                scope: OAuthScope.granted(readOnly: entry.access.readOnly),
+                refreshUsedAt: time,
+                serviceAccess: entry.access
             )
             // An app that connects again replaces its earlier grant for the same endpoint.
             let replaced = grants.filter { $0.clientID == grant.clientID && $0.resource == grant.resource }
@@ -1077,14 +1107,16 @@ final class OAuthAuthority: @unchecked Sendable {
             let narrowsToReadOnly = asked && OAuthScope.isReadOnly(requested)
             // A grant that the owner narrowed in Settings keeps refreshing, at its own level, so the app
             // isn't signed out; its token response reports `mcp:read`. A grant approved read-only can't be widened.
-            if grant.permissions == .readOnly, grant.accessChangedAt == nil, asked, !OAuthScope.isReadOnly(requested) {
+            if grant.isReadOnly, grant.accessChangedAt == nil, asked, !OAuthScope.isReadOnly(requested) {
                 throw OAuthError.invalidScope("The grant is read-only, so it can't be refreshed with a broader scope.")
             }
 
             let next = Self.makeSecret(prefix: Self.refreshPrefix)
             var rotated = grant
             if narrowsToReadOnly {
-                rotated.permissions = .readOnly
+                var access = grant.currentAccess(in: serviceTools)
+                access.readOnly = true
+                rotated.setAccess(access, in: serviceTools)
                 rotated.scope = OAuthScope.read
             }
             rotated.retiredRefreshHashes.append(grant.refreshHash)
@@ -1180,16 +1212,34 @@ final class OAuthAuthority: @unchecked Sendable {
         }
     }
 
-    /// Changes what a grant allows: read-only, or every tool. Its tokens keep working and follow the change at once.
+    /// Changes whether a grant may only read, in the services that it has.
+    /// Its tokens keep working and follow the change at once.
     /// The change wins over an older copy of the grant on a peer Mac.
     func setReadOnly(_ readOnly: Bool, id: UUID) throws {
+        try changeAccess(id: id) { $0.readOnly = readOnly }
+    }
+
+    /// Changes which services a grant may use, by ID, or `nil` for every service.
+    /// It follows the same rules as ``setReadOnly(_:id:)``, and keeps what that set.
+    func setServices(_ services: Set<String>?, id: UUID) throws {
+        try changeAccess(id: id) { $0.services = services }
+    }
+
+    /// The services that a grant may use, by ID, or `nil` for every service.
+    func services(of grant: OAuthGrant) -> Set<String>? {
+        grant.currentAccess(in: lock.withLock { serviceTools }).services
+    }
+
+    private func changeAccess(id: UUID, _ change: (inout ServiceAccess) -> Void) throws {
         defer { notifyChange() }
         try lock.withLock {
             try loadIfNeeded()
             guard !suspended.contains(id), let index = grants.firstIndex(where: { $0.id == id }) else { return }
             var changed = grants
-            changed[index].permissions = readOnly ? .readOnly : .allTools
-            changed[index].scope = OAuthScope.granted(readOnly: readOnly)
+            var access = changed[index].currentAccess(in: serviceTools)
+            change(&access)
+            changed[index].setAccess(access, in: serviceTools)
+            changed[index].scope = OAuthScope.granted(readOnly: access.readOnly)
             changed[index].accessChangedAt = now()
             try save(changed)
         }
@@ -1233,6 +1283,7 @@ final class OAuthAuthority: @unchecked Sendable {
     @discardableResult
     func mergePeerSnapshot(_ snapshot: OAuthPeerSnapshot, publicResources: Set<String>) throws -> Bool {
         let peerGrants = Self.screenedPeerGrants(snapshot.grants, publicResources: publicResources)
+        var accessChanged: Set<UUID> = []
         let changed: Bool = try lock.withLock {
             try loadIfNeeded()
             // Without its tombstones, this Mac could bring back a grant it revoked.
@@ -1244,7 +1295,12 @@ final class OAuthAuthority: @unchecked Sendable {
             }
             // A revocation that couldn't be saved counts as a tombstone, so this save retries it.
             for id in suspended where mergedTombstones[id] == nil { mergedTombstones[id] = time }
-            let result = Self.mergeGrants(local: grants, peer: peerGrants, tombstones: mergedTombstones)
+            let result = Self.mergeGrants(
+                local: grants,
+                peer: peerGrants,
+                tombstones: mergedTombstones,
+                services: serviceTools
+            )
             for id in result.forked {
                 log.notice("A grant's refresh token rotated on both Macs, so iMCP revoked it")
                 mergedTombstones[id] = time
@@ -1270,12 +1326,20 @@ final class OAuthAuthority: @unchecked Sendable {
             // Like a revocation: the ended grants stop working now, even if the save fails.
             suspended.formUnion(ended)
             for id in ended { dropAccessTokens(for: id, persist: false) }
+            let earlier = Dictionary(grants.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
             try save(result.grants)
+            for grant in result.grants {
+                guard let old = earlier[grant.id] else { continue }
+                if old.permissions != grant.permissions || old.serviceAccess != grant.serviceAccess {
+                    accessChanged.insert(grant.id)
+                }
+            }
             suspended.subtract(ended)
             if tokensAdded || !ended.isEmpty { saveAccessTokens(at: time) }
             return true
         }
         if changed { notifyChange() }
+        if !accessChanged.isEmpty { lock.withLock { accessChangeHandler }?(accessChanged) }
         return changed
     }
 
@@ -1302,9 +1366,12 @@ final class OAuthAuthority: @unchecked Sendable {
     /// A grant whose refresh token rotated on both Macs from the same point means one Mac took a token that
     /// the other had already replaced: a reused refresh token. That grant comes back in `forked` and ends,
     /// like reuse on one Mac does. So does a grant whose copies are too far apart to compare.
-    static func mergeGrants(local: [OAuthGrant], peer: [OAuthGrant], tombstones: [UUID: Date])
-        -> (grants: [OAuthGrant], forked: [UUID])
-    {
+    static func mergeGrants(
+        local: [OAuthGrant],
+        peer: [OAuthGrant],
+        tombstones: [UUID: Date],
+        services: ServiceToolIndex = .empty
+    ) -> (grants: [OAuthGrant], forked: [UUID]) {
         var result = local.filter { tombstones[$0.id] == nil }
         var forked: [UUID] = []
         for theirs in peer where tombstones[theirs.id] == nil {
@@ -1327,18 +1394,53 @@ final class OAuthAuthority: @unchecked Sendable {
                 result.remove(at: index)
                 continue
             }
-            // The owner's latest access choice wins, whichever Mac it was made on.
-            if let theirChange = theirs.accessChangedAt, theirChange > (ours.accessChangedAt ?? .distantPast) {
-                result[index].permissions = theirs.permissions
-                result[index].scope = theirs.scope
-                result[index].accessChangedAt = theirChange
-            } else if let ourChange = ours.accessChangedAt, ourChange > (theirs.accessChangedAt ?? .distantPast) {
-                result[index].permissions = ours.permissions
-                result[index].scope = ours.scope
-                result[index].accessChangedAt = ourChange
-            }
+            takeLatestAccess(for: &result[index], ours: ours, theirs: theirs, services: services)
         }
         return (result, forked)
+    }
+
+    /// Two copies of one access choice can differ by the rounding of a date in JSON, but not by this much.
+    private static let sameAccessChoice: TimeInterval = 0.0005
+
+    /// Gives the merged grant the owner's latest access choice, whichever Mac it was made on.
+    ///
+    /// A Mac with an iMCP that has no service choices drops ``OAuthGrant/serviceAccess`` from its copy, so a copy
+    /// without one doesn't say that the owner allowed every service. The services then stay as the other copy has
+    /// them, and only read-only or not comes from the Mac without them.
+    private static func takeLatestAccess(
+        for grant: inout OAuthGrant,
+        ours: OAuthGrant,
+        theirs: OAuthGrant,
+        services: ServiceToolIndex
+    ) {
+        let lead =
+            (theirs.accessChangedAt ?? .distantPast).timeIntervalSince(ours.accessChangedAt ?? .distantPast)
+        let isSameChoice = abs(lead) < sameAccessChoice
+        // `grant` is already the copy further along its token chain, which decides between equal choices.
+        let latest = isSameChoice ? grant : (lead > 0 ? theirs : ours)
+        grant.permissions = latest.permissions
+        grant.serviceAccess = latest.serviceAccess
+        grant.scope = latest.scope
+        grant.accessChangedAt = latest.accessChangedAt
+        guard latest.serviceAccess == nil else { return }
+
+        guard let withChoice = [ours, theirs].first(where: { $0.serviceAccess != nil }),
+            var access = withChoice.serviceAccess
+        else { return }
+        if case .custom = latest.permissions {
+            // The names stand for services. The copy with the same choice says which. Without it the names
+            // decide until that copy arrives, because the services of an older choice may be more.
+            guard isSameChoice else { return }
+            grant.permissions = withChoice.permissions
+            grant.serviceAccess = access
+            return
+        }
+        access.readOnly = latest.permissions == .readOnly
+        grant.setAccess(access, in: services)
+        // The older iMCP now allows every service. A later date makes it take the names of the chosen tools.
+        if access.services != nil {
+            grant.accessChangedAt = (latest.accessChangedAt ?? grant.createdAt).addingTimeInterval(0.001)
+        }
     }
 
     enum Lineage: Equatable { case same, oursAhead, theirsAhead, forked }

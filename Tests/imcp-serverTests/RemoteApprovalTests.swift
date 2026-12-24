@@ -235,6 +235,19 @@ final class RemoteApprovalTests: XCTestCase {
         )
     }
 
+    func testAPhoneApprovalKeepsTheServicesThatTheAppHadBefore() {
+        var request = oauthRequest(scope: "mcp")
+        request.earlierServices = ["NotesService"]
+        XCTAssertEqual(
+            request.phoneDecision(for: .approved, code: "123456", allowsFullAccess: true),
+            .approved(readOnly: true, services: ["NotesService"], code: "123456")
+        )
+        XCTAssertEqual(
+            request.phoneDecision(for: .approvedFullAccess, code: "123456", allowsFullAccess: true),
+            .approved(readOnly: false, services: ["NotesService"], code: "123456")
+        )
+    }
+
     func testAPhoneApprovalWithoutACodeNeverApprovesASignIn() throws {
         let request = oauthRequest(scope: "mcp mcp:write")
         for outcome in [RemoteApprovalOutcome.approved, .approvedFullAccess] {

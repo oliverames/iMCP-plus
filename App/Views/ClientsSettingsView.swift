@@ -98,7 +98,10 @@ struct ClientsSettingsView: View {
             }
 
             if !oauthConnections.grants.isEmpty || oauthConnections.storageError != nil {
-                ConnectedOAuthAppsSection(model: oauthConnections)
+                ConnectedOAuthAppsSection(
+                    model: oauthConnections,
+                    services: serverController.computedServiceConfigs.map(ServiceAccessList.Item.init)
+                )
             }
         }
         .formStyle(.grouped)
@@ -249,9 +252,11 @@ struct ClientsSettingsView: View {
     }
 }
 
-/// The cloud apps that the owner approved, with a button to end each one.
+/// The cloud apps that the owner approved, with what each may use and a button to end it.
 struct ConnectedOAuthAppsSection: View {
     @ObservedObject var model: OAuthConnectionsModel
+    let services: [ServiceAccessList.Item]
+    @State private var expanded: Set<UUID> = []
     @State private var appToRevoke: OAuthGrant?
     @State private var revokeError: String?
     @State private var accessError: String?
@@ -262,42 +267,23 @@ struct ConnectedOAuthAppsSection: View {
                 Label(error, systemImage: "exclamationmark.triangle").foregroundStyle(.secondary)
             }
             ForEach(model.grants) { grant in
-                LabeledContent {
+                ExpandableRow(name: grant.displayName, isExpanded: expansion(of: grant.id)) {
                     HStack(spacing: 8) {
-                        Picker(
-                            "Access for \(grant.displayName)",
-                            selection: Binding(
-                                get: { grant.isReadOnly },
-                                set: { readOnly in
-                                    do {
-                                        try model.setReadOnly(readOnly, for: grant.id)
-                                    } catch {
-                                        accessError = error.localizedDescription
-                                    }
-                                }
-                            )
-                        ) {
+                        RowLabel(title: grant.displayName, subtitle: subtitle(of: grant)) { icon(of: grant) }
+                        Spacer(minLength: 8)
+                        Picker("Access for \(grant.displayName)", selection: readOnly(of: grant)) {
                             Text("Read and write").tag(false)
                             Text("Read only").tag(true)
                         }
                         .labelsHidden()
                         .fixedSize()
+                    }
+                } content: {
+                    VStack(alignment: .leading, spacing: 12) {
+                        ServiceAccessList(items: services, services: chosenServices(of: grant))
                         Button("Revoke…", role: .destructive) { appToRevoke = grant }
                     }
-                } label: {
-                    RowLabel(
-                        title: grant.displayName,
-                        subtitle: grant.lastUsedAt.map { "Used \($0.formatted(.relative(presentation: .named)))" }
-                            ?? "Not used yet"
-                    ) {
-                        if let known = grant.knownClient {
-                            ClientLogo(client: known)
-                        } else {
-                            ClientIdentityIcon(name: grant.displayName) {
-                                SettingsIcon(symbol: "cloud.fill", color: .teal)
-                            }
-                        }
-                    }
+                    .padding(.vertical, 4)
                 }
             }
         } header: {
@@ -334,6 +320,52 @@ struct ConnectedOAuthAppsSection: View {
             Button("OK", role: .cancel) {}
         } message: {
             Text(revokeError ?? "")
+        }
+    }
+
+    private func subtitle(of grant: OAuthGrant) -> String {
+        let used =
+            grant.lastUsedAt.map { "Used \($0.formatted(.relative(presentation: .named)))" } ?? "Not used yet"
+        return "\(grant.servicesSummary(known: Set(services.map(\.id)))) · \(used)"
+    }
+
+    @ViewBuilder
+    private func icon(of grant: OAuthGrant) -> some View {
+        if let known = grant.knownClient {
+            ClientLogo(client: known)
+        } else {
+            ClientIdentityIcon(name: grant.displayName) {
+                SettingsIcon(symbol: "cloud.fill", color: .teal)
+            }
+        }
+    }
+
+    private func expansion(of id: UUID) -> Binding<Bool> {
+        Binding(
+            get: { expanded.contains(id) },
+            set: { if $0 { expanded.insert(id) } else { expanded.remove(id) } }
+        )
+    }
+
+    private func readOnly(of grant: OAuthGrant) -> Binding<Bool> {
+        Binding(
+            get: { grant.isReadOnly },
+            set: { readOnly in change { try model.setReadOnly(readOnly, for: grant.id) } }
+        )
+    }
+
+    private func chosenServices(of grant: OAuthGrant) -> Binding<Set<String>?> {
+        Binding(
+            get: { model.services(of: grant) },
+            set: { services in change { try model.setServices(services, for: grant.id) } }
+        )
+    }
+
+    private func change(_ body: () throws -> Void) {
+        do {
+            try body()
+        } catch {
+            accessError = error.localizedDescription
         }
     }
 }

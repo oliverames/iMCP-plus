@@ -76,7 +76,7 @@ enum SettingsItem: CaseIterable, Sendable {
     case serverSwitch, menuBarIcon, launchAtLogin, approvalMode, setupAssistant, checkForUpdates
     // Clients
     case claudeDesktopSetup, claudeCodeSetup, connectorAddress, cloudClients, clientInstructions
-    case trustedApps, approveAgainList, connectedCloudApps
+    case trustedApps, approveAgainList, connectedCloudApps, cloudAppServices
     // iPhone & iPad
     case pairedDevices, pairDevice, unpairDevice, routeList, connectVia, approveOnIPhone, activityHistory, clearActivity
     // iMCP Helper
@@ -93,7 +93,7 @@ enum SettingsItem: CaseIterable, Sendable {
         case .serverSwitch, .menuBarIcon, .launchAtLogin, .approvalMode, .setupAssistant, .checkForUpdates:
             .general
         case .claudeDesktopSetup, .claudeCodeSetup, .connectorAddress, .cloudClients, .clientInstructions,
-            .trustedApps, .approveAgainList, .connectedCloudApps:
+            .trustedApps, .approveAgainList, .connectedCloudApps, .cloudAppServices:
             .clients
         case .pairedDevices, .pairDevice, .unpairDevice, .routeList, .connectVia, .approveOnIPhone,
             .activityHistory, .clearActivity:

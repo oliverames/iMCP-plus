@@ -20,6 +20,13 @@ final class OAuthConnectionsModel: ObservableObject {
         authority.setChangeHandler { [weak self] in
             Task { @MainActor in self?.reload() }
         }
+        // A change that another Mac made. This model reports the ones made here itself.
+        authority.setAccessChangeHandler { [weak self] ids in
+            Task { @MainActor in
+                guard let self else { return }
+                for id in ids { self.didChangeAccess?(id) }
+            }
+        }
         reload()
     }
 
@@ -33,13 +40,25 @@ final class OAuthConnectionsModel: ObservableObject {
     /// Runs after a grant's access changes, so that its sessions list the tools that it may call now.
     var didChangeAccess: (@MainActor (UUID) -> Void)?
 
-    /// Lets the app read only, or use every tool. Its sessions follow the change at once.
+    /// Lets the app only read, or also make changes, in the services that it has. Its sessions follow the change at once.
     func setReadOnly(_ readOnly: Bool, for id: UUID) throws {
         defer {
             reload()
             didChangeAccess?(id)
         }
         try authority.setReadOnly(readOnly, id: id)
+    }
+
+    /// The services that the grant may use, by ID, or `nil` for every service.
+    func services(of grant: OAuthGrant) -> Set<String>? { authority.services(of: grant) }
+
+    /// Lets the app use only these services, by ID, or every service for `nil`. Its sessions follow at once.
+    func setServices(_ services: Set<String>?, for id: UUID) throws {
+        defer {
+            reload()
+            didChangeAccess?(id)
+        }
+        try authority.setServices(services, id: id)
     }
 
     /// Ends the grant. Its tokens stop working at once, even if iMCP can't save the change.

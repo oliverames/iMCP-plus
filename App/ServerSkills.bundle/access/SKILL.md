@@ -11,7 +11,7 @@ iMCP+ can create, edit, move and delete things in the user's apps. When a client
 
 A tool is listed only when all of these allow it. Check them in this order.
 
-1. **The client's access.** Each app that connects over the internet has **Read and write** or **Read only** access, and each access token has all tools or read-only tools. Read-only access hides every tool that makes changes, in every service. It is set in iMCP+ Settings, under AI Apps.
+1. **The client's access.** Each app that connects over the internet has **Read and write** or **Read only** access, and each access token has all tools or read-only tools. Read-only access hides every tool that makes changes, in every service. An app that connects over the internet can also be limited to the services the user chose for it, and it sees no tools of the others, even while they are on. Both are set in iMCP+ Settings, under AI Apps.
 2. **The service.** A service that is off has no tools at all.
 3. **The service's "Allow tools that make changes" switch.** While it is off, tools that make changes aren't listed, and calls to them are refused. It starts off for Files, Messages, Music, Notes, Photos, Safari, Terminal and Voice Memos, and on for the others.
 4. **Private Notes features** and **Private Reminders features**, for the tools and fields that need them. Both start on.
@@ -23,6 +23,7 @@ A tool is listed only when all of these allow it. Check them in this order.
 ## Tell which one it is
 
 - Every service shows only reads: it is the client's access.
+- A service that is on has no tools here, and other apps can use it: the user didn't choose it for this app.
 - One service lacks its changes while others have theirs: it is that service's switch, its private features, or the tool's own switch.
 - A call that is refused names what is off. Repeat that to the user.
 - `mail_status`, `notes_status`, `reminders_status`, `files_roots` and `mobile_status` report the state of their services without changing anything.
