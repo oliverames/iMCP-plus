@@ -52,7 +52,12 @@ struct OAuthGrant: Codable, Identifiable, Hashable, Sendable {
     /// list of grants, and a peer's whole snapshot, over one case that it doesn't know. It ignores a new field.
     var serviceAccess: ServiceAccess? = nil
 
-    var isReadOnly: Bool { serviceAccess?.readOnly ?? (permissions == .readOnly) }
+    var isReadOnly: Bool {
+        if let serviceAccess { return serviceAccess.readOnly }
+        // Named tools don't say it, and only a Mac with an older iMCP passes them on without the choice.
+        if case .custom = permissions { return scope == OAuthScope.read }
+        return permissions == .readOnly
+    }
 
     /// Whether the app may call `tool`, which may also be a copy that stands for a change
     /// (see ``ToolCallApproval/changing(_:)``).
@@ -85,7 +90,7 @@ struct OAuthGrant: Codable, Identifiable, Hashable, Sendable {
     func currentAccess(in services: ServiceToolIndex) -> ServiceAccess {
         if let serviceAccess { return serviceAccess }
         guard case .custom(let names) = permissions else { return ServiceAccess(readOnly: isReadOnly) }
-        return ServiceAccess(readOnly: scope == OAuthScope.read, services: services.services(owning: names))
+        return ServiceAccess(readOnly: isReadOnly, services: services.services(owning: names))
     }
 
     /// The bytes of a digest that ``olderRefreshHashes`` keeps, and how many digests it holds:

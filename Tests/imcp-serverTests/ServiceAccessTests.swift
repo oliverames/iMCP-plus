@@ -227,6 +227,17 @@ final class ServiceAccessTests: XCTestCase {
         XCTAssertNil(try begin(authority, client: other).earlierServices)
     }
 
+    /// The names of the tools that an older Mac passed on are a choice too, though it doesn't say which services.
+    func testAnAppThatConnectsAgainThroughAnUpdatedMacKeepsItsServices() throws {
+        let clock = Box(Date(timeIntervalSince1970: 1_800_000_000))
+        let ours = makeAuthority(clock: clock)
+        let (client, grant, _) = try connect(ours, readOnly: true, services: ["NotesService"])
+        let updated = makeAuthority(clock: clock)
+        try updated.mergePeerSnapshot(relayedByOlderMac(ours.peerSnapshot()), publicResources: [resource])
+        XCTAssertEqual(try begin(updated, client: client).earlierServices, ["NotesService"])
+        XCTAssertEqual(updated.grant(id: grant.id)?.isReadOnly, true)
+    }
+
     // MARK: An iMCP without service choices
 
     func testAnOlderMacEnforcesTheNamesOfTheChosenTools() throws {
