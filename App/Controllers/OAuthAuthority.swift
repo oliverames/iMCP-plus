@@ -794,6 +794,7 @@ final class OAuthAuthority: @unchecked Sendable {
         let host = Self.redirectDisplayHost(redirectURI)
         let throttleKey = Self.throttleKey(clientID: client.id, remote: remote)
         return lock.withLock {
+            _ = try? loadIfNeeded()
             let time = now()
             pending = pending.filter { $0.value.expires > time }
             pollSecrets = pollSecrets.filter { pending[$0.key] != nil }
@@ -843,7 +844,7 @@ final class OAuthAuthority: @unchecked Sendable {
                 requestedScope: scope,
                 earlierServices: grants.last {
                     $0.clientID == client.id && $0.resource == resource && !suspended.contains($0.id)
-                }?.serviceAccess?.services
+                }?.currentAccess(in: serviceTools).services
             )
             let secret = Self.makeSecret(prefix: "")
             pollSecrets[request.id] = secret
