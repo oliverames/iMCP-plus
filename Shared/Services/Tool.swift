@@ -153,7 +153,7 @@ extension CallTool.Result {
         if error is CancellationError, Task.isCancelled {
             throw error
         }
-        self.init(content: [.text("Error: \(error)")], isError: true)
+        self.init(content: [.text("Error: \(ToolErrorText.message(for: error))")], isError: true)
     }
 
     /// Runs a tool call from a client connection and returns the result that iMCP's server sends:
@@ -423,34 +423,87 @@ enum ToolResultText {
     }
 }
 
+/// An error whose description, failure reason, and recovery suggestion a client may read.
+///
+/// Conform only an error type of iMCP's own, after checking that its text is meant for clients.
+/// For any other error, the client gets only the domain and code.
+protocol ClientReadableError: LocalizedError {}
+
 /// The text a client reads for a tool's error.
 enum ToolErrorText {
-    /// The error's own message when it has one, rather than Swift's description of the value,
-    /// such as `notShared("Groceries", kind: ...)`.
+    /// Returns the text that tells the client what went wrong.
+    ///
+    /// A ``ClientReadableError``, or an `NSError` in one of iMCP's own domains,
+    /// is described by its message, then its reason and suggestion, when it has them.
+    /// Any other error is described by its domain and code only,
+    /// because its text can hold file paths or other private data.
+    /// The domain and code of an error, and those of the error that caused it, identify it in a bug report.
     static func message(for error: any Error) -> String {
-        if let localized = error as? LocalizedError, let text = localized.errorDescription, !text.isEmpty {
-            return text
+        if let error = error as? any ClientReadableError, let message = error.errorDescription, !message.isEmpty {
+            return message.adding(error.failureReason).adding(error.recoverySuggestion)
         }
+        if let message = musicMessage(for: error) { return message }
+        let systemError = error as NSError
+        let (domain, code) = (systemError.domain, systemError.code)
+        var message = "The operation failed"
+        if clientReadableDomains.contains(domain) {
+            message = systemError.localizedDescription
+                .adding(systemError.localizedFailureReason)
+                .adding(systemError.localizedRecoverySuggestion)
+        }
+        // Foundation's description of an error without one ends with the second form.
+        if !message.contains("(\(domain) \(code))"), !message.contains("(\(domain) error \(code).)") {
+            message += " (\(domain) \(code))"
+        }
+        if let cause = systemError.userInfo[NSUnderlyingErrorKey] as? NSError {
+            message += " (caused by \(cause.domain) \(cause.code))"
+        }
+        return message
+    }
+
+    /// The domains of the `NSError`s that iMCP's services create, whose messages iMCP writes.
+    ///
+    /// The client gets only the domain and code of an error in a domain that isn't listed.
+    private static let clientReadableDomains: Set<String> = [
+        "CalendarError",
+        "CaptureServiceError",
+        "ContactsError",
+        "ContactsService",
+        "LocationServiceError",
+        "MapsServiceError",
+        "MusicServiceError",
+        "NotesDownloadsWriter",
+        "NotesTemplateExporter",
+        "RemindersError",
+        "ShortcutsError",
+        "SoundError",
+        "VoicemailStoreError",
+        "WeatherServiceError",
+    ]
+
+    /// Apple Music's own answer to a request it refused, which holds nothing from this Mac.
+    /// MusicKit prints the whole response over many lines; its title and detailText are the message.
+    private static func musicMessage(for error: any Error) -> String? {
         let described = String(describing: error)
-        // A system error prints as its domain, code and whole userInfo. Its own sentences say more.
-        if described.hasPrefix("Error Domain=") {
-            let system = error as NSError
-            return [system.localizedDescription, system.localizedRecoverySuggestion]
-                .compactMap { $0 }.joined(separator: " ")
+        guard described.hasPrefix("MusicDataRequest.Error(") else { return nil }
+        let parts = ["title", "detailText"].compactMap { field -> String? in
+            guard
+                let line = described.split(separator: "\n").first(where: {
+                    $0.trimmingCharacters(in: .whitespaces).hasPrefix("\(field): ")
+                })
+            else { return nil }
+            return line.trimmingCharacters(in: .whitespaces).dropFirst(field.count + 2)
+                .trimmingCharacters(in: CharacterSet(charactersIn: "\","))
         }
-        // MusicKit prints the whole response over many lines; its title and detailText are the message.
-        if described.hasPrefix("MusicDataRequest.Error(") {
-            let parts = ["title", "detailText"].compactMap { field -> String? in
-                guard
-                    let line = described.split(separator: "\n").first(where: {
-                        $0.trimmingCharacters(in: .whitespaces).hasPrefix("\(field): ")
-                    })
-                else { return nil }
-                return line.trimmingCharacters(in: .whitespaces).dropFirst(field.count + 2)
-                    .trimmingCharacters(in: CharacterSet(charactersIn: "\","))
-            }
-            if !parts.isEmpty { return "Apple Music refused the request: " + parts.joined(separator: ". ") }
-        }
-        return described
+        return parts.isEmpty ? nil : "Apple Music refused the request: " + parts.joined(separator: ". ")
+    }
+}
+
+extension String {
+    /// Returns this message with another sentence after it, unless there is none or the message already has it.
+    fileprivate func adding(_ sentence: String?) -> String {
+        guard let sentence, !sentence.isEmpty, !contains(sentence) else { return self }
+        let end = last.map { ".!?:".contains($0) } == true ? "" : "."
+        return "\(self)\(end) \(sentence)"
     }
 }

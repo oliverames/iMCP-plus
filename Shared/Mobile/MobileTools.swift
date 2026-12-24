@@ -11,7 +11,7 @@ protocol MobileBackend: Sendable {
     func call(_ tool: String, _ input: [String: Value]) async throws -> Value
 }
 
-struct MobileError: LocalizedError, CustomStringConvertible {
+struct MobileError: ClientReadableError, CustomStringConvertible {
     let message: String
     init(_ message: String) { self.message = message }
     var errorDescription: String? { message }
@@ -19,7 +19,7 @@ struct MobileError: LocalizedError, CustomStringConvertible {
 }
 
 /// A Mac answered and has no pairing for this device.
-struct MobileNotPairedError: LocalizedError, CustomStringConvertible {
+struct MobileNotPairedError: ClientReadableError, CustomStringConvertible {
     let message: String
     var errorDescription: String? { message }
     var description: String { message }

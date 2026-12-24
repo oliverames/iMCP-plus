@@ -29,7 +29,7 @@ actor MessageDrafts {
 
     fileprivate enum State: String, Codable { case waiting, sending, sent }
 
-    enum Failure: LocalizedError, Equatable {
+    enum Failure: ClientReadableError, Equatable {
         case unknown, sending, sent
 
         var errorDescription: String? {

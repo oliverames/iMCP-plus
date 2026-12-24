@@ -29,7 +29,7 @@ final class MailDirectoryGrant: @unchecked Sendable {
 
     /// Why a Mail folder grant operation did not run, worded for the client
     /// and for Settings.
-    enum Failure: LocalizedError, CustomStringConvertible, Equatable {
+    enum Failure: ClientReadableError, CustomStringConvertible, Equatable {
         var description: String { errorDescription ?? "Mail folder access was refused" }
         case notGranted
         case unusable
@@ -196,7 +196,7 @@ final class MailAccountsGrant: @unchecked Sendable {
     }
 
     /// Why an Accounts read did not run, worded for the client and Settings.
-    enum Failure: LocalizedError, CustomStringConvertible, Equatable {
+    enum Failure: ClientReadableError, CustomStringConvertible, Equatable {
         var description: String { errorDescription ?? "Accounts access was refused" }
         case notGranted
         case unusable

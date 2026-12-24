@@ -236,7 +236,7 @@ actor AppLauncher {
 
 /// The launcher's view of this Mac, through `NSWorkspace` and `NSRunningApplication`.
 struct LiveAppWorkspace: AppLaunching {
-    struct NotInstalled: LocalizedError {
+    struct NotInstalled: ClientReadableError {
         let bundleID: String
         var errorDescription: String? { "The app \(bundleID) isn't installed on this Mac." }
     }

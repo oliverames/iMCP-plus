@@ -30,7 +30,7 @@ import MCP
 
 /// A workspace change refused before it is journaled (or an unknown tool),
 /// with the engine's error code.
-struct WorkspaceMutateError: LocalizedError {
+struct WorkspaceMutateError: ClientReadableError {
     let code: String
     let message: String
 

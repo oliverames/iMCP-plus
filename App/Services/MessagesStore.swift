@@ -823,7 +823,7 @@ final class MessagesStore {
         case blob(Data)
     }
 
-    struct StoreError: LocalizedError {
+    struct StoreError: ClientReadableError {
         let message: String
         var errorDescription: String? { "Reading the Messages database failed: \(message)" }
     }
@@ -843,7 +843,7 @@ final class MessagesStore {
             ? [URLQueryItem(name: "immutable", value: "1"), URLQueryItem(name: "mode", value: "ro")]
             : [URLQueryItem(name: "mode", value: "ro")]
         guard let uri = components.string else {
-            throw StoreError(message: "cannot build SQLite URI for \(path)")
+            throw StoreError(message: "cannot build SQLite URI for the database")
         }
         var h: OpaquePointer?
         let rc = sqlite3_open_v2(

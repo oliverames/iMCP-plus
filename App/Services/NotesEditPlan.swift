@@ -540,7 +540,7 @@ enum NotesEdit {
     }
 
     /// An edit revision token that is not one a dry-run edit issued.
-    struct EditRevisionError: LocalizedError {
+    struct EditRevisionError: ClientReadableError {
         let message: String
         var errorDescription: String? { message }
     }

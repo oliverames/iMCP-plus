@@ -18,7 +18,7 @@ import Speech
 /// refusal that tells the person where to grant it.
 enum NotesTranscription {
     /// An error with a stable code, in the engine helper's vocabulary where it maps.
-    struct Failure: LocalizedError, Equatable, Sendable {
+    struct Failure: ClientReadableError, Equatable, Sendable {
         let code: String
         let message: String
         var errorDescription: String? { message }

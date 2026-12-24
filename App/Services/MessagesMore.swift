@@ -4,7 +4,7 @@ import OSLog
 private let log = Logger.service("messages")
 
 /// An argument a Messages tool can't use.
-struct MessagesArgumentError: LocalizedError {
+struct MessagesArgumentError: ClientReadableError {
     let message: String
     var errorDescription: String? { "Invalid argument: \(message)" }
 }
@@ -294,6 +294,85 @@ extension MessageService {
                 ? [participant] : (names?.handles(forName: participant) ?? [])
         }
         return try store.handles(matching: aliases)
+    }
+
+    // MARK: Conversations
+
+    static let defaultChatLimit = 30
+    static let maxChatLimit = 500
+    /// Each participant that `messages_chats` filters by costs a database lookup.
+    static let maxChatParticipants = 100
+
+    /// The answer of `messages_chats`.
+    static func conversations(
+        from arguments: [String: Value],
+        in store: MessagesStore,
+        names: MessagesContactNames? = nil
+    ) throws -> Value {
+        let query = try arguments.string("query")?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let participants = try participants(from: arguments)
+        guard participants.count <= maxChatParticipants else {
+            throw MessagesArgumentError(message: "participants must have at most \(maxChatParticipants) values")
+        }
+        let service = try arguments.string("service")
+        let isGroup = try arguments.bool("isGroup")
+        let unreadOnly = try arguments.bool("unreadOnly") ?? false
+        let limit = try arguments.integer("limit") ?? defaultChatLimit
+        guard (1 ... maxChatLimit).contains(limit) else {
+            throw MessagesArgumentError(message: "limit must be from 1 to \(maxChatLimit)")
+        }
+
+        return try store.snapshot {
+            // One person can have several handles, so each person is a filter of their own.
+            // A person without a handle is an empty filter, which matches no conversation.
+            let people = try Set(participants).map { participant in
+                try Task.checkCancellation()
+                return Set(try handles(for: [participant], in: store, names: names))
+            }
+            try Task.checkCancellation()
+
+            var results: [Value] = []
+            for chat in try store.chats() {
+                guard results.count < limit else { break }
+                if unreadOnly, chat.unreadCount == 0 { continue }
+                if let isGroup, chat.isGroup != isGroup { continue }
+                if let service, chat.service?.caseInsensitiveCompare(service) != .orderedSame { continue }
+                guard people.allSatisfy({ !$0.isDisjoint(with: chat.participants) }) else { continue }
+                if !query.isEmpty {
+                    let haystack =
+                        [chat.displayName, chat.identifier].compactMap { $0 } + chat.participants
+                        + chat.participants.compactMap { names?.name(for: $0) }
+                    guard haystack.contains(where: { $0.localizedCaseInsensitiveContains(query) }) else { continue }
+                }
+                results.append(.object(listedConversation(chat, names: names)))
+            }
+            log.debug("Listed \(results.count) conversations")
+            return [
+                "@context": "https://schema.org",
+                "@graph": .array(results),
+            ]
+        }
+    }
+
+    /// A conversation as `messages_chats` lists it, with its unread count and last message.
+    private static func listedConversation(
+        _ chat: MessagesStore.ChatRow,
+        names: MessagesContactNames?
+    ) -> [String: Value] {
+        var object = conversationObject(chat, names: names)
+        object["unreadCount"] = .int(chat.unreadCount)
+        if chat.isArchived { object["isArchived"] = true }
+        if let last = chat.lastMessage {
+            var message: [String: Value] = [
+                "@id": .string(last.guid),
+                "sender": person(last.senderHandle, isFromMe: last.isFromMe, names: names),
+                "text": .string(MessagesDecoding.displayText(last.body.text)),
+            ]
+            if let date = last.date { message["createdAt"] = .string(date.formatted(.iso8601)) }
+            if last.hasAttachments { message["hasAttachment"] = true }
+            object["lastMessage"] = .object(message)
+        }
+        return object
     }
 
     // MARK: Export

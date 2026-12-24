@@ -13,7 +13,7 @@ import os
 /// the same scoped Mail folder grant. It refuses rather than inventing
 /// values: a store whose schema lacks a column a tool needs is named plainly,
 /// as the engine's optional-column handling names it.
-enum MailIndexError: LocalizedError, Equatable {
+enum MailIndexError: ClientReadableError, Equatable {
     case indexNotReadable(String)
     case unsupportedSchema(String)
     case queryFailed(String)
@@ -1689,7 +1689,7 @@ final class MailIndexReader {
         self.indexURL = indexURL
         versionURL = indexURL.deletingLastPathComponent().deletingLastPathComponent()
         guard FileManager.default.fileExists(atPath: indexURL.path) else {
-            throw MailIndexError.indexNotReadable("no Envelope Index exists at \(indexURL.path)")
+            throw MailIndexError.indexNotReadable("no Envelope Index exists in the Mail folder")
         }
         do {
             let opened = try Self.openAndValidate(at: indexURL)

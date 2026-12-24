@@ -12,7 +12,7 @@ import Foundation
 // MARK: - Errors
 
 /// A workspace query the service refuses, with the engine's error code.
-struct WorkspaceQueryError: LocalizedError {
+struct WorkspaceQueryError: ClientReadableError {
     let code: String
     let message: String
 

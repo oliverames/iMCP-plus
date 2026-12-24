@@ -2486,7 +2486,8 @@ private final class RaceOnce: @unchecked Sendable {
     }
 }
 
-struct MobileLinkLost: Error, CustomStringConvertible {
+struct MobileLinkLost: ClientReadableError, CustomStringConvertible {
+    var errorDescription: String? { description }
     var description: String { "The connection to the iPhone or iPad was lost." }
 }
 

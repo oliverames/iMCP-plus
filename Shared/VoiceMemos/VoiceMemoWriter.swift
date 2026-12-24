@@ -56,7 +56,7 @@ enum VoiceMemoWriter {
         isDirectory: true
     )
 
-    struct Refusal: LocalizedError, Equatable {
+    struct Refusal: ClientReadableError, Equatable {
         let message: String
         init(_ message: String) { self.message = message }
         var errorDescription: String? { message }

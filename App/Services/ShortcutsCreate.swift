@@ -15,7 +15,7 @@ private let log = Logger.service("shortcuts")
 // and the steps of the import around two replaceable calls.
 
 /// A request that the shortcut tools refuse, and the reason.
-enum ShortcutsCreateError: LocalizedError, CustomStringConvertible, Equatable {
+enum ShortcutsCreateError: ClientReadableError, CustomStringConvertible, Equatable {
     case invalid(String)
     case signingFailed(String)
     case couldNotOpen(String)

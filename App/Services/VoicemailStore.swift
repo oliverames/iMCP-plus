@@ -321,7 +321,7 @@ extension VoicemailMessage {
     }
 }
 
-enum VoicemailStoreError: LocalizedError {
+enum VoicemailStoreError: ClientReadableError {
     case unsupportedFilter(String)
 
     var errorDescription: String? {
@@ -472,7 +472,7 @@ enum VoicemailTranscriptDecoder {
         return Int(description[range.upperBound...].prefix { $0.isNumber })
     }
 
-    enum DecodingError: LocalizedError {
+    enum DecodingError: ClientReadableError {
         case malformedArchive
 
         var errorDescription: String? {
@@ -749,7 +749,7 @@ private final class VoicemailStoreDatabase {
     }
 }
 
-private struct SQLiteError: LocalizedError {
+private struct SQLiteError: ClientReadableError {
     let message: String
     /// Whether another program held the database, which passes.
     var isBusy = false

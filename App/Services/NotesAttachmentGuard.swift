@@ -56,7 +56,7 @@ protocol NotesAttachmentReading: Sendable {
 }
 
 /// Why an attachment check stopped a change, or found a loss.
-struct NotesAttachmentGuardError: LocalizedError, Equatable {
+struct NotesAttachmentGuardError: ClientReadableError, Equatable {
     var message: String
     var errorDescription: String? { message }
 }

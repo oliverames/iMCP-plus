@@ -63,7 +63,7 @@ enum MailWritePaths {
 
 /// A Tier D write refusal or failure. The code word leads the description, as
 /// the engine's error codes do, so callers can match on it.
-enum MailWriteError: LocalizedError, CustomStringConvertible, Equatable {
+enum MailWriteError: ClientReadableError, CustomStringConvertible, Equatable {
     case messageNotFound(String)
     case referenceAmbiguous(String)
     case expectationFailed(String)

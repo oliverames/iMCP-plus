@@ -26,7 +26,7 @@ enum CNContactLabel {
 }
 
 /// Why a contact can't be changed as asked. Nothing is changed then.
-enum ContactLabelError: LocalizedError, CustomStringConvertible, Equatable {
+enum ContactLabelError: ClientReadableError, CustomStringConvertible, Equatable {
     /// One value was given for a label that several entries have.
     case shared(label: String, values: [String])
     /// Two of the given names are the same label.

@@ -414,6 +414,69 @@ final class MessagesStoreTests: XCTestCase {
         XCTAssertEqual(group.lastMessage?.guid, "M2", "reactions and the rename are not the last message")
     }
 
+    /// The @ids that `messages_chats` lists, in order.
+    private func listedChats(_ arguments: [String: Value]) throws -> [String] {
+        let store = try MessagesStore(path: try makeDatabase(), immutable: false)
+        defer { store.close() }
+        let result = try MessageService.conversations(from: arguments, in: store)
+        let graph = try XCTUnwrap(result.objectValue?["@graph"]?.arrayValue)
+        return graph.compactMap { $0.objectValue?["@id"]?.stringValue }
+    }
+
+    func testListedConversationsMatchTheQueryAndEveryParticipant() throws {
+        let (direct, group) = ("RCS;-;+15551230002", "iMessage;+;chat100")
+        XCTAssertEqual(try listedChats([:]), [direct, group])
+        XCTAssertEqual(try listedChats(["limit": 1]), [direct])
+        for blank: Value in ["", " \n", .null] {
+            XCTAssertEqual(try listedChats(["query": blank]), [direct, group])
+        }
+        XCTAssertEqual(try listedChats(["query": " climbing "]), [group])
+        XCTAssertEqual(try listedChats(["query": "1230002"]), [direct, group])
+
+        XCTAssertEqual(try listedChats(["participants": ["(555) 123-0002"]]), [direct, group])
+        XCTAssertEqual(try listedChats(["participants": ["+15551230001", "+15551230002"]]), [group])
+        XCTAssertEqual(try listedChats(["participants": ["+15551230001", "+15559999999"]]), [])
+        XCTAssertEqual(try listedChats(["participants": ["+15559999999"]]), [])
+        XCTAssertEqual(try listedChats(["participants": ["+15551230002"], "isGroup": false]), [direct])
+    }
+
+    func testListedConversationArgumentsThatAreWrongAreRejected() throws {
+        let tooMany = Value.array(Array(repeating: "+15551230001", count: 101))
+        for (arguments, message) in [
+            (["query": 5], "query has the wrong type"),
+            (["participants": "+15551230001"], "participants must be an array of strings"),
+            (["participants": [" "]], "participants must not contain a blank value"),
+            (["participants": tooMany], "participants must have at most 100 values"),
+            (["limit": "5"], "limit has the wrong type"),
+            (["limit": 0], "limit must be from 1 to 500"),
+            (["limit": 501], "limit must be from 1 to 500"),
+        ] as [([String: Value], String)] {
+            XCTAssertThrowsError(try listedChats(arguments), "\(arguments)") { error in
+                XCTAssertEqual(error.localizedDescription, "Invalid argument: \(message)")
+            }
+        }
+        let tool = try XCTUnwrap(MessageService.shared.tools.first { $0.name == "messages_chats" })
+        let schema = try JSONDecoder().decode(Value.self, from: JSONEncoder().encode(tool.inputSchema))
+        let properties = try XCTUnwrap(schema.objectValue?["properties"]?.objectValue)
+        XCTAssertEqual(properties["participants"]?.objectValue?["maxItems"], 100)
+        XCTAssertEqual(properties["limit"]?.objectValue?["maximum"], 500)
+    }
+
+    func testCancellationStopsParticipantLookups() async throws {
+        let path = try makeDatabase()
+        let task = Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            let store = try MessagesStore(path: path, immutable: false)
+            defer { store.close() }
+            XCTAssertThrowsError(
+                try MessageService.conversations(from: ["participants": ["+15551230001"]], in: store)
+            ) { error in
+                XCTAssertTrue(error is CancellationError, "\(error)")
+            }
+        }
+        try await task.value
+    }
+
     func testFetchedMessagesCarryReactionsRepliesAndAttachmentsButNoPaths() throws {
         let store = try MessagesStore(path: try makeDatabase(), immutable: false)
         defer { store.close() }

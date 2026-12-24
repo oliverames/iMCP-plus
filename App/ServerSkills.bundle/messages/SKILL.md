@@ -9,7 +9,7 @@ description: Read, search, export and send iMessage, SMS and RCS conversations w
 
 | Task | Tool |
 |---|---|
-| Find a conversation | `messages_chats` with `query` |
+| Find a conversation | `messages_chats` with `query` or `participants` |
 | Read or search messages | `messages_fetch` |
 | Threaded replies to a message | `messages_fetch` with `threadRootId`, the message's `@id`, and its `chatId` |
 | Photos and files | `messages_attachments`, then `messages_attachment_read` |
