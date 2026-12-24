@@ -1239,7 +1239,15 @@ final class CloudflareTunnelController: ObservableObject {
         UInt16(exactly: defaults.integer(forKey: DefaultsKey.loopbackPort)).flatMap { $0 == 0 ? nil : $0 }
     }
 
-    @Published private(set) var state: State = .off
+    @Published private(set) var state: State = .off {
+        didSet {
+            if !isSigningIn { stateBehindSignIn = state }
+        }
+    }
+    /// Why the last sign-in or set-up form didn't work. It says nothing about a tunnel that runs, which `state` does.
+    @Published private(set) var formError: String?
+    /// How the tunnel does while `state` shows a sign-in.
+    private var stateBehindSignIn: State = .off
     @Published private(set) var account: CloudflareAccount?
     @Published private(set) var zones: [CloudflareZone] = []
     @Published var selectedZoneID: String {
@@ -1248,7 +1256,11 @@ final class CloudflareTunnelController: ObservableObject {
             updateDraftForSelectedZone(previousZoneID: oldValue)
         }
     }
-    @Published var hostnameDraft: String = ""
+    @Published var hostnameDraft: String = "" {
+        didSet {
+            if hostnameDraft != oldValue { formError = nil }
+        }
+    }
     /// Whether the saved account came from a pasted API token, so the screen can offer to remove it.
     @Published private(set) var isSignedInWithToken = false
     @Published private(set) var detectedCertURL: URL?
@@ -1286,11 +1298,12 @@ final class CloudflareTunnelController: ObservableObject {
         onActiveHostnameChanged?(activeHostname)
     }
 
-    /// Every other address that the tunnel serves for this Mac: its own hub address and old addresses.
+    /// The old addresses that this Mac still answers at. Its own hub address isn't one of them, because the hub
+    /// sends requests there under the shared hostname.
     var activeAliasHostnames: [String] {
         guard isEnabled, account != nil else { return [] }
-        return ([activeNodeHostname].compactMap { $0 } + legacyHostnames.map(FunnelPolicy.normalizedHost))
-            .filter { !$0.isEmpty && $0 != activeHostname }
+        return legacyHostnames.map(FunnelPolicy.normalizedHost)
+            .filter { !$0.isEmpty && $0 != activeHostname && $0 != activeNodeHostname }
     }
 
     /// This Mac's own address, while the tunnel is meant to be up.
@@ -1584,16 +1597,18 @@ final class CloudflareTunnelController: ObservableObject {
     /// Launches `cloudflared tunnel login` so the user can authorize a zone in their browser.
     func logInWithBrowser() async {
         refreshEnvironment()
+        formError = nil
         state = .loggingIn
         do {
             let newAccount = try await processRunner.runBrowserLogin(origincertURL: containerCertURL)
             try saveAndActivateAccount(newAccount)
             await refreshZones(afterSignIn: true)
         } catch is CancellationError {
-            state = account == nil ? .off : .ready
+            endSignIn()
         } catch {
             log.error("Cloudflare browser login failed: \(error.localizedDescription, privacy: .public)")
-            state = .failed(error.localizedDescription)
+            formError = error.localizedDescription
+            endSignIn()
         }
     }
 
@@ -1603,13 +1618,14 @@ final class CloudflareTunnelController: ObservableObject {
         defer {
             if accessed { url.stopAccessingSecurityScopedResource() }
         }
+        formError = nil
         do {
             let data = try Data(contentsOf: url)
             let parsed = try CloudflareAccount.parseCertPEM(data: data)
             try saveAndActivateAccount(parsed)
             await refreshZones(afterSignIn: true)
         } catch {
-            state = .failed(error.localizedDescription)
+            formError = error.localizedDescription
         }
     }
 
@@ -1617,7 +1633,7 @@ final class CloudflareTunnelController: ObservableObject {
     func useDetectedCert() async {
         refreshEnvironment()
         guard let detectedCertURL else {
-            state = .failed("No cert.pem file was found.")
+            formError = "No cert.pem file was found."
             return
         }
         await importCertPEM(from: detectedCertURL)
@@ -1625,9 +1641,10 @@ final class CloudflareTunnelController: ObservableObject {
 
     /// Authenticates with either pasted `cert.pem` text or a raw Cloudflare API Token.
     func logIn(credentialInput: String) async {
+        formError = nil
         let trimmed = credentialInput.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
-            state = .failed(CloudflareError.missingToken.localizedDescription)
+            formError = CloudflareError.missingToken.localizedDescription
             return
         }
 
@@ -1637,7 +1654,7 @@ final class CloudflareTunnelController: ObservableObject {
                 try saveAndActivateAccount(parsed)
                 await refreshZones(afterSignIn: true)
             } catch {
-                state = .failed(error.localizedDescription)
+                formError = error.localizedDescription
             }
             return
         }
@@ -1648,7 +1665,7 @@ final class CloudflareTunnelController: ObservableObject {
                 try saveAndActivateAccount(parsed)
                 await refreshZones(afterSignIn: true)
             } catch {
-                state = .failed(error.localizedDescription)
+                formError = error.localizedDescription
             }
             return
         }
@@ -1674,7 +1691,8 @@ final class CloudflareTunnelController: ObservableObject {
             state = .ready
         } catch {
             log.error("Cloudflare API token login failed: \(error.localizedDescription, privacy: .public)")
-            state = .failed(error.localizedDescription)
+            formError = error.localizedDescription
+            endSignIn()
         }
     }
 
@@ -1721,6 +1739,7 @@ final class CloudflareTunnelController: ObservableObject {
         do {
             let discovered = try await client.discoverZones(preferredZoneID: account.zoneID)
             applyDiscoveredZones(discovered)
+            formError = nil
             guard afterSignIn || processHandle == nil else { return true }
             state = .ready
             if isEnabled, let port = currentLoopbackPort {
@@ -1729,7 +1748,12 @@ final class CloudflareTunnelController: ObservableObject {
             return true
         } catch {
             log.error("Cloudflare zone discovery failed: \(error.localizedDescription, privacy: .public)")
-            guard afterSignIn || processHandle == nil else { return false }
+            if afterSignIn, processHandle != nil || !isEnabled {
+                formError = error.localizedDescription
+                endSignIn()
+                return false
+            }
+            guard processHandle == nil else { return false }
             state = .failed(error.localizedDescription)
             retryAfterFailure()
             return false
@@ -1761,16 +1785,17 @@ final class CloudflareTunnelController: ObservableObject {
 
     /// Provisions the tunnel + DNS record for the drafted hostname and enables Cloudflare public access.
     func provisionAndConnect() async {
+        formError = nil
         guard account != nil else {
-            state = .failed(CloudflareError.missingToken.localizedDescription)
+            formError = CloudflareError.missingToken.localizedDescription
             return
         }
         guard let zone = selectedZone else {
-            state = .failed("Select a Cloudflare domain first.")
+            formError = "Select a Cloudflare domain first."
             return
         }
         guard let resolved = Self.resolvedHostname(input: hostnameDraft, zoneName: zone.name) else {
-            state = .failed(CloudflareError.invalidHostname.localizedDescription)
+            formError = CloudflareError.invalidHostname.localizedDescription
             return
         }
 
@@ -1803,6 +1828,7 @@ final class CloudflareTunnelController: ObservableObject {
     }
 
     func disconnect() {
+        formError = nil
         generation += 1
         consecutiveRestarts = 0
         connectTask?.cancel()
@@ -2099,10 +2125,21 @@ final class CloudflareTunnelController: ObservableObject {
         }
     }
 
-    /// Shows how the running tunnel does, except while someone signs in.
+    /// Shows how the running tunnel does, or keeps it for later while someone signs in.
     private func show(_ tunnelState: State) {
-        guard state != .loggingIn, state != .discoveringZones, state != tunnelState else { return }
-        state = tunnelState
+        if isSigningIn {
+            stateBehindSignIn = tunnelState
+        } else if state != tunnelState {
+            state = tunnelState
+        }
+    }
+
+    private var isSigningIn: Bool { state == .loggingIn || state == .discoveringZones }
+
+    /// After a sign-in that didn't work, shows how the tunnel does again.
+    private func endSignIn() {
+        guard isSigningIn else { return }
+        state = stateBehindSignIn == .off && account != nil ? .ready : stateBehindSignIn
     }
 
     // MARK: Private Helpers

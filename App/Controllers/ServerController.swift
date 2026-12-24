@@ -1751,8 +1751,8 @@ extension RemoteAccessServer {
             toolListDigest: { [weak networkManager] tokenID in
                 await networkManager?.toolListDigest { Self.allows($0, tokenID: tokenID, tokenStore: tokenStore) }
             },
-            makeLocalListener: {
-                try await LoopbackListener.start(preferredPort: CloudflareTunnelController.lastLoopbackPort())
+            makeLocalListener: { route in
+                try await LoopbackListener.start(preferredPort: route.preferredPort())
             }
         )
     }

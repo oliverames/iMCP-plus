@@ -164,6 +164,14 @@ struct CloudflareChecklistView: View {
                         SettingsIcon(symbol: "exclamationmark.triangle.fill", color: .red)
                     }
                 }
+                if let reason = cloudflare.formError {
+                    RowLabel(
+                        title: cloudflare.account == nil ? "Couldn't sign in" : "Couldn't set up the tunnel",
+                        subtitle: reason
+                    ) {
+                        SettingsIcon(symbol: "exclamationmark.triangle.fill", color: .red)
+                    }
+                }
                 if cloudflare.state.activeURL == nil, CloudflareChecklist.isReady(items) {
                     // A row with a real button, so it reads as the step that's left, not as a status.
                     LabeledContent {
@@ -209,6 +217,11 @@ struct CloudflareChecklistView: View {
                     .foregroundStyle(.green)
                     .textSelection(.enabled)
             } else if !compact, case .failed(let reason) = cloudflare.state {
+                Label(reason, systemImage: "exclamationmark.triangle.fill")
+                    .font(.subheadline)
+                    .foregroundStyle(.red)
+            }
+            if !compact, let reason = cloudflare.formError {
                 Label(reason, systemImage: "exclamationmark.triangle.fill")
                     .font(.subheadline)
                     .foregroundStyle(.red)

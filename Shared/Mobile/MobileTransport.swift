@@ -517,6 +517,31 @@ enum MobilePeer {
     }
 }
 
+// MARK: - Network changes
+
+/// Decides what the phone does with its connection to the Mac when its network changes.
+struct MobileNetworkWatch: Sendable {
+    enum Action: Equatable, Sendable {
+        case keep
+        /// The connection's network is gone: close the connection and dial again.
+        case redial
+        /// A network is there and nothing is connected: dial now instead of waiting.
+        case reconnect
+    }
+
+    /// The network in use when it was last seen working.
+    private var interface: String?
+
+    /// `names` are the interfaces that work now, best first, and empty while there is no network.
+    mutating func networkChanged(to names: [String], isConnected: Bool, isDialing: Bool) -> Action {
+        guard let first = names.first else { return .keep }
+        let lost = interface.map { !names.contains($0) } ?? false
+        if interface == nil || lost { interface = first }
+        if isConnected { return lost ? .redial : .keep }
+        return isDialing ? .keep : .reconnect
+    }
+}
+
 // MARK: - Byte streams & WebSocket framing
 
 /// A bidirectional byte stream used by WebSocket server connections.

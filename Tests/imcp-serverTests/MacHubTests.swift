@@ -212,6 +212,35 @@ final class OAuthPeerMergeTests: XCTestCase {
         }
     }
 
+    func testTheNewerToolListNoteWinsWhicheverCopyWinsOtherwise() {
+        let id = UUID()
+        func noted(_ grant: OAuthGrant, _ digest: String?, at time: TimeInterval) -> OAuthGrant {
+            var grant = grant
+            grant.toolListDigest = digest
+            grant.toolListFetchedAt = digest.map { _ in Date(timeIntervalSince1970: time) }
+            return grant
+        }
+        let behind = makeGrant(id: id, rotated: 200, hash: 1)
+        let ahead = makeGrant(id: id, rotated: 300, hash: 2, retired: [1])
+        for (one, two) in [(behind, behind), (behind, ahead), (ahead, behind)] {
+            // An older iMCP passes on a copy without a note, which says nothing.
+            for earlier in [noted(two, "old", at: 400), noted(two, nil, at: 0)] {
+                var newer = noted(one, "new", at: 500)
+                newer.permissions = .allTools
+                newer.accessChangedAt = Date(timeIntervalSince1970: 100)
+                var other = earlier
+                other.accessChangedAt = Date(timeIntervalSince1970: 450)
+                for (local, peer) in [(newer, other), (other, newer)] {
+                    let merged = OAuthAuthority.mergeGrants(local: [local], peer: [peer], tombstones: [:]).grants
+                    XCTAssertEqual(merged.first?.toolListDigest, "new")
+                    XCTAssertEqual(merged.first?.toolListFetchedAt, newer.toolListFetchedAt)
+                    XCTAssertEqual(merged.first?.permissions, .readOnly, "The note must not decide the access")
+                    XCTAssertEqual(merged.first?.accessChangedAt, other.accessChangedAt)
+                }
+            }
+        }
+    }
+
     func testGrantThatRotatedOnBothMacsIsForked() {
         // Both Macs rotated from token 1: one of them took a token the other had replaced.
         let id = UUID()
@@ -408,6 +437,86 @@ final class OAuthPeerMergeTests: XCTestCase {
         XCTAssertFalse(try macB.mergePeerSnapshot(macA.peerSnapshot(), publicResources: [resource]))
         let onB = try macB.refresh(refreshToken: tokens.refreshToken, clientID: client.id, resource: nil, host: host)
         XCTAssertNotNil(macB.authenticate(accessToken: onB.accessToken, resource: resource))
+    }
+
+    func testAToolListNoteSettlesOnBothMacsAndTheLastFetchWins() throws {
+        let clock = Clock()
+        clock.advance(0.123_456_7)
+        let storage = InMemoryOAuthGrantStorage()
+        let macA = makeAuthority(storage: storage, clock: clock)
+        let macB = makeAuthority(clock: clock)
+        _ = try connect(macA)
+        let id = try XCTUnwrap(macA.allGrants.first).id
+        /// The snapshot as the hub carries it, which rounds its dates.
+        func sent(_ authority: OAuthAuthority) throws -> OAuthPeerSnapshot {
+            let encoded = try XCTUnwrap(HubController.encodedSnapshot(authority.peerSnapshot()))
+            let decoder = JSONDecoder()
+            decoder.dateDecodingStrategy = .secondsSince1970
+            return try decoder.decode(OAuthPeerSnapshot.self, from: Data(encoded.json.utf8))
+        }
+
+        XCTAssertTrue(macA.noteToolList(digest: "one", grant: id))
+        macA.flushLastUsed()
+        XCTAssertEqual(storage.grants.first?.toolListDigest, "one")
+        try macB.mergePeerSnapshot(sent(macA), publicResources: [resource])
+        XCTAssertEqual(macB.grant(id: id)?.toolListDigest, "one")
+        let noted = macA.grant(id: id)
+        try macA.mergePeerSnapshot(sent(macB), publicResources: [resource])
+        XCTAssertEqual(macA.grant(id: id)?.toolListFetchedAt, noted?.toolListFetchedAt)
+
+        // Another list on the other Mac replaces it here.
+        clock.advance(60)
+        XCTAssertTrue(macB.noteToolList(digest: "two", grant: id))
+        let two = try sent(macB)
+        try macA.mergePeerSnapshot(two, publicResources: [resource])
+        XCTAssertEqual(macA.grant(id: id)?.toolListDigest, "two")
+
+        // The app fetches the same list here again after it fetched another one there, before that note arrives.
+        let macC = makeAuthority(clock: clock)
+        var one = two
+        one.grants[0].toolListDigest = "one"
+        one.grants[0].toolListFetchedAt = two.grants[0].toolListFetchedAt?.addingTimeInterval(-60)
+        try macC.mergePeerSnapshot(one, publicResources: [resource])
+        clock.advance(60)
+        XCTAssertTrue(macC.noteToolList(digest: "one", grant: id))
+        try macC.mergePeerSnapshot(two, publicResources: [resource])
+        XCTAssertEqual(macC.grant(id: id)?.toolListDigest, "one")
+
+        XCTAssertFalse(macA.noteToolList(digest: "one", grant: UUID()))
+    }
+
+    func testAnOddToolListNoteIsLeftOutAndTheGrantIsTaken() throws {
+        let clock = Clock()
+        let tooLong = String(repeating: "a", count: OAuthAuthority.maximumToolListDigestLength + 1)
+        let ahead = clock.now.addingTimeInterval(OAuthAuthority.maximumToolListClockLead + 1)
+        let odd: [(String?, Date?)] = [(tooLong, clock.now), ("one", ahead), ("one", nil), (nil, clock.now)]
+        for (digest, time) in odd {
+            let macB = makeAuthority(clock: clock)
+            var grant = peerGrant(resource: resource)
+            grant.toolListDigest = digest
+            grant.toolListFetchedAt = time
+            try macB.mergePeerSnapshot(
+                OAuthPeerSnapshot(grants: [grant], tombstones: [:]),
+                publicResources: [resource]
+            )
+            let taken = try XCTUnwrap(macB.grant(id: grant.id))
+            XCTAssertNil(taken.toolListDigest)
+            XCTAssertNil(taken.toolListFetchedAt)
+        }
+    }
+
+    /// A note from a Mac whose clock is a little ahead must not outlast a later one.
+    func testALaterToolListNoteWinsOverOneFromAClockThatIsAhead() throws {
+        let clock = Clock()
+        let macB = makeAuthority(clock: clock)
+        var grant = peerGrant(resource: resource)
+        grant.toolListDigest = "one"
+        grant.toolListFetchedAt = clock.now.addingTimeInterval(30)
+        let snapshot = OAuthPeerSnapshot(grants: [grant], tombstones: [:])
+        try macB.mergePeerSnapshot(snapshot, publicResources: [resource])
+        macB.noteToolList(digest: "two", grant: grant.id)
+        try macB.mergePeerSnapshot(snapshot, publicResources: [resource])
+        XCTAssertEqual(macB.grant(id: grant.id)?.toolListDigest, "two")
     }
 
     func testAccessTokenFromOneMacWorksOnTheOtherWithoutARefresh() throws {

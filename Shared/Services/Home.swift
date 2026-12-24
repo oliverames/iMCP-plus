@@ -151,6 +151,34 @@ actor HomeService: Service, HomeBackend {
         }
     }
 
+    /// How long ``canAnswer()`` waits for a helper that isn't connected yet, and how long it then says no at once.
+    private static let answerCheckLimit: Duration = .seconds(3)
+    private static let answerCheckPause: Duration = .seconds(60)
+    private var answerCheckFailed: ContinuousClock.Instant?
+    private var isCheckingAnswer = false
+
+    /// Whether this Mac's own Home tools can run now, connecting to the helper first if it is on.
+    /// It doesn't turn the helper on or ask for Home access. A phone may be waiting to answer instead, so a helper
+    /// that takes long counts as no, and goes on connecting for the next call.
+    func canAnswer() async -> Bool {
+        if isActivated { return true }
+        if let answerCheckFailed, answerCheckFailed.duration(to: .now) < Self.answerCheckPause { return false }
+        guard await findLoadedAgent() else { return false }
+        let deadline = ContinuousClock.now + Self.answerCheckLimit
+        isCheckingAnswer = true
+        Task {
+            do { try await activate() } catch {
+                log.notice("Home can't answer on this Mac: \(error.localizedDescription, privacy: .public)")
+            }
+            isCheckingAnswer = false
+        }
+        while !isActivated, isCheckingAnswer, !Task.isCancelled, ContinuousClock.now < deadline {
+            try? await Task.sleep(for: .milliseconds(50))
+        }
+        answerCheckFailed = isActivated ? nil : .now
+        return isActivated
+    }
+
     /// Turns Home on for the user. Returns false when macOS needs the user to allow the helper first,
     /// which `activate()` has already sent them to System Settings for.
     func activateAskingUser() async throws -> Bool {

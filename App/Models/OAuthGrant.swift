@@ -51,6 +51,11 @@ struct OAuthGrant: Codable, Identifiable, Hashable, Sendable {
     /// It is a field of its own, not another case of ``ToolPermissions``, because an older iMCP refuses a whole
     /// list of grants, and a peer's whole snapshot, over one case that it doesn't know. It ignores a new field.
     var serviceAccess: ServiceAccess? = nil
+    /// The digest of the tool list that the app last fetched, from any Mac that shares the grant.
+    /// `nil` until it fetches one, or in a copy that an older iMCP passed on.
+    var toolListDigest: String? = nil
+    /// When iMCP noted ``toolListDigest``, so that the newer of two Macs' notes wins. The two are set together.
+    var toolListFetchedAt: Date? = nil
 
     var isReadOnly: Bool { serviceAccess?.readOnly ?? (permissions == .readOnly) }
 

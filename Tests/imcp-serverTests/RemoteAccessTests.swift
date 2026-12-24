@@ -1455,10 +1455,12 @@ final class RemoteAccessAuthorizationTests: XCTestCase {
 
     // MARK: Funnel
 
+    /// `local` is the listener of the one route that a test uses, or of Cloudflare when `funnelLocal` is given.
     private func makeFunnelServer(
         store: AccessTokenStore,
         node: FakeTailnetNode,
         local: FakeLocalListener,
+        funnelLocal: FakeLocalListener? = nil,
         sessionRecords: RemoteSessionRecords? = RemoteSessionRecords(),
         oauth: OAuthAuthority = OAuthAuthority(storage: InMemoryOAuthGrantStorage())
     ) -> RemoteAccessServer {
@@ -1468,7 +1470,7 @@ final class RemoteAccessAuthorizationTests: XCTestCase {
             makeNode: { _ in node },
             makeSessionServer: { _ in MCP.Server(name: "test", version: "1") },
             sessionRecords: sessionRecords,
-            makeLocalListener: { local },
+            makeLocalListener: { route in route == .funnel ? funnelLocal ?? local : local },
             oauth: oauth
         )
     }
@@ -1636,7 +1638,8 @@ final class RemoteAccessAuthorizationTests: XCTestCase {
         let node = FakeTailnetNode(state: .running(me), peers: [:])
         let (store, _) = try makeStore()
         let local = FakeLocalListener()
-        let server = makeFunnelServer(store: store, node: node, local: local)
+        let funnelLocal = FakeLocalListener(port: 54322)
+        let server = makeFunnelServer(store: store, node: node, local: local, funnelLocal: funnelLocal)
         // Each report makes the app start its tunnel again.
         let reports = LockedList<RemoteAccessServer.PublicLoopbackState>()
         await server.setPublicLoopbackHandler { reports.append($0) }
@@ -1663,6 +1666,7 @@ final class RemoteAccessAuthorizationTests: XCTestCase {
         XCTAssertEqual(node.disableFunnelCount, disabled + 1)
         XCTAssertEqual(reports.all.count, before)
         XCTAssertEqual(local.shutdownCount, 0)
+        XCTAssertEqual(funnelLocal.shutdownCount, 1)
         await server.stop()
     }
 
@@ -1805,6 +1809,131 @@ final class RemoteAccessAuthorizationTests: XCTestCase {
         await server.stop()
     }
 
+    func testAToolListFetchedFromOneMacIsKnownOnTheOther() async throws {
+        let host = "mac-imcp.example.ts.net"
+        let resource = "https://\(host)/mcp"
+        let redirect = "https://claude.ai/cb"
+        let authorityA = OAuthAuthority(storage: InMemoryOAuthGrantStorage())
+        let authorityB = OAuthAuthority(storage: InMemoryOAuthGrantStorage())
+        let client = try authorityA.register(name: "Claude", redirectURIs: [redirect])
+        let pending = try XCTUnwrap(
+            authorityA.beginPending(
+                client: client,
+                redirectURI: redirect,
+                state: nil,
+                challenge: "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM",
+                resource: resource
+            )
+        )
+        authorityA.setDecision(.approved(readOnly: true, code: pending.verificationCode), for: pending.id)
+        let pollSecret = authorityA.takePollSecret(forPending: pending.id)
+        guard case .approved(_, _, let code) = authorityA.outcome(ofPending: pending.id, pollSecret: pollSecret) else {
+            return XCTFail("Expected approval")
+        }
+        let secret = try authorityA.exchange(
+            code: code,
+            clientID: client.id,
+            redirectURI: redirect,
+            verifier: "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk",
+            resource: resource,
+            host: host
+        ).accessToken
+        let grantID = try XCTUnwrap(authorityA.allGrants.first).id
+
+        let (store, _) = try makeStore()
+        func start(_ authority: OAuthAuthority, offering digest: LockedBox<String>, known: String?) async throws
+            -> RemoteAccessServer
+        {
+            let node = FakeTailnetNode(state: .running(me), peers: [:])
+            let suite = "RemoteAccessTests.sharedToolList.\(UUID().uuidString)"
+            let defaults = try XCTUnwrap(TestDefaults.suite(named: suite))
+            addTeardownBlock { defaults.removePersistentDomain(forName: suite) }
+            if let known {
+                defaults.set([grantID.uuidString: known], forKey: RemoteAccessServer.fetchedToolListsKey)
+            }
+            let server = RemoteAccessServer(
+                tokenStore: store,
+                stateDirectory: URL(filePath: "/nonexistent/Tailscale"),
+                makeNode: { _ in node },
+                makeSessionServer: { _ in
+                    let server = MCP.Server(
+                        name: "test",
+                        version: "1",
+                        capabilities: .init(tools: .init(listChanged: true))
+                    )
+                    await server.setHandler(for: ListTools.self) { _, _ in ListTools.Result(tools: []) }
+                    return server
+                },
+                toolListDigest: { _ in digest.value },
+                toolListDefaults: defaults,
+                sessionRecords: nil,
+                makeLocalListener: { _ in FakeLocalListener() },
+                oauth: authority
+            )
+            await server.configure(.init(isEnabled: true, port: 4627, hostname: "mac-imcp", funnelEnabled: true))
+            try await waitUntil { await server.hasFunnelHost }
+            return server
+        }
+        /// Starts a session, calls the method in it, and returns the whole reply.
+        func call(_ method: String, on server: RemoteAccessServer) async throws -> String {
+            var headers = [
+                "Host": host,
+                "Authorization": "Bearer \(secret)",
+                "Accept": "application/json, text/event-stream",
+                "Content-Type": "application/json",
+                "MCP-Protocol-Version": "2025-11-25",
+            ]
+            var reply = ""
+            for body in [
+                #"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"test","version":"1"}}}"#,
+                #"{"jsonrpc":"2.0","id":2,"method":"\#(method)"}"#,
+            ] {
+                let message = HTTPRequestMessage(
+                    method: "POST",
+                    path: "/mcp",
+                    headers: headers,
+                    body: Data(body.utf8),
+                    keepAlive: true
+                )
+                guard case .mcp(let response) = await server.respondPublic(to: message, on: .funnel) else {
+                    throw CancellationError()
+                }
+                XCTAssertEqual(response.statusCode, 200)
+                if let sessionID = response.headers[HTTPHeaderName.sessionID] {
+                    headers[HTTPHeaderName.sessionID] = sessionID
+                }
+                reply = String(decoding: response.bodyData ?? Data(), as: UTF8.self)
+                if case .stream(let stream) = response.body {
+                    for try await chunk in stream { reply += String(decoding: chunk, as: UTF8.self) }
+                }
+            }
+            return reply
+        }
+        let notice = "notifications/tools/list_changed"
+
+        let macA = try await start(authorityA, offering: LockedBox("build-50"), known: nil)
+        _ = try await call("tools/list", on: macA)
+        XCTAssertEqual(authorityA.grant(id: grantID)?.toolListDigest, "build-50")
+
+        // The other Mac last gave this app an older list.
+        let offered = LockedBox("build-50")
+        let macB = try await start(authorityB, offering: offered, known: "build-49")
+        try authorityB.mergePeerSnapshot(authorityA.peerSnapshot(), publicResources: [resource])
+        let outdated = await macB.outdatedToolLists()
+        XCTAssertEqual(outdated, [])
+        let quiet = try await call("ping", on: macB)
+        XCTAssertFalse(quiet.contains(notice), quiet)
+
+        // A Mac that offers another list still says so.
+        offered.value = "build-51"
+        let differing = await macB.outdatedToolLists()
+        XCTAssertEqual(differing, [grantID])
+        let told = try await call("ping", on: macB)
+        XCTAssertTrue(told.contains(notice), told)
+        await macA.stop()
+        await macB.stop()
+    }
+
     /// Gemini's first request after a new sign-in carries the session of the connection its owner removed,
     /// and it shows an error on a 404 instead of starting a new session.
     func testGeminiKeepsItsSessionIDAcrossSignInsAndOtherAppsDoNot() async throws {
@@ -1820,7 +1949,7 @@ final class RemoteAccessAuthorizationTests: XCTestCase {
             makeNode: { _ in node },
             makeSessionServer: { _ in MCP.Server(name: "test", version: "1") },
             sessionRecords: RemoteSessionRecords(defaults: defaults),
-            makeLocalListener: { FakeLocalListener() },
+            makeLocalListener: { _ in FakeLocalListener() },
             oauth: authority
         )
         await server.configure(.init(isEnabled: true, port: 4627, hostname: "mac-imcp", funnelEnabled: true))
@@ -1872,7 +2001,7 @@ final class RemoteAccessAuthorizationTests: XCTestCase {
                 body: Data(body.utf8),
                 keepAlive: true
             )
-            guard case .mcp(let response) = await server.respondPublic(to: message) else { return nil }
+            guard case .mcp(let response) = await server.respondPublic(to: message, on: .funnel) else { return nil }
             return response
         }
 
@@ -1945,7 +2074,7 @@ final class RemoteAccessAuthorizationTests: XCTestCase {
                 hostname: "mac-imcp",
                 funnelEnabled: false,
                 cloudflareHostname: "imcp.amesvt.com",
-                cloudflareAliasHostnames: ["mac-a.imcp.dev"]
+                cloudflareAliasHostnames: ["old.amesvt.com"]
             )
         )
         try await waitUntil { await server.publicHosts.count == 2 }
@@ -1956,9 +2085,9 @@ final class RemoteAccessAuthorizationTests: XCTestCase {
         }
         // On the alias host the icon path is answered without a token. The icon files belong to the app bundle,
         // so under test it may be missing: 404 or 200, never the 401 challenge.
-        let icon = await server.respondPublic(to: publicMessage("/favicon.ico", host: "mac-a.imcp.dev"))
+        let icon = await server.respondPublic(to: publicMessage("/favicon.ico", host: "old.amesvt.com"))
         XCTAssertTrue([200, 404].contains(icon.statusCode), "\(icon.statusCode)")
-        let home = await server.respondPublic(to: publicMessage("/", host: "mac-a.imcp.dev"))
+        let home = await server.respondPublic(to: publicMessage("/", host: "old.amesvt.com"))
         XCTAssertEqual(home.statusCode, 200)
         // A paragraph's web link takes no token either, but only a served host's own page may ask.
         let link = "/p/\(UUID().uuidString)"
@@ -1968,7 +2097,7 @@ final class RemoteAccessAuthorizationTests: XCTestCase {
             to: HTTPRequestMessage(
                 method: "POST",
                 path: link,
-                headers: ["Host": "mac-a.imcp.dev", "Origin": "https://evil.example.com"],
+                headers: ["Host": "old.amesvt.com", "Origin": "https://evil.example.com"],
                 body: Data(),
                 keepAlive: false
             )
@@ -1977,13 +2106,13 @@ final class RemoteAccessAuthorizationTests: XCTestCase {
         var codes: Set<Int> = []
         for _ in 0 ..< 31 {
             codes.insert(
-                await server.respondPublic(to: publicMessage(link, host: "mac-a.imcp.dev", method: "POST")).statusCode
+                await server.respondPublic(to: publicMessage(link, host: "old.amesvt.com", method: "POST")).statusCode
             )
         }
         XCTAssertEqual(codes, [404, 429])
         // The old Mac-to-Mac peer path is gone: it gets the token challenge like any other path.
         let peer = await server.respondPublic(
-            to: publicMessage("/.well-known/imcp-peer/status", host: "mac-a.imcp.dev")
+            to: publicMessage("/.well-known/imcp-peer/status", host: "old.amesvt.com")
         )
         XCTAssertEqual(peer.statusCode, 401)
         await server.stop()
@@ -2175,7 +2304,7 @@ final class RemoteAccessAuthorizationTests: XCTestCase {
                 body: Data(),
                 keepAlive: true
             ),
-            matchedHost: host
+            on: .cloudflare
         )
         let second = await server.senderAddress(
             of: HTTPRequestMessage(
@@ -2185,7 +2314,7 @@ final class RemoteAccessAuthorizationTests: XCTestCase {
                 body: Data(),
                 keepAlive: true
             ),
-            matchedHost: host
+            on: .cloudflare
         )
         XCTAssertFalse(first.isEmpty)
         XCTAssertEqual(first, second)
@@ -2197,41 +2326,216 @@ final class RemoteAccessAuthorizationTests: XCTestCase {
                 body: Data(),
                 keepAlive: true
             ),
-            matchedHost: host
+            on: .cloudflare
         )
         XCTAssertEqual(junk, "")
         await server.stop()
     }
 
-    func testForwardedAddressIsIgnoredWhileFunnelIsOn() async throws {
+    func testAHostThatIsNotServedIsRefusedBeforeTheTokenCheck() async throws {
+        let (store, secret) = try makeStore(publicAccess: true)
+        let local = FakeLocalListener()
+        let server = makeFunnelServer(
+            store: store,
+            node: FakeTailnetNode(state: .running(me), peers: [:]),
+            local: local
+        )
+        await server.setMobileHandlers(tcp: nil) { wire, _ in await wire.close() }
+        let shared = "imcp.amesvt.com"
+        await server.configure(.init(isEnabled: false, port: 4627, hostname: "mac-imcp", cloudflareHostname: shared))
+        try await waitUntil { await server.publicLoopbackPort == 54321 }
+
+        // The tunnel also leads this Mac's own hub address here, but only the hub uses that name.
+        func requests(host: String) -> [(name: String, request: Data, served: String)] {
+            [
+                ("token", initializeRequest(secret: secret, host: host), "200"),
+                ("no token", publicRequest(host: host), "401"),
+                ("bad token", publicRequest(host: host, authorization: "Bearer nope"), "401"),
+                ("authorize", rawRequest("GET", "/authorize", host: host), "400"),
+                ("sign-in renewal", rawRequest("POST", "/token", host: host), "400"),
+                ("metadata", rawRequest("GET", "/.well-known/oauth-protected-resource", host: host), "200"),
+                ("phone", upgradeRequest(host: host), "101"),
+            ]
+        }
+        for (name, request, served) in requests(host: shared) {
+            let response = await local.connect(sending: request)
+            XCTAssertTrue(response.hasPrefix("HTTP/1.1 \(served) "), "\(name): \(response)")
+        }
+        for (name, request, _) in requests(host: "mac-a.imcp.dev") {
+            let response = await local.connect(sending: request)
+            XCTAssertTrue(response.hasPrefix("HTTP/1.1 421 "), "\(name): \(response)")
+            XCTAssertFalse(response.contains("WWW-Authenticate"), "\(name): \(response)")
+        }
+        await server.stop()
+    }
+
+    // MARK: Two public routes
+
+    private static let funnelHost = "mac-imcp.example.ts.net"
+    private static let cloudflareHost = "imcp.amesvt.com"
+
+    private func bothRoutes(funnel: Bool = true, cloudflare: Bool = true) -> RemoteAccessServer.Configuration {
+        .init(
+            isEnabled: true,
+            port: 4627,
+            hostname: "mac-imcp",
+            funnelEnabled: funnel,
+            cloudflareHostname: cloudflare ? Self.cloudflareHost : nil
+        )
+    }
+
+    /// A server with Cloudflare and Funnel on, and the listener of each.
+    private func startBothRoutes(
+        store: AccessTokenStore
+    ) async throws -> (server: RemoteAccessServer, cloudflare: FakeLocalListener, funnel: FakeLocalListener) {
         let node = FakeTailnetNode(state: .running(me), peers: [:])
+        let cloudflare = FakeLocalListener()
+        let funnel = FakeLocalListener(port: 54322)
+        let server = makeFunnelServer(store: store, node: node, local: cloudflare, funnelLocal: funnel)
+        await server.setMobileHandlers(tcp: nil) { wire, _ in _ = try? await wire.receiveFrame() }
+        await server.configure(bothRoutes())
+        try await waitUntil { await server.publicHosts.count == 2 }
+        XCTAssertEqual(node.funnelPorts, [54322])
+        let cloudflarePort = await server.publicLoopbackPort
+        XCTAssertEqual(cloudflarePort, 54321)
+        return (server, cloudflare, funnel)
+    }
+
+    func testEachPublicRouteServesOnlyItsOwnHost() async throws {
+        let (store, secret) = try makeStore(publicAccess: true)
+        let (server, cloudflare, funnel) = try await startBothRoutes(store: store)
+        for (listener, host, status) in [
+            (cloudflare, Self.cloudflareHost, "200"), (cloudflare, Self.funnelHost, "421"),
+            (funnel, Self.funnelHost, "200"), (funnel, Self.cloudflareHost, "421"),
+        ] {
+            let response = await listener.connect(sending: initializeRequest(secret: secret, host: host))
+            XCTAssertTrue(response.hasPrefix("HTTP/1.1 \(status) "), "\(host) on \(listener.port): \(response)")
+        }
+        await server.stop()
+        XCTAssertEqual(cloudflare.shutdownCount, 1)
+        XCTAssertEqual(funnel.shutdownCount, 1)
+    }
+
+    func testBadTokensThroughFunnelAreCountedTogetherAndApartFromCloudflare() async throws {
+        let (store, _) = try makeStore()
+        let (server, cloudflare, funnel) = try await startBothRoutes(store: store)
+        func isLimited(_ listener: FakeLocalListener, host: String, sender: String?) async -> Bool {
+            let response = await listener.connect(
+                sending: publicRequest(
+                    host: host,
+                    authorization: "Bearer nope",
+                    extra: sender.map { ["CF-Connecting-IP: \($0)"] } ?? []
+                )
+            )
+            return response.hasPrefix("HTTP/1.1 429 ")
+        }
+        // Funnel doesn't say who sent a request, so an address in a header doesn't start another count.
+        var limited = false
+        for number in 0 ..< FailedAuthLimiter().maximumFailures + 1 {
+            limited = await isLimited(funnel, host: Self.funnelHost, sender: "203.0.113.\(number)")
+        }
+        XCTAssertTrue(limited)
+        let unnamed = await isLimited(cloudflare, host: Self.cloudflareHost, sender: nil)
+        XCTAssertFalse(unnamed)
+
+        // Cloudflare's senders keep their own counts while Funnel is on.
+        for _ in 0 ..< FailedAuthLimiter().maximumFailures + 1 {
+            limited = await isLimited(cloudflare, host: Self.cloudflareHost, sender: "203.0.113.9")
+        }
+        XCTAssertTrue(limited)
+        let other = await isLimited(cloudflare, host: Self.cloudflareHost, sender: "198.51.100.7")
+        XCTAssertFalse(other)
+        await server.stop()
+    }
+
+    func testOpenFunnelConnectionsTakeNoPlaceFromCloudflare() async throws {
+        let (store, _) = try makeStore()
+        let (server, cloudflare, funnel) = try await startBothRoutes(store: store)
+        let all = FunnelPolicy.maximumConnections + FunnelPolicy.maximumRefusedConnections
+        for _ in 0 ..< all { funnel.yield(TrickleConnection(trickles: false)) }
+        try await waitUntil { await server.openPublicConnectionCount == all }
+
+        let discovery = await cloudflare.connect(
+            sending: rawRequest("GET", "/.well-known/oauth-protected-resource", host: Self.cloudflareHost)
+        )
+        XCTAssertTrue(discovery.hasPrefix("HTTP/1.1 200 OK\r\n"), discovery)
+        await server.stop()
+    }
+
+    func testPhonesConnectingThroughFunnelDoNotEndOneThroughCloudflare() async throws {
+        let (store, _) = try makeStore()
+        let (server, cloudflare, funnel) = try await startBothRoutes(store: store)
+        let phone = open(upgradeRequest(host: Self.cloudflareHost), on: cloudflare)
+        try await waitUntil { phone.output.hasPrefix("HTTP/1.1 101 ") }
+        for _ in 0 ... FunnelPolicy.maximumUnfinishedHandshakes {
+            let silent = open(upgradeRequest(host: Self.funnelHost), on: funnel)
+            try await waitUntil { silent.output.hasPrefix("HTTP/1.1 101 ") }
+        }
+        // Funnel ended its own oldest one.
+        try await waitUntil {
+            await server.openPublicConnectionCount == FunnelPolicy.maximumUnfinishedHandshakes + 1
+        }
+        XCTAssertFalse(phone.isClosed)
+        await server.stop()
+    }
+
+    func testTurningOffOnePublicRouteLeavesTheOther() async throws {
+        let (store, secret) = try makeStore(publicAccess: true)
+        for keepsCloudflare in [true, false] {
+            let (server, cloudflare, funnel) = try await startBothRoutes(store: store)
+            await server.configure(bothRoutes(funnel: !keepsCloudflare, cloudflare: keepsCloudflare))
+            let (kept, ended) = keepsCloudflare ? (cloudflare, funnel) : (funnel, cloudflare)
+            XCTAssertEqual(ended.shutdownCount, 1)
+            XCTAssertEqual(kept.shutdownCount, 0)
+            let host = keepsCloudflare ? Self.cloudflareHost : Self.funnelHost
+            let response = await kept.connect(sending: initializeRequest(secret: secret, host: host))
+            XCTAssertTrue(response.hasPrefix("HTTP/1.1 200 OK\r\n"), response)
+            await server.stop()
+        }
+    }
+
+    func testOnlyTheCloudflareListenerAsksForTheSavedPort() throws {
+        let suite = "RemoteAccessTests.port.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(TestDefaults.suite(named: suite))
+        addTeardownBlock { defaults.removePersistentDomain(forName: suite) }
+        defaults.set(55123, forKey: "cloudflareLoopbackPort")
+        XCTAssertEqual(PublicRoute.cloudflare.preferredPort(defaults: defaults), 55123)
+        XCTAssertNil(PublicRoute.funnel.preferredPort(defaults: defaults))
+    }
+
+    func testAListenerThatStartsAfterCloudflareIsOffIsClosed() async throws {
         let (store, _) = try makeStore()
         let local = FakeLocalListener()
-        let server = makeFunnelServer(store: store, node: node, local: local)
-        await server.configure(
-            .init(
-                isEnabled: true,
-                port: 4627,
-                hostname: "mac-imcp",
-                funnelEnabled: true,
-                cloudflareHostname: "imcp.amesvt.com"
+        let isStarting = LockedBox(false)
+        let mayFinish = LockedBox(false)
+        let server = RemoteAccessServer(
+            tokenStore: store,
+            stateDirectory: URL(filePath: "/nonexistent/Tailscale"),
+            makeNode: { _ in throw CancellationError() },
+            makeSessionServer: { _ in nil },
+            makeLocalListener: { _ in
+                isStarting.value = true
+                while !mayFinish.value { try await Task.sleep(for: .milliseconds(5)) }
+                return local
+            },
+            oauth: OAuthAuthority(storage: InMemoryOAuthGrantStorage())
+        )
+        let reports = LockedList<RemoteAccessServer.PublicLoopbackState>()
+        await server.setPublicLoopbackHandler { reports.append($0) }
+        let starting = Task {
+            await server.configure(
+                .init(isEnabled: false, port: 4627, hostname: "mac-imcp", cloudflareHostname: "imcp.amesvt.com")
             )
-        )
-        try await waitUntil { await server.publicHosts.count == 2 }
-        let message = HTTPRequestMessage(
-            method: "GET",
-            path: "/",
-            headers: ["CF-Connecting-IP": "203.0.113.9"],
-            body: Data(),
-            keepAlive: true
-        )
-        // Both routes share one listener and only Host tells them apart,
-        // so a Funnel sender could name the Cloudflare host; the header isn't trusted on either.
-        let cloudflare = await server.senderAddress(of: message, matchedHost: "imcp.amesvt.com")
-        let funnel = await server.senderAddress(of: message, matchedHost: "mac-imcp.example.ts.net")
-        XCTAssertEqual(cloudflare, "")
-        XCTAssertEqual(funnel, "")
+        }
+        try await waitUntil { isStarting.value }
         await server.stop()
+        mayFinish.value = true
+        await starting.value
+
+        XCTAssertEqual(local.shutdownCount, 1)
+        let port = await server.publicLoopbackPort
+        XCTAssertNil(port)
+        XCTAssertEqual(reports.all, [.stopped])
     }
 
     func testReservedSlotsGoToRequestsThatCarryAToken() async throws {
@@ -2609,7 +2913,7 @@ final class RemoteAccessAuthorizationTests: XCTestCase {
         await server.stop()
     }
 
-    func testCloudflareHostStartsSharedLoopbackWithoutTailscale() async throws {
+    func testCloudflareHostStartsItsListenerWithoutTailscale() async throws {
         let node = FakeTailnetNode(state: .running(me), peers: [:])
         let (store, secret) = try makeStore(publicAccess: true)
         let local = FakeLocalListener()
@@ -2653,6 +2957,7 @@ final class RemoteAccessAuthorizationTests: XCTestCase {
         let node = FakeTailnetNode(state: .running(me), peers: [:])
         let (store, _) = try makeStore(publicAccess: true)
         let local = FakeLocalListener()
+        let funnelLocal = FakeLocalListener(port: 54322)
         let fetched = LockedBox<[URL]>([])
         let authority = OAuthAuthority(
             storage: InMemoryOAuthGrantStorage(),
@@ -2661,7 +2966,13 @@ final class RemoteAccessAuthorizationTests: XCTestCase {
                 throw URLError(.cannotFindHost)
             }
         )
-        let server = makeFunnelServer(store: store, node: node, local: local, oauth: authority)
+        let server = makeFunnelServer(
+            store: store,
+            node: node,
+            local: local,
+            funnelLocal: funnelLocal,
+            oauth: authority
+        )
         await server.configure(
             .init(
                 isEnabled: true,
@@ -2707,17 +3018,24 @@ final class RemoteAccessAuthorizationTests: XCTestCase {
             text(cloudflareMetadata)
         )
         // Funnel and the tailnet keep metadata client IDs.
-        _ = await server.respondPublic(to: authorize(host: "mac-imcp.example.ts.net"))
+        _ = await server.respondPublic(to: authorize(host: "mac-imcp.example.ts.net"), on: .funnel)
         XCTAssertEqual(fetched.value.map(\.host), ["attacker.example"])
         await server.stop()
     }
 
-    func testSharedLoopbackServesBothTailscaleFunnelAndCloudflareWithIsolatedOAuth() async throws {
+    func testBothPublicRoutesServeTheirOwnHostWithIsolatedOAuth() async throws {
         let node = FakeTailnetNode(state: .running(me), peers: [:])
         let (store, secret) = try makeStore(publicAccess: true)
         let local = FakeLocalListener()
+        let funnelLocal = FakeLocalListener(port: 54322)
         let authority = OAuthAuthority(storage: InMemoryOAuthGrantStorage())
-        let server = makeFunnelServer(store: store, node: node, local: local, oauth: authority)
+        let server = makeFunnelServer(
+            store: store,
+            node: node,
+            local: local,
+            funnelLocal: funnelLocal,
+            oauth: authority
+        )
 
         await server.configure(
             .init(
@@ -2734,8 +3052,8 @@ final class RemoteAccessAuthorizationTests: XCTestCase {
         }
 
         // Both public hosts work with Bearer access tokens.
-        for host in ["mac-imcp.example.ts.net", "imcp.ames.consulting"] {
-            let response = await local.connect(sending: initializeRequest(secret: secret, host: host))
+        for (host, listener) in [("mac-imcp.example.ts.net", funnelLocal), ("imcp.ames.consulting", local)] {
+            let response = await listener.connect(sending: initializeRequest(secret: secret, host: host))
             XCTAssertTrue(response.hasPrefix("HTTP/1.1 200 OK\r\n"), "\(host): \(response)")
         }
 
@@ -2744,7 +3062,7 @@ final class RemoteAccessAuthorizationTests: XCTestCase {
             sending: rawRequest("GET", "/.well-known/oauth-protected-resource", host: "imcp.ames.consulting")
         )
         XCTAssertTrue(cfMeta.contains(#""resource":"https://imcp.ames.consulting/mcp""#), cfMeta)
-        let tsMeta = await local.connect(
+        let tsMeta = await funnelLocal.connect(
             sending: rawRequest("GET", "/.well-known/oauth-protected-resource", host: "mac-imcp.example.ts.net")
         )
         XCTAssertTrue(tsMeta.contains(#""resource":"https://mac-imcp.example.ts.net/mcp""#), tsMeta)
@@ -2780,7 +3098,7 @@ final class RemoteAccessAuthorizationTests: XCTestCase {
         let cfAccepted = await local.connect(sending: initializeRequest(secret: tokens.accessToken, host: cfHost))
         XCTAssertTrue(cfAccepted.hasPrefix("HTTP/1.1 200 OK\r\n"), cfAccepted)
 
-        let tsRejected = await local.connect(
+        let tsRejected = await funnelLocal.connect(
             sending: initializeRequest(secret: tokens.accessToken, host: "mac-imcp.example.ts.net")
         )
         XCTAssertTrue(tsRejected.hasPrefix("HTTP/1.1 401 Unauthorized\r\n"), tsRejected)
@@ -2788,13 +3106,14 @@ final class RemoteAccessAuthorizationTests: XCTestCase {
         await server.stop()
     }
 
-    func testFunnelFailureKeepsSharedLoopbackAliveWhenCloudflareIsActive() async throws {
+    func testFunnelFailureLeavesTheCloudflareListenerRunning() async throws {
         let node = FakeTailnetNode(state: .running(me), peers: [:])
         node.funnelError = URLError(.userAuthenticationRequired)
         let (store, secret) = try makeStore(publicAccess: true)
         let local = FakeLocalListener()
+        let funnelLocal = FakeLocalListener(port: 54322)
         let states = StateLog()
-        let server = makeFunnelServer(store: store, node: node, local: local)
+        let server = makeFunnelServer(store: store, node: node, local: local, funnelLocal: funnelLocal)
         await server.setHandlers(state: { states.append($0) }, tokenUsage: {})
         await server.configure(
             .init(
@@ -2811,6 +3130,7 @@ final class RemoteAccessAuthorizationTests: XCTestCase {
             return false
         }
         XCTAssertEqual(local.shutdownCount, 0)
+        XCTAssertEqual(funnelLocal.shutdownCount, 1)
         let ok = await local.connect(sending: initializeRequest(secret: secret, host: "imcp.amesvt.com"))
         XCTAssertTrue(ok.hasPrefix("HTTP/1.1 200 OK\r\n"), ok)
 
@@ -3880,13 +4200,15 @@ final class CloudflareTunnelTests: XCTestCase {
         api: MockCloudflareTransport,
         runner: FakeCloudflareProcessRunner,
         secrets: InMemoryCloudflareSecretStorage,
-        untilChecked: Duration
+        untilChecked: Duration,
+        legacyHostnames: [String] = []
     ) throws -> CloudflareTunnelController {
         let suite = "CloudflareTests.\(UUID())"
         let defaults = try XCTUnwrap(TestDefaults.suite(named: suite))
         addTeardownBlock { defaults.removePersistentDomain(forName: suite) }
         defaults.set(true, forKey: "cloudflareTunnelEnabled")
         defaults.set("imcp.example.com", forKey: "cloudflareTunnelHostname")
+        defaults.set(legacyHostnames, forKey: "cloudflareLegacyHostnames")
         try secrets.save(CloudflareAccount(accountID: "acc", zoneID: "zone", apiToken: "api"))
         try secrets.saveTunnel(
             CloudflareSavedTunnel(
@@ -3894,7 +4216,7 @@ final class CloudflareTunnelTests: XCTestCase {
                     accountID: "acc",
                     hostname: "imcp.example.com",
                     nodeHostname: nil,
-                    legacyHostnames: [],
+                    legacyHostnames: legacyHostnames,
                     localPort: 5000
                 ),
                 tunnelID: "tun",
@@ -3912,6 +4234,119 @@ final class CloudflareTunnelTests: XCTestCase {
             computerName: "Test Mac",
             timing: .init(whileDown: .milliseconds(10), whileUp: .milliseconds(10), untilChecked: [untilChecked])
         )
+    }
+
+    @MainActor
+    func testAliasesAreOldAddressesAndNeverThisMacsOwn() throws {
+        let controller = try restartedController(
+            api: cloudflareAPI(token: LockedBox(nil)),
+            runner: FakeCloudflareProcessRunner(),
+            secrets: InMemoryCloudflareSecretStorage(),
+            untilChecked: .seconds(600),
+            legacyHostnames: ["Old.example.com", "mac.example.com", "imcp.example.com"]
+        )
+        XCTAssertEqual(controller.activeAliasHostnames, ["old.example.com", "mac.example.com"])
+
+        controller.configureHub(nodeHostname: "mac.example.com")
+        XCTAssertEqual(controller.activeNodeHostname, "mac.example.com")
+        XCTAssertEqual(controller.activeAliasHostnames, ["old.example.com"])
+
+        controller.disconnect()
+        XCTAssertEqual(controller.activeAliasHostnames, [])
+    }
+
+    @MainActor
+    func testAFormErrorStaysBesideATunnelThatKeepsRunning() async throws {
+        let runner = FakeCloudflareProcessRunner()
+        let token = LockedBox<String?>("saved")
+        let controller = try restartedController(
+            api: cloudflareAPI(token: token),
+            runner: runner,
+            secrets: InMemoryCloudflareSecretStorage(),
+            untilChecked: .seconds(600)
+        )
+        let url = "https://imcp.example.com/mcp"
+        controller.handleLoopbackPortChange(5000)
+        try await waitUntil { await !controller.zones.isEmpty }
+        try await waitUntil { await controller.state.activeURL == url }
+
+        controller.hostnameDraft = ""
+        await controller.provisionAndConnect()
+        XCTAssertEqual(controller.state.activeURL, url)
+        // Long enough for several looks at the tunnel.
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(controller.formError, CloudflareError.invalidHostname.localizedDescription)
+        XCTAssertEqual(controller.state.activeURL, url)
+
+        // Another address makes the error about the old one go away.
+        controller.hostnameDraft = "imcp.example.com"
+        XCTAssertNil(controller.formError)
+
+        token.value = nil
+        await controller.logIn(credentialInput: "api_token_123")
+        XCTAssertEqual(controller.state.activeURL, url)
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertNotNil(controller.formError)
+        XCTAssertEqual(controller.state.activeURL, url)
+        XCTAssertEqual(runner.startedTokens, ["saved"])
+        XCTAssertEqual(runner.terminatedCount, 0)
+
+        token.value = "saved"
+        await controller.logIn(credentialInput: "api_token_123")
+        XCTAssertNil(controller.formError)
+
+        // A tunnel that is really gone still shows as failed.
+        runner.exit()
+        try await waitUntil {
+            if case .failed = await controller.state { return true }
+            return false
+        }
+        XCTAssertNil(controller.formError)
+        controller.disconnect()
+    }
+
+    @MainActor
+    func testASignInThatFailsLeavesTheTunnelStateAlone() async throws {
+        let suite = "CloudflareTests.\(UUID())"
+        let defaults = try XCTUnwrap(TestDefaults.suite(named: suite))
+        addTeardownBlock { defaults.removePersistentDomain(forName: suite) }
+        let token = LockedBox<String?>(nil)
+        let controller = CloudflareTunnelController(
+            secretStorage: InMemoryCloudflareSecretStorage(),
+            defaults: defaults,
+            httpTransport: cloudflareAPI(token: token).transport,
+            processRunner: FakeCloudflareProcessRunner(),
+            containerCertURL: URL(fileURLWithPath: "/nonexistent/cert.pem"),
+            certSearchURLs: [],
+            computerName: "Test Mac"
+        )
+        let missingToken = CloudflareError.missingToken.localizedDescription
+        await controller.logInWithBrowser()
+        XCTAssertEqual(controller.formError, CloudflareError.loginFailed("cancelled").localizedDescription)
+        XCTAssertEqual(controller.state, .off)
+        await controller.useDetectedCert()
+        XCTAssertEqual(controller.formError, "No cert.pem file was found.")
+        await controller.logIn(credentialInput: " ")
+        XCTAssertEqual(controller.formError, missingToken)
+        await controller.logIn(credentialInput: "{}")
+        XCTAssertNotNil(controller.formError)
+        XCTAssertNotEqual(controller.formError, missingToken)
+        await controller.provisionAndConnect()
+        XCTAssertEqual(controller.formError, missingToken)
+        XCTAssertEqual(controller.state, .off)
+        controller.disconnect()
+        XCTAssertNil(controller.formError)
+
+        // The account is saved, but its domains can't be read.
+        let cert = try Self.makeCertPEM(accountID: "acc", zoneID: "zone", apiToken: "api")
+        await controller.logIn(credentialInput: cert)
+        XCTAssertNotNil(controller.account)
+        XCTAssertNotNil(controller.formError)
+        XCTAssertEqual(controller.state, .ready)
+        token.value = "fresh"
+        await controller.refreshZones()
+        XCTAssertNil(controller.formError)
+        XCTAssertEqual(controller.state, .ready)
     }
 
     @MainActor
@@ -4394,10 +4829,12 @@ private final class OpenTailnetConnection: TailnetConnection, @unchecked Sendabl
 
 /// A listener on a pretend 127.0.0.1 port, where Funnel forwards public connections.
 private final class FakeLocalListener: LocalForwardListener, @unchecked Sendable {
-    let port: UInt16 = 54321
+    let port: UInt16
     private let inner = FakeTailnetListener()
     private let lock = NSLock()
     private var _shutdownCount = 0
+
+    init(port: UInt16 = 54321) { self.port = port }
 
     var shutdownCount: Int { lock.withLock { _shutdownCount } }
 
