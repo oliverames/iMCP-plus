@@ -580,6 +580,22 @@ final class MobileServiceOfflineTests: XCTestCase {
         let cases: [(SMAppService.Status, HomeHelperLocator.State)] = [
             (.requiresApproval, .needsApproval), (.notRegistered, .notRegistered),
         ]
+        // A helper that takes long to say anything counts as no, and the next call doesn't wait for it.
+        let slow = HomeService(
+            bundleURL: bundle,
+            appBundleIdentifier: identifier,
+            agent: UntouchedHomeAgent(status: .notRegistered),
+            loadedAgentAnswers: {
+                try? await Task.sleep(for: .seconds(20))
+                return false
+            }
+        )
+        for limit in [Duration.seconds(10), .seconds(1)] {
+            let started = ContinuousClock.now
+            let answers = await slow.canAnswer()
+            XCTAssertFalse(answers)
+            XCTAssertLessThan(started.duration(to: .now), limit)
+        }
         for (status, state) in cases {
             let agent = UntouchedHomeAgent(status: status)
             let service = HomeService(

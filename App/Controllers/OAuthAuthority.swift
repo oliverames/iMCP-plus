@@ -1439,12 +1439,15 @@ final class OAuthAuthority: @unchecked Sendable {
     private static let dateRounding: TimeInterval = 0.0005
 
     /// Gives the merged grant the newer note of the app's tool list, whichever copy won otherwise.
-    /// A copy without one says nothing, because an older iMCP drops it. Ours stays when both have the same date,
-    /// so that two Macs don't pass a rounded date back and forth.
+    /// A copy without one says nothing, because an older iMCP drops it. With the same date, the digests decide,
+    /// so that both Macs choose alike, and ours stays when those are equal too, so that a rounded date doesn't go
+    /// back and forth.
     private static func takeLatestToolList(for grant: inout OAuthGrant, ours: OAuthGrant, theirs: OAuthGrant) {
         let lead =
             (theirs.toolListFetchedAt ?? .distantPast).timeIntervalSince(ours.toolListFetchedAt ?? .distantPast)
-        let latest = lead > dateRounding ? theirs : ours
+        let takesTheirs =
+            abs(lead) > dateRounding ? lead > 0 : (theirs.toolListDigest ?? "") > (ours.toolListDigest ?? "")
+        let latest = takesTheirs ? theirs : ours
         grant.toolListDigest = latest.toolListDigest
         grant.toolListFetchedAt = latest.toolListFetchedAt
     }

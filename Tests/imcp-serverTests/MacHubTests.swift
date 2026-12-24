@@ -482,6 +482,16 @@ final class OAuthPeerMergeTests: XCTestCase {
         try macC.mergePeerSnapshot(two, publicResources: [resource])
         XCTAssertEqual(macC.grant(id: id)?.toolListDigest, "one")
 
+        // With one date for two lists, both Macs keep the same one.
+        var tie = two
+        tie.grants[0].toolListDigest = "one"
+        for (first, second) in [(tie, two), (two, tie)] {
+            let mac = makeAuthority(clock: clock)
+            try mac.mergePeerSnapshot(first, publicResources: [resource])
+            try mac.mergePeerSnapshot(second, publicResources: [resource])
+            XCTAssertEqual(mac.grant(id: id)?.toolListDigest, "two")
+        }
+
         XCTAssertFalse(macA.noteToolList(digest: "one", grant: UUID()))
     }
 
