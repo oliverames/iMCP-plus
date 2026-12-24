@@ -26,6 +26,7 @@ Session notes go in this repository's `WORKLOG.md`, newest first.
 - **Replaced by upstream when it ships:** Setup Assistant / Settings redesign / Activity row (#387, #388, #389), bundled XPC Home helper (#317), Safari service, Music playlist writes (#327), Tailnet HTTP (#308), and TopoText write support (if it adds writes).
 - **Keep on merge:** `buildForArchiving = "YES"` for `imcp-server` in the `iMCP` scheme (upstream has `NO`). Without it, a Mac archive can't find the C module in Yams, which swift-sdk 1.0.0 brings in, although a normal build works.
 - **Left out on merge:** upstream's `--screenshots` mode (merged upstream in #415; fork uses `App/Debug`) and `mattt/pairing-xwing`. Keep fork `messages_fetch` (`threadRootId` + `chatId` on the fork's store).
+- **Error text for clients:** like upstream, but `ToolErrorText.frameworkDomains` also lets through Apple frameworks whose messages are fixed sentences (EventKit, MapKit, HealthKit and others). Never add a domain whose text can name a file.
 - **One privileged helper, no engines:** All unsandboxed work belongs in the single bundled `iMCP Helper.app` (public downloads omit the HomeKit entitlement and report that gracefully). The old external `../engines` binaries are retired; calls to legacy engine tool names refuse with native replacements.
 - **Third-party attribution:** Files ported from `viticci/remctl` (MIT) require a file header and an entry in bundled `App/THIRD-PARTY-NOTICES.md`.
 

@@ -2,7 +2,7 @@ import Foundation
 import JSONSchema
 
 /// An argument that doesn't match a tool's input schema.
-struct ToolInputError: LocalizedError, CustomStringConvertible {
+struct ToolInputError: ClientReadableError, CustomStringConvertible {
     let message: String
     init(_ message: String) { self.message = message }
     var errorDescription: String? { message }

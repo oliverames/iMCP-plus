@@ -39,7 +39,7 @@ final class MobileDatabase {
         }
     }
 
-    struct Failure: LocalizedError {
+    struct Failure: ClientReadableError {
         let message: String
         var errorDescription: String? { message }
     }
@@ -52,7 +52,7 @@ final class MobileDatabase {
             let message = handle.map { String(cString: sqlite3_errmsg($0)) } ?? "unknown error"
             sqlite3_close(handle)
             handle = nil
-            throw Failure(message: "Can't open \(path): \(message)")
+            throw Failure(message: "Can't open \((path as NSString).lastPathComponent): \(message)")
         }
         sqlite3_busy_timeout(handle, 5_000)
         try execute("PRAGMA journal_mode = WAL")

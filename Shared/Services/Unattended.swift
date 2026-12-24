@@ -134,7 +134,7 @@ extension ToolCallApproval {
 }
 
 /// The client's access token doesn't allow the tool it called.
-struct ToolNotAllowedError: LocalizedError, CustomStringConvertible, Equatable {
+struct ToolNotAllowedError: ClientReadableError, CustomStringConvertible, Equatable {
     let tool: String
 
     var description: String {

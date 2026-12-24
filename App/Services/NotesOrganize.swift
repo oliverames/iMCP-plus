@@ -585,7 +585,7 @@ enum NotesTrashCheck {
 
 /// A refusal raised by iMCP+'s own scripts before they change anything (errors 4001 to 4099, other than the
 /// stale-text 4007), so a batch can tell it from a failure whose outcome is unclear.
-struct NotesScriptRefusal: LocalizedError, Equatable {
+struct NotesScriptRefusal: ClientReadableError, Equatable {
     var message: String
     var errorDescription: String? { "Notes could not complete the request: \(message)" }
 
@@ -594,13 +594,13 @@ struct NotesScriptRefusal: LocalizedError, Equatable {
 
 /// An error raised once a change had been sent to Notes, so the change may have been made. A batch stops at one,
 /// and its message never says that nothing happened. An error raised before that is thrown as it is.
-struct NotesUnclearOutcome: LocalizedError {
+struct NotesUnclearOutcome: ClientReadableError {
     let underlying: any Error
     /// What to check before trying again, when the underlying message doesn't say what became of the change.
     var advice: String?
 
     var errorDescription: String? {
-        [underlying.localizedDescription, advice].compactMap { $0 }.joined(separator: " ")
+        [ToolErrorText.message(for: underlying), advice].compactMap { $0 }.joined(separator: " ")
     }
 
     /// `error`, thrown by a script that makes a change or by a check after it, marked as unclear. The refusals that

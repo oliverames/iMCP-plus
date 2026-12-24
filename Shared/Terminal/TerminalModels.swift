@@ -85,7 +85,7 @@ enum TerminalLimits {
     static let errorOutput = 16_000
 }
 
-struct TerminalError: LocalizedError, CustomStringConvertible, Equatable {
+struct TerminalError: ClientReadableError, CustomStringConvertible, Equatable {
     let message: String
 
     init(_ message: String) { self.message = message }

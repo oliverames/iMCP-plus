@@ -13,7 +13,7 @@ import MCP
 // `music_library_add` and `music_library_remove` change the library.
 
 /// A request that the playlist tools refuse, and the reason.
-enum MusicPlaylistWriteError: LocalizedError, CustomStringConvertible, Equatable {
+enum MusicPlaylistWriteError: ClientReadableError, CustomStringConvertible, Equatable {
     case invalid(String)
     case noSuchPlaylist(String)
     case notEditable(String)

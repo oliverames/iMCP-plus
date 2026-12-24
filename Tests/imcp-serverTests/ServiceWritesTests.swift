@@ -743,8 +743,9 @@ final class ToolDefinitionTests: XCTestCase {
             ToolErrorText.message(for: WritesDisabledError(tool: "x")),
             WritesDisabledError(tool: "x").description
         )
-        struct Plain: Error {}
-        XCTAssertEqual(ToolErrorText.message(for: Plain()), "Plain()")
+        // An error nobody reviewed for clients can hold private data, so it's only named.
+        struct Plain: Error, CustomNSError { static let errorDomain = "PlainError" }
+        XCTAssertEqual(ToolErrorText.message(for: Plain()), "The operation failed (PlainError 1)")
         let system = NSError(
             domain: "MusicServiceError",
             code: 1,
@@ -755,7 +756,7 @@ final class ToolDefinitionTests: XCTestCase {
         )
         XCTAssertEqual(
             ToolErrorText.message(for: system),
-            "Apple Music access not authorized. Allow it in System Settings."
+            "Apple Music access not authorized. Allow it in System Settings. (MusicServiceError 1)"
         )
         struct Music: Error, CustomStringConvertible {
             let description = """
@@ -770,6 +771,33 @@ final class ToolDefinitionTests: XCTestCase {
         XCTAssertEqual(
             ToolErrorText.message(for: Music()),
             "Apple Music refused the request: Invalid Parameter Value. Value must be an integer less than or equal to 25"
+        )
+        // Apple's fixed sentences say what to do next, and a file error's text can name a file.
+        for domain in ["EKErrorDomain", "MKErrorDomain", "com.apple.healthkit", "WeatherKit.WeatherError"] {
+            let refusal = NSError(domain: domain, code: 2, userInfo: [NSLocalizedDescriptionKey: "Not available."])
+            XCTAssertEqual(ToolErrorText.message(for: refusal), "Not available. (\(domain) 2)")
+        }
+        XCTAssertEqual(
+            ToolErrorText.message(
+                for: CocoaError(
+                    .fileReadNoPermission,
+                    userInfo: [NSLocalizedDescriptionKey: "/Users/example/private.txt can't be read."]
+                )
+            ),
+            "The operation failed (NSCocoaErrorDomain 257)"
+        )
+        XCTAssertEqual(
+            ToolErrorText.message(for: JournalStorage.NotReplaced(fileName: "operations.json")),
+            "could not replace operations.json"
+        )
+        // What iMCP+ writes about an unclear change stays, and the system's text in it doesn't.
+        let unclear = NotesUnclearOutcome(
+            underlying: CocoaError(.fileNoSuchFile, userInfo: [NSFilePathErrorKey: "/Users/example/private.txt"]),
+            advice: "Read the note before trying again."
+        )
+        XCTAssertEqual(
+            ToolErrorText.message(for: unclear),
+            "The operation failed (NSCocoaErrorDomain 4) Read the note before trying again."
         )
     }
 }

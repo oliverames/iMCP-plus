@@ -618,7 +618,7 @@ struct SnapshotNoteSource: NoteSearchSource {
 }
 
 /// A tag filter was requested, but the database can't supply tag records.
-struct NoteTagsUnavailableError: LocalizedError {
+struct NoteTagsUnavailableError: ClientReadableError {
     var errorDescription: String? {
         "This Notes database can't supply tags, so the tag filter can't be applied. Remove the tag filter and try again."
     }
@@ -909,7 +909,7 @@ enum RecentChangeBound: Equatable, Sendable {
 }
 
 /// A recent-changes argument the parser refused, worded as the engine words it.
-struct RecentChangeError: LocalizedError {
+struct RecentChangeError: ClientReadableError {
     let message: String
     var errorDescription: String? { message }
 }
@@ -1215,7 +1215,7 @@ func attachmentFacetKind(forUTI uti: String?) -> String {
 // MARK: - Boolean search
 
 /// A Boolean search query refused to parse, worded as the engine words it.
-struct NotesSearchQueryError: LocalizedError {
+struct NotesSearchQueryError: ClientReadableError {
     let message: String
     var errorDescription: String? { message }
 }
@@ -2592,7 +2592,7 @@ struct MoveRevision: Equatable, Sendable {
 }
 
 /// A move revision token that is not one a dry-run move issued.
-struct MoveRevisionError: LocalizedError {
+struct MoveRevisionError: ClientReadableError {
     let message: String
     var errorDescription: String? { message }
 }

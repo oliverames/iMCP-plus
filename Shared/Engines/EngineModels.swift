@@ -18,7 +18,7 @@ struct EngineCoverage: Codable, Equatable, Sendable {
     var by: [String]
 }
 
-struct EngineError: LocalizedError, CustomStringConvertible, Equatable {
+struct EngineError: ClientReadableError, CustomStringConvertible, Equatable {
     let message: String
 
     init(_ message: String) {

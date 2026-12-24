@@ -4156,7 +4156,7 @@ final class NotesDownloadsGrant: @unchecked Sendable {
     }
 
     /// Why a Downloads write did not run, worded for the client and for Settings.
-    enum Failure: LocalizedError, CustomStringConvertible, Equatable {
+    enum Failure: ClientReadableError, CustomStringConvertible, Equatable {
         var description: String { errorDescription ?? "Downloads access was refused" }
         case notGranted
         case unusable

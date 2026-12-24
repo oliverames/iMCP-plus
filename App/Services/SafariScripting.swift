@@ -7,7 +7,7 @@ import Foundation
 // This file holds the logic that needs no Safari, so that tests can cover it.
 
 /// A request that the Safari service refuses, and the reason.
-enum SafariError: LocalizedError, CustomStringConvertible, Equatable {
+enum SafariError: ClientReadableError, CustomStringConvertible, Equatable {
     case invalid(String)
     case notRunning
     case automationDenied

@@ -72,7 +72,7 @@ struct MusicLibrarySnapshot: Sendable {
 }
 
 /// Why a library read failed.
-enum MusicLibraryError: LocalizedError, CustomStringConvertible, Equatable {
+enum MusicLibraryError: ClientReadableError, CustomStringConvertible, Equatable {
     case invalid(String)
     /// The user denied iMCP+ access to the Music library, or a policy restricts it.
     case denied
@@ -693,6 +693,11 @@ enum MusicCloudLibrary {
     /// marks as not editable is one it won't change, so any error it answers with settles it.
     static func isRefusal(_ error: any Error, canEdit: Bool = true) -> Bool {
         MusicService.libraryAddOutcome(error: error).0 == .failed || (!canEdit && error is MusicDataRequest.Error)
+    }
+
+    /// Why a request failed. A connection's error says so in a fixed sentence, such as that the Mac is offline.
+    static func reason(_ error: any Error) -> String {
+        (error as? URLError)?.localizedDescription ?? ToolErrorText.message(for: error)
     }
 
     /// Every library playlist, the ones inside folders too: the playlists endpoint lists only the top level,

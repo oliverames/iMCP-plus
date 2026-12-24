@@ -164,6 +164,16 @@ final class TerminalRunnerTests: XCTestCase {
         XCTAssertEqual(read.exitCode, 0)
     }
 
+    func testAMissingFolderIsNamedWithoutTheHomeFolder() async throws {
+        let missing = "no-such-folder-\(UUID().uuidString)"
+        do {
+            _ = try await run("pwd", directory: "\(NSHomeDirectory())/\(missing)")
+            XCTFail("ran in a folder that doesn't exist")
+        } catch {
+            XCTAssertEqual(ToolErrorText.message(for: error), "The folder ~/\(missing) doesn't exist.")
+        }
+    }
+
     func testStopsAProgramThatRunsTooLong() async throws {
         let start = ContinuousClock.now
         let result = try await run("sleep", ["30"], timeout: 1)

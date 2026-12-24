@@ -56,7 +56,7 @@ enum VoiceMemoWriter {
         isDirectory: true
     )
 
-    struct Refusal: LocalizedError, Equatable {
+    struct Refusal: ClientReadableError, Equatable {
         let message: String
         init(_ message: String) { self.message = message }
         var errorDescription: String? { message }
@@ -146,7 +146,7 @@ enum VoiceMemoWriter {
     ) throws -> NSPersistentStoreCoordinator {
         let url = storeURL(in: directory)
         guard FileManager.default.fileExists(atPath: url.path) else {
-            throw Refusal("The Voice Memos library isn't at \(url.path).")
+            throw Refusal("The Voice Memos library isn't on this Mac.")
         }
         let metadata: [String: Any]
         do {

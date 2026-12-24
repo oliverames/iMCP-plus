@@ -67,7 +67,7 @@ struct NotesScriptID: Equatable, Sendable {
 }
 
 /// Why an identifier could not be translated.
-enum NotesIDMapperError: LocalizedError, Equatable {
+enum NotesIDMapperError: ClientReadableError, Equatable {
     /// The database can't be read, and the Notes app bridge isn't available either.
     case unavailable(String)
 

@@ -29,7 +29,7 @@ enum NotesPrivate {
         "Changing notes is turned off. Turn on \"Allow tools that make changes\" in iMCP+'s Notes settings to use this."
 
     /// An input or bridge error with a stable code.
-    struct Failure: LocalizedError, CustomStringConvertible, Equatable {
+    struct Failure: ClientReadableError, CustomStringConvertible, Equatable {
         let code: String
         let message: String
         var description: String { message }

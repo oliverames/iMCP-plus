@@ -28,6 +28,11 @@ enum JournalStorage {
         return data
     }
 
+    struct NotReplaced: ClientReadableError {
+        let fileName: String
+        var errorDescription: String? { "could not replace \(fileName)" }
+    }
+
     /// Writes `data` atomically inside a 0700 directory as a 0600 file before renaming into place.
     static func writeAtomicallyPrivate(_ data: Data, to url: URL) throws {
         let directory = url.deletingLastPathComponent()
@@ -42,11 +47,7 @@ enum JournalStorage {
             try data.write(to: temporary)
             try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: temporary.path)
             guard rename(temporary.path, url.path) == 0 else {
-                throw NSError(
-                    domain: NSCocoaErrorDomain,
-                    code: NSFileWriteUnknownError,
-                    userInfo: [NSLocalizedDescriptionKey: "could not replace \(url.lastPathComponent)"]
-                )
+                throw NotReplaced(fileName: url.lastPathComponent)
             }
         } catch {
             try? FileManager.default.removeItem(at: temporary)

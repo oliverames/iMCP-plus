@@ -38,7 +38,7 @@ actor HomeService: Service, HomeBackend {
     static let shared = HomeService()
 
     /// Why Home can't be used yet, in words for Settings.
-    enum SetupError: LocalizedError, Equatable {
+    enum SetupError: ClientReadableError, Equatable {
         case notBundled
         case needsApproval
         case unsignedBuild

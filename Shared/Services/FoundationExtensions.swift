@@ -253,7 +253,7 @@ extension Calendar {
         }
 
         /// The script never started, because one before it in the queue ran for too long.
-        struct QueueBusyError: LocalizedError, Equatable, Sendable {
+        struct QueueBusyError: ClientReadableError, Equatable, Sendable {
             var errorDescription: String? {
                 "A script for another request, which can be for another app, is still running, so this one didn't start. "
                     + "It sent and changed nothing. Try again in a minute."

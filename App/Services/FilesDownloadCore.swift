@@ -2,7 +2,7 @@ import CryptoKit
 import Foundation
 
 /// Why a download was refused or stopped, in words that a client can act on.
-enum FilesDownloadError: Error, LocalizedError, Equatable {
+enum FilesDownloadError: ClientReadableError, Equatable {
     case invalidURL(String)
     case insecureRedirect(String)
     case privateHost(String)
@@ -193,7 +193,7 @@ enum FilesDownloadRules {
 }
 
 /// An invalid argument to the download tool.
-struct FilesDownloadArgumentError: Error, LocalizedError, Equatable {
+struct FilesDownloadArgumentError: ClientReadableError, Equatable {
     var message: String
     init(_ message: String) { self.message = message }
     var errorDescription: String? { message }

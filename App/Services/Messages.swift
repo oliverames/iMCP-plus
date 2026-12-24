@@ -190,6 +190,12 @@ final class MessageService: NSObject, Service, NSOpenSavePanelDelegate {
                         description:
                             "Only conversations whose name, participant handle, or participant contact name contains this text"
                     ),
+                    "participants": .array(
+                        description:
+                            "Phone numbers (E.164 preferred), email addresses, or contact names, up to \(Self.maxChatParticipants). Only conversations that include every one of them",
+                        items: .string(),
+                        maxItems: Self.maxChatParticipants
+                    ),
                     "service": .string(
                         description: "Only conversations on this service",
                         enum: SendService.allCases.map { .string($0.rawValue) }
@@ -203,7 +209,9 @@ final class MessageService: NSObject, Service, NSOpenSavePanelDelegate {
                     ),
                     "limit": .integer(
                         description: "Maximum conversations to return",
-                        default: .int(defaultLimit)
+                        default: .int(Self.defaultChatLimit),
+                        minimum: 1,
+                        maximum: Self.maxChatLimit
                     ),
                 ],
                 additionalProperties: false
@@ -215,49 +223,8 @@ final class MessageService: NSObject, Service, NSOpenSavePanelDelegate {
             )
         ) { arguments in
             try await self.activate(offeringUpgrade: false)
-            let query = try arguments.string("query")?.trimmingCharacters(in: .whitespacesAndNewlines)
-                .lowercased()
-            let service = try arguments.string("service")
-            let isGroup = try arguments.bool("isGroup")
-            let unreadOnly = try arguments.bool("unreadOnly") ?? false
-            let limit = max(1, min(try arguments.integer("limit") ?? defaultLimit, 500))
             let names = MessagesContactNames.isAuthorized ? MessagesContactNames.shared : nil
-
-            let chats = try self.withStore { store in try store.snapshot { try store.chats() } }
-            var results: [Value] = []
-            for chat in chats {
-                guard results.count < limit else { break }
-                if unreadOnly, chat.unreadCount == 0 { continue }
-                if let isGroup, chat.isGroup != isGroup { continue }
-                if let service, chat.service?.caseInsensitiveCompare(service) != .orderedSame { continue }
-                if let query, !query.isEmpty {
-                    let haystack =
-                        [chat.displayName, chat.identifier].compactMap { $0 } + chat.participants
-                        + chat.participants.compactMap { names?.name(for: $0) }
-                    guard haystack.contains(where: { $0.lowercased().contains(query) }) else { continue }
-                }
-                var object = Self.conversationObject(chat, names: names)
-                object["unreadCount"] = .int(chat.unreadCount)
-                if chat.isArchived { object["isArchived"] = true }
-                if let last = chat.lastMessage {
-                    let body = last.body
-                    var message: [String: Value] = [
-                        "@id": .string(last.guid),
-                        "sender": Self.person(last.senderHandle, isFromMe: last.isFromMe, names: names),
-                        "text": .string(MessagesDecoding.displayText(body.text)),
-                    ]
-                    if let date = last.date { message["createdAt"] = .string(date.formatted(.iso8601)) }
-                    if last.hasAttachments { message["hasAttachment"] = true }
-                    object["lastMessage"] = .object(message)
-                }
-                results.append(.object(object))
-            }
-            log.debug("Listed \(results.count) conversations")
-            let result: Value = [
-                "@context": "https://schema.org",
-                "@graph": .array(results),
-            ]
-            return result
+            return try self.withStore { try Self.conversations(from: arguments, in: $0, names: names) }
         }
 
         Tool(
@@ -602,7 +569,7 @@ final class MessageService: NSObject, Service, NSOpenSavePanelDelegate {
     }
 
     /// The conversation a draft was for is no longer the one its card showed.
-    struct DraftChanged: LocalizedError {
+    struct DraftChanged: ClientReadableError {
         var errorDescription: String? {
             "The conversation changed after this draft was shown. Ask for the draft again. Nothing was sent."
         }
@@ -1474,7 +1441,7 @@ final class MessageService: NSObject, Service, NSOpenSavePanelDelegate {
         return (content, (path as NSString).lastPathComponent)
     }
 
-    private enum AttachmentError: LocalizedError {
+    private enum AttachmentError: ClientReadableError {
         case missingID
         case notFound(String)
         case noFile(String)
@@ -1537,7 +1504,7 @@ final class MessageService: NSObject, Service, NSOpenSavePanelDelegate {
                 ? [URLQueryItem(name: "immutable", value: "1")]
                 : [URLQueryItem(name: "mode", value: "ro")]
             guard let uri = components.string else {
-                throw DatabaseAccessError.queryFailed("cannot build SQLite URI for \(access.path)")
+                throw DatabaseAccessError.queryFailed("cannot build SQLite URI for the database")
             }
             var h: OpaquePointer?
             let rc = sqlite3_open_v2(uri, &h, SQLITE_OPEN_READONLY | SQLITE_OPEN_URI | SQLITE_OPEN_NOMUTEX, nil)
@@ -1587,7 +1554,7 @@ final class MessageService: NSObject, Service, NSOpenSavePanelDelegate {
         return FileManager.default.isReadableFile(atPath: messagesDatabasePath)
     }
 
-    private enum ArgumentError: LocalizedError {
+    private enum ArgumentError: ClientReadableError {
         case invalid(String)
 
         var errorDescription: String? {
@@ -1598,7 +1565,7 @@ final class MessageService: NSObject, Service, NSOpenSavePanelDelegate {
         }
     }
 
-    private enum DatabaseAccessError: LocalizedError, DeclinableError {
+    private enum DatabaseAccessError: ClientReadableError, DeclinableError {
         case noBookmarkFound
         case securityScopeAccessFailed
         case invalidParticipants
@@ -1742,7 +1709,7 @@ final class MessageService: NSObject, Service, NSOpenSavePanelDelegate {
             canAccessDatabaseAtDefaultPath
         {
             return DatabaseAccess(
-                database: try iMessage.Database(path: messagesDatabasePath),
+                database: try Self.reportingFailure { try iMessage.Database(path: messagesDatabasePath) },
                 path: messagesDatabasePath,
                 scopedURL: nil
             )
@@ -1755,13 +1722,14 @@ final class MessageService: NSObject, Service, NSOpenSavePanelDelegate {
         }
 
         do {
-            let database: iMessage.Database
-            switch grant {
-            case .directory:
-                database = try iMessage.Database(path: grant.databaseURL.path, mode: .live)
-            case .file:
-                // Warned about once, in activate(offeringUpgrade:).
-                database = try iMessage.Database(path: grant.databaseURL.path, mode: .immutable)
+            let database = try Self.reportingFailure {
+                switch grant {
+                case .directory:
+                    try iMessage.Database(path: grant.databaseURL.path, mode: .live)
+                case .file:
+                    // Warned about once, in activate(offeringUpgrade:).
+                    try iMessage.Database(path: grant.databaseURL.path, mode: .immutable)
+                }
             }
             return DatabaseAccess(
                 database: database,
@@ -1771,6 +1739,19 @@ final class MessageService: NSObject, Service, NSOpenSavePanelDelegate {
         } catch {
             grant.url.stopAccessingSecurityScopedResource()
             throw error
+        }
+    }
+
+    /// Opens Madrid's database, with its error in words that a client may read.
+    private static func reportingFailure(_ open: () throws -> iMessage.Database) throws -> iMessage.Database {
+        do {
+            return try open()
+        } catch iMessage.Database.Error.databaseNotFound {
+            throw DatabaseAccessError.fileNotReadable
+        } catch iMessage.Database.Error.failedToOpen(let message) {
+            throw DatabaseAccessError.queryFailed(message)
+        } catch iMessage.Database.Error.queryError(let message) {
+            throw DatabaseAccessError.queryFailed(message)
         }
     }
 
@@ -2811,7 +2792,7 @@ extension MessageService {
         return baseline()
     }
 
-    enum SendError: LocalizedError, Equatable {
+    enum SendError: ClientReadableError, Equatable {
         case invalidArgument(String)
         case notAuthorized
         case unknownChat(String)

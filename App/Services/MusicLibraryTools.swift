@@ -889,14 +889,14 @@ extension MusicService {
                 let refused = MusicCloudLibrary.isRefusal(error, canEdit: canEdit)
                 progress.requests.stop(
                     &progress.songs,
-                    error: "Not added: \(ToolErrorText.message(for: error))",
+                    error: "Not added: \(MusicCloudLibrary.reason(error))",
                     refused: refused
                 )
                 // Some are on their way, or may be, so the job goes on to report those.
                 if !progress.songs.contains(where: \.isAwaited) {
                     guard refused, !canEdit else { throw error }
                     throw MusicPlaylistWriteError.notEditable(
-                        "\(MusicCloudLibrary.notEditableMessage(playlist.name)) Apple Music's answer: \(ToolErrorText.message(for: error))"
+                        "\(MusicCloudLibrary.notEditableMessage(playlist.name)) Apple Music's answer: \(MusicCloudLibrary.reason(error))"
                     )
                 }
             }
@@ -1086,7 +1086,7 @@ extension MusicService {
         } catch  where canUseAppleMusic {
             guard isAsked else { throw error }
             throw MusicPlaylistWriteError.failed(
-                "Apple Music didn't make the playlist, so nothing was created: \(ToolErrorText.message(for: error))"
+                "Apple Music didn't make the playlist, so nothing was created: \(MusicCloudLibrary.reason(error))"
             )
         } catch {
             notes.append(

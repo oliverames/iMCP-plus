@@ -823,12 +823,13 @@ final class MessagesStore {
         case blob(Data)
     }
 
-    struct StoreError: LocalizedError {
+    struct StoreError: ClientReadableError {
         let message: String
         var errorDescription: String? { "Reading the Messages database failed: \(message)" }
     }
 
-    private var handle: OpaquePointer?
+    /// Tests count the queries that go through it.
+    private(set) var handle: OpaquePointer?
     private var columnCache: [String: Set<String>] = [:]
     private static let transient = SQLiteHelpers.transient
 
@@ -843,7 +844,7 @@ final class MessagesStore {
             ? [URLQueryItem(name: "immutable", value: "1"), URLQueryItem(name: "mode", value: "ro")]
             : [URLQueryItem(name: "mode", value: "ro")]
         guard let uri = components.string else {
-            throw StoreError(message: "cannot build SQLite URI for \(path)")
+            throw StoreError(message: "cannot build SQLite URI for the database")
         }
         var h: OpaquePointer?
         let rc = sqlite3_open_v2(
@@ -967,7 +968,7 @@ final class MessagesStore {
     /// phone number of seven digits or more, as the end of a longer one. The end of an address or a short code
     /// belongs to other people too.
     func handles(matching aliases: [String]) throws -> [String] {
-        let pairs: [(raw: String, normalized: String)] = aliases.compactMap { alias in
+        let pairs: [(raw: String, trimmed: String, normalized: String)] = aliases.compactMap { alias in
             let trimmed = alias.trimmingCharacters(in: .whitespacesAndNewlines)
             let norm: String
             if trimmed.contains("@") {
@@ -975,21 +976,23 @@ final class MessagesStore {
             } else {
                 norm = trimmed.replacingOccurrences(of: #"[\s()\-.]"#, with: "", options: .regularExpression)
             }
-            return norm.isEmpty ? nil : (raw: alias, normalized: norm)
+            return norm.isEmpty ? nil : (raw: alias, trimmed: trimmed.lowercased(), normalized: norm.lowercased())
         }
         guard !pairs.isEmpty else { return [] }
         let normalized = pairs.map(\.normalized)
+        // A business's handle can have the punctuation that a phone number loses.
+        let exact = normalized + pairs.map(\.trimmed)
         let rawAliases = pairs.map(\.raw)
         let suffixes = normalized.filter { $0.count >= 7 && $0.allSatisfy { $0.isASCII && $0.isNumber } }
         let p = Self.placeholders(pairs.count)
         let suffix = suffixes.map { _ in " OR h.id LIKE '%' || ?" }.joined()
         var result: [String] = []
         let bindings =
-            normalized.map(Binding.text) + rawAliases.map(Binding.text) + suffixes.map(Binding.text)
+            exact.map(Binding.text) + rawAliases.map(Binding.text) + suffixes.map(Binding.text)
         try query(
             """
             SELECT DISTINCT h.id FROM handle h
-            WHERE lower(h.id) IN (\(p)) OR h.uncanonicalized_id IN (\(p))\(suffix)
+            WHERE lower(h.id) IN (\(Self.placeholders(exact.count))) OR h.uncanonicalized_id IN (\(p))\(suffix)
             LIMIT 200
             """,
             bindings
@@ -1020,8 +1023,8 @@ final class MessagesStore {
         var isGroup: Bool { MessagesDecoding.isGroup(style: style, participantCount: participants.count) }
     }
 
-    /// Every conversation with at least one message, newest activity first, with its
-    /// participants, unread count, and last message (reactions and group events left out).
+    /// Every conversation, newest activity first, with its participants, unread count, and last message
+    /// (reactions and group events left out). Those without a message come last.
     func chats() throws -> [ChatRow] {
         var chats = try chatRows(guids: nil)
         let plain = try plainMessageCondition(alias: "m")
@@ -1055,9 +1058,9 @@ final class MessagesStore {
             chats[chatID]?.lastMessage = byRowID[messageID]
         }
 
-        return chats.values
-            .filter { $0.lastMessage != nil }
-            .sorted { ($0.lastMessage?.date ?? .distantPast) > ($1.lastMessage?.date ?? .distantPast) }
+        return chats.values.sorted {
+            ($0.lastMessage?.date ?? .distantPast, $0.rowID) > ($1.lastMessage?.date ?? .distantPast, $1.rowID)
+        }
     }
 
     /// Conversations by guid, with their participants; every conversation when `guids` is `nil`.

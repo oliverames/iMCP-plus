@@ -22,7 +22,7 @@ final class FilesRootStore: FilesRootProviding, @unchecked Sendable {
         var bookmark: Data
     }
 
-    enum AddError: Error, LocalizedError {
+    enum AddError: ClientReadableError {
         case notAFolder
         case wholeDisk
         case photosLibrary
