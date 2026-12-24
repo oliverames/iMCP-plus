@@ -197,7 +197,8 @@ final class OAuthEndpoints: @unchecked Sendable {
                     allowsMetadataClients: allowsMetadataClients
                 ) : methodNotAllowed("GET")
         case "/token":
-            return message.method == "POST" ? await token(message, host: host, remote: remote) : methodNotAllowed("POST")
+            return message.method == "POST"
+                ? await token(message, host: host, remote: remote) : methodNotAllowed("POST")
         default:
             return Self.json(404, ["error": "not_found"])
         }
