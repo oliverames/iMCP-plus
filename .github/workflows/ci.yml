@@ -43,6 +43,9 @@ jobs:
             - name: Check the release ZIP checksum
               run: /bin/bash Tests/release-checksum.sh
 
+            - name: Check that a release updates the Homebrew cask
+              run: /bin/bash Tests/release-homebrew-tap.sh
+
             - name: Check that release archives leave out the dev bootstrap
               run: /bin/bash Tests/release-bootstrap-guard.sh
 

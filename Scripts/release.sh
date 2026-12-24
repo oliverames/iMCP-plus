@@ -33,6 +33,8 @@ SPARKLE_PUBLIC_KEY="${SPARKLE_PUBLIC_KEY:-umlRf4J6cuPFofoJw3+v4hORbEAxJ63KO2FYee
 APPCAST_DIR="${APPCAST_DIR:-${DIST_DIR}/appcast}"
 APPCAST_LINK="${APPCAST_LINK:-https://github.com/oliverames/iMCP-plus}"
 RELEASE_DOWNLOAD_BASE="${RELEASE_DOWNLOAD_BASE:-https://github.com/oliverames/iMCP-plus/releases/download}"
+HOMEBREW_TAP_URL="${HOMEBREW_TAP_URL:-https://github.com/oliverames/homebrew-tap.git}"
+HOMEBREW_CASK="${HOMEBREW_CASK:-imcp-plus}"
 DRY_RUN="${DRY_RUN:-}"
 # iMCP+ (fork): gh would otherwise pick the upstream remote in this checkout.
 export GH_REPO="${GH_REPO:-oliverames/iMCP-plus}"
@@ -42,6 +44,7 @@ BOOTSTRAP_BACKUP_DIR=""
 SPARKLE_KEY_TEMP=""
 PUBLIC_BOOTSTRAP_ACTIVE=""
 NOTARY_KEY_TEMP=""
+TAP_WORK_DIR=""
 
 # Derived artifact names for notarization/release steps.
 NOTARY_ZIP="${DIST_DIR}/${APP_NAME}-notarize.zip"
@@ -67,7 +70,8 @@ Commands:
   release     Create a draft GitHub release for the tag at HEAD (no assets)
   upload      Upload the release ZIP and its SHA-256 checksum to the draft release
   upload-appcast Upload the appcast to the draft release
-  publish     Publish the draft release and mark it latest
+  publish     Publish the draft release, mark it latest, and update the Homebrew cask
+  tap         Point the Homebrew cask at the published release (publish runs this)
   help        Show this help
 
 Environment:
@@ -101,6 +105,8 @@ Environment:
   APPCAST_DIR       Working directory for the appcast (default: dist/appcast)
   APPCAST_LINK      Link element for appcast items (default: https://github.com/oliverames/iMCP-plus)
   RELEASE_DOWNLOAD_BASE Base URL for release assets (default: https://github.com/oliverames/iMCP-plus/releases/download)
+  HOMEBREW_TAP_URL  Git URL of the Homebrew tap (default: https://github.com/oliverames/homebrew-tap.git)
+  HOMEBREW_CASK     Cask to update in the tap (default: imcp-plus)
   DRY_RUN           If set, skip creating the GitHub release and uploading assets
 EOF
 }
@@ -281,6 +287,7 @@ cleanup() {
   [[ -n "${BOOTSTRAP_VALUES_FILE}" ]] && rm -f "${BOOTSTRAP_VALUES_FILE}"
   [[ -n "${SPARKLE_KEY_TEMP}" ]] && rm -f "${SPARKLE_KEY_TEMP}"
   [[ -n "${NOTARY_KEY_TEMP}" ]] && rm -f "${NOTARY_KEY_TEMP}"
+  [[ -n "${TAP_WORK_DIR}" ]] && rm -rf "${TAP_WORK_DIR}"
   return 0
 }
 
@@ -602,9 +609,58 @@ publish_release() {
   fi
   echo "Publishing GitHub release ${VERSION}"
   gh release edit "${VERSION}" --draft=false --latest
+  # A separate process, so a failure here can't look like a failed release.
+  if ! VERSION="${VERSION}" "${SCRIPT_DIR}/release.sh" tap; then
+    echo "Release ${VERSION} is live, but the Homebrew cask still has the old version." >&2
+    echo "Fix the problem above, then run: VERSION=${VERSION} Scripts/release.sh tap" >&2
+    exit 1
+  fi
   if [[ -t 1 && -z "${CI:-}" ]]; then
     gh release view --web "${VERSION}"
   fi
+}
+
+# iMCP+ (fork): points the cask in oliverames/homebrew-tap at the published release.
+# It hashes the public download, so the cask can't name a file that people can't get,
+# and works in a fresh clone, so it never touches a checkout of the tap.
+update_homebrew_tap() {
+  require_version
+  if [[ -n "${DRY_RUN}" ]]; then
+    echo "Dry run: would update the ${HOMEBREW_CASK} cask to ${VERSION}"
+    return 0
+  fi
+  local latest
+  latest="$(gh release view --json tagName --jq '.tagName')"
+  if [[ "${latest}" != "${VERSION}" ]]; then
+    echo "The latest published release is ${latest}, not ${VERSION}. Not updating the cask." >&2
+    exit 1
+  fi
+
+  TAP_WORK_DIR="$(mktemp -d)"
+  local asset="${APP_NAME}.zip" file
+  for file in "${asset}" "${asset}.sha256"; do
+    curl -fsSL --retry 3 -o "${TAP_WORK_DIR}/${file}" "${RELEASE_DOWNLOAD_BASE}/${VERSION}/${file}"
+  done
+  (cd "${TAP_WORK_DIR}" && shasum -a 256 -c "${asset}.sha256")
+  local checksum
+  checksum="$(shasum -a 256 < "${TAP_WORK_DIR}/${asset}")"
+  checksum="${checksum%% *}"
+
+  local tap="${TAP_WORK_DIR}/tap" cask="Casks/${HOMEBREW_CASK}.rb"
+  git clone -q --depth 1 "${HOMEBREW_TAP_URL}" "${tap}"
+  NEW_VERSION="${VERSION}" NEW_SHA="${checksum}" perl -pi -e \
+    's/^  version ".*"$/  version "$ENV{NEW_VERSION}"/; s/^  sha256 ".*"$/  sha256 "$ENV{NEW_SHA}"/' "${tap}/${cask}"
+  if ! grep -qxF "  version \"${VERSION}\"" "${tap}/${cask}" || ! grep -qxF "  sha256 \"${checksum}\"" "${tap}/${cask}"; then
+    echo "${cask} doesn't have the version and sha256 lines this script updates." >&2
+    exit 1
+  fi
+  if git -C "${tap}" diff --quiet; then
+    echo "The ${HOMEBREW_CASK} cask is already at ${VERSION}"
+    return 0
+  fi
+  git -C "${tap}" commit -qam "${HOMEBREW_CASK} ${VERSION}"
+  git -C "${tap}" push -q origin HEAD
+  echo "The ${HOMEBREW_CASK} cask is now at ${VERSION} (${checksum})"
 }
 
 # An upload can reach GitHub
@@ -990,6 +1046,9 @@ case "${COMMAND}" in
     ;;
   publish)
     publish_release
+    ;;
+  tap)
+    update_homebrew_tap
     ;;
   help|-h|--help)
     print_usage

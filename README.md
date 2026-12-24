@@ -260,7 +260,13 @@ Then follow the instructions for your AI app:
 
 ### Download and open the app
 
-Download `iMCP.zip` from [GitHub Releases](https://github.com/oliverames/iMCP-plus/releases/latest), unzip it, and move `iMCP.app` to Applications (requires macOS 15.1 or later).
+With [Homebrew](https://brew.sh):
+
+```console
+brew install --cask oliverames/tap/imcp-plus
+```
+
+Or download `iMCP.zip` from [GitHub Releases](https://github.com/oliverames/iMCP-plus/releases/latest), unzip it, and move `iMCP.app` to Applications (requires macOS 15.1 or later).
 To verify the ZIP, download `iMCP.zip.sha256` from the same
 [GitHub release](https://github.com/oliverames/iMCP-plus/releases)
 and run `shasum -a 256 -c iMCP.zip.sha256` in the directory with both files.

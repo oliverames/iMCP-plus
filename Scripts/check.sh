@@ -31,6 +31,7 @@ fi
 if [ "$(uname)" = "Darwin" ]; then
   run "release bootstrap guard test" bash Tests/release-bootstrap-guard.sh
   run "release checksum test" bash Tests/release-checksum.sh
+  run "release Homebrew cask test" bash Tests/release-homebrew-tap.sh
 else
   skip "release script tests" "macOS only, skipped on Linux"
 fi

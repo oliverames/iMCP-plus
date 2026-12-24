@@ -1,3 +1,9 @@
+## 2026-12-24 - iMCP+ in the Homebrew tap
+
+**Added**: `brew install --cask oliverames/tap/imcp-plus` installs the published release, starting with 2.0.0-beta.12. `Scripts/release.sh publish` now updates the cask after the release is live, and `Scripts/release.sh tap` does only that. It hashes the public download, refuses a release that isn't the latest, and works in a fresh clone of the tap.
+
+**Checks**: `Tests/release-homebrew-tap.sh` publishes to a throwaway tap, and runs in `check.sh` and CI. The step hasn't run for a real release yet. The tap's own CI installs and removes each cask on a GitHub runner, never on Oliver's Macs, whose build a public one would replace.
+
 ## 2026-12-23 - Home on home-server, and build 127 on both Macs
 
 **Fixed**: on home-server, Home stayed at checking after the helper was on. macOS treats a job that launchd loads from a plist as a service and refuses it a window ("Client is not a UIKit application"), and HomeKit never gets ready without one. A job submitted with `SMJobSubmit` counts as an app, as the one from `SMAppService` does. The setup command now loads an agent that has the helper submit its own job at login (`HelperJob`), and removes the plist that earlier versions wrote.
