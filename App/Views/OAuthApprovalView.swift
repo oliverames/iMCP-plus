@@ -85,7 +85,7 @@ struct OAuthApprovalView: View {
             }
 
             VStack(spacing: 4) {
-                TextField("Code from your browser", text: $typedCode)
+                TextField("Code", text: $typedCode)
                     .font(.system(size: 22, weight: .semibold, design: .monospaced))
                     .multilineTextAlignment(.center)
                     .textFieldStyle(.roundedBorder)

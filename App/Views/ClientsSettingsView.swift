@@ -280,7 +280,7 @@ struct ConnectedOAuthAppsSection: View {
                     }
                 } content: {
                     VStack(alignment: .leading, spacing: 12) {
-                        ServiceAccessList(items: services, services: chosenServices(of: grant))
+                        ServiceAccessList(items: services, services: chosenServices(of: grant), columns: 2)
                         Button("Revoke…", role: .destructive) { appToRevoke = grant }
                     }
                     .padding(.vertical, 4)
