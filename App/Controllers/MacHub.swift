@@ -1194,6 +1194,8 @@ final class HubController: ObservableObject {
     private var sleepObservers: [any NSObjectProtocol] = []
     /// Set from the notice that the Mac goes to sleep until it is awake for good.
     private var isGoingToSleep = false
+    /// Set once the hub has answered a sync that said this Mac is leaving, until the next one is sent.
+    private var hubKnowsLeaving = false
     private var isSyncing = false
     private var startedSyncs = 0
     private var finishedSyncs = 0
@@ -1435,7 +1437,11 @@ final class HubController: ObservableObject {
         guard isGoingToSleep != goingToSleep else { return }
         isGoingToSleep = goingToSleep
         guard loop != nil else { return }
-        Task { await syncFresh() }
+        Task {
+            // A sync that was already running when the notice came can have said it.
+            if goingToSleep, await waitForRunningSync(), hubKnowsLeaving { return }
+            await syncFresh()
+        }
     }
 
     func stop() {
@@ -1618,11 +1624,16 @@ final class HubController: ObservableObject {
     /// Callers that wait at the same time share one sync.
     func syncFresh() async {
         let wanted = startedSyncs + 1
-        while isSyncing {
-            do { try await Task.sleep(for: .milliseconds(50)) } catch { return }
-        }
-        guard finishedSyncs < wanted else { return }
+        guard await waitForRunningSync(), finishedSyncs < wanted else { return }
         await syncNow()
+    }
+
+    /// False when the caller was cancelled before the running sync finished.
+    private func waitForRunningSync() async -> Bool {
+        while isSyncing {
+            do { try await Task.sleep(for: .milliseconds(50)) } catch { return false }
+        }
+        return true
     }
 
     func syncNow() async {
@@ -1701,8 +1712,10 @@ final class HubController: ObservableObject {
         )
         let client = HubClient(host: identity.hubHost, token: HubKeyStore.token(for: key), transport: transport)
         let response: HubSyncResponse
+        hubKnowsLeaving = false
         do {
             response = try await client.sync(request)
+            hubKnowsLeaving = request.leaving == true
         } catch {
             guard self.identity?.hubHost == identity.hubHost else { return }
             lastError = error.localizedDescription

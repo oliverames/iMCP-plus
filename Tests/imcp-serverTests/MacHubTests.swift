@@ -1829,6 +1829,28 @@ final class HubControllerTests: XCTestCase {
         try await waitForSyncs(hub) { $0.count >= asleep + 2 && $0.last == false }
     }
 
+    func testASleepNoticeDuringASyncIsSaidOnce() async throws {
+        let hub = FakeHub()
+        let center = NotificationCenter()
+        let (mac, _) = try makeMac(
+            "mac-a",
+            role: .primary,
+            hub: hub,
+            oauth: OAuthAuthority(storage: InMemoryOAuthGrantStorage()),
+            workspaceNotifications: center
+        )
+        // The provider is asked while a sync is running, before its request is made.
+        mac.mobileDomainsProvider = {
+            if hub.leaving.isEmpty { center.post(name: NSWorkspace.willSleepNotification, object: nil) }
+            return []
+        }
+        mac.start()
+        defer { mac.stop() }
+        try await waitForSyncs(hub) { $0 == [true] }
+        try await Task.sleep(for: .milliseconds(300))
+        XCTAssertEqual(hub.leaving, [true])
+    }
+
     func testAMacThatStaysAwakeSyncsAgainWithoutAWakeNotice() async throws {
         let hub = FakeHub()
         let center = NotificationCenter()
