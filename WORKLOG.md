@@ -1,3 +1,16 @@
+## 2026-12-24 - Services for each app, a smaller tool list, and remote access
+
+**Merged, not installed**: four changes are on main after 2.0.0-beta.13. The hub Worker has to be deployed before a build with #144 goes on a Mac.
+
+- **Upstream (#141)**: `262b2db0` (`messages_chats`) and `0e5794e7` (readable tool errors), with a second reader comparing the result with both sides.
+- **Services for each app (#142)**: `OAuthGrant.serviceAccess` holds services, not tool names, so a tool added later to a chosen service is included and a new service isn't. Older sign-ins have no value there and keep everything. An older iMCP+ drops the value from its copy, and the merge doesn't read that as "all services".
+- **Tool list (#143)**: 477,229 to 386,490 bytes for the same 295 tools. `testTheListStaysSmall` holds it under 395,000 and prints the sizes when it fails. What's left is #145.
+- **Remote access (#144)**: this Mac answers before the iPhone when no order is chosen, and each public address has its own listener and limits.
+
+**Checks**: each pull request passed the build and tests in CI, on top of the ones before it, except that #142 was tested without #143. Main's run after #144 covers them together, as did #144's own. The picker was looked at in rendered pictures, not in the app. The live checks are in #13.
+
+**CI**: a run that ends with no steps and "The job was not acquired by Runner" never got a Mac. Rerun it.
+
 ## 2026-12-24 - 2.0.0-beta.13 published
 
 **Released**: Mac build 128 (tag `2.0.0-beta.13`, `c981c80a`, notarization `6b188fc6-fb42-4edc-ad1e-d3ebb6c61e7d`) through `Scripts/release.sh local` and `publish`. The live appcast offers it, and `publish` moved the Homebrew cask for the first time.
