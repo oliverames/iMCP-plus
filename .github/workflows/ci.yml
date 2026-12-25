@@ -93,13 +93,22 @@ jobs:
                       build
 
             - name: Test
+              id: test
               run: |
                   xcodebuild -quiet \
                       -scheme imcp-serverTests \
                       -destination "platform=macOS" \
+                      -resultBundlePath "$RUNNER_TEMP/tests.xcresult" \
                       CODE_SIGNING_ALLOWED=NO \
                       CODE_SIGNING_REQUIRED=NO \
                       test
+
+            # With -quiet, the step above names a failed test but not the reason.
+            - name: Show why tests failed
+              if: failure() && steps.test.outcome == 'failure'
+              run: |
+                  xcrun xcresulttool get test-results summary --path "$RUNNER_TEMP/tests.xcresult" |
+                      jq -r '.testFailures[] | "\(.testIdentifierString)\n    \(.failureText)\n"'
 
             # Some runner images include Xcode without its iOS platform,
             # which the iOS app needs even for an unsigned build.
