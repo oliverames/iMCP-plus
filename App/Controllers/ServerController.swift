@@ -95,6 +95,11 @@ enum ServiceRegistry {
         return services
     }()
 
+    /// Which services offer each tool, for the apps whose owner chose services.
+    static let toolIndex = ServiceToolIndex {
+        services.map { (service: String(describing: type(of: $0)), tools: $0.tools) }
+    }
+
     // Some clients, such as ChatGPT,
     // describe the server to the model with only the first line of the instructions,
     // so keep them on one line.
@@ -953,10 +958,13 @@ final class ServerController: ObservableObject {
         approvalWindowController.showOAuthApprovalWindow(
             id: key,
             request: request,
-            enabledServiceNames: computedServiceConfigs.filter { $0.binding.wrappedValue }.map { $0.name },
+            services: computedServiceConfigs.map(ServiceAccessList.Item.init),
             checkCode: { authority.checkVerificationCode($0, forPending: request.id) },
-            onApprove: { readOnly, code in
-                self.finishOAuthApproval(key: key, decision: .approved(readOnly: readOnly, code: code))
+            onApprove: { readOnly, services, code in
+                self.finishOAuthApproval(
+                    key: key,
+                    decision: .approved(readOnly: readOnly, services: services, code: code)
+                )
             },
             onDeny: { self.finishOAuthApproval(key: key, decision: .denied) }
         )
@@ -989,6 +997,11 @@ final class ServerController: ObservableObject {
             details.append("Approve read-only, or approve full access to allow tools that change things.")
         } else {
             details.append("Approving on iPhone gives read-only access. Approve on the Mac to allow changes.")
+        }
+        if let earlier = request.earlierServices {
+            let names = computedServiceConfigs.filter { earlier.contains($0.id) }.map(\.name)
+            let list = names.isEmpty ? "none" : ListFormatter.localizedString(byJoining: names)
+            details.append("It keeps the services you chose for it before: \(list).")
         }
         let deadline =
             expiresAt ?? Date().addingTimeInterval(Double(oauthApprovals.policy.expiry.components.seconds))
@@ -1729,21 +1742,25 @@ extension RemoteAccessServer {
     }
 
     init(tokenStore: AccessTokenStore, networkManager: ServerNetworkManager) {
-        let permissions: @Sendable (UUID) -> ToolPermissions? = { tokenID in
-            tokenStore.token(id: tokenID)?.permissions ?? OAuthAuthority.shared.grant(id: tokenID)?.permissions
-        }
+        OAuthAuthority.shared.setServiceTools(ServiceRegistry.toolIndex)
         self.init(
             tokenStore: tokenStore,
             stateDirectory: Self.nodeStateDirectory,
             makeNode: { try await EmbeddedTailnetNode.start($0) },
             makeSessionServer: Self.sessionServer(tokenStore: tokenStore, networkManager: networkManager),
             toolListDigest: { [weak networkManager] tokenID in
-                await networkManager?.toolListDigest { permissions(tokenID)?.allows($0) ?? false }
+                await networkManager?.toolListDigest { Self.allows($0, tokenID: tokenID, tokenStore: tokenStore) }
             },
             makeLocalListener: {
                 try await LoopbackListener.start(preferredPort: CloudflareTunnelController.lastLoopbackPort())
             }
         )
+    }
+
+    /// Whether the access token or OAuth grant with this ID allows the tool now.
+    private static func allows(_ tool: Tool, tokenID: UUID, tokenStore: AccessTokenStore) -> Bool {
+        if let token = tokenStore.token(id: tokenID) { return token.permissions.allows(tool) }
+        return OAuthAuthority.shared.allows(tool, grant: tokenID)
     }
 
     private static func sessionServer(
@@ -1765,8 +1782,7 @@ extension RemoteAccessServer {
             // A session belongs to an access token or to an OAuth grant.
             // Read current permissions so that revoking or editing applies at once.
             let isToolAllowed: @Sendable (Tool) async -> Bool = { tool in
-                (tokenStore.token(id: tokenID)?.permissions ?? OAuthAuthority.shared.grant(id: tokenID)?.permissions)?
-                    .allows(tool) ?? false
+                Self.allows(tool, tokenID: tokenID, tokenStore: tokenStore)
             }
             await networkManager.serveSkills(on: server, gate: gate, isToolAllowed: isToolAllowed)
             await networkManager.registerHandlers(

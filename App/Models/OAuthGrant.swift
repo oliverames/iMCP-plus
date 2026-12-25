@@ -14,6 +14,8 @@ struct OAuthGrant: Codable, Identifiable, Hashable, Sendable {
     var redirectHost: String
     /// The MCP endpoint that the grant's tokens work for, such as `https://mac.example.ts.net/mcp`.
     var resource: String
+    /// What the app may call. While ``serviceAccess`` is set it decides instead, and this holds the closest thing
+    /// that an iMCP without service choices can enforce (see ``ServiceAccess/fallback(in:)``).
     var permissions: ToolPermissions
     let createdAt: Date
     var lastUsedAt: Date?
@@ -43,8 +45,53 @@ struct OAuthGrant: Codable, Identifiable, Hashable, Sendable {
     /// ``OAuthAuthority/refreshIdleLifetime`` stops working. `nil` for a grant saved before idle expiry existed,
     /// which iMCP treats as used when it loads the grant, so an update never ends a grant at once.
     var refreshUsedAt: Date? = nil
+    /// The services that the owner chose for the app, and whether it may only read.
+    /// `nil` for a grant saved before iMCP had service choices, which keeps the access that ``permissions`` gives.
+    ///
+    /// It is a field of its own, not another case of ``ToolPermissions``, because an older iMCP refuses a whole
+    /// list of grants, and a peer's whole snapshot, over one case that it doesn't know. It ignores a new field.
+    var serviceAccess: ServiceAccess? = nil
 
-    var isReadOnly: Bool { permissions == .readOnly }
+    var isReadOnly: Bool {
+        if let serviceAccess { return serviceAccess.readOnly }
+        // Named tools don't say it, and only a Mac with an older iMCP passes them on without the choice.
+        if case .custom = permissions { return scope == OAuthScope.read }
+        return permissions == .readOnly
+    }
+
+    /// Whether the app may call `tool`, which may also be a copy that stands for a change
+    /// (see ``ToolCallApproval/changing(_:)``).
+    func allows(_ tool: Tool, in services: ServiceToolIndex) -> Bool {
+        guard let access = serviceAccess else { return permissions.allows(tool) }
+        guard !access.readOnly || ToolPermissions.readOnly.allows(tool) else { return false }
+        guard let chosen = access.services else { return true }
+        return !chosen.isDisjoint(with: services.services(offering: tool.name))
+    }
+
+    /// The grant's services in a few words, for Settings. `known` holds the IDs that Settings lists.
+    func servicesSummary(known: Set<String>) -> String {
+        guard let access = serviceAccess else {
+            if case .custom = permissions { return "Some tools" }
+            return "All services"
+        }
+        guard let services = access.services else { return "All services" }
+        let count = services.intersection(known).count
+        return count == 0 ? "No services" : "\(count) of \(known.count) services"
+    }
+
+    /// Changes the access, and what an iMCP without service choices makes of it.
+    mutating func setAccess(_ access: ServiceAccess, in services: ServiceToolIndex) {
+        serviceAccess = access
+        permissions = access.fallback(in: services)
+    }
+
+    /// The access to start a change from. A grant without a service choice whose tools are named, which a Mac with
+    /// an older iMCP can pass on, counts as the services that those tools belong to, so a change never widens it.
+    func currentAccess(in services: ServiceToolIndex) -> ServiceAccess {
+        if let serviceAccess { return serviceAccess }
+        guard case .custom(let names) = permissions else { return ServiceAccess(readOnly: isReadOnly) }
+        return ServiceAccess(readOnly: isReadOnly, services: services.services(owning: names))
+    }
 
     /// The bytes of a digest that ``olderRefreshHashes`` keeps, and how many digests it holds:
     /// with one refresh an hour, about six weeks.
@@ -75,6 +122,75 @@ struct OAuthGrant: Codable, Identifiable, Hashable, Sendable {
     }
 }
 
+/// What the owner lets one app use: which services, and whether it may change anything.
+///
+/// The choice is of services, not of tools. A tool that a later iMCP adds to a chosen service is included, and a
+/// service that a later iMCP adds is not, unless the choice is every service. It only narrows what iMCP allows:
+/// a service that is off stays off, whatever is chosen here.
+struct ServiceAccess: Codable, Hashable, Sendable {
+    var readOnly: Bool
+    /// The chosen services' IDs, or `nil` for every service, including ones that later versions add.
+    /// An ID that this iMCP doesn't know stays, because the other Mac may have that service.
+    var services: Set<String>? = nil
+
+    /// The closest permissions that an iMCP without service choices can enforce.
+    /// With services chosen they are the names of today's tools, so such an iMCP never allows more than was chosen.
+    func fallback(in index: ServiceToolIndex) -> ToolPermissions {
+        guard let services else { return readOnly ? .readOnly : .allTools }
+        return .custom(index.toolNames(in: services, readOnly: readOnly))
+    }
+}
+
+/// Which services offer each tool, by service ID.
+///
+/// The names are kept once read, because every call and every tool list asks, and building all the tools is slow.
+/// A tool never moves to another service while iMCP runs, so only a name that isn't known yet reads them again.
+final class ServiceToolIndex: @unchecked Sendable {
+    /// Knows no tools, so a choice of services allows none.
+    static let empty = ServiceToolIndex { [] }
+
+    private let load: @Sendable () -> [(service: String, tools: [Tool])]
+    private let lock = NSLock()
+    private var owners: [String: Set<String>] = [:]
+
+    init(_ load: @escaping @Sendable () -> [(service: String, tools: [Tool])]) {
+        self.load = load
+    }
+
+    /// The services that offer the tool. The name may carry ``ToolCallApproval/changingSuffix``.
+    func services(offering name: String) -> Set<String> {
+        let suffix = ToolCallApproval.changingSuffix
+        let name = name.hasSuffix(suffix) ? String(name.dropLast(suffix.count)) : name
+        if let known = lock.withLock({ owners[name] }) { return known }
+        return read()[name] ?? []
+    }
+
+    /// The names of the tools that the services offer now.
+    func toolNames(in services: Set<String>, readOnly: Bool) -> Set<String> {
+        Set(
+            load().filter { services.contains($0.service) }.flatMap(\.tools)
+                .filter { !readOnly || ToolPermissions.readOnly.allows($0) }.map(\.name)
+        )
+    }
+
+    /// The services that the named tools show were chosen. A tool that several services share shows nothing.
+    func services(owning names: Set<String>) -> Set<String> {
+        let owners = read()
+        return names.reduce(into: []) { result, name in
+            if let services = owners[name], services.count == 1 { result.formUnion(services) }
+        }
+    }
+
+    private func read() -> [String: Set<String>] {
+        var found: [String: Set<String>] = [:]
+        for (service, tools) in load() {
+            for tool in tools { found[tool.name, default: []].insert(service) }
+        }
+        lock.withLock { owners.merge(found) { $1 } }
+        return found
+    }
+}
+
 /// A client that registered itself through RFC 7591, as iMCP keeps it beside the grants.
 /// A client holds no secret, only the redirect URIs that it may be sent back to.
 struct OAuthClientRecord: Codable, Equatable, Identifiable, Sendable {
@@ -98,6 +214,23 @@ struct OAuthPeerSnapshot: Codable, Equatable, Sendable {
     var pairingKey: String? = nil
     /// The sending Mac's phone pairings, sealed to each Mac it trusts, by node.
     var pairings: [String: String]? = nil
+}
+
+extension OAuthPeerSnapshot {
+    /// Takes the grants that it can read, so that one from a newer iMCP can't stop the others, or the revocations.
+    init(from decoder: any Decoder) throws {
+        struct Readable: Decodable {
+            let grant: OAuthGrant?
+            init(from decoder: any Decoder) { grant = try? OAuthGrant(from: decoder) }
+        }
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        grants = try container.decode([Readable].self, forKey: .grants).compactMap(\.grant)
+        tombstones = try container.decode([UUID: Date].self, forKey: .tombstones)
+        clients = try container.decodeIfPresent([OAuthClientRecord].self, forKey: .clients)
+        accessTokens = try container.decodeIfPresent([OAuthPeerAccessToken].self, forKey: .accessTokens)
+        pairingKey = try container.decodeIfPresent(String.self, forKey: .pairingKey)
+        pairings = try container.decodeIfPresent([String: String].self, forKey: .pairings)
+    }
 }
 
 /// An access token as Macs share it: only its hash, the grant it belongs to, and when it ends.

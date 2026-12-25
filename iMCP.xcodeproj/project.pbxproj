@@ -176,6 +176,7 @@
 		B137000000000000000000F1 /* ../../App/Services/FilesTags.swift in Sources */ = {isa = PBXBuildFile; fileRef = B137000000000000000000F2 /* ../../App/Services/FilesTags.swift */; };
 		B137000000000000000000F3 /* ../../Helper/Services/TagColors.swift in Sources */ = {isa = PBXBuildFile; fileRef = B137000000000000000000F4 /* ../../Helper/Services/TagColors.swift */; };
 		B13800000000000000000011 /* UnattendedTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B13800000000000000000010 /* UnattendedTests.swift */; };
+		5E4A1CE5ACCE550000000001 /* ServiceAccessTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5E4A1CE5ACCE550000000002 /* ServiceAccessTests.swift */; };
 		B13800000000000000000021 /* ../../Shared/Services/Unattended.swift in Sources */ = {isa = PBXBuildFile; fileRef = B13800000000000000000020 /* ../../Shared/Services/Unattended.swift */; };
 		B13900000000000000000011 /* SafariTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B13900000000000000000010 /* SafariTests.swift */; };
 		B13900000000000000000021 /* ../../App/Services/Safari.swift in Sources */ = {isa = PBXBuildFile; fileRef = B13900000000000000000020 /* ../../App/Services/Safari.swift */; };
@@ -557,6 +558,7 @@
 		B137000000000000000000F2 /* ../../App/Services/FilesTags.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../App/Services/FilesTags.swift; sourceTree = "<group>"; };
 		B137000000000000000000F4 /* ../../Helper/Services/TagColors.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../Helper/Services/TagColors.swift; sourceTree = "<group>"; };
 		B13800000000000000000010 /* UnattendedTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UnattendedTests.swift; sourceTree = "<group>"; };
+		5E4A1CE5ACCE550000000002 /* ServiceAccessTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ServiceAccessTests.swift; sourceTree = "<group>"; };
 		B13800000000000000000020 /* ../../Shared/Services/Unattended.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../Shared/Services/Unattended.swift; sourceTree = "<group>"; };
 		B13900000000000000000010 /* SafariTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SafariTests.swift; sourceTree = "<group>"; };
 		B13900000000000000000020 /* ../../App/Services/Safari.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../App/Services/Safari.swift; sourceTree = "<group>"; };
@@ -1061,6 +1063,7 @@
 				B13500000000000000000011 /* ../../App/Services/NotesWriting.swift */,
 				B13500000000000000000012 /* ../../App/Services/NotesWriteTools.swift */,
 				B13800000000000000000010 /* UnattendedTests.swift */,
+				5E4A1CE5ACCE550000000002 /* ServiceAccessTests.swift */,
 				B19900000000000000000001 /* TestDefaults.swift */,
 				B15000000000000000000001 /* ../../App/Models/MenuStructure.swift */,
 				B15000000000000000000003 /* MenuStructureTests.swift */,
@@ -1782,6 +1785,7 @@
 				B13500000000000000000021 /* ../../App/Services/NotesWriting.swift in Sources */,
 				B13500000000000000000022 /* ../../App/Services/NotesWriteTools.swift in Sources */,
 				B13800000000000000000011 /* UnattendedTests.swift in Sources */,
+				5E4A1CE5ACCE550000000001 /* ServiceAccessTests.swift in Sources */,
 				B19900000000000000000002 /* TestDefaults.swift in Sources */,
 				B15000000000000000000002 /* ../../App/Models/MenuStructure.swift in Sources */,
 				B15000000000000000000004 /* MenuStructureTests.swift in Sources */,

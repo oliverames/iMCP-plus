@@ -232,18 +232,18 @@ class ConnectionApprovalWindowController: NSObject, NSWindowDelegate {
     func showOAuthApprovalWindow(
         id: String,
         request: OAuthApprovalRequest,
-        enabledServiceNames: [String],
+        services: [ServiceAccessList.Item],
         checkCode: @escaping (String) -> OAuthCodeCheck,
-        onApprove: @escaping (Bool, String) -> Void,
+        onApprove: @escaping (Bool, Set<String>?, String) -> Void,
         onDeny: @escaping () -> Void
     ) {
         let view = OAuthApprovalView(
             request: request,
-            enabledServiceNames: enabledServiceNames,
+            services: services,
             checkCode: checkCode,
-            onApprove: { [weak self] readOnly, code in
+            onApprove: { [weak self] readOnly, services, code in
                 self?.denyHandlers.removeValue(forKey: id)
-                onApprove(readOnly, code)
+                onApprove(readOnly, services, code)
                 self?.closeWindow(for: id)
             },
             onDeny: { [weak self] in
