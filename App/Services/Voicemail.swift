@@ -55,12 +55,12 @@ final class VoicemailService: NSObject, Service, NSOpenSavePanelDelegate {
                     ),
                     "start": .string(
                         description:
-                            "Start of the date range (inclusive). ISO 8601 format. If timezone is omitted, local time is assumed. Date-only uses local midnight.",
+                            "Start of the date range (inclusive), in ISO 8601. Without a time zone, local time is assumed. A date alone means local midnight.",
                         format: .dateTime
                     ),
                     "end": .string(
                         description:
-                            "End of the date range (exclusive). ISO 8601 format. If timezone is omitted, local time is assumed. A date-only value includes that whole day.",
+                            "End of the date range (exclusive), in ISO 8601. A date alone includes that whole day.",
                         format: .dateTime
                     ),
                     "type": .string(
@@ -155,7 +155,7 @@ final class VoicemailService: NSObject, Service, NSOpenSavePanelDelegate {
             inputSchema: .object(
                 properties: [
                     "id": .string(
-                        description: "Identifier of the voicemail, as returned by voicemails_fetch"
+                        description: "The voicemail's identifier, from voicemails_fetch"
                     )
                 ],
                 required: ["id"],
@@ -200,7 +200,7 @@ final class VoicemailService: NSObject, Service, NSOpenSavePanelDelegate {
             inputSchema: .object(
                 properties: [
                     "id": .string(
-                        description: "Identifier of the voicemail, as returned by voicemails_fetch"
+                        description: "The voicemail's identifier, from voicemails_fetch"
                     )
                 ],
                 required: ["id"],

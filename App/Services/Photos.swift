@@ -66,27 +66,23 @@ final class PhotosService: Service {
         Tool(
             name: "photos_albums_list",
             description: """
-                List albums, shared albums, smart albums, and folders in Photos in order of name, \
-                with their identifiers, kinds, parent folders, and estimated numbers of items. \
-                A folder's numberOfItems is the number of albums and folders directly in it. \
-                Without arguments, it lists the top level: the albums and folders that are not in a folder, \
-                with the shared albums and smart albums. \
-                Give a folder's @id as folder to list what is in it, \
-                or give query to find albums and folders by name at every level.
+                List albums, shared albums, smart albums, and folders in Photos, in order of name. \
+                A folder's numberOfItems is the number of albums and folders directly in it; other counts are estimates. \
+                Without arguments, it lists the top level. \
+                Give folder to list what is in it, or query to find albums and folders by name at every level.
                 """,
             inputSchema: .object(
                 properties: [
                     "folder": .string(
                         description: """
-                            A folder's @id or name from photos_albums_list; \
-                            the result has the albums and folders directly in it. \
+                            A folder's @id or name from photos_albums_list. \
                             A name matches without regard to case or diacritics.
                             """
                     ),
                     "query": .string(
                         description: """
                             Text that a name contains, without regard to case or diacritics. \
-                            Without folder, it matches at every level; with folder, only directly in that folder.
+                            With folder, it matches only directly in that folder.
                             """
                     ),
                     "kind": .array(
@@ -101,7 +97,7 @@ final class PhotosService: Service {
                     ),
                     "cursor": .string(
                         description:
-                            "The nextCursor value from a previous photos_albums_list with the same arguments, to list the next page"
+                            "The nextCursor from a previous call with the same arguments, to list the next page"
                     ),
                 ],
                 additionalProperties: false
@@ -134,28 +130,25 @@ final class PhotosService: Service {
             description: """
                 Fetch the metadata of photos and videos in Photos, newest first by creation date. \
                 Returns no image data; use photo_image_fetch or photos_contact_sheet to see photos. \
-                The filters match only the album, creation date, media type, subtypes, favorite status, location, \
-                and (on macOS 27 or later) the caption, keywords, and file name. \
-                They do not search what a photo shows, or people, places by name, or text in images.
+                The filters do not search what a photo shows, or people, places by name, or text in images.
                 """,
             inputSchema: .object(
                 properties: [
                     "album": .string(
                         description: """
-                            An album's @id or name from photos_albums_list. \
-                            A name matches without regard to case or diacritics, \
-                            and matches albums in folders too. \
+                            An album's @id or name from photos_albums_list, in a folder or not. \
+                            A name matches without regard to case or diacritics. \
                             Without album, the fetch covers the whole library.
                             """
                     ),
                     "start": .string(
                         description:
-                            "Start of the creation date range (inclusive). ISO 8601 format. If timezone is omitted, local time is assumed. Date-only uses local midnight.",
+                            "Start of the creation date range (inclusive), in ISO 8601. Without a time zone, local time is assumed. A date alone means local midnight.",
                         format: .dateTime
                     ),
                     "end": .string(
                         description:
-                            "End of the creation date range (exclusive). ISO 8601 format. If timezone is omitted, local time is assumed. A date-only value includes that whole day.",
+                            "End of the creation date range (exclusive), in ISO 8601. A date alone includes that whole day.",
                         format: .dateTime
                     ),
                     "mediaType": .string(
@@ -164,24 +157,23 @@ final class PhotosService: Service {
                     ),
                     "subtypes": .array(
                         description:
-                            "Fetch only items with at least one of these subtypes, such as screenshot or livePhoto",
+                            "Fetch only items with at least one of these subtypes",
                         items: .string(enum: Subtype.allCases.map { .string($0.rawValue) }),
                         minItems: 1
                     ),
                     "favorite": .boolean(
-                        description: "When true, fetch only favorites",
+                        description: "Fetch only favorites",
                         default: false
                     ),
                     "query": .string(
                         description: """
                             Text to match in the caption, keywords, and original file name, \
-                            without regard to case or diacritics. \
-                            It does not match what a photo shows. Needs macOS 27 or later.
+                            without regard to case or diacritics. Needs macOS 27 or later.
                             """
                     ),
                     "near": .object(
                         description:
-                            "Fetch only items whose location is within radius meters of a coordinate; items without a location do not match",
+                            "Fetch only items within radius meters of a coordinate; items without a location do not match",
                         properties: [
                             "latitude": .number(minimum: -90, maximum: 90),
                             "longitude": .number(minimum: -180, maximum: 180),
@@ -192,18 +184,14 @@ final class PhotosService: Service {
                     ),
                     "limit": .integer(
                         description: """
-                            Maximum items to return. With query or near, \
-                            a call examines about \(maxScannedAssets) items at most, \
-                            so it can return fewer items and a nextCursor. \
-                            Items with the same creation date are read together, \
-                            so a call can examine more items than these numbers \
-                            when many items share one creation date.
+                            Maximum items to return. With query or near, a call examines at most about \(maxScannedAssets) items, \
+                            so it can return fewer items and a nextCursor.
                             """,
                         default: .int(defaultLimit),
                         minimum: 1
                     ),
                     "cursor": .string(
-                        description: "The nextCursor value from a previous photos_fetch, to fetch the next page"
+                        description: "The nextCursor from a previous call, to fetch the next page"
                     ),
                 ],
                 additionalProperties: false
@@ -246,15 +234,14 @@ final class PhotosService: Service {
                     ),
                     "output": .string(
                         description:
-                            "image returns the image; reference writes the image to a file and returns its file URL",
+                            "image returns the image; reference writes it to a file and returns its file URL",
                         default: .string(ImageOutput.image.rawValue),
                         enum: ImageOutput.allCases.map { .string($0.rawValue) }
                     ),
                     "fullSize": .boolean(
                         description: """
-                            Only with output set to reference: write the image file as Photos stores it, at full size, \
-                            instead of a JPEG that fits maxDimension. \
-                            This file keeps its metadata, including the GPS coordinates of where the photo was taken.
+                            Only with output set to reference: write the file as Photos stores it, at full size. \
+                            It keeps its metadata, including the GPS coordinates of where the photo was taken.
                             """,
                         default: false
                     ),
@@ -276,25 +263,22 @@ final class PhotosService: Service {
         Tool(
             name: "photos_contact_sheet",
             description: """
-                Fetch one JPEG image with a grid of thumbnails of up to \(maxContactSheetCount) photos. \
-                Each thumbnail has a number label above it, starting at 1, in the order of ids: \
-                label N is the photo ids[N-1]. \
+                Fetch one JPEG image with a grid of thumbnails of up to \(maxContactSheetCount) photos, \
+                numbered from 1 in the order of ids. \
                 A photo that cannot be loaded, such as one in iCloud while the Mac is offline, \
-                shows "Not available". \
-                Use it to look at several photos at once, \
-                then call photo_image_fetch with the @id of a photo to see it larger.
+                shows "Not available". Call photo_image_fetch to see one of them larger.
                 """,
             inputSchema: .object(
                 properties: [
                     "ids": .array(
-                        description: "The @id values of the photos, as returned by photos_fetch, in display order",
+                        description: "The @id values of the photos, from photos_fetch, in display order",
                         items: .string(),
                         minItems: 1,
                         maxItems: maxContactSheetCount
                     ),
                     "output": .string(
                         description:
-                            "image returns the image; reference writes the image to a file and returns its file URL",
+                            "image returns the image; reference writes it to a file and returns its file URL",
                         default: .string(ImageOutput.image.rawValue),
                         enum: ImageOutput.allCases.map { .string($0.rawValue) }
                     ),
@@ -316,24 +300,19 @@ final class PhotosService: Service {
         Tool(
             name: "photos_pick",
             description: """
-                Show the system photo picker, which can search the library for what photos show, \
-                people, places, and text, so that the user can choose photos or videos. \
-                Returns the metadata of the items that the user chooses, in the order chosen, \
-                like photos_fetch, with no image data; \
-                call photo_image_fetch or photos_contact_sheet with their @id values to see them. \
+                Show the system photo picker, so that the user can choose photos or videos. \
+                It can search the library for what photos show, people, places, and text. \
+                Returns the metadata of the chosen items, in the order chosen, like photos_fetch, with no image data. \
                 If the user cancels, the list is empty and cancelled is true. \
                 The picker closes after \(Int(pickTimeout.components.seconds)) seconds without a choice. \
-                Only one picker can be open at a time. \
-                Before macOS 27, the picker opens with no search text, and the user must type the search.
+                Only one picker can be open at a time.
                 """,
             inputSchema: .object(
                 properties: [
                     "query": .string(
                         description: """
-                            Search text that the picker opens with, such as "dog on a beach"; \
-                            the user can change it. Needs macOS 27 or later; \
-                            on earlier versions the picker opens with no search text, \
-                            and the window title shows the query.
+                            Search text that the picker opens with, such as "dog on a beach"; the user can change it. \
+                            Before macOS 27, the window title shows it instead, and the user must type the search.
                             """
                     ),
                     "limit": .integer(
@@ -363,50 +342,45 @@ final class PhotosService: Service {
             name: "photos_save",
             description: """
                 Save an image or a video file to the Photos library as a new item, unchanged. \
-                Give the file as base64 data, up to \(maxSaveDataBytes) bytes after decoding, \
-                or as the path of a file in a folder shared with the Files service, for a larger file. \
+                Give data, up to \(maxSaveDataBytes) bytes after decoding, or path, for a larger file, not both. \
                 Photos accepts JPEG, PNG, GIF, TIFF, HEIC, and HEIF images and MOV, MP4, and M4V videos; \
                 the type is read from the content, not from the file name. \
-                Returns the new item as photos_fetch does; pass its @id to photo_image_fetch to see it. \
-                If Photos saves the item without giving its identifier, \
-                the result has no @id, and its description says so; don't save the file again. \
-                photos_fetch lists items by creation date, newest first, \
-                so an item saved with an old dateCreated, or with an old date in the file, can be far down the list. \
                 Each call adds a new item, even for a file that is already in the library. \
-                Allowed only while "Allow tools that make changes" is on in iMCP's Photos settings.
+                If the result has no @id, Photos saved the item without giving its identifier; don't save the file again. \
+                photos_fetch lists the newest creation date first, \
+                so an item saved with an old date can be far down the list. \
+                Needs "Allow tools that make changes" on in iMCP's Photos settings.
                 """,
             inputSchema: .object(
                 properties: [
                     "data": .string(
                         description: """
-                            The file's content in base64, or as a data URL that ends in base64 data. \
-                            Give data or path, not both.
+                            The file's content in base64, or as a data URL that ends in base64 data.
                             """
                     ),
                     "path": .string(
                         description: """
                             A file in a folder shared with the Files service: the shared folder's name, \
-                            then the path inside it, such as "Downloads/sunset.heic". \
-                            Needs the Files service on. Give data or path, not both.
+                            then the path inside it, such as "Downloads/sunset.heic". Needs the Files service on.
                             """
                     ),
                     "filename": .string(
                         description: """
-                            The file name that Photos keeps as the original name, such as "sunset.jpg". \
+                            The original file name that Photos keeps, such as "sunset.jpg". \
                             The extension is changed to match the content. \
                             Defaults to the file's name for path, and to none for data.
                             """
                     ),
                     "dateCreated": .string(
                         description: """
-                            The date to show the item at in Photos, in ISO 8601 format. \
-                            If timezone is omitted, local time is assumed. \
-                            Without it, Photos uses the date in the file, or the time of saving.
+                            The date to show the item at in Photos, in ISO 8601. \
+                            Without a time zone, local time is assumed. \
+                            Defaults to the date in the file, or the time of saving.
                             """,
                         format: .dateTime
                     ),
                     "location": .object(
-                        description: "Where the photo or video was taken, which Photos shows on its map",
+                        description: "Where the photo or video was taken",
                         properties: [
                             "latitude": .number(minimum: -90, maximum: 90),
                             "longitude": .number(minimum: -180, maximum: 180),

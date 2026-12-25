@@ -55,12 +55,12 @@ final class VoiceMemosService: NSObject, Service, NSOpenSavePanelDelegate {
                     ),
                     "start": .string(
                         description:
-                            "Start of the date range (inclusive). ISO 8601 format. If timezone is omitted, local time is assumed. Date-only uses local midnight.",
+                            "Start of the date range (inclusive), in ISO 8601. Without a time zone, local time is assumed. A date alone means local midnight.",
                         format: .dateTime
                     ),
                     "end": .string(
                         description:
-                            "End of the date range (exclusive). ISO 8601 format. If timezone is omitted, local time is assumed. A date-only value includes that whole day.",
+                            "End of the date range (exclusive), in ISO 8601. A date alone includes that whole day.",
                         format: .dateTime
                     ),
                     "recentlyDeleted": .boolean(
@@ -74,7 +74,7 @@ final class VoiceMemosService: NSObject, Service, NSOpenSavePanelDelegate {
                         minimum: 1
                     ),
                     "cursor": .string(
-                        description: "The nextCursor value from a previous voice_memos_fetch, to fetch the next page"
+                        description: "The nextCursor from a previous call, to fetch the next page"
                     ),
                 ],
                 additionalProperties: false
@@ -160,7 +160,7 @@ final class VoiceMemosService: NSObject, Service, NSOpenSavePanelDelegate {
             inputSchema: .object(
                 properties: [
                     "id": .string(
-                        description: "Identifier of the recording, as returned by voice_memos_fetch"
+                        description: "The recording's identifier, from voice_memos_fetch"
                     ),
                     "timestamps": .boolean(
                         description:
@@ -209,7 +209,7 @@ final class VoiceMemosService: NSObject, Service, NSOpenSavePanelDelegate {
             inputSchema: .object(
                 properties: [
                     "id": .string(
-                        description: "Identifier of the recording, as returned by voice_memos_fetch"
+                        description: "The recording's identifier, from voice_memos_fetch"
                     ),
                     "maxBytes": .integer(
                         description: "Refuse audio files larger than this",
@@ -260,11 +260,11 @@ final class VoiceMemosService: NSObject, Service, NSOpenSavePanelDelegate {
         Tool(
             name: "voice_memo_rename",
             description:
-                "Rename a recording in Voice Memos. Name it with the identifier that voice_memos_fetch returned. Before it changes anything, iMCP+ copies the Voice Memos library to a backup folder, and the result says where. Recordings in Recently Deleted can't be renamed. The result shows the title before and after, and verified is true when voice_memos_fetch shows the new title. Needs iMCP+ Helper. Allowed only while \"Allow tools that make changes\" is on in iMCP+'s Voice Memos settings.",
+                "Rename a recording in Voice Memos. iMCP+ first copies the Voice Memos library to a backup folder, and the result says where. Recordings in Recently Deleted can't be renamed. verified is true when voice_memos_fetch shows the new title. Needs iMCP+ Helper. Needs \"Allow tools that make changes\" on in iMCP+'s Voice Memos settings.",
             inputSchema: .object(
                 properties: [
                     "id": .string(
-                        description: "Identifier of the recording, as returned by voice_memos_fetch"
+                        description: "The recording's identifier, from voice_memos_fetch"
                     ),
                     "title": .string(
                         description: "The new title, up to \(VoiceMemoWriter.maximumTitleLength) characters on one line"

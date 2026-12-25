@@ -342,10 +342,10 @@ final class TerminalService: Service {
         Tool(
             name: "terminal_discover",
             description:
-                "Finds command-line tools on this Mac. found lists common ones, such as ffmpeg and rg, with their common uses; other_tools lists the rest from Homebrew, /usr/local/bin and ~/.local/bin. Each program becomes one tool that takes any arguments, which needs Terminal's \"Allow tools that make changes\": its read-only commands run without asking when their paths are in a folder shared in Files, and anything else needs the user's approval. Shows what is already added. Only the person adds, changes or removes a tool, in iMCP+'s Terminal settings, so suggest one to them. Set refresh to scan again instead of using the last scan.",
+                "Finds command-line tools on this Mac. found lists common ones, such as ffmpeg and rg, with their common uses; other_tools lists the rest from Homebrew, /usr/local/bin and ~/.local/bin. Shows what is already added. Only the person adds, changes or removes a tool, in iMCP+'s Terminal settings, so suggest one to them. Each program becomes one tool that takes any arguments, which needs Terminal's \"Allow tools that make changes\": its read-only commands run without asking when their paths are in a folder shared in Files, and anything else needs the user's approval.",
             inputSchema: .object(
                 properties: [
-                    "refresh": .boolean(description: "Scan the Mac again. Off by default, which uses the last scan.")
+                    "refresh": .boolean(description: "Scan again instead of using the last scan. Off by default.")
                 ],
                 additionalProperties: false
             ),
@@ -362,11 +362,11 @@ final class TerminalService: Service {
         Tool(
             name: "terminal_job",
             description:
-                "Reads a run that a Terminal tool started with \(TerminalJobs.argument): running, or finished with its output or error. Without job_id it lists this client's recent runs, newest first, including the ones it waited for, so a run whose answer never arrived can still be read. A run's output comes only when it ends. Runs are forgotten when iMCP+ restarts, and only the last \(TerminalJobs.limit) are kept.",
+                "Reads a run of a Terminal tool: running, or finished with its output or error. Output comes only when the run ends. Without job_id it lists this client's recent runs, newest first, including the ones started without \(TerminalJobs.argument), so a run whose answer never arrived can still be read. Runs are forgotten when iMCP+ restarts, and only the last \(TerminalJobs.limit) are kept.",
             inputSchema: .object(
                 properties: [
                     "job_id": .string(
-                        description: "The job_id the tool answered with. Leave it out to list the recent runs"
+                        description: "The job_id the tool answered with"
                     )
                 ],
                 additionalProperties: false
@@ -418,7 +418,7 @@ final class TerminalService: Service {
             properties[TerminalJobs.argument] = [
                 "type": "boolean",
                 "description":
-                    "Answer at once with a job_id and keep the command running, for a run that may take more than a minute or two. Read the result with terminal_job.",
+                    "Answer at once with a job_id and keep the command running, for a run that may take more than a minute or two.",
             ]
             object["properties"] = .object(properties)
             schema = .object(object)

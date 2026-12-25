@@ -1199,6 +1199,44 @@ final class ListedToolsShapeTests: XCTestCase {
         XCTAssertEqual(listing.meta?.fields["ui"]?.objectValue?["visibility"], ["app"])
     }
 
+    /// The bytes that `tools/list` sends, with everything on that this target builds, as the SDK encodes it.
+    ///
+    /// Every client pays for the whole list in each conversation, so it can shrink but not creep back up.
+    /// Raise a ceiling only for a tool that is worth it to every client.
+    func testTheListStaysSmall() async throws {
+        // The Notes definitions follow the app's own switch, which `listedTools(defaults:)` can't reach.
+        let notesKey = ServiceWrites.settingKey(forService: NotesService.shared.serviceID)
+        let earlier = UserDefaults.standard.object(forKey: notesKey)
+        UserDefaults.standard.set(true, forKey: notesKey)
+        defer { UserDefaults.standard.set(earlier, forKey: notesKey) }
+
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+        func size(_ tools: [Tool]) throws -> Int {
+            try encoder.encode(ListTools.Result(tools: tools.map { try AppWidget.listing(of: $0, mode: .asked) })).count
+        }
+        var sizes: [String: Int] = [:]
+        var names = Set<String>()
+        var all: [Tool] = []
+        // Terminal lists the person's own tools, so its size says nothing.
+        for service in servicesUnderTest + [LocationService.shared, MapsService.shared]
+        where !(service is TerminalService) {
+            let tools = service.listedTools(defaults: writesOn).filter { names.insert($0.name).inserted }
+            sizes[service.serviceID] = try size(tools)
+            all += tools
+        }
+        let total = try size(all)
+        let largest = try all.map { ($0.name, try size([$0])) }.sorted { $0.1 > $1.1 }.prefix(25)
+        let report = """
+            tools/list is \(total) bytes for \(all.count) tools. \
+            By service: \(sizes.sorted { $0.value > $1.value }.map { "\($0.key) \($0.value)" }.joined(separator: ", ")). \
+            Largest: \(largest.map { "\($0.0) \($0.1)" }.joined(separator: ", "))
+            """
+        XCTAssertLessThanOrEqual(total, Self.listCeiling, report)
+    }
+
+    private static let listCeiling = 395_000
+
     /// A renamed tool would drop out of the default cards without a trace. Weather and Maps aren't built into this target.
     func testEveryToolThePersonAsksToSeeGetsACard() async {
         let tools = await offered(writesDefaults: writesOn, isToolAllowed: nil)
