@@ -1,3 +1,11 @@
+## 2026-12-24 - Build 129 on both Macs, and the hub
+
+**Deployed**: `imcp-hub` Worker version `3b5a6c3e` (before it: `38259de0`), then build 129 on the MacBook Pro and home-server, from identical copies. It has #141 to #144.
+
+**Checked live**: both Macs refuse their own address with a 421. With iMCP+ closed on the MacBook Pro, new requests kept being answered, sessions moved to home-server after about 30 seconds, and they moved back 90 seconds after the MacBook Pro returned. An app that was signed in before still is, and Calendar and Home answer it.
+
+**Not checked**: the service picker in the real windows, and that a choice made on one Mac reaches the other (#13). The iPhone still has its earlier build.
+
 ## 2026-12-24 - Services for each app, a smaller tool list, and remote access
 
 **Merged, not installed**: four changes are on main after 2.0.0-beta.13. The hub Worker has to be deployed before a build with #144 goes on a Mac.
