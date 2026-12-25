@@ -1,3 +1,15 @@
+## 2026-12-24 - 2.0.0-beta.13 published
+
+**Released**: Mac build 128 (tag `2.0.0-beta.13`, `c981c80a`, notarization `6b188fc6-fb42-4edc-ad1e-d3ebb6c61e7d`) through `Scripts/release.sh local` and `publish`. The live appcast offers it, and `publish` moved the Homebrew cask for the first time.
+
+**Checked on the downloaded draft**: checksum, `Scripts/verify-install.sh --public`, stapled ticket, Gatekeeper, no dev bootstrap values, the same entitlements as beta.12, and the update's signature against the key in beta.12. The public build wasn't opened, because both Macs run the dev-bootstrap build and stay on 127.
+
+## 2026-12-24 - Two fixes before 2.0.0-beta.13
+
+**Fixed**: a sleep notice that arrives while a hub sync is running is now said once. The running sync could say it, and a second one said it again, which failed `testASleepingMacSaysSoOnceAndSyncsAgainOnlyWhenItWakes` on GitHub now and then. A new test posts the notice during a sync.
+
+**Fixed**: the Mac archive failed with "Unable to resolve module dependency: 'CYaml'" in `imcp-server`. It was the first archive since swift-sdk 1.0.0 added Yams. The scheme now builds `imcp-server` for archiving too, and the archive still holds only `iMCP.app`. CI makes no Mac archive, so only a release run shows this kind of failure.
+
 ## 2026-12-24 - iMCP+ in the Homebrew tap
 
 **Added**: `brew install --cask oliverames/tap/imcp-plus` installs the published release, starting with 2.0.0-beta.12. `Scripts/release.sh publish` now updates the cask after the release is live, and `Scripts/release.sh tap` does only that. It hashes the public download, refuses a release that isn't the latest, and works in a fresh clone of the tap.
