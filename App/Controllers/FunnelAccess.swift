@@ -3,6 +3,18 @@ import MCP
 import Network
 import os
 
+/// A way in from the internet. Each has its own loopback listener, so a request's route is known from where it
+/// arrived, whatever its headers say.
+enum PublicRoute: String, Sendable {
+    case cloudflare = "Cloudflare"
+    case funnel = "Funnel"
+
+    /// The loopback port to ask for. Only the Cloudflare tunnel remembers the port that it leads to.
+    func preferredPort(defaults: UserDefaults = .standard) -> UInt16? {
+        self == .cloudflare ? CloudflareTunnelController.lastLoopbackPort(defaults: defaults) : nil
+    }
+}
+
 // MARK: - Policy
 
 /// The rules for requests that arrive through a public HTTPS tunnel
@@ -19,7 +31,7 @@ import os
 /// A request may also carry a short-lived OAuth access token that iMCP's own authorization server issued
 /// for this endpoint. See `OAuthAuthority`.
 enum FunnelPolicy {
-    /// Open connections that the funnel listener serves at one time without knowing who sent their current request.
+    /// Open connections that each public listener serves at one time without knowing who sent their current request.
     /// Tailnet connections have their own limit, so that internet traffic can't starve them.
     static let maximumConnections = 16
     /// Open connections whose current request showed a good token, or whose phone proved that it's paired.
@@ -297,7 +309,7 @@ struct KeyedAuthLimiter: Sendable {
 
 // MARK: - Local listener
 
-/// A listener on 127.0.0.1 that Funnel forwards public connections to.
+/// A listener on 127.0.0.1 that Funnel or the Cloudflare tunnel forwards public connections to.
 protocol LocalForwardListener: TailnetListener {
     var port: UInt16 { get }
     /// Stops listening and ends `accept()`.

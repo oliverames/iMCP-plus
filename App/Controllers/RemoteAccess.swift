@@ -301,7 +301,7 @@ actor RemoteAccessServer {
         case failed(String)
     }
 
-    /// State of the shared public loopback listener (`127.0.0.1:<port>`).
+    /// State of the loopback listener that the Cloudflare tunnel leads to (`127.0.0.1:<port>`).
     enum PublicLoopbackState: Equatable, Sendable {
         case stopped
         case listening(port: UInt16)
@@ -316,7 +316,7 @@ actor RemoteAccessServer {
         var funnelEnabled = false
         /// The public hostname served through Cloudflare Tunnel, when Cloudflare Tunnel is enabled.
         var cloudflareHostname: String? = nil
-        /// More hostnames that the same Cloudflare tunnel serves, such as this Mac's own hub address.
+        /// More hostnames that the same Cloudflare tunnel serves, such as its earlier addresses.
         var cloudflareAliasHostnames: [String] = []
         /// Optional TCP port on the tailnet address for direct iPhone/iPad connections.
         var mobilePort: UInt16? = nil
@@ -371,7 +371,8 @@ actor RemoteAccessServer {
     private let makeSessionServer: @Sendable (UUID) async -> MCP.Server?
     /// A digest of the tool list a token or grant is offered now, or `nil` when it can't be told.
     private let toolListDigest: (@Sendable (UUID) async -> String?)?
-    /// Where the digest of the list each token or grant last fetched is kept.
+    /// Where the digest of the list each token last fetched is kept. A grant keeps its own, which the Macs share.
+    /// A grant whose app last fetched the list from an earlier iMCP still has it here.
     private let toolListDefaults: UserDefaults
     /// The sessions clients may still hold, kept across restarts so that an update doesn't cut them off.
     private let sessionRecords: RemoteSessionRecords?
@@ -382,7 +383,7 @@ actor RemoteAccessServer {
     private let peerLifetime: TimeInterval
     private let idleSessionTimeout: TimeInterval
     private let lateAnswerDelay: Duration
-    private let makeLocalListener: @Sendable () async throws -> any LocalForwardListener
+    private let makeLocalListener: @Sendable (PublicRoute) async throws -> any LocalForwardListener
     /// The OAuth authorization server for public access.
     private let oauthEndpoints: OAuthEndpoints
 
@@ -405,8 +406,6 @@ actor RemoteAccessServer {
 
     /// Counts node starts, so that work for a stopped node can tell that it's stale.
     private var generation = 0
-    /// Counts public loopback listener starts, independent of Tailscale node restarts.
-    private var publicGeneration = 0
     private var node: (any TailnetNode)?
     private var monitorTask: Task<Void, Never>?
     /// The node's identity, while the server listens on its address.
@@ -414,7 +413,7 @@ actor RemoteAccessServer {
     private var isListening = false
     /// The tasks that serve open connections.
     private var connections: [UUID: Task<Void, Never>] = [:]
-    /// A connection that came through the public loopback listener.
+    /// A connection that came through a public loopback listener.
     private struct PublicConnection {
         /// What the connection's current request has shown. One connection can carry the requests of several
         /// senders, because Cloudflare reuses it, so an earlier request says nothing about the next one.
@@ -432,11 +431,27 @@ actor RemoteAccessServer {
         var task: Task<Void, Never>?
     }
 
-    private var funnelConnections: [UUID: PublicConnection] = [:]
-    /// Phones that connected and haven't proved yet that they're paired, oldest first.
-    private var unfinishedHandshakes: [UUID] = []
-    private var funnelListener: (any LocalForwardListener)?
-    private var startingPublicListener: Task<any LocalForwardListener, any Swift.Error>?
+    /// What one public route has open and counts, so that traffic on one route takes nothing from the other.
+    private final class PublicRouteState {
+        /// Counts listener stops, so that a listener that was starting then can tell that it's stale.
+        var generation = 0
+        var listener: (any LocalForwardListener)?
+        var startingListener: Task<any LocalForwardListener, any Swift.Error>?
+        var connections: [UUID: PublicConnection] = [:]
+        /// Phones that connected and haven't proved yet that they're paired, oldest first.
+        var unfinishedHandshakes: [UUID] = []
+        /// Failed token counts, one per sender address where it's known (Cloudflare), and shared where it isn't (Funnel).
+        var failedAuth = KeyedAuthLimiter()
+        /// Following a paragraph's web link needs no token, and each one reads a note.
+        var paragraphLinks = KeyedAuthLimiter(maximumFailures: 30)
+
+        func connectionCount(_ standing: PublicConnection.Standing) -> Int {
+            connections.values.count { $0.standing == standing }
+        }
+    }
+
+    private let cloudflareRoute = PublicRouteState()
+    private let funnelRoute = PublicRouteState()
     /// The node's public name, while Tailscale Funnel is on.
     private var tailscaleFunnelHost: String?
     /// The public hostname served through Cloudflare Tunnel, while Cloudflare Tunnel is on.
@@ -452,10 +467,6 @@ actor RemoteAccessServer {
     private var funnelRequested = false
     /// The request to turn Funnel on, while it's in flight.
     private var funnelEnableTask: Task<String, any Error>?
-    /// Failed token counts, one per sender address where it's known (Cloudflare), and shared where it isn't (Funnel).
-    private var failedAuth = KeyedAuthLimiter()
-    /// Following a paragraph's web link needs no token, and each one reads a note.
-    private var paragraphLinks = KeyedAuthLimiter(maximumFailures: 30)
     private var peers: [String: (peer: TailnetPeer?, expires: Date)] = [:]
     private var sessions: [String: Session] = [:]
     private var statelessServers: [StatelessKey: StatelessServer] = [:]
@@ -480,7 +491,7 @@ actor RemoteAccessServer {
         peerLifetime: TimeInterval = 60,
         idleSessionTimeout: TimeInterval = RemoteAccessServer.sessionIdleTimeout,
         lateAnswerDelay: Duration = .seconds(20),
-        makeLocalListener: @escaping @Sendable () async throws -> any LocalForwardListener = {
+        makeLocalListener: @escaping @Sendable (PublicRoute) async throws -> any LocalForwardListener = { _ in
             try await LoopbackListener.start()
         },
         oauth: OAuthAuthority = .shared
@@ -513,10 +524,10 @@ actor RemoteAccessServer {
         sessionStartedHandler = handler
     }
 
-    /// Sets how iMCP notifies the Cloudflare tunnel controller when the shared public loopback listener starts or stops.
+    /// Sets how iMCP notifies the Cloudflare tunnel controller when its loopback listener starts or stops.
     func setPublicLoopbackHandler(_ handler: (@Sendable (PublicLoopbackState) -> Void)?) {
         publicLoopbackHandler = handler
-        if let port = funnelListener?.port, cloudflareHost != nil {
+        if let port = cloudflareRoute.listener?.port, cloudflareHost != nil {
             handler?(.listening(port: port))
         }
     }
@@ -577,7 +588,7 @@ actor RemoteAccessServer {
             }
         }
 
-        await syncPublicLoopbackListener()
+        await syncCloudflareListener()
     }
 
     func stop() async {
@@ -663,9 +674,7 @@ actor RemoteAccessServer {
         funnelConfigured = false
         funnelCleared = false
         funnelRequested = false
-        if cloudflareHost == nil {
-            shutdownPublicLoopbackListener()
-        }
+        shutdownPublicListener(for: .funnel)
         await closeTailnetSessions()
         if hadFunnel {
             // Funnel's configuration is saved with the node, so clear it,
@@ -796,10 +805,7 @@ actor RemoteAccessServer {
                 tailscaleFunnelHost = nil
                 await clearFunnel(node)
                 guard current == generation else { return }
-                // Cloudflare may still use the listener.
-                if cloudflareHost == nil {
-                    shutdownPublicLoopbackListener()
-                }
+                shutdownPublicListener(for: .funnel)
             }
         } else if !funnelConfigured || needsFunnelRetry {
             funnelConfigured = true
@@ -832,41 +838,61 @@ actor RemoteAccessServer {
 
     // MARK: Public Loopback & Funnel
 
-    private func ensurePublicLoopbackListener() async throws -> any LocalForwardListener {
-        if let existing = funnelListener {
-            return existing
+    private func routeState(_ route: PublicRoute) -> PublicRouteState {
+        switch route {
+        case .cloudflare: cloudflareRoute
+        case .funnel: funnelRoute
         }
-        // Cloudflare and Funnel can ask at the same time, and must share one listener.
-        if let startingPublicListener { return try await startingPublicListener.value }
-        let starting = Task { try await openPublicLoopbackListener() }
-        startingPublicListener = starting
-        defer { startingPublicListener = nil }
+    }
+
+    private func ensurePublicListener(for route: PublicRoute) async throws -> any LocalForwardListener {
+        let state = routeState(route)
+        if let existing = state.listener { return existing }
+        // Requests that arrive together must share one listener.
+        if let starting = state.startingListener { return try await starting.value }
+        let current = state.generation
+        let starting = Task { try await openPublicListener(for: route, generation: current) }
+        state.startingListener = starting
+        defer {
+            // After a stop, the start in the state is a newer one.
+            if state.generation == current { state.startingListener = nil }
+        }
         return try await starting.value
     }
 
-    private func openPublicLoopbackListener() async throws -> any LocalForwardListener {
-        let local = try await makeLocalListener()
-        publicGeneration += 1
-        let currentPublic = publicGeneration
-        funnelListener = local
+    private func openPublicListener(
+        for route: PublicRoute,
+        generation current: Int
+    ) async throws -> any LocalForwardListener {
+        let local = try await makeLocalListener(route)
+        let state = routeState(route)
+        guard current == state.generation else {
+            local.shutdown()
+            throw CancellationError()
+        }
+        state.listener = local
         // Accept first, so that no public request meets a closed port.
-        acceptFunnelConnections(from: local, publicGeneration: currentPublic)
+        acceptFunnelConnections(from: local, route: route, publicGeneration: current)
         return local
     }
 
-    private func shutdownPublicLoopbackListener() {
-        publicGeneration += 1
-        for connection in funnelConnections.values { connection.task?.cancel() }
-        funnelListener?.shutdown()
-        funnelListener = nil
-        failedAuth = KeyedAuthLimiter()
+    private func shutdownPublicListener(for route: PublicRoute) {
+        let state = routeState(route)
+        state.generation += 1
+        for connection in state.connections.values { connection.task?.cancel() }
+        state.listener?.shutdown()
+        state.listener = nil
+        state.startingListener = nil
+        state.failedAuth = KeyedAuthLimiter()
     }
 
-    private func syncPublicLoopbackListener() async {
+    private func syncCloudflareListener() async {
         if cloudflareHost != nil {
             do {
-                let local = try await ensurePublicLoopbackListener()
+                let local = try await ensurePublicListener(for: .cloudflare)
                 publicLoopbackHandler?(.listening(port: local.port))
+            } catch is CancellationError {
+                // Cloudflare was turned off while the listener started, and that already reported it.
             } catch {
                 log.error("Public access listener failed: \(error)")
                 publicLoopbackHandler?(.failed(error.localizedDescription))
@@ -875,12 +901,9 @@ actor RemoteAccessServer {
         }
 
         publicLoopbackHandler?(.stopped)
-        let neededForTailscale = tailscaleFunnelHost != nil || funnelEnableTask != nil
-        if !neededForTailscale {
-            shutdownPublicLoopbackListener()
-            if !configuration.isEnabled {
-                await closeAllSessions()
-            }
+        shutdownPublicListener(for: .cloudflare)
+        if !configuration.isEnabled {
+            await closeAllSessions()
         }
     }
 
@@ -888,19 +911,14 @@ actor RemoteAccessServer {
     private func startFunnel(_ node: any TailnetNode, generation current: Int) async {
         let local: any LocalForwardListener
         do {
-            local = try await ensurePublicLoopbackListener()
+            local = try await ensurePublicListener(for: .funnel)
         } catch {
             log.error("Public access listener failed: \(error)")
             guard current == generation else { return }
             funnelState = .failed("iMCP+ couldn't listen for public connections: \(error.localizedDescription)")
             return
         }
-        guard current == generation else {
-            if cloudflareHost == nil {
-                shutdownPublicLoopbackListener()
-            }
-            return
-        }
+        guard current == generation else { return }
         funnelRequested = true
         let port = local.port
         let enable = Task { try await node.enableFunnel(localPort: port) }
@@ -915,9 +933,7 @@ actor RemoteAccessServer {
         } catch {
             log.error("Couldn't turn on Funnel: \(error)")
             guard current == generation else { return }
-            if cloudflareHost == nil {
-                shutdownPublicLoopbackListener()
-            }
+            shutdownPublicListener(for: .funnel)
             funnelState = .failed("Tailscale didn't turn on Funnel: \(error.localizedDescription)")
         }
     }
@@ -930,7 +946,11 @@ actor RemoteAccessServer {
         }
     }
 
-    private func acceptFunnelConnections(from listener: any LocalForwardListener, publicGeneration current: Int) {
+    private func acceptFunnelConnections(
+        from listener: any LocalForwardListener,
+        route: PublicRoute,
+        publicGeneration current: Int
+    ) {
         Task { [weak self] in
             while true {
                 let connection: any TailnetConnection
@@ -943,18 +963,24 @@ actor RemoteAccessServer {
                     await connection.close()
                     return
                 }
-                await self.acceptFunnel(connection, publicGeneration: current)
+                await self.acceptFunnel(connection, route: route, publicGeneration: current)
             }
         }
     }
 
-    private func acceptFunnel(_ connection: any TailnetConnection, publicGeneration current: Int) async {
-        let open = publicConnectionCount(.unproven)
+    private func acceptFunnel(
+        _ connection: any TailnetConnection,
+        route: PublicRoute,
+        publicGeneration current: Int
+    ) async {
+        let state = routeState(route)
+        let hosts = publicHosts(on: route)
+        let open = state.connectionCount(.unproven)
         let isRefused = open >= FunnelPolicy.maximumConnections
-        guard current == publicGeneration, !publicHosts.isEmpty,
-            !isRefused || publicConnectionCount(.refused) < FunnelPolicy.maximumRefusedConnections
+        guard current == state.generation, !hosts.isEmpty,
+            !isRefused || state.connectionCount(.refused) < FunnelPolicy.maximumRefusedConnections
         else {
-            if isRefused { logRefusal() }
+            if isRefused { logRefusal(on: route) }
             await connection.close()
             return
         }
@@ -963,8 +989,7 @@ actor RemoteAccessServer {
         // A connection that takes one is served only if its request has a bearer token or renews one at
         // /token, and it waits less for that request.
         let reserved = FunnelPolicy.usesReservedSlot(openConnections: open)
-        funnelConnections[id] = PublicConnection(standing: isRefused ? .refused : .unproven, isReserved: reserved)
-        let hosts = publicHosts
+        state.connections[id] = PublicConnection(standing: isRefused ? .refused : .unproven, isReserved: reserved)
         let store = tokenStore
         let oauth = oauthEndpoints.authority
         let http = HTTPServerConnection(
@@ -984,10 +1009,10 @@ actor RemoteAccessServer {
             requestDeadline: FunnelPolicy.requestDeadline,
             noticesClosedPeer: true
         )
-        funnelConnections[id]?.task = Task {
+        state.connections[id]?.task = Task {
             await http.serve(
                 { request in
-                    guard await self.mayServe(request, on: id) else {
+                    guard await self.mayServe(request, route: route, on: id) else {
                         let busy = ServedResponse.mcp(
                             .error(
                                 statusCode: 503,
@@ -997,7 +1022,7 @@ actor RemoteAccessServer {
                         )
                         return (busy, keepAlive: false)
                     }
-                    let (response, authenticated) = await self.servePublic(request, on: id)
+                    let (response, authenticated) = await self.servePublic(request, route: route, on: id)
                     Self.logPublicRequest(request, statusCode: response.statusCode)
                     // Only a caller with a good token keeps the connection open between requests.
                     // Anonymous clients would otherwise hold the few public connection slots while they idle.
@@ -1008,9 +1033,10 @@ actor RemoteAccessServer {
                 },
                 onUpgrade: { message, rawConnection, leftover in
                     // The connection asks this first for every request.
-                    await self.requestArrived(on: id)
+                    await self.requestArrived(route: route, on: id)
                     return await self.handleFunnelMobileUpgrade(
                         id: id,
+                        route: route,
                         message: message,
                         connection: rawConnection,
                         leftover: leftover
@@ -1018,26 +1044,23 @@ actor RemoteAccessServer {
                 },
                 streamEnded: { sessionID in await self.streamEnded(sessionID: sessionID) }
             )
-            self.funnelConnectionClosed(id)
+            self.publicConnectionClosed(id, route: route)
         }
     }
 
-    private func publicConnectionCount(_ standing: PublicConnection.Standing) -> Int {
-        funnelConnections.values.count { $0.standing == standing }
-    }
-
     /// Takes back what an earlier request on the connection proved.
-    private func requestArrived(on id: UUID) {
-        guard funnelConnections[id]?.standing == .proven else { return }
+    private func requestArrived(route: PublicRoute, on id: UUID) {
+        let state = routeState(route)
+        guard state.connections[id]?.standing == .proven else { return }
         // Counted before the write: reading the connections during it is an exclusivity violation, which ends the app.
-        let open = publicConnectionCount(.unproven)
-        funnelConnections[id]?.isReserved = FunnelPolicy.usesReservedSlot(openConnections: open)
-        funnelConnections[id]?.standing = .unproven
+        let open = state.connectionCount(.unproven)
+        state.connections[id]?.isReserved = FunnelPolicy.usesReservedSlot(openConnections: open)
+        state.connections[id]?.standing = .unproven
     }
 
     /// Whether the connection has a slot for this request.
-    private func mayServe(_ request: HTTPRequestMessage, on id: UUID) -> Bool {
-        guard let connection = funnelConnections[id] else { return false }
+    private func mayServe(_ request: HTTPRequestMessage, route: PublicRoute, on id: UUID) -> Bool {
+        guard let connection = routeState(route).connections[id] else { return false }
         if connection.standing != .refused,
             !connection.isReserved
                 || FunnelPolicy.mayUseReservedSlot(
@@ -1048,43 +1071,49 @@ actor RemoteAccessServer {
         {
             return true
         }
-        logRefusal()
+        logRefusal(on: route)
         return false
     }
 
     /// Stops counting a connection against the slots for unknown senders.
     /// Past the limit for known ones it keeps its slot.
-    private func connectionProved(_ id: UUID?) {
-        guard let id, funnelConnections[id] != nil,
-            publicConnectionCount(.proven) < FunnelPolicy.maximumProvenConnections
+    private func connectionProved(_ id: UUID?, route: PublicRoute) {
+        let state = routeState(route)
+        guard let id, state.connections[id] != nil,
+            state.connectionCount(.proven) < FunnelPolicy.maximumProvenConnections
         else { return }
-        funnelConnections[id]?.standing = .proven
+        state.connections[id]?.standing = .proven
     }
 
-    private func logRefusal() {
-        let unproven = publicConnectionCount(.unproven)
-        let proven = publicConnectionCount(.proven)
+    private func logRefusal(on route: PublicRoute) {
+        let state = routeState(route)
+        let unproven = state.connectionCount(.unproven)
+        let proven = state.connectionCount(.proven)
+        let phones = state.unfinishedHandshakes.count
         log.notice(
-            "Turned away a public connection: \(unproven, privacy: .public) unproven are open, \(self.unfinishedHandshakes.count, privacy: .public) of them phones, and \(proven, privacy: .public) proven"
+            "Turned away a public connection through \(route.rawValue, privacy: .public): \(unproven, privacy: .public) unproven are open, \(phones, privacy: .public) of them phones, and \(proven, privacy: .public) proven"
         )
     }
 
     /// Makes room for a phone that connects now by ending the oldest one that hasn't proved itself.
-    private func handshakeStarted(_ id: UUID) {
-        if unfinishedHandshakes.count >= FunnelPolicy.maximumUnfinishedHandshakes {
+    private func handshakeStarted(_ id: UUID, route: PublicRoute) {
+        let state = routeState(route)
+        if state.unfinishedHandshakes.count >= FunnelPolicy.maximumUnfinishedHandshakes {
             log.notice("Ended the oldest phone connection that hadn't finished its handshake")
-            funnelConnections[unfinishedHandshakes.removeFirst()]?.task?.cancel()
+            let oldest = state.unfinishedHandshakes.removeFirst()
+            state.connections[oldest]?.task?.cancel()
         }
-        unfinishedHandshakes.append(id)
+        state.unfinishedHandshakes.append(id)
     }
 
-    private func handshakeFinished(_ id: UUID) {
-        unfinishedHandshakes.removeAll { $0 == id }
-        connectionProved(id)
+    private func handshakeFinished(_ id: UUID, route: PublicRoute) {
+        routeState(route).unfinishedHandshakes.removeAll { $0 == id }
+        connectionProved(id, route: route)
     }
 
     private func handleFunnelMobileUpgrade(
         id: UUID,
+        route: PublicRoute,
         message: HTTPRequestMessage,
         connection: any TailnetConnection,
         leftover: Data
@@ -1095,20 +1124,12 @@ actor RemoteAccessServer {
             return false
         }
         // An upgrade carries no bearer token, so it doesn't use a reserved slot.
-        guard let slot = funnelConnections[id], slot.standing != .refused, !slot.isReserved else { return false }
-        let hosts = publicHosts
-        guard !hosts.isEmpty else {
-            let reply = "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
-            do {
-                try await connection.send(Data(reply.utf8), timeout: .seconds(5))
-            } catch {
-                log.error(
-                    "Couldn't send the 503 mobile upgrade reply: \(error.localizedDescription, privacy: .private)"
-                )
-            }
-            await connection.close()
-            return true
+        guard let slot = routeState(route).connections[id], slot.standing != .refused, !slot.isReserved else {
+            return false
         }
+        let hosts = publicHosts(on: route)
+        // The answer to any other request on this route also covers an upgrade for a host that it doesn't serve.
+        guard FunnelPolicy.matchedHost(in: message.header("Host"), allowedHosts: hosts) != nil else { return false }
         let validator = FunnelPolicy.originValidator(hosts: hosts)
         let request = MCP.HTTPRequest(
             method: message.method,
@@ -1148,7 +1169,7 @@ actor RemoteAccessServer {
             await connection.close()
             return true
         }
-        handshakeStarted(id)
+        handshakeStarted(id, route: route)
         do {
             try await connection.send(
                 MobileWebSocketHandshake.responseData(clientKey: clientKey),
@@ -1159,22 +1180,21 @@ actor RemoteAccessServer {
             await connection.close()
             return true
         }
-        let normalizedHost = message.header("Host").map(FunnelPolicy.normalizedHost)
-        let transportMode: MobileTransportMode =
-            normalizedHost.map(isCloudflareHost) == true ? .cloudflare : .tailscaleFunnel
+        let transportMode: MobileTransportMode = route == .cloudflare ? .cloudflare : .tailscaleFunnel
         let wire = HandshakeWire(wire: MobileServerWebSocketWire(stream: connection, initialBuffer: leftover)) {
-            await self.handshakeFinished(id)
+            await self.handshakeFinished(id, route: route)
         }
         await handler(wire, transportMode)
         return true
     }
 
     /// How many public connections are open, for tests.
-    var openPublicConnectionCount: Int { funnelConnections.count }
+    var openPublicConnectionCount: Int { cloudflareRoute.connections.count + funnelRoute.connections.count }
 
-    private func funnelConnectionClosed(_ id: UUID) {
-        funnelConnections.removeValue(forKey: id)
-        unfinishedHandshakes.removeAll { $0 == id }
+    private func publicConnectionClosed(_ id: UUID, route: PublicRoute) {
+        let state = routeState(route)
+        state.connections.removeValue(forKey: id)
+        state.unfinishedHandshakes.removeAll { $0 == id }
     }
 
     private func acceptMobileConnections(
@@ -1423,53 +1443,47 @@ actor RemoteAccessServer {
         )
     }
 
-    /// All active public hosts allowed on the shared loopback pipeline.
-    var publicHosts: Set<String> {
-        var hosts: Set<String> = []
-        if let tailscaleFunnelHost { hosts.insert(tailscaleFunnelHost) }
-        if let cloudflareHost { hosts.insert(cloudflareHost) }
-        hosts.formUnion(cloudflareAliasHosts)
-        return hosts
+    /// The hosts that a public route serves now.
+    private func publicHosts(on route: PublicRoute) -> Set<String> {
+        switch route {
+        case .cloudflare: cloudflareAliasHosts.union([cloudflareHost].compactMap { $0 })
+        case .funnel: Set([tailscaleFunnelHost].compactMap { $0 })
+        }
     }
 
-    /// The primary public host to advertise for icons and origins, preferring the main Cloudflare host over per-node aliases.
+    /// All active public hosts, on either route.
+    var publicHosts: Set<String> { publicHosts(on: .cloudflare).union(publicHosts(on: .funnel)) }
+
+    /// The primary public host to advertise for icons and origins, preferring the main Cloudflare host over earlier addresses.
     var preferredPublicHost: String? {
         cloudflareHost ?? tailscaleFunnelHost ?? cloudflareAliasHosts.sorted().first
     }
 
-    /// Whether a normalized host is one that Cloudflare Tunnel serves.
-    func isCloudflareHost(_ host: String) -> Bool {
-        host == cloudflareHost || cloudflareAliasHosts.contains(host)
-    }
-
-    /// The loopback port the shared public listener is listening on, if active.
-    var publicLoopbackPort: UInt16? { funnelListener?.port }
+    /// The loopback port that the Cloudflare tunnel leads to, if active.
+    var publicLoopbackPort: UInt16? { cloudflareRoute.listener?.port }
 
     /// Whether any public host is active, for tests.
     var hasFunnelHost: Bool { !publicHosts.isEmpty }
 
-    /// Answers a request that came through the shared public loopback listener (Tailscale Funnel or Cloudflare Tunnel).
+    /// Answers a request that came through a public route (Tailscale Funnel or Cloudflare Tunnel).
     ///
     /// The request is internet traffic, whatever its address says.
     /// The OAuth paths come first, because they are how an app gets a token,
     /// and they need none. Everything else needs an access token that isn't bound to a tailnet device,
     /// or an OAuth access token issued for this endpoint.
-    /// The `Host` and `Origin` must name an active public host for every path.
-    func respondPublic(to message: HTTPRequestMessage) async -> ServedResponse {
-        await servePublic(message).response
+    /// The `Host` and `Origin` must name a host that the route serves, for every path.
+    func respondPublic(to message: HTTPRequestMessage, on route: PublicRoute = .cloudflare) async -> ServedResponse {
+        await servePublic(message, route: route).response
     }
 
     /// The sender address that rate limits and denial cooldowns count, or `""` where it isn't known.
     ///
     /// Tailscale Funnel hides the sender, so every Funnel request shares one count.
     /// Cloudflare sets `CF-Connecting-IP` on every request that it forwards, so the header is
-    /// trusted only on the Cloudflare host, where Cloudflare replaces whatever the sender wrote.
-    /// Both routes share one loopback listener and only `Host` tells them apart, so while Funnel
-    /// is on, a Funnel sender could name the Cloudflare host and pick its own count. The header is
-    /// then ignored and every sender shares one count.
+    /// trusted only on the Cloudflare route, where Cloudflare replaces whatever the sender wrote.
     /// An IPv6 sender counts as its /64, because one subscriber holds a whole /64.
-    func senderAddress(of message: HTTPRequestMessage, matchedHost: String?) -> String {
-        guard tailscaleFunnelHost == nil, let matchedHost, isCloudflareHost(matchedHost),
+    func senderAddress(of message: HTTPRequestMessage, on route: PublicRoute) -> String {
+        guard route == .cloudflare,
             let value = message.header("CF-Connecting-IP")?.trimmingCharacters(in: .whitespaces)
         else { return "" }
         var v4 = in_addr()
@@ -1504,26 +1518,26 @@ actor RemoteAccessServer {
     /// Answers a public request, and says whether its caller presented a good token.
     private func servePublic(
         _ message: HTTPRequestMessage,
+        route: PublicRoute,
         on connection: UUID? = nil
     ) async -> (response: ServedResponse, authenticated: Bool) {
-        let hosts = publicHosts
+        let hosts = publicHosts(on: route)
         guard !hosts.isEmpty else { return (.mcp(Self.unavailableResponse), false) }
+        // Nothing is served, and no token is looked at, under a host that this route doesn't serve.
+        guard let requestHost = FunnelPolicy.matchedHost(in: message.header("Host"), allowedHosts: hosts) else {
+            return (.mcp(.error(statusCode: 421, .invalidRequest("Misdirected Request"))), false)
+        }
         let validator = FunnelPolicy.originValidator(hosts: hosts)
+        let state = routeState(route)
+        let remote = senderAddress(of: message, on: route)
 
         // Cloudflare says how the sender connected. Funnel serves only HTTPS and sends no such header.
-        if message.header("X-Forwarded-Proto") == "http",
-            let host = FunnelPolicy.matchedHost(in: message.header("Host"), allowedHosts: hosts), isCloudflareHost(host)
-        {
-            return (Self.plainHTTPResponse(to: message, host: host), false)
+        if route == .cloudflare, message.header("X-Forwarded-Proto") == "http" {
+            return (Self.plainHTTPResponse(to: message, host: requestHost), false)
         }
 
-        // The icon needs no token, but still needs a host that iMCP serves.
-        if PublicSite.handles(path: message.path) {
-            guard FunnelPolicy.matchedHost(in: message.header("Host"), allowedHosts: hosts) != nil else {
-                return (.mcp(.error(statusCode: 421, .invalidRequest("Misdirected Request"))), false)
-            }
-            if let site = PublicSite.response(for: message) { return (site, false) }
-        }
+        // The icon needs no token.
+        if let site = PublicSite.response(for: message) { return (site, false) }
         let request = MCP.HTTPRequest(
             method: message.method,
             headers: message.headers,
@@ -1540,11 +1554,7 @@ actor RemoteAccessServer {
         if NotesParagraphWebLinks.recordID(inPath: message.path) != nil {
             // Only the hub's own page may ask, so another site can't have a visitor's browser do it.
             if let rejection = validator.validate(request, context: context) { return (.mcp(rejection), false) }
-            let sender = senderAddress(
-                of: message,
-                matchedHost: FunnelPolicy.matchedHost(in: message.header("Host"), allowedHosts: hosts)
-            )
-            if let wait = paragraphLinks.admit(key: sender) {
+            if let wait = state.paragraphLinks.admit(key: remote) {
                 return (.raw(status: 429, headers: ["Retry-After": String(wait)], body: Data()), false)
             }
             return (
@@ -1575,41 +1585,31 @@ actor RemoteAccessServer {
             if let rejection = validator.validate(checked, context: context) {
                 return (.mcp(rejection), false)
             }
-            guard let requestHost = FunnelPolicy.matchedHost(in: message.header("Host"), allowedHosts: hosts) else {
-                return (.mcp(.error(statusCode: 421, .invalidRequest("Misdirected Request"))), false)
-            }
-            let remote = senderAddress(of: message, matchedHost: requestHost)
             return (
                 await oauthEndpoints.handle(
                     message,
                     host: requestHost,
                     remote: remote,
-                    allowsMetadataClients: !isCloudflareHost(requestHost)
+                    allowsMetadataClients: route == .funnel
                 ), false
             )
         }
 
-        let requestHost = FunnelPolicy.matchedHost(in: message.header("Host"), allowedHosts: hosts)
-        let challengeHost = requestHost ?? hosts.sorted().first!
-        let resource = requestHost.map(FunnelPolicy.publicURL(host:))
+        let resource = FunnelPolicy.publicURL(host: requestHost)
         let oauth = oauthEndpoints.authority
-        let remote = senderAddress(of: message, matchedHost: requestHost)
         // Another Mac may have issued this token seconds ago, so ask for its sign-ins before refusing it.
-        if let resource, let token = FunnelPolicy.bearerToken(in: message.header(HTTPHeaderName.authorization)),
+        if let token = FunnelPolicy.bearerToken(in: message.header(HTTPHeaderName.authorization)),
             token.hasPrefix(OAuthAuthority.accessPrefix),
             oauth.authenticate(accessToken: token, resource: resource) == nil,
-            failedAuth.withLimiter(key: remote, { $0.retryAfter(now: Date()) }) == nil
+            state.failedAuth.withLimiter(key: remote, { $0.retryAfter(now: Date()) }) == nil
         {
             await oauthEndpoints.syncPeers()
         }
-        let decision = failedAuth.withLimiter(key: remote) { limiter in
+        let decision = state.failedAuth.withLimiter(key: remote) { limiter in
             FunnelPolicy.authorize(
                 authorizationField: message.header(HTTPHeaderName.authorization),
                 lookup: tokenStore.token(secret:),
-                oauthLookup: { token in
-                    guard let resource else { return nil }
-                    return oauth.authenticate(accessToken: token, resource: resource)
-                },
+                oauthLookup: { oauth.authenticate(accessToken: $0, resource: resource) },
                 limiter: &limiter
             )
         }
@@ -1634,7 +1634,7 @@ actor RemoteAccessServer {
             return (
                 .mcp(
                     Self.publicUnauthorizedResponse(
-                        host: challengeHost,
+                        host: requestHost,
                         presentedToken: message.header(HTTPHeaderName.authorization) != nil
                     )
                 ), false
@@ -1661,7 +1661,7 @@ actor RemoteAccessServer {
                 ), false
             )
         }
-        connectionProved(connection)
+        connectionProved(connection, route: route)
         guard message.path == "/mcp" else {
             return (.mcp(.error(statusCode: 404, .invalidRequest("Not Found: The MCP endpoint is /mcp."))), true)
         }
@@ -2165,7 +2165,7 @@ actor RemoteAccessServer {
         )
         // A client that fetched another list last time, on an older build or under other settings,
         // is told to fetch it again. It is told on every new session until it does.
-        if let digest = await toolListDigest?(tokenID), fetchedToolLists[tokenID.uuidString] != digest {
+        if let digest = await toolListDigest?(tokenID), fetchedToolList(for: tokenID) != digest {
             sessions[sessionID]?.announcesToolList = true
         }
         tokenUsageHandler?()
@@ -2321,7 +2321,12 @@ actor RemoteAccessServer {
         FunnelPolicy.bearerToken(in: request.value(forHeader: HTTPHeaderName.authorization))
     }
 
-    /// The digest of the list each token or grant last fetched, keyed by its id.
+    /// The digest of the list that a token or grant last fetched, or `nil` if it isn't known.
+    private func fetchedToolList(for id: UUID) -> String? {
+        oauthEndpoints.authority.grant(id: id)?.toolListDigest ?? fetchedToolLists[id.uuidString]
+    }
+
+    /// The digests that ``toolListDefaults`` holds, keyed by the id of the token or grant.
     private var fetchedToolLists: [String: String] {
         toolListDefaults.dictionary(forKey: Self.fetchedToolListsKey) as? [String: String] ?? [:]
     }
@@ -2330,8 +2335,9 @@ actor RemoteAccessServer {
     /// The others may still use an older copy, which iMCP can't see.
     func outdatedToolLists() async -> Set<UUID> {
         var outdated: Set<UUID> = []
-        for (key, fetched) in fetchedToolLists {
-            guard let id = UUID(uuidString: key), let digest = await toolListDigest?(id) else { continue }
+        let noted = oauthEndpoints.authority.allGrants.filter { $0.toolListDigest != nil }.map(\.id)
+        for id in Set(fetchedToolLists.keys.compactMap(UUID.init(uuidString:))).union(noted) {
+            guard let fetched = fetchedToolList(for: id), let digest = await toolListDigest?(id) else { continue }
             if digest != fetched { outdated.insert(id) }
         }
         return outdated
@@ -2375,9 +2381,11 @@ actor RemoteAccessServer {
 
     /// Records the tool list that a token or grant has, so its sessions are not told again.
     private func toolListWasFetched(_ digest: String, by id: UUID) async {
-        var fetched = fetchedToolLists
-        fetched[id.uuidString] = digest
-        toolListDefaults.set(fetched, forKey: Self.fetchedToolListsKey)
+        if !oauthEndpoints.authority.noteToolList(digest: digest, grant: id) {
+            var fetched = fetchedToolLists
+            fetched[id.uuidString] = digest
+            toolListDefaults.set(fetched, forKey: Self.fetchedToolListsKey)
+        }
         log.notice("A remote client fetched the tool list")
         // The list can change again while the client gets this one.
         guard await toolListDigest?(id) == digest else { return }

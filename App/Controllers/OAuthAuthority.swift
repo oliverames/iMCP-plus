@@ -321,6 +321,10 @@ final class OAuthAuthority: @unchecked Sendable {
     /// The most grants that iMCP reads from a peer Mac's snapshot. Each client may hold a grant for each
     /// public address, so this is far more than a real snapshot holds.
     static let maximumPeerGrants = 500
+    /// The longest tool list digest that iMCP takes from a peer Mac, in bytes. Its own are shorter.
+    static let maximumToolListDigestLength = 128
+    /// How far ahead of this Mac's clock a peer's tool list note may be.
+    static let maximumToolListClockLead: TimeInterval = 60
     /// Retired refresh tokens that each grant remembers. A presented one ends the grant, and two Macs that share
     /// grants use them to tell which copy is further along; 64 covers days of hourly refreshes on one Mac.
     static let maximumRetiredRefreshTokens = 64
@@ -401,7 +405,8 @@ final class OAuthAuthority: @unchecked Sendable {
     private let refreshGrace: TimeInterval
     private let lastUsedSaveDelay: TimeInterval
     private let lock = NSLock()
-    /// Whether a grant's `lastUsedAt` changed in memory since the last save, and a save is scheduled for it.
+    /// Whether a grant's `lastUsedAt` or tool list note changed in memory since the last save, and a save is
+    /// scheduled for it.
     private var lastUsedSavePending = false
 
     private var grants: [OAuthGrant] = []
@@ -429,7 +434,7 @@ final class OAuthAuthority: @unchecked Sendable {
     private var accessChangeHandler: (@Sendable (Set<UUID>) -> Void)?
     /// Which services offer which tools, for a grant whose owner chose services.
     private var serviceTools = ServiceToolIndex.empty
-    private var tokenFailures = FailedAuthLimiter()
+    private var tokenFailures = KeyedAuthLimiter()
     /// Registrations from each known sender.
     private var registrations = KeyedAuthLimiter(maximumFailures: 20, window: 60, blockDuration: 60)
     /// Registrations without a sender address, which all share one smaller budget.
@@ -621,13 +626,13 @@ final class OAuthAuthority: @unchecked Sendable {
 
     // MARK: Limits
 
-    /// The seconds until failed token requests may try again, or `nil` if they may now.
-    func tokenRetryAfter() -> Int? {
-        lock.withLock { tokenFailures.retryAfter(now: now()) }
+    /// The seconds until failed token requests from `remote` may try again, or `nil` if they may now.
+    func tokenRetryAfter(remote: String) -> Int? {
+        lock.withLock { tokenFailures.retryAfter(key: remote, now: now()) }
     }
 
-    func recordTokenFailure() {
-        lock.withLock { tokenFailures.recordFailure(now: now()) }
+    func recordTokenFailure(remote: String) {
+        lock.withLock { tokenFailures.withLimiter(key: remote, now: now()) { $0.recordFailure(now: now()) } }
     }
 
     /// Counts a registration from `remote` and returns the seconds to wait if it made too many.
@@ -1190,6 +1195,23 @@ final class OAuthAuthority: @unchecked Sendable {
         if saved { notifyChange() }
     }
 
+    /// Notes which tool list the app has, for this Mac and the ones that share the grant.
+    /// The same list again only moves the time, so that the last fetch wins between two Macs.
+    /// Returns whether there is such a grant.
+    @discardableResult
+    func noteToolList(digest: String, grant id: UUID) -> Bool {
+        lock.withLock {
+            guard let index = grants.firstIndex(where: { $0.id == id }) else { return false }
+            // Later than the note that it replaces, even if that one came from a Mac whose clock is ahead.
+            let earliest = grants[index].toolListFetchedAt?.addingTimeInterval(0.001) ?? .distantPast
+            grants[index].toolListDigest = digest
+            grants[index].toolListFetchedAt = max(now(), earliest)
+            // Losing the note costs one more notice to the app, so it can wait for that save.
+            scheduleLastUsedSave()
+            return true
+        }
+    }
+
     func grant(id: UUID) -> OAuthGrant? {
         lock.withLock { suspended.contains(id) ? nil : grants.first { $0.id == id } }
     }
@@ -1283,7 +1305,7 @@ final class OAuthAuthority: @unchecked Sendable {
     /// ``maximumPeerGrants`` are read.
     @discardableResult
     func mergePeerSnapshot(_ snapshot: OAuthPeerSnapshot, publicResources: Set<String>) throws -> Bool {
-        let peerGrants = Self.screenedPeerGrants(snapshot.grants, publicResources: publicResources)
+        let peerGrants = Self.screenedPeerGrants(snapshot.grants, publicResources: publicResources, at: now())
         var accessChanged: Set<UUID> = []
         let changed: Bool = try lock.withLock {
             try loadIfNeeded()
@@ -1345,8 +1367,13 @@ final class OAuthAuthority: @unchecked Sendable {
     }
 
     /// The peer's grants that this Mac may take: only for one of its own public resources, with a clean client
-    /// name, and at most ``maximumPeerGrants`` of them.
-    static func screenedPeerGrants(_ grants: [OAuthGrant], publicResources: Set<String>) -> [OAuthGrant] {
+    /// name, and at most ``maximumPeerGrants`` of them. A tool list note that is incomplete, too long or dated
+    /// ahead is left out, and the grant is still taken.
+    static func screenedPeerGrants(
+        _ grants: [OAuthGrant],
+        publicResources: Set<String>,
+        at time: Date
+    ) -> [OAuthGrant] {
         if grants.count > maximumPeerGrants {
             log.notice("The peer sent \(grants.count) grants, so iMCP read only \(maximumPeerGrants)")
         }
@@ -1357,6 +1384,13 @@ final class OAuthAuthority: @unchecked Sendable {
             // A Mac that hasn't taken the rename move yet can send a grant whose custom tools
             // still carry former names; it arrives here after launch, so rename at this border.
             clean.permissions = clean.permissions.renamingTools()
+            let hasToolListNote =
+                clean.toolListDigest.map { $0.utf8.count <= maximumToolListDigestLength } ?? false
+                && clean.toolListFetchedAt.map { $0 <= time.addingTimeInterval(maximumToolListClockLead) } ?? false
+            if !hasToolListNote {
+                clean.toolListDigest = nil
+                clean.toolListFetchedAt = nil
+            }
             return clean
         }
     }
@@ -1396,12 +1430,27 @@ final class OAuthAuthority: @unchecked Sendable {
                 continue
             }
             takeLatestAccess(for: &result[index], ours: ours, theirs: theirs, services: services)
+            takeLatestToolList(for: &result[index], ours: ours, theirs: theirs)
         }
         return (result, forked)
     }
 
-    /// Two copies of one access choice can differ by the rounding of a date in JSON, but not by this much.
-    private static let sameAccessChoice: TimeInterval = 0.0005
+    /// Two copies of one date can differ by its rounding in JSON, but not by this much.
+    private static let dateRounding: TimeInterval = 0.0005
+
+    /// Gives the merged grant the newer note of the app's tool list, whichever copy won otherwise.
+    /// A copy without one says nothing, because an older iMCP drops it. With the same date, the digests decide,
+    /// so that both Macs choose alike, and ours stays when those are equal too, so that a rounded date doesn't go
+    /// back and forth.
+    private static func takeLatestToolList(for grant: inout OAuthGrant, ours: OAuthGrant, theirs: OAuthGrant) {
+        let lead =
+            (theirs.toolListFetchedAt ?? .distantPast).timeIntervalSince(ours.toolListFetchedAt ?? .distantPast)
+        let takesTheirs =
+            abs(lead) > dateRounding ? lead > 0 : (theirs.toolListDigest ?? "") > (ours.toolListDigest ?? "")
+        let latest = takesTheirs ? theirs : ours
+        grant.toolListDigest = latest.toolListDigest
+        grant.toolListFetchedAt = latest.toolListFetchedAt
+    }
 
     /// Gives the merged grant the owner's latest access choice, whichever Mac it was made on.
     ///
@@ -1416,7 +1465,7 @@ final class OAuthAuthority: @unchecked Sendable {
     ) {
         let lead =
             (theirs.accessChangedAt ?? .distantPast).timeIntervalSince(ours.accessChangedAt ?? .distantPast)
-        let isSameChoice = abs(lead) < sameAccessChoice
+        let isSameChoice = abs(lead) < dateRounding
         // `grant` is already the copy further along its token chain, which decides between equal choices.
         let latest = isSameChoice ? grant : (lead > 0 ? theirs : ours)
         grant.permissions = latest.permissions

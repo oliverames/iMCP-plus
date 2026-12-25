@@ -1,5 +1,4 @@
 import CryptoKit
-import EventKit
 import Foundation
 import MCP
 import Network
@@ -213,8 +212,8 @@ actor MobileService: MobileBackend {
     private let advertise: Bool
     private let pollInterval: Duration
     private let codeLifetime: TimeInterval
-    /// Whether macOS lets iMCP+ use Reminders on this Mac.
-    private let canReadReminders: @Sendable () -> Bool
+    /// Whether this Mac has the access that a domain's own tools need.
+    private let canAnswer: @Sendable (MobileDomain) async -> Bool
     private let isEnabled: @Sendable () -> Bool
     private var listener: NWListener?
     private var webSocketListener: NWListener?
@@ -246,6 +245,7 @@ actor MobileService: MobileBackend {
     /// - Parameters:
     ///   - builtIn: The pairing that this build carries. The app's own store uses the bootstrap's.
     ///   - codeLifetime: How long a pairing code works.
+    ///   - canAnswer: Whether this Mac has the access that a domain's own tools need.
     ///   - isEnabled: Whether a mobile service is on.
     ///     While none is, the Mac listens only for a pairing code.
     init(
@@ -260,9 +260,7 @@ actor MobileService: MobileBackend {
         advertise: Bool = true,
         pollInterval: Duration = .seconds(15),
         codeLifetime: TimeInterval = MobileService.pairingLifetime,
-        canReadReminders: @escaping @Sendable () -> Bool = {
-            EKEventStore.authorizationStatus(for: .reminder) == .fullAccess
-        },
+        canAnswer: @escaping @Sendable (MobileDomain) async -> Bool = { await MobileService.canThisMacAnswer($0) },
         isEnabled: @escaping @Sendable () -> Bool = { true }
     ) {
         self.cache = cache
@@ -276,12 +274,24 @@ actor MobileService: MobileBackend {
         self.advertise = advertise
         self.pollInterval = pollInterval
         self.codeLifetime = codeLifetime
-        self.canReadReminders = canReadReminders
+        self.canAnswer = canAnswer
         self.isEnabled = isEnabled
         let usesAppStore = pairings is MobileKeychainPairings && !MobileKeychain.isTesting
         self.builtIn = builtIn ?? (usesAppStore ? DevBootstrap.macPairing : nil)
         if let builtIn = self.builtIn {
             DevBootstrap.seedMacPairingIfNeeded(builtIn, in: pairings, defaults: defaults)
+        }
+    }
+
+    /// Whether macOS gives iMCP+ the access that this Mac's own tools for `domain` need. It never asks for access.
+    nonisolated static func canThisMacAnswer(_ domain: MobileDomain) async -> Bool {
+        switch domain {
+        case .contacts: return await ContactsService.shared.isActivated
+        case .location: return await LocationService.shared.isActivated
+        case .calendar: return await CalendarService.shared.isActivated
+        case .reminders: return await RemindersService.shared.isActivated
+        case .home: return await HomeService.shared.canAnswer()
+        default: return true
         }
     }
 
@@ -2004,11 +2014,13 @@ actor MobileService: MobileBackend {
         return rows.first?.payload
     }
 
-    /// Whether the synced server order puts the iOS app ahead of this Mac. With no order
-    /// or no hub identity here, the phone stays preferred as it was before ordering.
-    private func isPhonePreferredOverThisMac() -> Bool {
+    /// Whether the phone comes before this Mac for `domain`. The synced server order decides. With no order
+    /// or no hub identity here, this Mac comes first, and the phone stands in only where this Mac has no access.
+    private func isPhonePreferredOverThisMac(for domain: MobileDomain) async -> Bool {
         let order = defaults.stringArray(forKey: SyncedSettings.serverOrderKey) ?? []
-        guard !order.isEmpty, let node = HubIdentity.joined(defaults: defaults)?.node else { return true }
+        guard !order.isEmpty, let node = HubIdentity.joined(defaults: defaults)?.node else {
+            return await !canAnswer(domain)
+        }
         let iosRank = order.firstIndex(of: "ios") ?? order.count
         let selfRank = order.firstIndex(of: node) ?? Int.max
         return iosRank < selfRank
@@ -2023,33 +2035,39 @@ actor MobileService: MobileBackend {
     /// The phone doesn't know which calendars and lists are hidden or limited here,
     /// and it can't use the private Reminders fields that this Mac's tools offer. Without macOS access to
     /// Reminders those tools answer nothing here, so then the phone still can.
-    private func mustRunOnThisMac(_ domain: MobileDomain) -> Bool {
+    private func mustRunOnThisMac(_ domain: MobileDomain) async -> Bool {
         switch domain {
         case .calendar:
             return CalendarSelectionStore(defaults: defaults).selection.limitsAccess
         case .reminders:
             var store = CalendarSelectionStore.reminderLists
             store.defaults = defaults
-            return store.selection.limitsAccess
-                || (RemindersPrivate.isEnabled(defaults: defaults) && canReadReminders())
+            if store.selection.limitsAccess { return true }
+            guard RemindersPrivate.isEnabled(defaults: defaults) else { return false }
+            return await canAnswer(.reminders)
         default:
             return false
         }
     }
 
     /// The proxy for a tool the phone serves instead of this Mac, or nil when the Mac's own tool
-    /// should run: `mustRunOnThisMac`, the phone doesn't report the tool's domain on, or (except for a cached
-    /// location fix) the iPhone or iPad isn't connected.
+    /// should run: `mustRunOnThisMac`, the phone doesn't report the tool's domain on, this Mac comes first, or
+    /// (except for a cached location fix) the iPhone or iPad isn't connected.
+    /// The choice is made before the tool runs, so an error never sends a call to the other device.
     func routedTool(_ matched: Tool) async -> Tool? {
         guard MobileTools.isRouted(matched.name), let domain = MobileTools.domain(of: matched.name) else {
             return nil
         }
-        guard !mustRunOnThisMac(domain) else { return nil }
+        guard await !mustRunOnThisMac(domain) else { return nil }
         guard await phoneDomainEnabled(domain) else { return nil }
-        // The owner's server order decides between this Mac and the phone for the routed
-        // tools. location_current stays with the phone: its fix is where the person is,
+        // location_current stays with the phone: its fix is where the person is,
         // and this Mac's is not. A paused iOS source is never called live.
-        if matched.name != "location_current", !isPhonePreferredOverThisMac() { return nil }
+        if matched.name != "location_current" {
+            // Asking whether Home can answer may start iMCP Helper, so only a phone that could answer gets that far.
+            guard link != nil, !isPhoneSourcePaused(), await isPhonePreferredOverThisMac(for: domain) else {
+                return nil
+            }
+        }
         if link != nil, isPhoneSourcePaused() { return nil }
         if link != nil {
             return Tool(
@@ -2125,16 +2143,18 @@ actor MobileService: MobileBackend {
         )
     }
 
-    /// The mobile domains the connected phone reports on and this Mac would send it, for the hub's routing.
+    /// The mobile domains the connected phone reports on, without those that always run on this Mac,
+    /// for the hub's routing.
     /// Reads the cached status rather than performing a live phone RPC so a slow
     /// or offline phone can never stall the 10-second hub heartbeat.
     func liveDomains() async -> [String] {
         guard link != nil, let status = await cachedPhoneStatus() else { return [] }
-        return MobileDomain.allCases.filter {
-            status.objectValue?["services"]?.objectValue?[$0.rawValue]?.objectValue?["enabled"] == .bool(true)
-                && !mustRunOnThisMac($0)
+        var domains: [String] = []
+        for domain in MobileDomain.allCases
+        where status.objectValue?["services"]?.objectValue?[domain.rawValue]?.objectValue?["enabled"] == .bool(true) {
+            if await !mustRunOnThisMac(domain) { domains.append(domain.rawValue) }
         }
-        .map(\.rawValue)
+        return domains
     }
 
     // MARK: - Cache

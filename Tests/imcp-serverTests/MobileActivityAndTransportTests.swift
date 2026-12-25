@@ -973,3 +973,33 @@ final class MacEntityParsingTests: XCTestCase {
         XCTAssertFalse(MobileLink.isLocalHost("fe8::1"))
     }
 }
+
+final class MobileNetworkWatchTests: XCTestCase {
+    func testLosingTheConnectionsNetworkDialsAgainOnce() {
+        var watch = MobileNetworkWatch()
+        XCTAssertEqual(watch.networkChanged(to: ["en0"], isConnected: true, isDialing: false), .keep)
+        XCTAssertEqual(watch.networkChanged(to: ["en0", "pdp_ip0"], isConnected: true, isDialing: false), .keep)
+        XCTAssertEqual(watch.networkChanged(to: ["pdp_ip0"], isConnected: true, isDialing: false), .redial)
+        XCTAssertEqual(watch.networkChanged(to: ["pdp_ip0"], isConnected: true, isDialing: false), .keep)
+    }
+
+    func testABetterNetworkLeavesAWorkingConnectionAlone() {
+        var watch = MobileNetworkWatch()
+        XCTAssertEqual(watch.networkChanged(to: ["pdp_ip0"], isConnected: true, isDialing: false), .keep)
+        XCTAssertEqual(watch.networkChanged(to: ["en0", "pdp_ip0"], isConnected: true, isDialing: false), .keep)
+    }
+
+    func testANetworkThatComesBackReconnectsAtOnce() {
+        var watch = MobileNetworkWatch()
+        XCTAssertEqual(watch.networkChanged(to: ["en0"], isConnected: true, isDialing: false), .keep)
+        XCTAssertEqual(watch.networkChanged(to: [], isConnected: true, isDialing: false), .keep)
+        XCTAssertEqual(watch.networkChanged(to: [], isConnected: false, isDialing: false), .keep)
+        XCTAssertEqual(watch.networkChanged(to: ["en0"], isConnected: false, isDialing: false), .reconnect)
+    }
+
+    func testADialInProgressIsLeftAlone() {
+        var watch = MobileNetworkWatch()
+        XCTAssertEqual(watch.networkChanged(to: ["en0"], isConnected: false, isDialing: true), .keep)
+        XCTAssertEqual(watch.networkChanged(to: ["pdp_ip0"], isConnected: false, isDialing: true), .keep)
+    }
+}

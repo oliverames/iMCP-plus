@@ -921,6 +921,8 @@ final class OAuthTests: XCTestCase {
         }
         XCTAssertEqual(statuses.first, 400)
         XCTAssertEqual(statuses.last, 429)
+        let elsewhere = await endpoints.handle(bad, host: host, remote: "203.0.113.7")
+        XCTAssertEqual(elsewhere.statusCode, 400, "Each sender has its own count")
 
         let tokens = try exchange(authority, code: try issueCode(authority, client: client), client: client)
         let good = await endpoints.handle(

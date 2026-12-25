@@ -151,6 +151,60 @@ actor HomeService: Service, HomeBackend {
         }
     }
 
+    /// How long ``canAnswer()`` waits for a helper that isn't connected yet, and how long it then says no at once.
+    private static let answerCheckLimit: Duration = .seconds(3)
+    private static let answerCheckPause: Duration = .seconds(60)
+    private var answerCheckFailed: ContinuousClock.Instant?
+    private var answerCheck: Task<Void, Never>?
+    /// The check's own try to reach the helper, which a real call waits for instead of opening a second connection.
+    private var probing: Task<Void, Error>?
+
+    /// Whether this Mac's own Home tools can run now, connecting to the helper first if it is on.
+    /// It never registers the helper or asks for Home access. A phone may be waiting to answer instead, so a helper
+    /// that takes long counts as no, and the check goes on for the next call.
+    func canAnswer() async -> Bool {
+        if isActivated { return true }
+        if let answerCheckFailed, answerCheckFailed.duration(to: .now) < Self.answerCheckPause { return false }
+        let deadline = ContinuousClock.now + Self.answerCheckLimit
+        if answerCheck == nil {
+            answerCheck = Task {
+                await checkAnswer()
+                answerCheck = nil
+            }
+        }
+        while !isActivated, answerCheck != nil, !Task.isCancelled, ContinuousClock.now < deadline {
+            try? await Task.sleep(for: .milliseconds(50))
+        }
+        answerCheckFailed = isActivated ? nil : .now
+        return isActivated
+    }
+
+    private func checkAnswer() async {
+        do {
+            if connection == nil {
+                if let linking {
+                    try await linking.value
+                } else {
+                    let task = Task { try await self.probe() }
+                    probing = task
+                    defer { probing = nil }
+                    try await task.value
+                }
+            }
+            guard let link = connection else { return }
+            try await waitUntilReady(over: link)
+            isHomeKitReady = connection === link
+        } catch {
+            log.notice("Home can't answer on this Mac: \(error.localizedDescription, privacy: .public)")
+        }
+    }
+
+    /// Connects to a helper that is on, and leaves one that doesn't answer as it is.
+    private func probe() async throws {
+        guard await findLoadedAgent() else { throw HomeError("iMCP+ Helper is off.") }
+        try await connectToLoadedAgent(timeout: Self.loadedAgentTimeout)
+    }
+
     /// Turns Home on for the user. Returns false when macOS needs the user to allow the helper first,
     /// which `activate()` has already sent them to System Settings for.
     func activateAskingUser() async throws -> Bool {
@@ -427,6 +481,7 @@ actor HomeService: Service, HomeBackend {
 
     /// The connection to the helper, opened and checked without waiting for HomeKit.
     private func openLink() async throws -> NSXPCConnection {
+        if let probing { _ = try? await probing.value }
         if connection == nil {
             if let linking {
                 try await linking.value
@@ -446,6 +501,8 @@ actor HomeService: Service, HomeBackend {
         do {
             try await makeLinkOnce(timeout: Self.firstAnswerTimeout)
         } catch let error as SetupError where error.isFixedByRegisteringAgain {
+            // The person may have turned Home off meanwhile.
+            guard state() == .registered else { throw error }
             // launchd keeps the helper bound to the iMCP copy that registered it. After an install,
             // or a copy that went missing, it can start an old helper or fail to start one at all
             // (EX_CONFIG), until the helper is registered again. That used to be done by hand with

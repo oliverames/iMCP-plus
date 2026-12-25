@@ -1890,9 +1890,9 @@ HealthKit, AlarmKit, and device data (battery, Focus, motion activity, and locat
 so the Health, Alarms, and Device services get it from iMCP+ for iOS,
 an app in [`iOS`](/iOS/).
 Contacts, Location, Calendar, Reminders and Home work the same way when you turn them on in the iOS app:
-the Mac routes those calls to the phone instead of answering them itself,
-in the server order you set under Settings > Remote Access,
-and the on/off preferences sync between your Macs and the phone.
+the Macs and the phone answer those calls in the server order you set under Settings > Remote Access.
+Until you set one, the Mac answers first, and the phone answers for an app that the Mac has no access to.
+The on/off preferences sync between your Macs and the phone.
 Build and install it with your own Apple Developer account:
 
 ```console

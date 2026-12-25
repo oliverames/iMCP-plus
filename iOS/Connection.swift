@@ -188,8 +188,7 @@ final class PhoneConnection: ObservableObject {
     private var channel: (any MobileTransportChannel)?
     /// Watches for the network changing under an open connection, while the app is open.
     private var pathMonitor: NWPathMonitor?
-    /// The network in use when it was last seen working.
-    private var interface: String?
+    private var networkWatch = MobileNetworkWatch()
     private var leftForeground: ContinuousClock.Instant?
 
     private init() {
@@ -378,20 +377,18 @@ final class PhoneConnection: ObservableObject {
 
     /// Dials again when the network that the connection was using is gone, and at once when a network comes back.
     private func networkChanged(to names: [String]) {
-        guard pathMonitor != nil, let first = names.first else { return }
-        let lost = interface.map { !names.contains($0) } ?? false
-        if interface == nil || lost { interface = first }
-        if channel != nil {
-            if lost { redial() }
-        } else if dialTask == nil {
-            reconnectNow()
+        guard pathMonitor != nil else { return }
+        switch networkWatch.networkChanged(to: names, isConnected: channel != nil, isDialing: dialTask != nil) {
+        case .keep: break
+        case .redial: redial()
+        case .reconnect: reconnectNow()
         }
     }
 
     func stop() {
         pathMonitor?.cancel()
         pathMonitor = nil
-        interface = nil
+        networkWatch = MobileNetworkWatch()
         loop?.cancel()
         loop = nil
         dialTask?.cancel()

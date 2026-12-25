@@ -78,7 +78,7 @@ struct CloudflareTokenEntry: View {
                 .foregroundStyle(verdict.isValid ? Color.green : Color.red)
                 .fixedSize(horizontal: false, vertical: true)
             }
-            if case .failed(let reason) = cloudflare.state, verdict?.isValid == true {
+            if let reason = cloudflare.formError, verdict?.isValid == true {
                 Label(reason, systemImage: "exclamationmark.triangle.fill")
                     .font(.caption)
                     .foregroundStyle(.red)

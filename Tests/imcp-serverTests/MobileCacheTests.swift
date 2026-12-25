@@ -1,4 +1,5 @@
 import CryptoKit
+import ServiceManagement
 import XCTest
 import os
 
@@ -383,7 +384,8 @@ final class MobileServiceOfflineTests: XCTestCase {
             pairings: pairings,
             reconnectGrace: .milliseconds(50),
             advertise: false,
-            pollInterval: .seconds(60)
+            pollInterval: .seconds(60),
+            canAnswer: { _ in false }
         )
         let link = RoutedFakeLink(device: device)
         let attached = await service.attach(link)
@@ -402,7 +404,7 @@ final class MobileServiceOfflineTests: XCTestCase {
     private func makeRoutedService(
         defaults: UserDefaults,
         statusJSON: String = #"{"services":{"contacts":{"enabled":true},"location":{"enabled":true}}}"#,
-        canReadReminders: @escaping @Sendable () -> Bool = { true }
+        canAnswer: @escaping @Sendable (MobileDomain) async -> Bool = { _ in true }
     ) throws -> (MobileService, URL, RoutedFakeLink) {
         let directory = FileManager.default.temporaryDirectory
             .appendingPathComponent(UUID().uuidString, isDirectory: true)
@@ -421,7 +423,7 @@ final class MobileServiceOfflineTests: XCTestCase {
             reconnectGrace: .milliseconds(50),
             advertise: false,
             pollInterval: .seconds(60),
-            canReadReminders: canReadReminders
+            canAnswer: canAnswer
         )
         return (service, directory, RoutedFakeLink(device: device, statusJSON: statusJSON))
     }
@@ -509,11 +511,114 @@ final class MobileServiceOfflineTests: XCTestCase {
         await service.stop()
     }
 
+    /// With no order chosen, the phone stands in only for a domain that this Mac has no access to,
+    /// in a hub and outside one.
+    func testWithoutAnOrderThisMacComesFirstAndThePhoneStandsIn() async throws {
+        for isInHub in [true, false] {
+            let suiteName = "tests-\(UUID().uuidString)"
+            let defaults = TestDefaults.suite(named: suiteName)!
+            defer { defaults.removePersistentDomain(forName: suiteName) }
+            if isInHub {
+                defaults.set("test-mac", forKey: HubIdentity.DefaultsKey.ownNode)
+                defaults.set("example.com", forKey: HubIdentity.DefaultsKey.nodeDomain)
+            }
+            let answering = OSAllocatedUnfairLock<Set<MobileDomain>>(initialState: [.contacts, .location])
+            let asked = OSAllocatedUnfairLock<[MobileDomain]>(initialState: [])
+            let (service, directory, link) = try makeRoutedService(
+                defaults: defaults,
+                canAnswer: { domain in
+                    asked.withLock { $0.append(domain) }
+                    return answering.withLock { $0.contains(domain) }
+                }
+            )
+            defer { try? FileManager.default.removeItem(at: directory) }
+            let attached = await service.attach(link)
+            XCTAssertTrue(attached)
+            let contacts = try XCTUnwrap(
+                MobileTools.tools(for: .contacts, backend: service).first { $0.name == "contacts_search" }
+            )
+            let location = try XCTUnwrap(
+                MobileTools.tools(for: .location, backend: service).first { $0.name == "location_current" }
+            )
+            var routed = await service.routedTool(contacts)
+            XCTAssertNil(routed, "This Mac has access, so its own tool runs.")
+            routed = await service.routedTool(location)
+            XCTAssertNotNil(routed, "The person is where the phone is.")
+
+            answering.withLock { $0 = [.location] }
+            routed = await service.routedTool(contacts)
+            XCTAssertNotNil(routed, "Without access here, only the phone can answer.")
+
+            defaults.set(["ios"], forKey: MobileService.sourcePausedKey)
+            asked.withLock { $0 = [] }
+            routed = await service.routedTool(contacts)
+            XCTAssertNil(routed, "A paused phone is never called.")
+            XCTAssertEqual(asked.withLock { $0 }, [], "Nothing can stand in, so this Mac's access doesn't matter.")
+            await service.stop()
+        }
+    }
+
+    /// Choosing a device must not open System Settings or turn the helper on.
+    func testAskingWhetherHomeCanAnswerTurnsNothingOn() async throws {
+        let identifier = "com.example.imcp"
+        let bundle = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).app")
+        defer { try? FileManager.default.removeItem(at: bundle) }
+        let contents = HomeHelperLocator.embeddedHelperURL(in: bundle).appendingPathComponent("Contents")
+        try FileManager.default.createDirectory(at: contents, withIntermediateDirectories: true)
+        let info: [String: Any] = [
+            "CFBundleIdentifier": "\(identifier).helper", HomeHelperIdentity.markerKey: true,
+        ]
+        try PropertyListSerialization.data(fromPropertyList: info, format: .xml, options: 0)
+            .write(to: contents.appendingPathComponent("Info.plist"))
+        let plist = HomeHelperLocator.agentPlistURL(in: bundle, appBundleIdentifier: identifier)
+        try FileManager.default.createDirectory(
+            at: plist.deletingLastPathComponent(),
+            withIntermediateDirectories: true
+        )
+        try Data("<plist version=\"1.0\"><dict/></plist>".utf8).write(to: plist)
+
+        let cases: [(SMAppService.Status, HomeHelperLocator.State)] = [
+            (.requiresApproval, .needsApproval), (.notRegistered, .notRegistered),
+        ]
+        // A helper that takes long to say anything counts as no, and the next call doesn't wait for it.
+        let slow = HomeService(
+            bundleURL: bundle,
+            appBundleIdentifier: identifier,
+            agent: UntouchedHomeAgent(status: .notRegistered),
+            loadedAgentAnswers: {
+                try? await Task.sleep(for: .seconds(20))
+                return false
+            }
+        )
+        for limit in [Duration.seconds(10), .seconds(1)] {
+            let started = ContinuousClock.now
+            let answers = await slow.canAnswer()
+            XCTAssertFalse(answers)
+            XCTAssertLessThan(started.duration(to: .now), limit)
+        }
+        for (status, state) in cases {
+            let agent = UntouchedHomeAgent(status: status)
+            let service = HomeService(
+                bundleURL: bundle,
+                appBundleIdentifier: identifier,
+                agent: agent,
+                loadedAgentAnswers: { false }
+            )
+            XCTAssertEqual(service.state(), state)
+            let answers = await service.canAnswer()
+            XCTAssertFalse(answers)
+            XCTAssertEqual(agent.changes.withLock { $0 }, 0)
+        }
+    }
+
     /// The phone would save the alarm without its address and report success.
     func testAnEmailAlarmStaysOnThisMac() async throws {
         let suiteName = "tests-\(UUID().uuidString)"
         let defaults = TestDefaults.suite(named: suiteName)!
         defer { defaults.removePersistentDomain(forName: suiteName) }
+        defaults.set("test-mac", forKey: HubIdentity.DefaultsKey.ownNode)
+        defaults.set("example.com", forKey: HubIdentity.DefaultsKey.nodeDomain)
+        defaults.set(["ios", "test-mac"], forKey: SyncedSettings.serverOrderKey)
         let (service, directory, link) = try makeRoutedService(
             defaults: defaults,
             statusJSON: #"{"services":{"calendar":{"enabled":true}}}"#
@@ -542,11 +647,14 @@ final class MobileServiceOfflineTests: XCTestCase {
         let suiteName = "tests-\(UUID().uuidString)"
         let defaults = TestDefaults.suite(named: suiteName)!
         defer { defaults.removePersistentDomain(forName: suiteName) }
+        defaults.set("test-mac", forKey: HubIdentity.DefaultsKey.ownNode)
+        defaults.set("example.com", forKey: HubIdentity.DefaultsKey.nodeDomain)
+        defaults.set(["ios", "test-mac"], forKey: SyncedSettings.serverOrderKey)
         let canReadReminders = OSAllocatedUnfairLock(initialState: false)
         let (service, directory, link) = try makeRoutedService(
             defaults: defaults,
             statusJSON: #"{"services":{"calendar":{"enabled":true},"reminders":{"enabled":true}}}"#,
-            canReadReminders: { canReadReminders.withLock { $0 } }
+            canAnswer: { $0 != .reminders || canReadReminders.withLock { $0 } }
         )
         defer { try? FileManager.default.removeItem(at: directory) }
         let attached = await service.attach(link)
@@ -589,6 +697,18 @@ final class MobileServiceOfflineTests: XCTestCase {
         XCTAssertFalse(routed, "A hidden list must not be reachable through the phone.")
         await service.stop()
     }
+}
+
+/// A launch agent that counts what is asked of it and changes nothing.
+private final class UntouchedHomeAgent: HomeAgentControlling {
+    let status: SMAppService.Status
+    let changes = OSAllocatedUnfairLock(initialState: 0)
+
+    init(status: SMAppService.Status) { self.status = status }
+
+    func register() throws { changes.withLock { $0 += 1 } }
+    func unregister() async throws { changes.withLock { $0 += 1 } }
+    func openLoginItemsSettings() { changes.withLock { $0 += 1 } }
 }
 
 /// A phone connection for routed-tool tests: answers the status, sync and contacts calls the

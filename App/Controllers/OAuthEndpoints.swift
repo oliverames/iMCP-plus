@@ -197,7 +197,8 @@ final class OAuthEndpoints: @unchecked Sendable {
                     allowsMetadataClients: allowsMetadataClients
                 ) : methodNotAllowed("GET")
         case "/token":
-            return message.method == "POST" ? await token(message, host: host) : methodNotAllowed("POST")
+            return message.method == "POST"
+                ? await token(message, host: host, remote: remote) : methodNotAllowed("POST")
         default:
             return Self.json(404, ["error": "not_found"])
         }
@@ -477,7 +478,7 @@ final class OAuthEndpoints: @unchecked Sendable {
 
     // MARK: Token
 
-    private func token(_ message: HTTPRequestMessage, host: String) async -> ServedResponse {
+    private func token(_ message: HTTPRequestMessage, host: String, remote: String) async -> ServedResponse {
         var result: Result<OAuthTokens, OAuthError>
         if let form = Self.parseForm(String(decoding: message.body, as: UTF8.self)),
             message.header("Content-Type")?.lowercased().hasPrefix("application/x-www-form-urlencoded") == true
@@ -486,7 +487,7 @@ final class OAuthEndpoints: @unchecked Sendable {
             // Any of the owner's Macs can get the next request. One that just took over may not know a token that
             // another Mac replaced seconds ago, and refusing it signs the client out for good.
             if case .failure(let error) = result, error.code == "invalid_grant", form["grant_type"] == "refresh_token",
-                authority.tokenRetryAfter() == nil
+                authority.tokenRetryAfter(remote: remote) == nil
             {
                 await syncPeers()
                 result = exchange(form, host: host)
@@ -511,8 +512,8 @@ final class OAuthEndpoints: @unchecked Sendable {
         case .failure(let error):
             // A save that failed is iMCP's problem, so it doesn't count against the client.
             if error.status < 500 {
-                if let wait = authority.tokenRetryAfter() { return tooManyRequests(wait, json: true) }
-                authority.recordTokenFailure()
+                if let wait = authority.tokenRetryAfter(remote: remote) { return tooManyRequests(wait, json: true) }
+                authority.recordTokenFailure(remote: remote)
             }
             return Self.json(
                 error.status,
