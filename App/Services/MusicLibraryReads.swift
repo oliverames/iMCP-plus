@@ -8,7 +8,7 @@ extension MusicService {
         Tool(
             name: "music_playlists_list",
             description:
-                "List every playlist and folder in the user's Music library, including the ones inside folders, with each one's ID, kind (user, smart, folder or system), number of tracks, and parentID, the folder it is in. Pass an ID to music_playlist_tracks to read a playlist's tracks; music_folders_list shows the folders as a tree.",
+                "List every playlist and folder in the user's Music library, including the ones inside folders, with its kind (user, smart, folder or system) and parentID, the folder it is in. Pass an ID to music_playlist_tracks to read a playlist's tracks; music_folders_list shows the folders as a tree.",
             inputSchema: .object(properties: [:], additionalProperties: false),
             annotations: .init(title: "List Playlists", readOnlyHint: true, openWorldHint: false)
         ) { _ in
@@ -29,7 +29,7 @@ extension MusicService {
         Tool(
             name: "music_folders_list",
             description:
-                "List the user's playlist folders as a tree: each folder's ID and name, the playlists in it (ID, name, kind, track count) and the folders inside it. Playlists at the top level are under topLevelPlaylists.",
+                "List the user's playlist folders as a tree, with the playlists and folders in each one. Playlists at the top level are under topLevelPlaylists.",
             inputSchema: .object(properties: [:], additionalProperties: false),
             annotations: .init(title: "List Playlist Folders", readOnlyHint: true, openWorldHint: false)
         ) { _ in
@@ -39,7 +39,7 @@ extension MusicService {
         Tool(
             name: "music_playlist_tracks",
             description:
-                "Get the tracks of a playlist in the user's Music library, in playlist order, one page at a time. Each track has its ID, name, artist, album, duration, exact Apple Music catalogID, dateAdded (to the library, ISO 8601), contentRating (explicit or clean) and inLibrary (false for a song that is only in playlists). The result includes the playlist's total track count and nextOffset; pass nextOffset as offset to get the next page, until it is null.",
+                "Get the tracks of a playlist in the user's Music library, in playlist order, one page at a time. dateAdded is when a song was added to the library, and inLibrary is false for a song that is only in playlists. Pass nextOffset as offset to get the next page, until it is null.",
             inputSchema: .object(
                 properties: [
                     "id": .string(description: "The playlist's ID, from music_playlists_list"),
@@ -72,7 +72,7 @@ extension MusicService {
         Tool(
             name: "music_library_tracks",
             description:
-                "List the songs in the user's Music library, newest first, with filters. Each track has its ID, name, artist, album, genre, dateAdded (ISO 8601), exact Apple Music catalogID, contentRating (explicit, clean, or null), explicit (true or false), inLibrary, and playlists: the playlists the user filled that it is in (smart playlists are left out). Songs that are only in playlists are left out unless includePlaylistOnly is true. Text filters match any part, ignoring case. The result includes the number of matching songs and nextOffset; pass nextOffset as offset to get the next page, until it is null.",
+                "List the songs in the user's Music library, newest first, with filters. Each song's playlists are the ones the user filled that it is in; smart playlists are left out. Songs that are only in playlists are left out unless includePlaylistOnly is true. Text filters match any part, ignoring case. Pass nextOffset as offset to get the next page, until it is null.",
             inputSchema: .object(
                 properties: [
                     "addedAfter": .string(description: "Only songs added at or after this time, ISO 8601"),

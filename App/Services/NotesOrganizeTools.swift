@@ -62,23 +62,23 @@ enum NotesOrganizeTools {
     private static let accountValue: JSONSchema =
         .string(
             description:
-                "The name of the account that holds the folder, such as iCloud. Leave it out for the default account"
+                "The account that holds the folder, such as iCloud. Left out, the default account"
         )
     private static let idValue: JSONSchema =
         .string(
             description:
-                "The note's id: either its UUID (the identifier or @id that any Notes tool returns) or the Notes app's id such as x-coredata://…/ICNote/p12 (scriptIdentifier)"
+                "The note's UUID or x-coredata:// id"
         )
     private static let folderIDValue: JSONSchema =
         .integer(
             description:
-                "A folder to export, by its numeric folder id (its Z_PK in the Notes database), in place of ids or folder",
+                "A folder to export, by its numeric id (Z_PK in the Notes database), in place of ids or folder",
             minimum: 0
         )
     private static let changesNotice =
-        "Allowed only while iMCP+'s Notes settings allow changes."
+        "Needs Allow tools that make changes."
     private static let lossNotice =
-        "Setting a note's text through Notes' scripting interface drops what that interface can't carry: checklist state, native tags, tables, link previews, and attachments. So a note that has any of those, links, or inline objects, or is shared, goes through Notes' own editor instead (notes_edit's native path) while Private Notes features are on, and is refused while they are off. That path keeps everything it doesn't replace and refuses a change to a table or an attachment. A note with a password is refused."
+        "A note that is shared, or has a checklist, native tags, tables, links, link previews, attachments, or inline objects, is changed through Notes' own editor while Private Notes features are on, and is refused while they are off. That editor keeps everything it doesn't replace and refuses a change to a table or an attachment. A note with a password is refused."
 
     static func tools(
         isEnabled: @escaping @Sendable () -> Bool,
@@ -149,7 +149,7 @@ enum NotesOrganizeTools {
             Tool(
                 name: "notes_get",
                 description:
-                    "Read one note through the Notes app by its id (UUID or x-coredata:// id): title, folder, account, dates, plain text, and a contentHash of the text. Pass the contentHash back as expectedContentHash to the tools that change or delete a note, so that a write is refused if the note changed. Set includeHTML for the note's HTML. A note locked with a password has no text and no contentHash.",
+                    "Read one note through the Notes app: title, folder, account, dates, plain text, and a contentHash of the text. Pass that hash as expectedContentHash to a tool that changes or deletes the note, so that the write is refused if the note changed. A note locked with a password has no text and no contentHash.",
                 inputSchema: .object(
                     properties: [
                         "id": idValue,
@@ -175,7 +175,7 @@ enum NotesOrganizeTools {
             Tool(
                 name: "notes_list_recent",
                 description:
-                    "List the notes that changed most recently, newest first, with identifier (UUID), scriptIdentifier, title, folder, and modified date. Notes in Recently Deleted are left out. Scan one folder, or the whole account.",
+                    "List the notes that changed most recently, newest first, in one folder or the whole account. Notes in Recently Deleted are left out.",
                 inputSchema: .object(
                     properties: [
                         "limit": .integer(
@@ -185,7 +185,7 @@ enum NotesOrganizeTools {
                             maximum: NotesOrganizeInput.maximumListed
                         ),
                         "folder": .string(
-                            description: "A folder to list, written as Parent/Child. Leave it out for the whole account"
+                            description: "A folder to list, written as Parent/Child. Left out, the whole account"
                         ),
                         "account": accountValue,
                     ],
@@ -212,7 +212,7 @@ enum NotesOrganizeTools {
             Tool(
                 name: "notes_selected",
                 description:
-                    "List the notes that are selected in the Notes window, with identifier (UUID), scriptIdentifier, title, folder, and modified date.",
+                    "List the notes that are selected in the Notes window.",
                 inputSchema: .object(properties: [:], additionalProperties: false),
                 annotations: .init(title: "Get Selected Notes", readOnlyHint: true, openWorldHint: false)
             ) { _ in
@@ -228,7 +228,7 @@ enum NotesOrganizeTools {
             Tool(
                 name: "notes_folder_tree",
                 description:
-                    "List an account's folders as a tree, with each folder's identifier (UUID), scriptIdentifier, and how many notes it holds.",
+                    "List an account's folders as a tree, with how many notes each holds.",
                 inputSchema: .object(properties: ["account": accountValue], additionalProperties: false),
                 annotations: .init(title: "Get Note Folder Tree", readOnlyHint: true, openWorldHint: false)
             ) { arguments in
@@ -311,7 +311,7 @@ enum NotesOrganizeTools {
                     properties: [
                         "folder": .string(
                             description:
-                                "The folder, written as Parent/Child, or its UUID or x-coredata:// id from notes_folders"
+                                "The folder, as Parent/Child, or its UUID or x-coredata:// id from notes_folders"
                         ),
                         "account": accountValue,
                     ],
@@ -365,7 +365,7 @@ enum NotesOrganizeTools {
                     properties: [
                         "account": .string(
                             description:
-                                "The account's name, such as iCloud, as notes_accounts lists it. Leave it out for the default account"
+                                "The account's name from notes_accounts, such as iCloud. Left out, the default account"
                         )
                     ],
                     additionalProperties: false
@@ -391,13 +391,13 @@ enum NotesOrganizeTools {
             Tool(
                 name: "notes_show_attachment",
                 description:
-                    "Show one of a note's attachments in the Notes window and bring Notes to the front. List the attachment ids with notes_list_attachments.",
+                    "Show one of a note's attachments in the Notes window and bring Notes to the front.",
                 inputSchema: .object(
                     properties: [
                         "id": idValue,
                         "attachmentId": .string(
                             description:
-                                "The attachment's id: the x-coredata:// id from notes_list_attachments, or the UUID that notes_attachments reports as @id"
+                                "The attachment's x-coredata:// id from notes_list_attachments, or its UUID (@id) from notes_attachments"
                         ),
                     ],
                     required: ["id", "attachmentId"],
@@ -426,7 +426,7 @@ enum NotesOrganizeTools {
             Tool(
                 name: "notes_list_attachments",
                 description:
-                    "List a note's attachments through the Notes app, with id, name, content identifier, and URL.",
+                    "List a note's attachments through the Notes app, with their x-coredata:// ids, names, and URLs.",
                 inputSchema: .object(properties: ["id": idValue], required: ["id"], additionalProperties: false),
                 annotations: .init(title: "List Note Attachments", readOnlyHint: true, openWorldHint: false)
             ) { arguments in
@@ -470,7 +470,7 @@ enum NotesOrganizeTools {
             Tool(
                 name: "notes_markdown",
                 description:
-                    "Read one note as Markdown, converted from the HTML that the Notes app reports: headings, bold, italic, links, lists, and tables. Checklist state, native tags, and drawings aren't in that HTML; notes_read has them.",
+                    "Read one note as Markdown, converted from the HTML that the Notes app reports. Checklist state, native tags, and drawings aren't in that HTML; notes_read has them.",
                 inputSchema: .object(properties: ["id": idValue], required: ["id"], additionalProperties: false),
                 annotations: .init(title: "Get Note as Markdown", readOnlyHint: true, openWorldHint: false)
             ) { arguments in
@@ -488,7 +488,7 @@ enum NotesOrganizeTools {
             Tool(
                 name: "notes_export",
                 description:
-                    "Export notes as JSON, Markdown, or HTML, returned as text. Name the notes by id (UUID, x-coredata:// id, or numeric id), or give a folder or folderId to export its notes, newest first. Markdown notes start with front matter; JSON keeps each note's HTML and plain text. With template (a saved template's name, or standard-markdown), the export renders Markdown with that template, and format must be markdown or omitted: the result carries the template name and any rendering warnings. A templated body is built from each note's database record (its blocks, runs, tags, and attachment placement), with tables decoded to rows and drawings decoded to SVG assets; a drawing with no decoded strokes uses its fallback image with a drawing_raster_fallback warning, and a table or drawing with neither is omitted with a table_decode_failed or drawing_decode_failed warning, and an attachment with no readable file is omitted with a missing_asset warning naming it. A note whose record can't be read falls back to its scripting Markdown body. Without a template, each note is also written from its database record: JSON adds its blocks, tags, token runs, links, attachments (without file paths), checklistTotal, checklistDone, and hasDrawing to the scripting fields; Markdown keeps checklist state; HTML is rendered from the note's blocks, with checklist state, highlights, tables, link cards, and links limited to safe schemes. HTML returned as text holds no attachment files and names each one in notEmbeddedAttachments. A note whose record can't be read is written from what scripting reports and named in readThroughScripting.",
+                    "Export notes as JSON, Markdown, or HTML, returned as text. Name the notes in ids, or give folder or folderId to export a folder's notes, newest first. Markdown starts with front matter and keeps checklist state. JSON has each note's HTML, plain text, and structure. HTML returned as text holds no attachment files and names each one in notEmbeddedAttachments. With template, the export is Markdown made with that template, and format must be markdown or omitted; a table, drawing, or attachment that can't be read is left out with a warning. A note whose database record can't be read is written from what scripting reports, with less detail.",
                 inputSchema: .object(
                     properties: [
                         "format": .string(
@@ -497,7 +497,7 @@ enum NotesOrganizeTools {
                         ),
                         "template": .string(
                             description:
-                                "A saved Markdown export template's name, or standard-markdown, to render the export with; implies Markdown",
+                                "A saved Markdown export template's name, or standard-markdown. Implies Markdown",
                             minLength: 1,
                             maxLength: 64
                         ),
@@ -584,7 +584,7 @@ enum NotesOrganizeTools {
             Tool(
                 name: "notes_list_saved_searches",
                 description:
-                    "List the saved searches: named Boolean queries, in the Notes query syntax notes_fetch's structuredQuery takes. Save one with notes_save_saved_search and use its query with notes_fetch.",
+                    "List the saved searches: named Boolean queries to pass to notes_fetch as structuredQuery.",
                 inputSchema: .object(properties: [:], additionalProperties: false),
                 annotations: .init(title: "List Saved Searches", readOnlyHint: true, openWorldHint: false)
             ) { _ in
@@ -594,7 +594,7 @@ enum NotesOrganizeTools {
             Tool(
                 name: "notes_list_templates",
                 description:
-                    "List the saved Markdown export templates: named validated templates kept by iMCP+, in its Application Support folder. The built-in standard-markdown template is always available and is not listed. Read one with notes_template and save one with notes_save_template.",
+                    "List the saved Markdown export templates. The built-in standard-markdown is always available and is not listed.",
                 inputSchema: .object(properties: [:], additionalProperties: false),
                 annotations: .init(title: "List Templates", readOnlyHint: true, openWorldHint: false)
             ) { _ in
@@ -604,11 +604,11 @@ enum NotesOrganizeTools {
             Tool(
                 name: "notes_template",
                 description:
-                    "Read one Markdown export template as JSON: a saved template as stored, or the built-in standard-markdown fully expanded. Validates it on the way, so a stored template that no longer validates is refused rather than returned.",
+                    "Read one Markdown export template as JSON: a saved one as stored, or the built-in standard-markdown in full. A stored template that no longer validates is refused.",
                 inputSchema: .object(
                     properties: [
                         "name": .string(
-                            description: "The saved template's name, or standard-markdown for the built-in",
+                            description: "The saved template's name, or standard-markdown",
                             minLength: 1,
                             maxLength: 64
                         )
@@ -624,24 +624,24 @@ enum NotesOrganizeTools {
             Tool(
                 name: "notes_validate_template",
                 description:
-                    "Validate a Markdown export template without saving it: pass either a saved template's name (or standard-markdown) or the template itself as an object. The result carries the normalized template (the standard template with the overrides filled in) and its schema version; with preview, it also carries the Markdown the template makes of a sample note. A template is data only: rules name the Markdown each block becomes, with {{placeholder}} tokens from a fixed set, and an unknown placeholder, rule, or mode is refused with the paths that failed.",
+                    "Validate a Markdown export template without saving it, by name or as an object. The result has the normalized template, with the overrides filled in. A template is data only: rules name the Markdown each block becomes, with {{placeholder}} tokens from a fixed set, and an unknown placeholder, rule, or mode is refused with the paths that failed.",
                 inputSchema: .object(
                     properties: [
                         "name": .string(
                             description:
-                                "A saved template's name, or standard-markdown; give this or template, not both",
+                                "A saved template's name, or standard-markdown. Not with template",
                             minLength: 1,
                             maxLength: 64
                         ),
                         "template": .object(
                             description:
-                                "The template to validate, as an object (schemaVersion 1, optional rule overrides extending standard-markdown), instead of a saved name",
+                                "The template as an object: schemaVersion 1, with optional rule overrides extending standard-markdown",
                             properties: [:],
                             additionalProperties: true
                         ),
                         "preview": .boolean(
                             description:
-                                "Also render a built-in sample note with the template and return its Markdown as preview",
+                                "Also render a built-in sample note with the template",
                             default: false
                         ),
                     ],
@@ -683,7 +683,7 @@ enum NotesOrganizeTools {
     private static var templateDefinitionValue: JSONSchema {
         .object(
             description:
-                "A one-off template to render this export with, as the object notes_validate_template takes, instead of a saved one's name in template. It is validated first and not saved; implies Markdown",
+                "A one-off template, as the object notes_validate_template takes, instead of template. It is not saved. Implies Markdown",
             properties: [:],
             additionalProperties: true
         )
@@ -1046,7 +1046,7 @@ enum NotesOrganizeTools {
         let formatValue: JSONSchema =
             .string(
                 description:
-                    "How the text is written: plaintext shows it as written, and markdown converts it",
+                    "plaintext shows the text as written, and markdown converts it",
                 default: .string(NotesContentFormat.plaintext.rawValue),
                 enum: NotesContentFormat.allCases.map { .string($0.rawValue) }
             )
@@ -1080,7 +1080,7 @@ enum NotesOrganizeTools {
                             description:
                                 "The note's new contents, in the given format, up to \(NotesWriteInput.maximumBodyLength) characters"
                         ),
-                        "title": .string(description: "The note's new title. Leave it out to keep the current title"),
+                        "title": .string(description: "The note's new title. Left out, the current title stays"),
                         "format": formatValue,
                         "linkify": NotesWriteTools.linkifyValue,
                         "scopeGuard": scopeGuardValue,
@@ -1156,7 +1156,7 @@ enum NotesOrganizeTools {
             Tool(
                 name: "notes_append",
                 description:
-                    "Add text to the end of a note. Pass expectedContentHash to refuse the write when the note has changed since it was read; without it the write is unguarded, as passing unguarded: true also says, and that can't be combined with expectedContentHash. \(lossNotice) \(changesNotice)",
+                    "Add text to the end of a note. Pass expectedContentHash to refuse the write when the note has changed since it was read; without it the write is unguarded. \(lossNotice) \(changesNotice)",
                 inputSchema: .object(
                     properties: [
                         "id": idValue,
@@ -1168,7 +1168,7 @@ enum NotesOrganizeTools {
                         "expectedContentHash": hashValue,
                         "unguarded": .boolean(
                             description:
-                                "Write without the expectedContentHash check. Can't be combined with expectedContentHash",
+                                "Say that the write goes without the expectedContentHash check. Not with expectedContentHash",
                             default: false
                         ),
                         "linkify": NotesWriteTools.linkifyValue,
@@ -1249,34 +1249,34 @@ enum NotesOrganizeTools {
             Tool(
                 name: "notes_delete",
                 description:
-                    "Move a note to Recently Deleted in the Notes app, from which it can be restored for about 30 days. Nothing is erased for good: a note already in Recently Deleted is refused, and so is a shared note, or one in a shared folder (do that in Notes). It is refused unless expectedContentHash is the contentHash of the note's current text; only a note locked with a password, which has none, is deleted without it. With dryRun, nothing is deleted: the result says whether the note is shared and carries revisionBefore, and passing it back deletes the note only if it is still in the same folder with the same text and attachments (and is still in folderIdentifier, when given). Afterwards the note is looked for in Recently Deleted: verified is false, with a warning, when it wasn't seen there yet, because Notes can take minutes to save a delete; check the note with notes_get before deleting it again. When the note was copied into another one first, name that note so that the delete is refused unless it is still there: guardIdentifier (with ifGuardRevision from the dry run) also needs it unchanged and without attachments, and activeGuardIdentifier only needs it active and editable. Neither can tell whether the other note holds the copied text, so read it first. \(changesNotice)\(dryRunOnlyNotice)",
+                    "Move a note to Recently Deleted in the Notes app, from which it can be restored for about 30 days. A note already in Recently Deleted is refused, and so is a shared note, or one in a shared folder (do that in Notes). It is refused unless expectedContentHash is the contentHash of the note's current text; only a note locked with a password, which has none, is deleted without it. With dryRun, nothing is deleted and the result carries revisionBefore; passing that instead of the hash deletes the note only if it is still in the same folder with the same text and attachments. verified is false when the note wasn't seen in Recently Deleted yet, because Notes can take minutes to save a delete; check the note with notes_get before deleting it again. When the note was copied into another one first, name that note in guardIdentifier or activeGuardIdentifier, so that the delete is refused unless it is still there. Neither can tell whether the other note holds the copied text, so read it first. \(changesNotice)\(dryRunOnlyNotice)",
                 inputSchema: .object(
                     properties: [
                         "id": idValue,
                         "expectedContentHash": .string(
                             description:
-                                "The contentHash that notes_get returned for the note. Required unless the note is locked with a password, or revisionBefore is passed instead"
+                                "The contentHash from notes_get. Required unless the note is locked with a password, or revisionBefore is passed instead"
                         ),
                         "folderIdentifier": .string(
                             description:
-                                "The folder the note must still be in, as its UUID (@id) or x-coredata:// id from notes_folders; the delete is refused unless it is"
+                                "Refuse the delete unless the note is still in this folder (its @id or x-coredata:// id from notes_folders)"
                         ),
                         "dryRun": .boolean(
                             description:
-                                "Plan the delete without writing; the result carries revisionBefore for the real delete",
+                                "Plan the delete without writing; the result carries revisionBefore",
                             default: false
                         ),
                         "revisionBefore": .string(
                             description:
-                                "The revisionBefore a dryRun of this delete returned; the delete is refused unless the note still has that text"
+                                "The revisionBefore from a dry run of this delete"
                         ),
                         "guardIdentifier": .string(
                             description:
-                                "A different note that must stay active, editable, and unchanged for the delete to go ahead. The dry run returns its guardRevisionBefore. Needs Private Notes features"
+                                "A different note that must stay active, editable, unchanged, and without attachments for the delete to go ahead. The dry run returns its guardRevisionBefore. Needs Private Notes features"
                         ),
                         "ifGuardRevision": .string(
                             description:
-                                "The guardRevisionBefore that the dry run returned; required with guardIdentifier"
+                                "The guardRevisionBefore from the dry run. Required with guardIdentifier"
                         ),
                         "activeGuardIdentifier": .string(
                             description:
@@ -1398,31 +1398,31 @@ enum NotesOrganizeTools {
             Tool(
                 name: "notes_move",
                 description:
-                    "Move a note into a folder that exists. The note's ids can change when it moves to another account, so use the ids in the result. A shared note, a shared folder, Recently Deleted (use notes_delete), a smart folder, and a deleted folder are refused. The folder the note is in afterwards is read back: verified is false, with a warning, when it wasn't the target yet. A note in Recently Deleted that has attachments is taken out through Notes' own recover code (as notes_recover does, which needs Private Notes features), because Notes marks the attachments of a note that scripting moves out and removes them when it quits; that takes about 30 seconds and the destination must be in the note's own account. For any other note with attachments, their details are saved first (attachmentBackup) and checked afterwards, and an error says if one was lost. With dryRun, nothing moves: the result names destinationFolder, says whether the note is shared, and carries revisionBefore, and passing it back moves the note only if it is still in the same folder with the same text and the destination is the same. folderIdentifier additionally refuses unless the note is still in that folder. Without either, the move is unguarded, as passing unguarded: true also says; unguarded can't be combined with dryRun or revisionBefore. \(changesNotice)\(dryRunOnlyNotice)",
+                    "Move a note into a folder that exists. The note's ids can change when it moves to another account, so use the ids in the result. A shared note, a shared folder, Recently Deleted (use notes_delete), a smart folder, and a deleted folder are refused. verified is false when the note wasn't seen in the target folder yet. A note in Recently Deleted that has attachments is taken out as notes_recover does, so that they are kept: that needs Private Notes features, takes about 30 seconds, and the destination must be in the note's own account. For any other note with attachments, their details are saved first (attachmentBackup) and checked afterwards, and an error says if one was lost. With dryRun, nothing moves and the result carries revisionBefore; passing it back moves the note only if it is still in the same folder with the same text and the destination is the same. Without that or folderIdentifier, the move is unguarded. \(changesNotice)\(dryRunOnlyNotice)",
                 inputSchema: .object(
                     properties: [
                         "id": idValue,
                         "folder": .string(
                             description:
-                                "The destination folder, written as Parent/Child, or its UUID or x-coredata:// id from notes_folders"
+                                "The destination folder, as Parent/Child, or its UUID or x-coredata:// id from notes_folders"
                         ),
                         "account": accountValue,
                         "folderIdentifier": .string(
                             description:
-                                "The folder the note must still be in, as its UUID (@id) or x-coredata:// id from notes_folders; the move is refused unless it is"
+                                "Refuse the move unless the note is still in this folder (its @id or x-coredata:// id from notes_folders)"
                         ),
                         "dryRun": .boolean(
                             description:
-                                "Plan the move without writing; the result carries revisionBefore for the real move",
+                                "Plan the move without writing; the result carries revisionBefore",
                             default: false
                         ),
                         "revisionBefore": .string(
                             description:
-                                "The revisionBefore a dryRun of this move returned; the move is refused unless the note is unchanged since"
+                                "The revisionBefore from a dry run of this move"
                         ),
                         "unguarded": .boolean(
                             description:
-                                "Move without the dryRun/revisionBefore check. Can't be combined with dryRun or revisionBefore",
+                                "Say that the move goes without the revisionBefore check. Not with dryRun or revisionBefore",
                             default: false
                         ),
                         "scopeGuard": scopeGuardValue,
@@ -1564,7 +1564,7 @@ enum NotesOrganizeTools {
                     properties: [
                         "folder": .string(
                             description:
-                                "The folder, written as Parent/Child, or its @id (UUID, or a stored identifier such as DefaultFolder-CloudKit) or x-coredata:// id from notes_folders"
+                                "The folder, as Parent/Child, or its @id or x-coredata:// id from notes_folders"
                         ),
                         "newName": .string(
                             description:
@@ -1641,27 +1641,27 @@ enum NotesOrganizeTools {
             Tool(
                 name: "notes_batch_delete",
                 description:
-                    "Move up to \(NotesOrganizeInput.maximumBatch) notes to Recently Deleted, from which they can be restored for about 30 days. One call is guarded on its own: each note needs the contentHash of its current text in expectedContentHashes (a note locked with a password has none), and expectedFolders can also name the folder each note must still be in. A note named twice is refused, and so are a note already in Recently Deleted and a shared note. Each note has its own result, so one that is refused or changed since it was read doesn't stop the others; a failure whose outcome is unclear stops the batch, and the notes after it are reported as skipped. A note not yet seen in Recently Deleted afterwards has verified false and counts under unconfirmed; check it with notes_get before deleting it again. A dry run is optional, for when a person should see the plan first: with dryRun nothing is deleted, the result carries items, each with ifRevision and ifFolderIdentifier, and the notes that can't be deleted under errors; passing the items back deletes each note only if it is still in the same folder with the same text and attachments. \(changesNotice)\(dryRunOnlyNotice)",
+                    "Move up to \(NotesOrganizeInput.maximumBatch) notes to Recently Deleted, from which they can be restored for about 30 days. Each note needs the contentHash of its current text in expectedContentHashes, unless it is locked with a password. A note named twice, a note already in Recently Deleted, and a shared note are refused. Each note has its own result, so one that is refused doesn't stop the others; a failure whose outcome is unclear stops the batch, and the notes after it are reported as skipped. A note not yet seen in Recently Deleted afterwards has verified false; check it with notes_get before deleting it again. A dry run is optional, for when a person should see the plan first: with dryRun nothing is deleted and the result carries items; passing them back deletes each note only if it is still in the same folder with the same text and attachments. \(changesNotice)\(dryRunOnlyNotice)",
                 inputSchema: .object(
                     properties: [
                         "ids": .array(description: "The notes' UUIDs or x-coredata:// ids", items: .string()),
                         "expectedContentHashes": .object(
                             description:
-                                "The contentHash that notes_get returned for each note, keyed by the note's id as given in ids. Required for every note that isn't locked with a password",
+                                "Each note's contentHash from notes_get, keyed by its id as given in ids",
                             additionalProperties: .schema(.string())
                         ),
                         "expectedFolders": .object(
                             description:
-                                "The folder each note must still be in, keyed by the note's id as given in ids: the folder's identifier or scriptIdentifier, as notes_get reports it in folderIdentifier. A note that has left that folder is refused",
+                                "The folder each note must still be in, keyed by its id as given in ids: the folderIdentifier that notes_get reports. A note that has left that folder is refused",
                             additionalProperties: .schema(.string())
                         ),
                         "items": .array(
                             description:
-                                "The items a dryRun returned, unchanged: identifier, ifRevision, and ifFolderIdentifier for each note. Pass items or ids, not both",
+                                "The items a dryRun returned, unchanged. Pass items or ids, not both",
                             items: .object(
                                 properties: [
-                                    "identifier": .string(description: "The note's UUID"),
-                                    "ifRevision": .string(description: "The token the dry run returned for this note"),
+                                    "identifier": .string(),
+                                    "ifRevision": .string(description: "The token from the dry run"),
                                     "ifFolderIdentifier": .string(
                                         description: "The folder the note must still be in"
                                     ),
@@ -1672,7 +1672,7 @@ enum NotesOrganizeTools {
                         ),
                         "dryRun": .boolean(
                             description:
-                                "Plan the delete without writing; the result carries items for the real delete",
+                                "Plan the delete without writing; the result carries items",
                             default: false
                         ),
                         "scopeGuard": scopeGuardValue,
@@ -1828,32 +1828,32 @@ enum NotesOrganizeTools {
             Tool(
                 name: "notes_batch_move",
                 description:
-                    "Move up to \(NotesOrganizeInput.maximumBatch) notes into a folder that exists. A move can be undone by moving the note back, so one call is enough: pass ids, and to guard it in the same call add expectedFolders (the folder each note must still be in) or expectedContentHashes (the contentHash of each note's current text), keyed by note id. A note that no longer matches is refused and the others still move; a failure whose outcome is unclear stops the batch, and the notes after it are reported as skipped. A note named twice is refused, and so are a shared note, a shared folder, Recently Deleted (use notes_batch_delete), a smart folder, and a deleted folder. Each note has its own result, with verified false when it wasn't read back in the folder yet (counted under unconfirmed), and the result names the folder they went to in destinationFolder. A dry run is optional, for when a person should see the plan first: with dryRun nothing moves, the result carries destinationFolder, items, each with ifRevision and ifFolderIdentifier, and the notes that can't be moved under errors; passing the items back moves each note only if it still matches and the destination is the same. A note in Recently Deleted that has attachments is taken out through Notes' own recover code (see notes_recover; it needs Private Notes features, takes about 30 seconds per note, and the folder must be in the note's own account), because Notes loses the attachments of a note that scripting moves out. \(changesNotice)\(dryRunOnlyNotice)",
+                    "Move up to \(NotesOrganizeInput.maximumBatch) notes into a folder that exists. Pass ids, and to guard the move add expectedFolders or expectedContentHashes. A note that no longer matches is refused and the others still move; a failure whose outcome is unclear stops the batch, and the notes after it are reported as skipped. A note named twice, a shared note, a shared folder, Recently Deleted (use notes_batch_delete), a smart folder, and a deleted folder are refused. Each note has its own result, with verified false when it wasn't seen in the folder yet. A dry run is optional, for when a person should see the plan first: with dryRun nothing moves and the result carries items; passing them back moves each note only if it still matches and the destination is the same. A note in Recently Deleted that has attachments is taken out as notes_recover does, so that they are kept: that needs Private Notes features, takes about 30 seconds per note, and the folder must be in the note's own account. \(changesNotice)\(dryRunOnlyNotice)",
                 inputSchema: .object(
                     properties: [
                         "ids": .array(description: "The notes' UUIDs or x-coredata:// ids", items: .string()),
                         "folder": .string(
                             description:
-                                "The destination folder, written as Parent/Child, or its UUID or x-coredata:// id from notes_folders"
+                                "The destination folder, as Parent/Child, or its UUID or x-coredata:// id from notes_folders"
                         ),
                         "account": accountValue,
                         "expectedFolders": .object(
                             description:
-                                "The folder each note must still be in, keyed by the note's id as given in ids: the folder's identifier or scriptIdentifier, as notes_get reports it in folderIdentifier. A note that has left that folder is refused",
+                                "The folder each note must still be in, keyed by its id as given in ids: the folderIdentifier that notes_get reports. A note that has left that folder is refused",
                             additionalProperties: .schema(.string())
                         ),
                         "expectedContentHashes": .object(
                             description:
-                                "The contentHash that notes_get returned for each note, keyed by the note's id as given in ids. A note whose text has changed since is refused",
+                                "Each note's contentHash from notes_get, keyed by its id as given in ids. A note whose text has changed since is refused",
                             additionalProperties: .schema(.string())
                         ),
                         "items": .array(
                             description:
-                                "The items a dryRun returned, unchanged: identifier, ifRevision, and ifFolderIdentifier for each note. Pass items or ids, not both",
+                                "The items a dryRun returned, unchanged. Pass items or ids, not both",
                             items: .object(
                                 properties: [
-                                    "identifier": .string(description: "The note's UUID"),
-                                    "ifRevision": .string(description: "The token the dry run returned for this note"),
+                                    "identifier": .string(),
+                                    "ifRevision": .string(description: "The token from the dry run"),
                                     "ifFolderIdentifier": .string(
                                         description: "The folder the note must still be in"
                                     ),
@@ -1863,7 +1863,7 @@ enum NotesOrganizeTools {
                             )
                         ),
                         "dryRun": .boolean(
-                            description: "Plan the move without writing; the result carries items for the real move",
+                            description: "Plan the move without writing; the result carries items",
                             default: false
                         ),
                         "scopeGuard": scopeGuardValue,
@@ -2060,27 +2060,30 @@ enum NotesOrganizeTools {
             Tool(
                 name: "notes_add_attachment",
                 description:
-                    "Attach a file to the end of a note. Give the absolute path of a file, up to \(NotesAttachmentStaging.maximumPathBytes / 1024 / 1024) MB, inside the attachments folder (\(attachmentFolder.path)), or the file's contents as base64 with its name, up to \(NotesAttachmentStaging.maximumBytes / 1024 / 1024) MB. \(NotesAttachmentFolder.grantedRootsNotice) With dryRun, nothing is attached: the result reports the file's sha256 and size. folderIdentifier refuses unless the note is still in that folder. The result carries the saved copy's sha256 and size. \(changesNotice)\(dryRunOnlyNotice)",
+                    "Attach a file to the end of a note, by path or as base64. With dryRun, nothing is attached and the result reports the file's sha256 and size. \(changesNotice)\(dryRunOnlyNotice)",
                 inputSchema: .object(
                     properties: [
                         "id": idValue,
                         "path": .string(
                             description:
-                                "The absolute path of the file to attach, inside \(attachmentFolder.path) or a granted folder"
+                                "The absolute path of the file, up to \(NotesAttachmentStaging.maximumPathBytes / 1024 / 1024) MB, inside the attachments folder (\(attachmentFolder.path)). \(NotesAttachmentFolder.grantedRootsNotice)"
                         ),
-                        "base64": .string(description: "The file's contents, base64 encoded, in place of path"),
-                        "filename": .string(description: "The file's name, with its extension, for base64 contents"),
+                        "base64": .string(
+                            description:
+                                "Instead of path: the file's contents, base64 encoded, up to \(NotesAttachmentStaging.maximumBytes / 1024 / 1024) MB, with filename"
+                        ),
+                        "filename": .string(description: "The file's name, with its extension, for base64"),
                         "uti": .string(
                             description:
-                                "The attachment's type, such as public.png, instead of the one Notes infers from the file. Needs Private Notes features"
+                                "The attachment's type, such as public.png, instead of the one Notes infers. Needs Private Notes features"
                         ),
                         "folderIdentifier": .string(
                             description:
-                                "Refuse unless the note is still in this folder, by its @id or x-coredata:// id from notes_folders"
+                                "Refuse unless the note is still in this folder (its @id or x-coredata:// id from notes_folders). Not with scopeGuard"
                         ),
                         "scopeGuard": scopeGuardValue,
                         "dryRun": .boolean(
-                            description: "Validate and report sha256 and size without attaching anything",
+                            description: "Check the file without attaching anything",
                             default: false
                         ),
                     ],
@@ -2183,31 +2186,31 @@ enum NotesOrganizeTools {
             Tool(
                 name: "notes_save_attachment",
                 description:
-                    "Have the Notes app save one of a note's attachments to a new file inside the attachments folder (\(attachmentFolder.path)), or, with inDownloads, inside the person's real Downloads folder (\(downloadsGrant.expectedFolder.path)). Downloads writes go through the folder grant in iMCP+ Settings (Notes), and are refused while there is none; they never fall back to iMCP+'s own container. With inDownloads and no path, the attachment is named by identifier alone (identifier, or attachmentId): the note it belongs to is found in the Notes database, the file takes the attachment's sanitized name, and a name that is taken gets \" 2\", \" 3\", and so on instead of replacing anything. For that, pass identifier and leave out id and path. Otherwise give the note's id, the attachment's id, and an absolute path inside the chosen folder; paths outside that folder, and paths of files that already exist, are refused. List the attachment ids with notes_list_attachments. \(changesNotice)",
+                    "Save one of a note's attachments to a new file inside the attachments folder (\(attachmentFolder.path)), or, with inDownloads, inside the person's real Downloads folder (\(downloadsGrant.expectedFolder.path)). Downloads needs the folder grant in iMCP+ Settings (Notes), and is refused while there is none; it never falls back to iMCP+'s own container. Give id, attachmentId, and path. Or, with inDownloads, give identifier alone: the file takes the attachment's name, and a name that is taken gets \" 2\", \" 3\", and so on instead of replacing anything. Paths outside the chosen folder, and paths of files that already exist, are refused. \(changesNotice)",
                 inputSchema: .object(
                     properties: [
                         "id": idValue,
                         "attachmentId": .string(
                             description:
-                                "The attachment's id: the x-coredata:// id from notes_list_attachments, or the UUID that notes_attachments reports as @id. With inDownloads and no path, this alone names the attachment to save"
+                                "The attachment's x-coredata:// id from notes_list_attachments, or its UUID (@id) from notes_attachments"
                         ),
                         "identifier": .string(
                             description:
-                                "The attachment's identifier alone, for an inDownloads save with no path"
+                                "The attachment's identifier, for an inDownloads save without id and path"
                         ),
                         "attachmentIdentifier": .string(
-                            description: "The same attachment identifier as identifier"
+                            description: "The same as identifier"
                         ),
                         "attachment_identifier": .string(
-                            description: "The same attachment identifier as identifier"
+                            description: "The same as identifier"
                         ),
                         "path": .string(
                             description:
-                                "The absolute path of the new file to write, inside \(attachmentFolder.path), or inside \(downloadsGrant.expectedFolder.path) with inDownloads. Leave it out only with inDownloads, to save by identifier alone"
+                                "The absolute path of the new file, inside the chosen folder. Leave it out only with inDownloads and identifier"
                         ),
                         "inDownloads": .boolean(
                             description:
-                                "Write inside the person's real Downloads folder (\(downloadsGrant.expectedFolder.path)) instead of the attachments folder",
+                                "Save in the Downloads folder instead of the attachments folder",
                             default: false
                         ),
                     ],
@@ -2300,7 +2303,7 @@ enum NotesOrganizeTools {
             Tool(
                 name: "notes_export_to_downloads",
                 description:
-                    "Export notes to a new Markdown, HTML, or JSON file in the person's real Downloads folder (\(downloadsGrant.expectedFolder.path)), up to \(NotesExportLimits.maximumNotes) notes, and never replace a file: a name that is taken gets \" 2\", \" 3\", and so on. The write goes through the Downloads folder grant in iMCP+ Settings (Notes), and is refused while there is none; it never falls back to iMCP+'s own container. The file holds Markdown headed by each note's title, id, folder, and modified date, JSON as a format/count/notes envelope, and HTML with each note's attachment files embedded as data (a file that is missing or too large keeps its reference and is named in notEmbeddedAttachments), or, with embedAssets false, copied into a \"<file stem>.assets\" folder beside the page and listed in assets. Without a template, each note is written from its database record, as notes_export writes it: JSON with its structure, Markdown with checklist state, and HTML rendered from its blocks with checklist state, tables, link cards, drawings, gallery pages, and every attachment in its place. A note whose record can't be read is written from what scripting reports and named in readThroughScripting. With template (a saved template's name, or standard-markdown), the Markdown is rendered with that template instead: format must be markdown or omitted, the file keeps the usual title naming with a .md suffix, attachment files the template copies (assets mode copy, the default) are written beside it in the template's assets folder (\"<file stem>.assets\" by default), and the result carries the template name, the asset paths, and any rendering warnings. A templated body is built from each note's database record (its blocks, runs, tags, and attachment placement), with tables decoded to rows and drawings decoded to SVG asset files; a drawing with no decoded strokes uses its fallback image with a drawing_raster_fallback warning, and a table or drawing with neither is omitted with a table_decode_failed or drawing_decode_failed warning, and an attachment whose file this export could not read is omitted with a missing_asset warning naming it. A note whose record can't be read falls back to its scripting Markdown body, with its attachment files fetched as before. Name the notes by id (UUID, x-coredata:// id, or numeric id), or give a folder or folderId to export its notes, newest first. One note names the file for its title, several notes name it Notes Export, and a folder names it for the folder. \(changesNotice)",
+                    "Export up to \(NotesExportLimits.maximumNotes) notes to a new Markdown, HTML, or JSON file in the person's real Downloads folder (\(downloadsGrant.expectedFolder.path)), and never replace a file: a name that is taken gets \" 2\", \" 3\", and so on. The write needs the Downloads folder grant in iMCP+ Settings (Notes), and is refused while there is none; it never falls back to iMCP+'s own container. Name the notes in ids, or give folder or folderId to export a folder's notes, newest first. The file is named for the one note or the folder, or Notes Export for several notes. An attachment file that is missing or too large to embed in HTML is named in notEmbeddedAttachments. With template, the export is Markdown made with that template, format must be markdown or omitted, and the attachment files it copies go in its assets folder beside the file; a table, drawing, or attachment that can't be read is left out with a warning. A note whose database record can't be read is written from what scripting reports, with less detail. \(changesNotice)",
                 inputSchema: .object(
                     properties: [
                         "format": .string(
@@ -2309,14 +2312,14 @@ enum NotesOrganizeTools {
                         ),
                         "template": .string(
                             description:
-                                "A saved Markdown export template's name, or standard-markdown, to render the export with; implies Markdown",
+                                "A saved Markdown export template's name, or standard-markdown. Implies Markdown",
                             minLength: 1,
                             maxLength: 64
                         ),
                         "templateDefinition": templateDefinitionValue,
                         "embedAssets": .boolean(
                             description:
-                                "HTML only: embed attachment files in the page (the default), or set false to copy them into a \"<file stem>.assets\" folder beside it, linked by relative path, which has no size cap",
+                                "HTML only: embed attachment files in the page (the default). false copies them into a \"<file stem>.assets\" folder beside it, with no size cap",
                             default: true
                         ),
                         "ids": .array(
@@ -2490,7 +2493,7 @@ enum NotesOrganizeTools {
             Tool(
                 name: "notes_save_saved_search",
                 description:
-                    "Save a named Boolean search, in the Notes query syntax notes_fetch's structuredQuery takes, or update the saved search id names. The name and query are trimmed and must not be empty, and the query must parse. At most \(NotesSavedSearchStore.maximumCount) saved searches are kept. \(changesNotice)",
+                    "Save a named Boolean search, or update the saved search that id names. The query must parse. At most \(NotesSavedSearchStore.maximumCount) saved searches are kept. \(changesNotice)",
                 inputSchema: .object(
                     properties: [
                         "id": .string(
@@ -2498,7 +2501,11 @@ enum NotesOrganizeTools {
                             maxLength: 64
                         ),
                         "name": .string(description: "The saved search's name", minLength: 1, maxLength: 120),
-                        "query": .string(description: "The Boolean Notes query", minLength: 1, maxLength: 4096),
+                        "query": .string(
+                            description: "A Boolean query, as notes_fetch's structuredQuery takes it",
+                            minLength: 1,
+                            maxLength: 4096
+                        ),
                     ],
                     required: ["name", "query"],
                     additionalProperties: false
@@ -2522,10 +2529,14 @@ enum NotesOrganizeTools {
             Tool(
                 name: "notes_delete_saved_search",
                 description:
-                    "Delete one saved search, by the id notes_list_saved_searches reports. An id that names no saved search deletes nothing. \(changesNotice)",
+                    "Delete one saved search. An id that names no saved search deletes nothing. \(changesNotice)",
                 inputSchema: .object(
                     properties: [
-                        "id": .string(description: "The saved search to delete", minLength: 1, maxLength: 64)
+                        "id": .string(
+                            description: "The saved search's id from notes_list_saved_searches",
+                            minLength: 1,
+                            maxLength: 64
+                        )
                     ],
                     required: ["id"],
                     additionalProperties: false
@@ -2544,22 +2555,22 @@ enum NotesOrganizeTools {
             Tool(
                 name: "notes_save_template",
                 description:
-                    "Validate and save a Markdown export template under a lowercase slug name (a letter or digit, then letters, digits, - or _, at most 64 characters), as the object given — overrides extending standard-markdown are kept as given. Replacing a saved template needs force: true. The built-in standard-markdown cannot be saved over. At most 256 KiB, schema version 1. \(changesNotice)",
+                    "Validate and save a Markdown export template, at most 256 KiB. Replacing a saved template needs force: true. The built-in standard-markdown cannot be saved over. \(changesNotice)",
                 inputSchema: .object(
                     properties: [
                         "name": .string(
-                            description: "The template's slug name; standard-markdown is reserved for the built-in",
+                            description: "A lowercase slug: a letter or digit, then letters, digits, - or _",
                             minLength: 1,
                             maxLength: 64
                         ),
                         "template": .object(
                             description:
-                                "The template to save, as an object (schemaVersion 1, optional rule overrides extending standard-markdown)",
+                                "The template as an object: schemaVersion 1, with optional rule overrides extending standard-markdown",
                             properties: [:],
                             additionalProperties: true
                         ),
                         "force": .boolean(
-                            description: "Replace the saved template of this name instead of refusing",
+                            description: "Replace the saved template of this name",
                             default: false
                         ),
                     ],
@@ -2591,7 +2602,7 @@ enum NotesOrganizeTools {
             Tool(
                 name: "notes_delete_template",
                 description:
-                    "Delete one saved Markdown export template, by its slug name. The built-in standard-markdown cannot be deleted. \(changesNotice)",
+                    "Delete one saved Markdown export template. The built-in standard-markdown cannot be deleted. \(changesNotice)",
                 inputSchema: .object(
                     properties: [
                         "name": .string(
@@ -2622,14 +2633,14 @@ enum NotesOrganizeTools {
     /// notes_edit takes it, except that a guard of forbidden folders alone is enough.
     static let scopeGuardValue: JSONSchema = .object(
         description:
-            "Refuse the change unless the named notes and folders are where you expect, and unless no note being changed, and no destination folder, is inside a forbidden folder at any depth. It is checked in a fresh read of the Notes store just before Notes makes the change, which needs Private Notes features. A single-note tool needs the note in notes. A batch checks the whole guard before its first change and is refused as a whole when it doesn't hold; after that, a note the batch has already changed is no longer held to it",
+            "Refuse the change unless the named notes and folders are where you expect, and unless no note being changed, and no destination folder, is inside a forbidden folder at any depth. Checked just before the change; needs Private Notes features. A single-note tool needs the note in notes. A batch is refused as a whole when the guard doesn't hold before its first change; a note it has already changed is no longer held to it",
         properties: [
             "notes": .array(
-                description: "Notes that must each be in the folder given",
+                description: "Notes, by id or UUID, and the identifier of the folder each must be in",
                 items: .object(
                     properties: [
-                        "identifier": .string(description: "The note's id or UUID"),
-                        "expectedFolderIdentifier": .string(description: "The identifier of the folder it must be in"),
+                        "identifier": .string(),
+                        "expectedFolderIdentifier": .string(),
                     ],
                     required: ["identifier", "expectedFolderIdentifier"],
                     additionalProperties: false
@@ -2637,7 +2648,7 @@ enum NotesOrganizeTools {
             ),
             "folders": .array(description: "Folders that must still exist", items: .string()),
             "forbiddenFolderIdentifiers": .array(
-                description: "Folders that none of the notes, folders, and destinations may be in, at any depth",
+                description: "Folders that no note, folder, or destination may be in, at any depth",
                 items: .string()
             ),
         ],

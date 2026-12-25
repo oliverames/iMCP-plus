@@ -18,9 +18,7 @@ extension MessageService {
                 """
                 List attachments (photos, videos, audio, stickers, files), newest first, \
                 in one conversation (chatId), with people (participants), in a date range, or by kind. \
-                Each has its @id for messages_attachment_read, name, kind, encodingFormat, contentSize, \
-                and the message it came with (its @id, sender, createdAt, and conversation). \
-                Stickers say whether they are a Memoji, Genmoji, a sticker the person made, or an app's.
+                Each has its @id for messages_attachment_read and the message it came with.
                 """,
             inputSchema: .object(
                 properties: [
@@ -99,17 +97,15 @@ extension MessageService {
             name: "messages_export",
             description:
                 """
-                Export one conversation, oldest first, as Markdown or as JSON, \
-                with senders' names, replies, reactions, edits, unsent messages, effects, \
-                attachments (by name, type, and size), and group events. \
-                The export is returned as text; no file is written on this Mac. \
-                Narrow long conversations with start and end.
+                Export one conversation, oldest first, as Markdown or JSON text, \
+                with replies, reactions, edits, and group events. Attachments are named, not included. \
+                No file is written on this Mac. Narrow long conversations with start and end.
                 """,
             inputSchema: .object(
                 properties: [
                     "chatId": .string(description: "Conversation @id from messages_chats"),
                     "format": .string(
-                        description: "markdown (default) or json",
+                        description: "Default markdown",
                         default: "markdown",
                         enum: ["markdown", "json"]
                     ),
@@ -190,12 +186,9 @@ extension MessageService {
             name: "messages_tapback_types",
             description:
                 """
-                List the tapbacks (reactions) each service supports, as Apple documents them, \
-                with how many of each this Mac's Messages history holds per service, \
-                and what iMCP can send: text and files. \
-                iMCP can't send tapbacks, threaded replies, edits, or unsends, \
-                because Messages offers no scripting or programmatic way to do them \
-                and iMCP never drives the Messages window.
+                List the tapbacks (reactions) each service supports, with how many of each \
+                this Mac's Messages history holds, and what iMCP can send: text and files, not tapbacks, \
+                threaded replies, edits, or unsends.
                 """,
             inputSchema: .object(properties: [:], additionalProperties: false),
             annotations: .init(

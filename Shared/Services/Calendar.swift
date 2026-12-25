@@ -69,7 +69,7 @@ final class CalendarService: Service {
         Tool(
             name: "calendars_list",
             description:
-                "List the shared calendars. Pass identifier as calendarIdentifier to events_create or events_update to choose a calendar when two have the same title. writeAccess says what clients can change in the calendar now: all events (all), only events created by iMCP+ on this Mac (createdByIMCP), or nothing (readOnly). isEditable is true when writeAccess isn't readOnly, which means that events can be created in the calendar. Both account for the calendar provider, the person's setting for the calendar, and Calendar's \"Allow tools that make changes\" setting in iMCP+; while that setting is off, every calendar is readOnly.",
+                "List the shared calendars. When two have the same title, pass identifier as calendarIdentifier to events_create or events_update. writeAccess says what clients can change in the calendar now: all events (all), only events created by iMCP+ on this Mac (createdByIMCP), or nothing (readOnly). Events can be created in any calendar that isn't readOnly. While Calendar's \"Allow tools that make changes\" setting in iMCP+ is off, every calendar is readOnly.",
             inputSchema: .object(
                 properties: [:],
                 additionalProperties: false
@@ -114,36 +114,29 @@ final class CalendarService: Service {
 
         Tool(
             name: "events_fetch",
-            description: "Get events from the calendar with flexible filtering options",
+            description: "Get calendar events that match all the filters given",
             inputSchema: .object(
                 properties: [
                     "start": .string(
                         description:
-                            "Start date/time (defaults to now; if end is date-only and start is omitted, uses end's local midnight). If timezone is omitted, local time is assumed.",
+                            "Defaults to now, or to end's local midnight if end is date-only. Local time unless a time zone is given.",
                         format: .dateTime
                     ),
                     "end": .string(
                         description:
-                            "End date/time (defaults to one week from start; one day if start is date-only). If timezone is omitted, local time is assumed. A date-only value includes that whole day. At most 200 years after start.",
+                            "Defaults to one week from start, or one day if start is date-only. Local time unless a time zone is given; a date-only value includes that whole day. At most 200 years after start.",
                         format: .dateTime
                     ),
                     "calendars": .array(
-                        description:
-                            "Names of calendars to fetch from; if empty, fetches from all calendars",
+                        description: "Calendar names; if empty, fetches from all calendars",
                         items: .string(),
                     ),
-                    "query": .string(
-                        description: "Text to search for in event titles and locations"
-                    ),
+                    "query": .string(description: "Text to find in titles and locations"),
                     "includeAllDay": .boolean(
                         default: true
                     ),
-                    "status": .string(
-                        description: "Filter by event status",
-                        enum: ["none", "tentative", "confirmed", "canceled"]
-                    ),
+                    "status": .string(enum: ["none", "tentative", "confirmed", "canceled"]),
                     "availability": .string(
-                        description: "Filter by availability status",
                         enum: EKEventAvailability.allCases.map { .string($0.stringValue) }
                     ),
                     "hasAlarms": .boolean(),
@@ -293,43 +286,37 @@ final class CalendarService: Service {
         }
         Tool(
             name: "events_create",
-            description: "Create a new calendar event with specified properties",
+            description: "Create a calendar event",
             inputSchema: .object(
                 properties: [
                     "title": .string(),
                     "start": .string(
-                        description:
-                            "Start date/time for the event. If timezone is omitted, local time is assumed. Date-only uses local midnight.",
+                        description: "Local time unless a time zone is given; date-only uses local midnight",
                         format: .dateTime
                     ),
                     "end": .string(
-                        description:
-                            "End date/time for the event. If timezone is omitted, local time is assumed. Date-only uses local midnight.",
+                        description: "Read the same way as start",
                         format: .dateTime
                     ),
                     "calendar": .string(
                         description:
-                            "Title of the calendar to use. It must match exactly one shared calendar. If calendar and calendarIdentifier are both omitted, uses the default calendar."
+                            "Calendar title, which must match exactly one shared calendar. If calendar and calendarIdentifier are both omitted, uses the default calendar."
                     ),
                     "calendarIdentifier": .string(
                         description:
-                            "Identifier of the calendar to use, from calendars_list. Takes precedence over calendar; use it when two calendars have the same title."
+                            "Identifier from calendars_list, for when two calendars have the same title. Takes precedence over calendar."
                     ),
                     "location": .string(),
                     "notes": .string(),
-                    "url": .string(
-                        format: .uri
-                    ),
+                    "url": .string(format: .uri),
                     "isAllDay": .boolean(
                         default: false
                     ),
                     "availability": .string(
-                        description: "Availability status",
                         default: .string(EKEventAvailability.busy.stringValue),
                         enum: EKEventAvailability.allCases.map { .string($0.stringValue) }
                     ),
                     "alarms": .array(
-                        description: "Alarm configurations for the event",
                         items: .anyOf(
                             [
                                 // Relative alarm (minutes before event)
@@ -339,16 +326,13 @@ final class CalendarService: Service {
                                             const: "relative",
                                         ),
                                         "minutes": .integer(
-                                            description:
-                                                "Minutes before the event start (negative for after the event start)"
+                                            description: "Minutes before the event start; negative is after"
                                         ),
                                         "sound": .string(
-                                            description: "Sound name to play when alarm triggers",
                                             enum: Sound.allCases.map { .string($0.rawValue) }
                                         ),
                                         "emailAddress": .string(
-                                            description:
-                                                "Email address to send notification to. The user approves it on the Mac"
+                                            description: "Address to notify. The user approves it on the Mac"
                                         ),
                                     ],
                                     required: ["minutes"],
@@ -362,16 +346,14 @@ final class CalendarService: Service {
                                         ),
                                         "datetime": .string(
                                             description:
-                                                "Alarm date/time. If timezone is omitted, local time is assumed. Date-only uses local midnight.",
+                                                "Local time unless a time zone is given; date-only uses local midnight",
                                             format: .dateTime
                                         ),
                                         "sound": .string(
-                                            description: "Sound name to play when alarm triggers",
                                             enum: Sound.allCases.map { .string($0.rawValue) }
                                         ),
                                         "emailAddress": .string(
-                                            description:
-                                                "Email address to send notification to. The user approves it on the Mac"
+                                            description: "Address to notify. The user approves it on the Mac"
                                         ),
                                     ],
                                     required: ["type", "datetime"],
@@ -384,7 +366,6 @@ final class CalendarService: Service {
                                             const: "proximity",
                                         ),
                                         "proximity": .string(
-                                            description: "Proximity trigger type",
                                             default: "enter",
                                             enum: ["enter", "leave"]
                                         ),
@@ -398,16 +379,14 @@ final class CalendarService: Service {
                                             maximum: 180
                                         ),
                                         "radius": .number(
-                                            description: "Radius in meters. Omit to use the system default.",
+                                            description: "In meters; omit for the system default",
                                             minimum: 0
                                         ),
                                         "sound": .string(
-                                            description: "Sound name to play when alarm triggers",
                                             enum: Sound.allCases.map { .string($0.rawValue) }
                                         ),
                                         "emailAddress": .string(
-                                            description:
-                                                "Email address to send notification to. The user approves it on the Mac"
+                                            description: "Address to notify. The user approves it on the Mac"
                                         ),
                                     ],
                                     required: ["type", "locationTitle", "latitude", "longitude"],
@@ -422,9 +401,7 @@ final class CalendarService: Service {
                                 "Recurrence spec: daily, weekly, monthly, or yearly, then optionally an interval xN and details. Examples: \"weekly mon,wed,fri\", \"monthly 1,15\", \"monthly last-fri\", \"daily x2\". To set an end, pass an object."
                         ),
                         recurrenceRuleSchema(
-                            for: "event",
-                            description:
-                                "Recurrence rule for a repeating event, whose first occurrence is at start"
+                            description: "The rule as an object. The first occurrence is at start."
                         ),
                     ]),
                 ],
@@ -659,17 +636,16 @@ final class CalendarService: Service {
         Tool(
             name: "events_delete",
             description:
-                "Delete a calendar event by identifier. For a recurring event, pass the start date of the occurrence to delete.",
+                "Delete a calendar event",
             inputSchema: .object(
                 properties: [
-                    "identifier": .string(description: "The event identifier"),
+                    "identifier": .string(),
                     "start": .string(
                         description:
                             "Start date of the occurrence to delete (ISO 8601). Required for recurring events, since every occurrence shares the same identifier."
                     ),
                     "span": .string(
-                        description:
-                            "For recurring events: delete only this occurrence, or this and all future events",
+                        description: "For recurring events: only this occurrence, or this and all future events",
                         default: .string("thisEvent"),
                         enum: ["thisEvent", "futureEvents"]
                     ),
@@ -812,63 +788,54 @@ final class CalendarService: Service {
         Tool(
             name: "events_update",
             description:
-                "Update an existing calendar event. Omitted properties stay unchanged. To reschedule an event and preserve its duration, provide both start and end. Passing null clears title, location, notes, url, or alarms. For a recurring event, pass the start date of the occurrence to update.",
+                "Update a calendar event. Omitted properties stay unchanged. To reschedule an event and preserve its duration, provide both start and end. Passing null clears title, location, notes, url, or alarms.",
             inputSchema: .object(
                 properties: [
-                    "identifier": .string(description: "The event identifier"),
+                    "identifier": .string(),
                     "title": .anyOf([
                         .string(),
                         .null,
                     ]),
                     "start": .string(
-                        description:
-                            "New start date/time for the event. If timezone is omitted, local time is assumed. Date-only uses local midnight.",
+                        description: "Local time unless a time zone is given; date-only uses local midnight",
                         format: .dateTime
                     ),
                     "end": .string(
-                        description:
-                            "New end date/time for the event. If timezone is omitted, local time is assumed. Date-only uses local midnight.",
+                        description: "Read the same way as start",
                         format: .dateTime
                     ),
                     "occurrence": .string(
                         description:
-                            "Start date of the occurrence to update, since every occurrence of a recurring event shares the same identifier. Required for recurring events.",
+                            "Start date of the occurrence to update. Required for recurring events, since every occurrence shares the same identifier.",
                         format: .dateTime
                     ),
                     "calendar": .string(
                         description:
-                            "Title of the calendar to move the event to. It must match exactly one shared calendar."
+                            "Title of the calendar to move the event to, which must match exactly one shared calendar"
                     ),
                     "calendarIdentifier": .string(
                         description:
-                            "Identifier of the calendar to move the event to, from calendars_list. Takes precedence over calendar; use it when two calendars have the same title."
+                            "Identifier from calendars_list of the calendar to move the event to, for when two have the same title. Takes precedence over calendar."
                     ),
                     "location": .anyOf([
-                        .string(description: "Location text. Pass null to clear."),
+                        .string(),
                         .null,
                     ]),
                     "notes": .anyOf([
-                        .string(description: "Event notes. Pass null to clear."),
+                        .string(),
                         .null,
                     ]),
                     "url": .anyOf([
-                        .string(
-                            description: "URL attached to the event. Pass null to clear.",
-                            format: .uri
-                        ),
+                        .string(format: .uri),
                         .null,
                     ]),
-                    "isAllDay": .boolean(
-                        description: "Whether the event spans the whole day"
-                    ),
+                    "isAllDay": .boolean(),
                     "availability": .string(
-                        description: "Availability status",
                         enum: EKEventAvailability.allCases.map { .string($0.stringValue) }
                     ),
                     "alarms": .anyOf([
                         .array(
-                            description:
-                                "Alarm configurations for the event, replacing any existing alarms. Pass null to remove all alarms.",
+                            description: "Replaces any existing alarms. Pass null to remove all alarms.",
                             items: .anyOf([
                                 // Relative alarm (minutes before event)
                                 .object(
@@ -877,16 +844,13 @@ final class CalendarService: Service {
                                             const: "relative"
                                         ),
                                         "minutes": .integer(
-                                            description:
-                                                "Minutes before the event start (negative for after the event start)"
+                                            description: "Minutes before the event start; negative is after"
                                         ),
                                         "sound": .string(
-                                            description: "Sound name to play when alarm triggers",
                                             enum: Sound.allCases.map { .string($0.rawValue) }
                                         ),
                                         "emailAddress": .string(
-                                            description:
-                                                "Email address to send notification to. The user approves it on the Mac"
+                                            description: "Address to notify. The user approves it on the Mac"
                                         ),
                                     ],
                                     required: ["minutes"],
@@ -900,16 +864,14 @@ final class CalendarService: Service {
                                         ),
                                         "datetime": .string(
                                             description:
-                                                "Alarm date/time. If timezone is omitted, local time is assumed. Date-only uses local midnight.",
+                                                "Local time unless a time zone is given; date-only uses local midnight",
                                             format: .dateTime
                                         ),
                                         "sound": .string(
-                                            description: "Sound name to play when alarm triggers",
                                             enum: Sound.allCases.map { .string($0.rawValue) }
                                         ),
                                         "emailAddress": .string(
-                                            description:
-                                                "Email address to send notification to. The user approves it on the Mac"
+                                            description: "Address to notify. The user approves it on the Mac"
                                         ),
                                     ],
                                     required: ["type", "datetime"],
@@ -922,7 +884,6 @@ final class CalendarService: Service {
                                             const: "proximity"
                                         ),
                                         "proximity": .string(
-                                            description: "Proximity trigger type",
                                             default: "enter",
                                             enum: ["enter", "leave"]
                                         ),
@@ -936,16 +897,14 @@ final class CalendarService: Service {
                                             maximum: 180
                                         ),
                                         "radius": .number(
-                                            description: "Radius in meters. Omit to use the system default.",
+                                            description: "In meters; omit for the system default",
                                             minimum: 0
                                         ),
                                         "sound": .string(
-                                            description: "Sound name to play when alarm triggers",
                                             enum: Sound.allCases.map { .string($0.rawValue) }
                                         ),
                                         "emailAddress": .string(
-                                            description:
-                                                "Email address to send notification to. The user approves it on the Mac"
+                                            description: "Address to notify. The user approves it on the Mac"
                                         ),
                                     ],
                                     required: ["type", "locationTitle", "latitude", "longitude"],
@@ -956,8 +915,7 @@ final class CalendarService: Service {
                         .null,
                     ]),
                     "span": .string(
-                        description:
-                            "For recurring events: update only this occurrence, or this and all future events",
+                        description: "For recurring events: only this occurrence, or this and all future events",
                         default: .string("thisEvent"),
                         enum: ["thisEvent", "futureEvents"]
                     ),

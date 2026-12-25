@@ -7,7 +7,7 @@ import OSLog
 
 private let log = Logger.service("music")
 private let writesNote =
-    "Allowed only while \"Allow tools that make changes\" is on in iMCP+'s Music settings."
+    "Needs \"Allow tools that make changes\" on in iMCP+'s Music settings."
 
 private func iso(_ date: Date?) -> Value {
     date.map { .string(ISO8601DateFormatter().string(from: $0)) } ?? .null
@@ -18,7 +18,7 @@ extension MusicService {
         Tool(
             name: "music_playlist_create",
             description:
-                "Create an empty playlist in the user's Music library, at the top level or in a folder, with an optional description. It is made through Apple Music, so it is in the cloud library at once and can take catalog songs and be reordered right away. Music allows several playlists with the same name, so check music_playlists_list first to avoid a second one. \(MusicCreations.toolNote) \(writesNote)",
+                "Create an empty playlist in the user's Music library, at the top level or in a folder. It is in the cloud library at once, so it can take catalog songs and be reordered right away. Music allows several playlists with the same name, so check music_playlists_list first to avoid a second one. \(MusicCreations.toolNote) \(writesNote)",
             inputSchema: .object(
                 properties: [
                     "name": .string(
@@ -60,7 +60,7 @@ extension MusicService {
         Tool(
             name: "music_folder_create",
             description:
-                "Create a playlist folder in the user's Music library, at the top level or inside another folder. It is made through Apple Music, so it stays when the library syncs. Move playlists into it with music_playlist_move; rename it with music_playlist_update. \(MusicCreations.toolNote) \(writesNote)",
+                "Create a playlist folder in the user's Music library, at the top level or inside another folder. Move playlists into it with music_playlist_move; rename it with music_playlist_update. \(MusicCreations.toolNote) \(writesNote)",
             inputSchema: .object(
                 properties: [
                     "name": .string(description: "The folder's name"),
@@ -97,7 +97,7 @@ extension MusicService {
         Tool(
             name: "music_playlist_update",
             description:
-                "Rename a playlist or folder, or set or clear a playlist's description (up to \(MusicPlaylistWrites.maximumDescriptionLength) characters). Give name, description, or both. The result has the playlist's name, description and track count. \(writesNote)",
+                "Rename a playlist or folder, or set or clear a playlist's description (up to \(MusicPlaylistWrites.maximumDescriptionLength) characters). Give name, description, or both. \(writesNote)",
             inputSchema: .object(
                 properties: [
                     "id": .string(description: "The playlist's or folder's ID"),
@@ -138,7 +138,7 @@ extension MusicService {
         Tool(
             name: "music_playlist_move",
             description:
-                "Move playlists or folders into a folder, ones someone else made and the user added included, or a playlist out of its folder to the top level (folderID omitted or empty). Music can't move a playlist out of a folder in place, so that makes a copy at the top level with the same tracks, name and description, deletes the original once the copy holds every track, and reports the new ID; a shared playlist's link doesn't carry over. Because of that delete, moving to the top level requires confirm: true. Each playlist gets its own result. \(writesNote)",
+                "Move playlists or folders into a folder, including ones someone else made that the user added, or move a playlist out of its folder to the top level (folderID omitted or empty). Music can't move a playlist out of a folder in place, so that makes a copy at the top level with the same tracks, name and description, deletes the original once the copy holds every track, and reports the new ID; a shared playlist's link doesn't carry over. Because of that delete, moving to the top level requires confirm: true. \(writesNote)",
             inputSchema: .object(
                 properties: [
                     "ids": .array(
@@ -148,10 +148,10 @@ extension MusicService {
                         maxItems: 100
                     ),
                     "folderID": .string(
-                        description: "The folder to move them into; omit or leave empty for the top level"
+                        description: "The folder to move them into, from music_folders_list"
                     ),
                     "confirm": .boolean(
-                        description: "Must be true to move out of a folder, which deletes the original playlist"
+                        description: "Must be true to move out of a folder"
                     ),
                 ],
                 required: ["ids"],
@@ -178,31 +178,31 @@ extension MusicService {
         Tool(
             name: "music_playlist_add_tracks",
             description:
-                "Add tracks to a playlist that the user filled themselves. Adding to a playlist never adds a song to the library. trackIDs are tracks Music already has, in the library or only in playlists, from music_playlist_tracks or music_library_tracks; IDs Music doesn't have are reported in notFound. catalogIDs are Apple Music catalog songs from music_catalog_search: each is added to the playlist by its exact catalog ID, through Apple Music (this needs an Apple Music subscription with Sync Library on), in the order given, and stays out of the library unless it was already there. Each song's result has its status (added, pending or failed), trackID, and inLibrary; libraryChanged marks a song that Music put in the library anyway. Up to \(MusicCatalogAdd.inlineLimit) catalog songs are handled before the call answers, waiting up to \(Int(MusicCatalogAdd.inlineWait.components.seconds)) seconds for Music to show them. More (up to \(MusicPlaylistWrites.maximumTracks)) or background: true starts a job and answers at once with a jobID; call again with only jobID to read its status. A job is forgotten when iMCP+ restarts. The result has the playlist's trackCount. A song the playlist already has is added again when Music allows it, and reported as alreadyInPlaylist when it doesn't. A catalog song sent in the last few minutes that Music hasn't shown yet isn't sent twice: it is reported as pending with notSentAgain. Smart playlists, folders, and playlists that Music manages can't be changed. \(writesNote)",
+                "Add tracks to a playlist that the user filled themselves. Smart playlists, folders, and playlists that Music manages can't be changed. trackIDs are tracks Music already has; IDs it doesn't have are reported in notFound. catalogIDs are Apple Music catalog songs, added in the order given; they need an Apple Music subscription with Sync Library on. Adding to a playlist never adds a song to the library; libraryChanged marks a song that Music put there anyway. Up to \(MusicCatalogAdd.inlineLimit) catalog songs are handled before the call answers, waiting up to \(Int(MusicCatalogAdd.inlineWait.components.seconds)) seconds for Music to show them. More (up to \(MusicPlaylistWrites.maximumTracks)) or background: true starts a job and answers at once with a jobID; call again with only jobID to read its status. A job is forgotten when iMCP+ restarts. A song the playlist already has is added again when Music allows it, and reported as alreadyInPlaylist when it doesn't. A catalog song sent in the last few minutes that Music hasn't shown yet isn't sent twice: it is reported as pending with notSentAgain. \(writesNote)",
             inputSchema: .object(
                 properties: [
                     "id": .string(description: "The playlist's ID, from music_playlists_list"),
                     "trackIDs": .array(
                         description:
-                            "The persistent IDs of tracks Music has, from music_playlist_tracks or music_library_tracks. A catalog song ID given here is treated as one of catalogIDs",
+                            "Persistent IDs from music_playlist_tracks or music_library_tracks. A catalog song ID given here is treated as one of catalogIDs",
                         items: .string(),
                         minItems: 1,
                         maxItems: MusicPlaylistWrites.maximumTracks
                     ),
                     "catalogIDs": .array(
                         description:
-                            "The IDs of Apple Music catalog songs, from music_catalog_search results of type song. Give trackIDs, catalogIDs, or both",
+                            "IDs from music_catalog_search results of type song. Give trackIDs, catalogIDs, or both",
                         items: .string(),
                         minItems: 1,
                         maxItems: MusicPlaylistWrites.maximumTracks
                     ),
                     "background": .boolean(
                         description:
-                            "Answer at once with a jobID and add the catalog songs in the background. On by default above \(MusicCatalogAdd.inlineLimit) catalog songs"
+                            "Add the catalog songs in the background. On by default above \(MusicCatalogAdd.inlineLimit) catalog songs"
                     ),
                     "jobID": .string(
                         description:
-                            "Read the status of a job this tool started. Pass it alone, with no songs; nothing is added. A client that can only send id may pass the job's ID there"
+                            "The job to read. Pass it alone, with no songs; nothing is added. A client that can only send id may pass the job's ID there"
                     ),
                 ],
                 required: [],
@@ -232,13 +232,13 @@ extension MusicService {
         Tool(
             name: "music_playlist_remove_tracks",
             description:
-                "Remove tracks from a playlist that the user filled themselves, by track ID, as music_playlist_tracks lists them for that playlist. It removes every copy of each track from the playlist and never changes whether a song is in the library; a song that is only in this playlist is gone from Music once it is removed. IDs that aren't in the playlist are reported in notFound. The result has the playlist's trackCount. Smart playlists, folders, and playlists that Music manages can't be changed. \(writesNote)",
+                "Remove tracks from a playlist that the user filled themselves. Smart playlists, folders, and playlists that Music manages can't be changed. It removes every copy of each track from the playlist and never changes whether a song is in the library; a song that is only in this playlist is gone from Music once it is removed. IDs that aren't in the playlist are reported in notFound. \(writesNote)",
             inputSchema: .object(
                 properties: [
                     "id": .string(description: "The playlist's ID, from music_playlists_list"),
                     "trackIDs": .array(
                         description:
-                            "The persistent IDs of the tracks to remove, from music_playlist_tracks of this playlist",
+                            "The persistent IDs of the tracks, from music_playlist_tracks of this playlist",
                         items: .string(),
                         minItems: 1,
                         maxItems: MusicPlaylistWrites.maximumTracks
@@ -266,7 +266,7 @@ extension MusicService {
         Tool(
             name: "music_playlist_replace_track",
             description:
-                "Replace one track of a playlist with another, in the same position: a catalog song by its exact catalog ID, or a track Music already has. Give the track to replace by trackID, and position (1-based) as well if it is in the playlist more than once. The library is left as it was. Music has no way to put a track at a position, so the tracks after it are copied back in order, and Music records them as added to the playlist now. When Music is slow to show a catalog song, the result says pending and iMCP+ finishes the swap when the song arrives. The result has the new trackID, inLibrary, and the playlist's trackCount. \(writesNote)",
+                "Replace one track of a playlist with another, in the same position: a catalog song (catalogID) or a track Music already has (newTrackID). Give position as well as trackID if the track is in the playlist more than once. The library is left as it was. The tracks after it are copied back in order, and Music records them as added to the playlist now. When Music is slow to show a catalog song, the result says pending and iMCP+ finishes the swap when the song arrives. \(writesNote)",
             inputSchema: .object(
                 properties: [
                     "id": .string(description: "The playlist's ID"),
@@ -293,12 +293,13 @@ extension MusicService {
         Tool(
             name: "music_playlist_reorder",
             description:
-                "Put a playlist's tracks in a new order: give trackIDs, every track of the playlist in the order wanted (a track that appears twice is listed twice), or sortBy. Tracks before the first one that moves stay put; the rest are copied back in the new order, and Music records them as added to the playlist now. The library is left as it was. The result has the playlist's trackCount. \(writesNote)",
+                "Put a playlist's tracks in a new order: give trackIDs or sortBy. Tracks before the first one that moves stay put; the rest are copied back in the new order, and Music records them as added to the playlist now. The library is left as it was. \(writesNote)",
             inputSchema: .object(
                 properties: [
                     "id": .string(description: "The playlist's ID"),
                     "trackIDs": .array(
-                        description: "Every track ID of the playlist, in the new order",
+                        description:
+                            "Every track ID of the playlist, in the new order. A track that appears twice is listed twice",
                         items: .string(),
                         minItems: 1
                     ),
@@ -324,12 +325,12 @@ extension MusicService {
         Tool(
             name: "music_playlist_remove_duplicates",
             description:
-                "Remove the later copies of tracks that appear more than once in a playlist, keeping the first. With sameCatalogSong (on by default), two different tracks of the same catalog song count as copies. The library is left as it was. The result lists each copy removed, with its position, and the playlist's trackCount. \(writesNote)",
+                "Remove the later copies of tracks that appear more than once in a playlist, keeping the first. The library is left as it was. \(writesNote)",
             inputSchema: .object(
                 properties: [
                     "id": .string(description: "The playlist's ID"),
                     "sameCatalogSong": .boolean(
-                        description: "Also treat different tracks with the same catalog ID as copies",
+                        description: "Also treat different tracks of the same catalog song as copies",
                         default: true
                     ),
                 ],
@@ -349,7 +350,7 @@ extension MusicService {
         Tool(
             name: "music_playlist_delete",
             description:
-                "Delete a playlist, or an empty folder. Requires confirm: true. Songs in the library stay there; a song that was only in this playlist is gone from Music, and the result lists those under tracksGoneFromMusic. Smart playlists, folders with playlists in them, and playlists that Music manages can't be deleted. \(writesNote)",
+                "Delete a playlist, or an empty folder. Requires confirm: true. Songs in the library stay there; a song that was only in this playlist is gone from Music, and is listed under tracksGoneFromMusic. Smart playlists, folders with playlists in them, and playlists that Music manages can't be deleted. \(writesNote)",
             inputSchema: .object(
                 properties: [
                     "id": .string(description: "The playlist's or empty folder's ID"),
@@ -372,11 +373,11 @@ extension MusicService {
         Tool(
             name: "music_library_remove",
             description:
-                "Remove songs from the user's library, by trackIDs from music_library_tracks or by the date they were added (addedAfter, addedBefore). Removing a song from the library leaves it in its playlists. Run it first with dryRun: true, which changes nothing and lists what would go, how many are in playlists the user filled, and the songs on no playlist (often the user's own adds, kept when onlyInPlaylists is on). Show the user that count, then apply with only confirm: true and the dry run's dryRunToken, which removes exactly the songs it listed (up to \(MusicLibraryRemoval.maximumTracks); moreMatched counts the rest, which need another dry run). A token works once, for \(MusicLibraryRemoval.Tokens.lifetimeMinutes) minutes, and the call refuses if any of those songs changed since. onlyInPlaylists (on by default when selecting by date) keeps every song that isn't in one of the user's playlists. The result reports, for each song, every playlist it was in and whether it is still there, with each playlist's trackCount. \(writesNote)",
+                "Remove songs from the user's library, by trackIDs or by the date they were added (addedAfter, addedBefore). They stay in their playlists. Run it first with dryRun: true, which changes nothing and lists what would go, how many are in playlists the user filled, and the songs on no playlist (often the user's own adds). Show the user that count, then apply with only confirm: true and the dry run's dryRunToken, which removes exactly the songs it listed (up to \(MusicLibraryRemoval.maximumTracks); moreMatched counts the rest, which need another dry run). A token works once, for \(MusicLibraryRemoval.Tokens.lifetimeMinutes) minutes, and the call refuses if any of those songs changed since. \(writesNote)",
             inputSchema: .object(
                 properties: [
                     "trackIDs": .array(
-                        description: "The library tracks to remove",
+                        description: "The library tracks to remove, from music_library_tracks",
                         items: .string(),
                         minItems: 1,
                         maxItems: MusicPlaylistWrites.maximumTracks
@@ -385,12 +386,12 @@ extension MusicService {
                     "addedBefore": .string(description: "Select songs added before this time, ISO 8601"),
                     "onlyInPlaylists": .boolean(
                         description:
-                            "Remove only songs that are in at least one playlist the user filled. On by default when selecting by date"
+                            "Keep every song that isn't in at least one playlist the user filled. On by default when selecting by date"
                     ),
                     "dryRun": .boolean(description: "List what would be removed and change nothing", default: false),
                     "dryRunToken": .string(
                         description:
-                            "The token the dry run returned. Required to remove anything; pass no selection with it"
+                            "The dry run's token, required to remove anything. Pass no selection with it"
                     ),
                     "confirm": .boolean(description: "Must be true to remove anything"),
                 ],

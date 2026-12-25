@@ -93,7 +93,7 @@ final class SafariService: NSObject, Service {
             Tool(
                 name: "safari_tabs_list",
                 description:
-                    "List the tabs open in Safari on this Mac, window by window, front window first, with each tab's title, address, position, and whether it is its window's current tab. Safari's scripting interface doesn't say which windows use Private Browsing, so private windows can't be told apart. Safari must be open; iMCP+ doesn't start it. Pass windowID, tabIndex, and url to safari_close_tab to close a tab.",
+                    "List the tabs open in Safari on this Mac, window by window, front window first. Private windows can't be told apart from others. Safari must be open; iMCP+ doesn't start it. Pass windowID, tabIndex, and url to safari_close_tab to close a tab.",
                 inputSchema: .object(properties: [:], additionalProperties: false),
                 annotations: .init(
                     title: "List Open Safari Tabs",
@@ -107,7 +107,7 @@ final class SafariService: NSObject, Service {
             Tool(
                 name: "safari_cloud_tabs",
                 description:
-                    "List the tabs that Safari has open on the person's other devices, from iCloud Tabs, device by device, with each tab's title and address. A device that has no tabs open is listed with none. Devices sync their tabs through iCloud, so a device's list can be a little behind. This Mac's own entry is left out unless includeThisMac is true; safari_tabs_list reads this Mac's tabs directly. Reading iCloud Tabs needs Full Disk Access for iMCP+. Pass a device's id and tab ids to safari_cloud_tabs_open to open them on this Mac.",
+                    "List the tabs that Safari has open on the person's other devices, from iCloud Tabs, device by device. A device's list can be a little behind. safari_tabs_list reads this Mac's tabs directly. Needs Full Disk Access for iMCP+. Pass a device's id and tab ids to safari_cloud_tabs_open to open them on this Mac.",
                 inputSchema: .object(
                     properties: [
                         "device": .string(
@@ -115,7 +115,7 @@ final class SafariService: NSObject, Service {
                         ),
                         "query": .string(
                             description:
-                                "Words to look for in each tab's title and address. Every word must appear (case-insensitive)"
+                                "Words to look for in each tab's title and address, ignoring case. Every word must appear"
                         ),
                         "includeThisMac": .boolean(
                             description: "Also list the entry that this Mac publishes to iCloud Tabs",
@@ -143,25 +143,25 @@ final class SafariService: NSObject, Service {
             Tool(
                 name: "safari_bookmarks_search",
                 description:
-                    "Search Safari's bookmarks, in Safari's order. iMCP+ reads them from Safari when it has Full Disk Access, and otherwise from a file exported with Safari's File > Export > Bookmarks; the result's source says which, and when the file last changed. Bookmarks read from Safari often have no added date. Filters combine with AND. To get the next page, pass nextOffset as offset. Bookmarks can't be changed or removed through iMCP+.",
+                    "Search Safari's bookmarks, in Safari's order. iMCP+ reads them from Safari when it has Full Disk Access, and otherwise from a file exported with Safari's File > Export > Bookmarks; source says which. Bookmarks read from Safari often have no added date, and then addedAfter and addedBefore don't match them. Filters combine with AND. Pass nextOffset as offset to get the next page. Bookmarks can't be changed or removed through iMCP+.",
                 inputSchema: .object(
                     properties: [
                         "query": .string(
                             description:
-                                "Words to look for in the bookmark's title, address, and folder. Every word must appear (case-insensitive)"
+                                "Words to look for in the bookmark's title, address, and folder, ignoring case. Every word must appear"
                         ),
                         "folder": .string(
                             description:
-                                "Only bookmarks in this folder and its subfolders, written as Parent/Child, as safari_bookmark_folders lists them"
+                                "Only bookmarks in this folder and its subfolders, as a path from safari_bookmark_folders"
                         ),
                         "addedAfter": .string(
                             description:
-                                "Only bookmarks added at or after this ISO 8601 date or date and time. Bookmarks that have no added date don't match. A date alone means midnight in the local time zone",
+                                "Only bookmarks added at or after this ISO 8601 date or date and time. A date alone means local midnight",
                             format: .dateTime
                         ),
                         "addedBefore": .string(
                             description:
-                                "Only bookmarks added before this ISO 8601 date or date and time. Bookmarks that have no added date don't match",
+                                "Only bookmarks added before this ISO 8601 date or date and time",
                             format: .dateTime
                         ),
                         "limit": .integer(
@@ -210,7 +210,7 @@ final class SafariService: NSObject, Service {
             Tool(
                 name: "safari_bookmark_folders",
                 description:
-                    "List Safari's bookmark folders, as paths such as Favorites/News, with the number of bookmarks directly in each. iMCP+ reads them from Safari when it has Full Disk Access, and otherwise from an exported bookmarks file. Use a path as the folder of safari_bookmarks_search.",
+                    "List Safari's bookmark folders, as paths such as Favorites/News, with the number of bookmarks directly in each. Needs Full Disk Access for iMCP+, or an exported bookmarks file. Use a path as the folder of safari_bookmarks_search.",
                 inputSchema: .object(
                     properties: [:],
                     additionalProperties: false
@@ -236,12 +236,12 @@ final class SafariService: NSObject, Service {
             Tool(
                 name: "safari_reading_list",
                 description:
-                    "List the pages in Safari's Reading List, in Safari's order, with when each was added and whether it is unread. Reading it needs Full Disk Access for iMCP+. To get the next page, pass nextOffset as offset.",
+                    "List the pages in Safari's Reading List, in Safari's order. Needs Full Disk Access for iMCP+. Pass nextOffset as offset to get the next page.",
                 inputSchema: .object(
                     properties: [
                         "query": .string(
                             description:
-                                "Words to look for in the item's title, address, and preview. Every word must appear (case-insensitive)"
+                                "Words to look for in the item's title, address, and preview, ignoring case. Every word must appear"
                         ),
                         "unreadOnly": .boolean(
                             description: "Only items that haven't been opened from the Reading List",
@@ -274,16 +274,16 @@ final class SafariService: NSObject, Service {
             Tool(
                 name: "safari_history_search",
                 description:
-                    "Search Safari's History on this Mac, most recently visited first. Each page appears once, with its title, its latest visit in the range, and how many times it was visited in all. Reading History needs Full Disk Access for iMCP+. Filters combine with AND. To get the next page, pass nextOffset as offset.",
+                    "Search Safari's History on this Mac, most recently visited first. Each page appears once, with its latest visit in the range and how many times it was visited in all. Filters combine with AND. Needs Full Disk Access for iMCP+. Pass nextOffset as offset to get the next page.",
                 inputSchema: .object(
                     properties: [
                         "query": .string(
                             description:
-                                "Words to look for in the page's address and title. Every word must appear (case-insensitive)"
+                                "Words to look for in the page's address and title, ignoring case. Every word must appear"
                         ),
                         "after": .string(
                             description:
-                                "Only visits at or after this ISO 8601 date or date and time. A date alone means midnight in the local time zone",
+                                "Only visits at or after this ISO 8601 date or date and time. A date alone means local midnight",
                             format: .dateTime
                         ),
                         "before": .string(
@@ -329,7 +329,7 @@ final class SafariService: NSObject, Service {
             Tool(
                 name: "safari_reading_list_add",
                 description:
-                    "Add a web page to Safari's Reading List. Only http and https addresses are accepted. Safari must be open, and iMCP+ doesn't start it. Allowed only while \"Allow tools that make changes\" is on in iMCP+'s Safari settings.",
+                    "Add a web page to Safari's Reading List. Safari must be open; iMCP+ doesn't start it. Needs \"Allow tools that make changes\" on in iMCP+'s Safari settings.",
                 inputSchema: .object(
                     properties: [
                         "url": .string(
@@ -338,11 +338,11 @@ final class SafariService: NSObject, Service {
                         ),
                         "title": .string(
                             description:
-                                "A title for the item. Leave it out to let Safari use the page's title"
+                                "A title for the item. Defaults to the page's title"
                         ),
                         "previewText": .string(
                             description:
-                                "The text that the Reading List shows under the title, such as the article's first sentences"
+                                "The text shown under the title, such as the article's first sentences"
                         ),
                     ],
                     required: ["url"],
@@ -361,12 +361,12 @@ final class SafariService: NSObject, Service {
             Tool(
                 name: "safari_open_url",
                 description:
-                    "Open a web page in Safari on this Mac, in a new tab of the front window or in a new window. Only http and https addresses are accepted. Safari must be open, and iMCP+ doesn't start it. Allowed only while \"Allow tools that make changes\" is on in iMCP+'s Safari settings.",
+                    "Open a web page in Safari on this Mac, in a new tab of the front window or in a new window. Safari must be open; iMCP+ doesn't start it. Needs \"Allow tools that make changes\" on in iMCP+'s Safari settings.",
                 inputSchema: .object(
                     properties: [
                         "url": .string(description: "The page's address, starting with http:// or https://"),
                         "newWindow": .boolean(
-                            description: "Open the page in a new window rather than a new tab of the front window",
+                            description: "Open the page in a new window",
                             default: false
                         ),
                     ],
@@ -386,14 +386,14 @@ final class SafariService: NSObject, Service {
             Tool(
                 name: "safari_close_tab",
                 description:
-                    "Close one tab in Safari on this Mac. Name it with the windowID, tabIndex, and url that safari_tabs_list returned. If the tab at that place now shows another address, nothing is closed. A closed tab can be reopened in Safari with History > Reopen Last Closed Tab. Allowed only while \"Allow tools that make changes\" is on in iMCP+'s Safari settings.",
+                    "Close one tab in Safari on this Mac, named by the windowID, tabIndex, and url from safari_tabs_list. If the tab at that place now shows another address, nothing is closed. A closed tab can be reopened in Safari with History > Reopen Last Closed Tab. Needs \"Allow tools that make changes\" on in iMCP+'s Safari settings.",
                 inputSchema: .object(
                     properties: [
-                        "windowID": .integer(description: "The window's windowID from safari_tabs_list"),
-                        "tabIndex": .integer(description: "The tab's tabIndex from safari_tabs_list", minimum: 1),
+                        "windowID": .integer(description: "The window's windowID"),
+                        "tabIndex": .integer(description: "The tab's tabIndex", minimum: 1),
                         "url": .string(
                             description:
-                                "The tab's address from safari_tabs_list, which must still match exactly"
+                                "The tab's address, which must still match exactly"
                         ),
                     ],
                     required: ["windowID", "tabIndex", "url"],
@@ -413,18 +413,18 @@ final class SafariService: NSObject, Service {
             Tool(
                 name: "safari_cloud_tabs_open",
                 description:
-                    "Open tabs from another device's iCloud Tabs in Safari on this Mac: all of the device's tabs, or the ones named by tabIds, up to \(SafariOpenRequest.maximumURLs) at a time. They open in a new window unless newWindow is false. Only http and https tabs are opened; others are reported as skipped. Needs Full Disk Access to read iCloud Tabs, and Safari must be open. Allowed only while \"Allow tools that make changes\" is on in iMCP+'s Safari settings.",
+                    "Open tabs from another device's iCloud Tabs in Safari on this Mac, up to \(SafariOpenRequest.maximumURLs) at a time. Only http and https tabs are opened; others are reported as skipped. Needs Full Disk Access for iMCP+, and Safari must be open. Needs \"Allow tools that make changes\" on in iMCP+'s Safari settings.",
                 inputSchema: .object(
                     properties: [
                         "device": .string(
                             description: "The device, by its name or id from safari_cloud_tabs (case-insensitive)"
                         ),
                         "tabIds": .array(
-                            description: "Only these tabs, by their ids from safari_cloud_tabs. Leave out to open all",
+                            description: "Only these tabs, by their ids. Leave out to open all of the device's tabs",
                             items: .string()
                         ),
                         "newWindow": .boolean(
-                            description: "Open the tabs in a new window rather than in the front window",
+                            description: "Open the tabs in a new window, not the front one",
                             default: true
                         ),
                     ],

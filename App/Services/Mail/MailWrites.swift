@@ -1506,29 +1506,29 @@ enum MailWriteSchemas {
         properties: [
             "id": .anyOf([
                 .integer(
-                    description: "The row's id, as a read returned it.",
+                    description: "Row id, as a read returned it.",
                     minimum: 0
                 ),
                 .string(
-                    description: "The row's @id string or numeric id, as a read returned it."
+                    description: "Row @id or numeric id."
                 ),
             ]),
             "gid": .anyOf([
-                .integer(description: "The message's global id as an integer."),
-                .string(description: "The message's global id as a gid:<n> string."),
+                .integer(description: "Global id."),
+                .string(description: "Global id as gid:<n>."),
             ]),
             "mailbox": .string(
-                description: "The message's home mailbox: an @id from mail_mailboxes_list, a role, or a name."
+                description: "Home mailbox: an @id, a role, or a name."
             ),
-            "messageID": .string(description: "The message's Message-ID header."),
-            "isRead": .boolean(description: "The message's read state."),
+            "messageID": .string(description: "Message-ID header."),
+            "isRead": .boolean(description: "Read state."),
         ],
         additionalProperties: false
     )
 
     static let expectEach: JSONSchema = .array(
         description:
-            "Optional. The row you expect each message to be, one per entry of ids, in the same order. If any message is another row, nothing changes for any of them. Leave expect out for no check: a list of any other length, an empty one included, is refused and nothing changes.",
+            "The row you expect each message to be, one per entry of ids, in the same order. If any message is another row, nothing changes for any of them. Leave expect out for no check: a list of any other length, an empty one included, is refused.",
         items: expectObject,
         minItems: 1,
         maxItems: 100
@@ -1537,12 +1537,13 @@ enum MailWriteSchemas {
     static let expectOne: JSONSchema = expectObject
 
     static let attachments: JSONSchema = .array(
-        description: "Inline attachments: {\"name\": \"file.pdf\", \"content_base64\": \"...\"}. At most 20.",
+        description:
+            "Files to attach, with their bytes inline; a path is refused. At most 20, 15 MB each, 18 MB in all.",
         items: .object(
             properties: [
-                "name": .string(description: "File name for the inline bytes.", maxLength: 255),
+                "name": .string(description: "File name.", maxLength: 255),
                 "content_base64": .string(description: "The file's bytes, base64."),
-                "contentBase64": .string(description: "The file's bytes, base64 (alternate spelling)."),
+                "contentBase64": .string(description: "Same as content_base64."),
             ],
             additionalProperties: false
         ),
@@ -1555,7 +1556,7 @@ enum MailWriteSchemas {
 
     static let requestID: JSONSchema = .string(
         description:
-            "Optional. A name for this draft, 1-128 letters, digits and . _ : -, kept for seven days. Calling again with the same request_id is safe and is how to learn the outcome: it returns the draft already made instead of making a second one. If an answer is outcome_unknown or draft_state_uncertain, a draft may exist: look in Drafts before anything else. Never switch to a new request_id to get past an error.",
+            "A name for this draft, 1-128 letters, digits and . _ : -, kept for seven days. Calling again with the same request_id is safe and is how to learn the outcome: it returns the draft already made instead of making a second one. If an answer is outcome_unknown or draft_state_uncertain, a draft may exist: look in Drafts before anything else. Never switch to a new request_id to get past an error.",
         maxLength: 128
     )
 }

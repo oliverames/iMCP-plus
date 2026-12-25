@@ -187,21 +187,17 @@ final class MusicService: Service {
         Tool(
             name: "music_library_add",
             description: """
-                Add Apple Music catalog items to the user's Music library. \
-                Pass the id and type of each item as music_catalog_search returns them; \
-                songs, albums, playlists, and music videos can be added. \
-                Returns one result for each item, in order, with status added, alreadyInLibrary, failed, unconfirmed, or notSent, \
-                and the item's title and artist when Apple Music returns them. \
+                Add Apple Music catalog songs, albums, playlists, and music videos to the user's Music library. \
+                Returns one result for each item, in order. \
                 added means Apple Music accepted the request; the item can take a moment to appear in the library. \
-                failed means Apple Music refused the item or the request was never sent, \
-                such as when the item couldn't be looked up in the catalog, so nothing was added. \
+                failed means Apple Music refused the item or the request was never sent, so nothing was added. \
                 unconfirmed means the outcome is unknown, such as after a timeout or a server error, \
                 so the item may or may not have been added; calling again is safe. \
                 notSent means the call stopped before sending the item, \
                 because it was cancelled or "Allow tools that make changes" was turned off. \
                 Adding an item that is already in the library changes nothing. \
-                Needs an Apple Music subscription with Sync Library on. \
-                Allowed only while "Allow tools that make changes" is on in iMCP+'s Music settings.
+                Needs an Apple Music subscription with Sync Library on, \
+                and "Allow tools that make changes" on in iMCP+'s Music settings.
                 """,
             inputSchema: .object(
                 properties: [
@@ -211,7 +207,7 @@ final class MusicService: Service {
                             properties: [
                                 "id": .string(
                                     description:
-                                        "The item's catalog ID, from music_catalog_search, of at most \(maximumCatalogIDLength) characters",
+                                        "The item's catalog ID, from music_catalog_search",
                                     minLength: 1,
                                     maxLength: maximumCatalogIDLength
                                 ),

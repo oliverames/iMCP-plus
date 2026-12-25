@@ -30,7 +30,7 @@ enum RemindersShow {
         return Tool(
             name: name,
             description:
-                "Show one reminder or list in the Reminders app on this Mac, given the deepLink that a reminder or list result carries, or a reminder's identifier. It changes nothing. Only for clients on this Mac.",
+                "Show one reminder or list in the Reminders app on this Mac. It changes nothing. Only for clients on this Mac.",
             inputSchema: .object(
                 properties: [
                     "link": .string(

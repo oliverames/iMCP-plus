@@ -158,16 +158,16 @@ final class MailService: NSObject, Service, NSOpenSavePanelDelegate, Sendable {
         Tool(
             name: "mail_mailboxes_list",
             description:
-                "List mailboxes in the local Mail index, each with its account, path, role and counts (total, unread, deleted, unseen). Use @id as the mailbox filter of a search. The counts are the ones Mail keeps; null means that Mail has none. account keeps one account's mailboxes, and is refused when it matches none or several. tree nests mailboxes under their parents and adds each one's Info.plist record. roleSource says whether a role comes from the account's settings (accounts) or is a guess from the mailbox's name (heuristic). Requires folder access.",
+                "List mailboxes in the local Mail index with their account, path, role and counts. Use @id as the mailbox filter of a search. A null count means that Mail has none. roleSource says whether a role comes from the account's settings (accounts) or is a guess from the mailbox's name (heuristic).",
             inputSchema: .object(
                 properties: [
                     "account": .string(
                         description:
-                            "Only this account: its UUID (@id), name, or email/address from mail_accounts_list, whole or partial. Names and alias addresses need the Accounts grant; without it only @id and email resolve."
+                            "Only this account: its @id, name, or email from mail_accounts_list, whole or partial. Refused when it matches none or several. Names and alias addresses need the Accounts grant."
                     ),
                     "tree": .boolean(
                         description:
-                            "Nest mailboxes under their parents by path, with each mailbox's Info.plist record when present"
+                            "Nest mailboxes under their parents, with each one's Info.plist record"
                     ),
                 ],
                 additionalProperties: false
@@ -184,7 +184,7 @@ final class MailService: NSObject, Service, NSOpenSavePanelDelegate, Sendable {
         Tool(
             name: "mail_status",
             description:
-                "Report how native Mail reading stands, without reading any message: whether the Mail index is readable, the store name, the mailbox count when the index reads, the stored folder grant's access level (read-only), the macOS Full Disk Access and Mail Automation states read without prompting, and which native features (mailbox list, search views, Boolean query search with bounded body scan, inbox categories, drafts, message read/show/info, headers, body, links, attachment list, accounts and the Accounts4 records behind their grant, stats, rules, rule toggle, signatures, smart mailboxes, Remind Me, unsubscribe info, compose, writes) are available, with a reason for each that is not. It never raises the Automation prompt or opens Full Disk Access settings. Native Mail writes run through Apple Mail scripting under Mail's \"Allow tools that make changes\" setting and the macOS Automation permission. Flagged, threads, attachment fetch, urgent, follow-up, categories and generated summaries are read directly from the index tables when this store's schema records them, and say so when it does not. High-impact and send-later lists, one mailbox's messages, calendar events, the business and sender tables, and the store schema census are read directly too. There is deliberately no body search index to build, update or drop: body search runs on demand (bounded scans), and the report's bodyIndex feature says so.",
+                "Report how native Mail reading stands, without reading any message: whether the Mail index is readable, the Mail folder grant, the Full Disk Access and Mail Automation states, and which features are available, with a reason for each that is not. Every tool that reads mail needs the folder grant. It never raises the Automation prompt or opens Full Disk Access settings. Writes go through Apple Mail and need Mail's \"Allow tools that make changes\" setting and the macOS Automation permission.",
             inputSchema: .object(
                 properties: [:],
                 additionalProperties: false
@@ -240,7 +240,7 @@ final class MailService: NSObject, Service, NSOpenSavePanelDelegate, Sendable {
         Tool(
             name: "mail_accounts_list",
             description:
-                "List Mail accounts. With the read-only Accounts grant (Settings > Mail > Accounts folder), each account carries its Accounts4.sqlite record: id, name, type, addresses, specialMailboxes (the role-to-name settings Mail keeps), roleSource, gmailLabelStores, diskRoot, and parent when the account is a child of another, beside the native @id, email, mailboxCount and mailboxes. Without that grant — ~/Library/Accounts is outside the Mail folder grant — only the Envelope-derived answer stands (each account's @id, email and mailbox count) and the missing records are named under unavailable; nothing is guessed. Requires folder access.",
+                "List Mail accounts with their @id, email and mailbox count. With the read-only Accounts grant (Settings > Mail > Accounts folder), each also has its name, type, addresses, special mailboxes and gmailLabelStores. Without it, the missing records are named under unavailable; nothing is guessed.",
             inputSchema: .object(
                 properties: [:],
                 additionalProperties: false
@@ -257,7 +257,7 @@ final class MailService: NSObject, Service, NSOpenSavePanelDelegate, Sendable {
         Tool(
             name: "mail_store_stats",
             description:
-                "Counts the index can answer exactly: indexed messages in the whole store and per mailbox, mailbox and account counts, each mailbox's guessed role, and — read directly from the index tables — total, unread, flagged and deleted message counts overall and unread/deleted per mailbox. A count whose column this store's index lacks is null and named under unavailable, never estimated. Requires folder access.",
+                "Exact message counts from the Mail index: total, unread, flagged and deleted, overall and per mailbox, with mailbox and account counts. A count this index can't answer is null and named under unavailable, never estimated.",
             inputSchema: .object(
                 properties: [:],
                 additionalProperties: false
@@ -297,7 +297,7 @@ final class MailService: NSObject, Service, NSOpenSavePanelDelegate, Sendable {
         Tool(
             name: "mail_rules_list",
             description:
-                "List Mail's rules from its SyncedRules, UnsyncedRules and RulesActiveState property lists in the scoped Mail folder: id, name, whether synced, whether active (from the active-state list, else the rule's Enabled value), and the criteria and actions as Mail stores them, decoded but not interpreted. Rule criteria and actions are returned as stored; nothing is evaluated. Requires folder access.",
+                "List Mail's rules: id, name, whether synced, whether active, and the criteria and actions as Mail stores them, not interpreted.",
             inputSchema: .object(
                 properties: [:],
                 additionalProperties: false
@@ -321,7 +321,7 @@ final class MailService: NSObject, Service, NSOpenSavePanelDelegate, Sendable {
         Tool(
             name: "mail_signatures_list",
             description:
-                "List Mail's signatures from AllSignatures.plist and the .mailsignature files in the Signatures folder of the scoped Mail folder: id, name, and the accounts each belongs to when AllSignatures records them. includeBody adds each signature's text. A signature only in a file is listed by its file stem. Requires folder access.",
+                "List Mail's signatures: id, name, and the accounts each belongs to when Mail records them.",
             inputSchema: .object(
                 properties: [
                     "includeBody": .boolean(
@@ -370,7 +370,7 @@ final class MailService: NSObject, Service, NSOpenSavePanelDelegate, Sendable {
         Tool(
             name: "mail_smart_mailboxes_list",
             description:
-                "List smart mailbox definitions from SyncedSmartMailboxes.plist and SmartMailboxesLocalProperties.plist in the scoped Mail folder: id, name, whether all criteria must be satisfied, and the criteria as Mail stores them, decoded but not evaluated. Local properties are attached when the local list names the same id. Requires folder access.",
+                "List smart mailbox definitions: id, name, whether all criteria must be satisfied, and the criteria as Mail stores them, not evaluated.",
             inputSchema: .object(
                 properties: [:],
                 additionalProperties: false
@@ -403,49 +403,49 @@ final class MailService: NSObject, Service, NSOpenSavePanelDelegate, Sendable {
         Tool(
             name: "mail_remind_me_list",
             description:
-                "List Remind Me items from the remindMe property list in the scoped Mail folder, joined to index messages by their message_id hash when the index names one: each item has its reminder date, display date, the Message-ID Mail recorded, and the joined message when one is found. The join scans up to 5000 newest messages (join.scanned and join.exhaustive say how far it got), because Envelope cannot look a message up by message_id. Items Mail keeps only in the index's read_later_date column are unioned in after the joined items (source read_later_date, counted under join.readLater) when this store records that column; a store without it keeps the plist-only answer and says so under unavailable. account, mailbox, unread and since keep only joined items that match; all_mailboxes is accepted and changes nothing, because Remind Me items are already cross-mailbox. sort accepts received only; sent and display are refused because Envelope exposes no sent or display date. fields accepts minimal, standard and full for the joined message. Requires folder access.",
+                "List Remind Me items with their reminder date and, when one is found, the message. account, mailbox, unread and since keep only items whose message was found and matches.",
             inputSchema: .object(
                 properties: [
                     "account": .string(
                         description:
-                            "Only items joined to a message in this account: its @id or email from mail_accounts_list. Account names are not in the Envelope index."
+                            "Only items with a message in this account: its @id or email from mail_accounts_list"
                     ),
                     "mailbox": .string(
                         description:
-                            "Only items joined to a message in matching mailboxes: an @id from mail_mailboxes_list, a role (inbox, drafts, sent, junk, trash, archive, all-mail, outbox, send-later), a name, or a url substring."
+                            "Only items with a message in matching mailboxes: an @id from mail_mailboxes_list, a role, a name, or a url substring"
                     ),
                     "all_mailboxes": .boolean(
-                        description: "Accepted; Remind Me items are already cross-mailbox"
+                        description: "No effect: items already come from every mailbox"
                     ),
                     "allMailboxes": .boolean(
-                        description: "Accepted; Remind Me items are already cross-mailbox"
+                        description: "No effect: items already come from every mailbox"
                     ),
                     "unread": .boolean(
-                        description: "Only items joined to an unread message"
+                        description: "Only items with an unread message"
                     ),
                     "since": .string(
                         description:
-                            "Only items joined to a message received at or after this day (YYYY-MM-DD, local) or ISO 8601 date"
+                            "Only items with a message received at or after this day (YYYY-MM-DD, local) or ISO 8601 date"
                     ),
                     "limit": .integer(
-                        description: "Maximum items to return (1 to 500, default 50)",
+                        description: "Maximum items to return",
                         default: .int(50),
                         minimum: 1,
                         maximum: maximumToolLimit
                     ),
                     "offset": .integer(
-                        description: "Skip the first N matching items (0 to 100000)",
+                        description: "Skip the first N matching items",
                         default: .int(0),
                         minimum: 0,
                         maximum: maximumOffset
                     ),
                     "sort": .string(
                         description:
-                            "received (default). sent and display are refused: Envelope has no sent or display date.",
+                            "Only received (the default) is accepted; sent and display are refused.",
                         enum: ["received", "sent", "display"]
                     ),
                     "fields": .string(
-                        description: "Detail of the joined message: minimal, standard (default), or full",
+                        description: "Detail of the message. Default standard.",
                         enum: ["minimal", "standard", "full"]
                     ),
                 ],
@@ -591,21 +591,21 @@ final class MailService: NSObject, Service, NSOpenSavePanelDelegate, Sendable {
         Tool(
             name: "mail_messages_search",
             description:
-                "Search local sender and subject metadata. Filters combine with AND; newest first by received date. To get the next page, pass nextCursor as cursor with the same filters. Does not search bodies or download messages. Sync status is unknown; empty results do not prove the server mailbox is empty. view picks a named list: recent (every mailbox, the default), unread, inbox (mailboxes guessed to be the inbox), or drafts (mailboxes guessed to be drafts). The inbox and drafts guesses use the mailbox name, so a custom-named inbox or drafts mailbox is missed; those views scan to fill the page and report no scope count. The list arguments are account (an @id or email from mail_accounts_list; account names are not in the Envelope index), mailbox (an @id, a role, a name, or a url substring, resolved over mail_mailboxes_list), all_mailboxes (with inbox or drafts, searches every mailbox instead of the guessed role; recent and unread are already cross-mailbox), unread, since (received at or after YYYY-MM-DD local time or an ISO 8601 date), offset (skips matching rows by walking cursor pages), limit up to 500, and fields (minimal drops the mailbox field; standard is the usual row; full adds messageID and mailboxURL). sort accepts received only on the Envelope path: sent and display are refused there because Envelope exposes only the received date, and threads=true is refused there (use mail_thread, or threads=true on mail_messages_flagged, mail_messages_urgent, and mail_messages_follow_up, which read conversation_id directly). With query, the search reads the index directly like those lists: sort may be received, sent or display (refused when the index lacks that date), threads groups by conversation, and a Boolean query language applies over index columns; body=true scans up to 500 candidates' text for the query's words beside the filters. When mailbox or account matches several mailboxes, the search filters on each message's home mailbox; label-only membership in a matched mailbox is not matched in that case. Rows tie-break by row identifier descending.",
+                "Search the local Mail index by sender and subject, or with a Boolean query. Filters combine with AND; newest first by received date. Message text is searched only with query and body: true. It downloads nothing, and sync status is unknown, so empty results do not prove the server mailbox is empty. To get the next page, pass nextCursor as cursor with the same filters, or with query use offset. The inbox and drafts views guess from the mailbox name, so a custom-named inbox or drafts mailbox is missed. When mailbox or account matches several mailboxes, only each message's home mailbox is checked, so a message that just has a matching label is missed.",
             inputSchema: .object(
                 properties: [
                     "view": .string(
                         description:
-                            "Named list: recent (default), unread, inbox, or drafts. unread refuses an isRead of true; inbox and drafts match mailboxes by their guessed role",
+                            "Named list: recent (default, every mailbox), unread, inbox, or drafts. unread refuses an isRead of true.",
                         enum: ["recent", "unread", "inbox", "drafts"]
                     ),
                     "query": .string(
                         description:
-                            "Boolean search query over index columns: from: to: cc: subject: category: subcategory: mailbox: in: label: account: is: has: filename: larger: smaller: before: after: on: newer-than: older-than:, with - to exclude and \"quoted phrases\". Words match subjects. Unknown tokens are refused as invalid_query. When query is given, the search reads the index directly, so threads, sent/display sort and fields full are answered from index columns; sender, subject, start, end, isRead and cursor are refused beside it (use offset)."
+                            "Boolean search: from: to: cc: subject: category: subcategory: mailbox: in: label: account: is: has: filename: larger: smaller: before: after: on: newer-than: older-than:, with - to exclude and \"quoted phrases\". Words match subjects. Unknown tokens are refused. sender, subject, start, end, isRead and cursor are refused beside it."
                     ),
                     "body": .boolean(
                         description:
-                            "With query: look for its words in message text instead of subjects, reading at most 500 candidates in sort order (bodySearch in the result says how far the scan got). Filters in the query still narrow candidates first."
+                            "With query: look for its words in message text instead of subjects, reading at most 500 candidates in sort order. The query's filters narrow the candidates first; bodySearch says how far the scan got."
                     ),
                     "sender": .string(
                         description: "Sender address substring"
@@ -615,7 +615,7 @@ final class MailService: NSObject, Service, NSOpenSavePanelDelegate, Sendable {
                     ),
                     "account": .string(
                         description:
-                            "Only this account: its @id or email address from mail_accounts_list. Account names are not in the Envelope index."
+                            "Only this account: its @id or email from mail_accounts_list"
                     ),
                     "mailbox": .string(
                         description:
@@ -623,61 +623,61 @@ final class MailService: NSObject, Service, NSOpenSavePanelDelegate, Sendable {
                     ),
                     "all_mailboxes": .boolean(
                         description:
-                            "With view inbox or drafts, search every mailbox instead of the guessed role. Recent and unread already search every mailbox."
+                            "With view inbox or drafts, search every mailbox instead. The other views already do."
                     ),
                     "allMailboxes": .boolean(
                         description:
-                            "With view inbox or drafts, search every mailbox instead of the guessed role. Recent and unread already search every mailbox."
+                            "Same as all_mailboxes"
                     ),
                     "unread": .boolean(
                         description: "Only unread messages. Refuses an isRead of true."
                     ),
                     "threads": .boolean(
                         description:
-                            "Group by conversation, paging by conversation. Refused without query (Envelope exposes no conversation_id to group by; use mail_thread, or threads on the flagged/urgent/follow-up lists). With query the index grouping is used and counts matching conversations."
+                            "Group and page by conversation. Refused without query: use mail_thread, or threads on mail_messages_flagged, mail_messages_urgent or mail_messages_follow_up."
                     ),
                     "since": .string(
                         description:
-                            "Received at or after this day (YYYY-MM-DD, local midnight) or ISO 8601 date. Combines with start by taking the later bound."
+                            "Received at or after this day (YYYY-MM-DD, local) or ISO 8601 date. With start, the later of the two applies."
                     ),
                     "start": .string(
                         description:
-                            "Start of the date range (inclusive). If timezone is omitted, local time is assumed. Date-only uses local midnight.",
+                            "Start of the date range (inclusive). Local time if no timezone is given; date-only uses local midnight.",
                         format: .dateTime
                     ),
                     "end": .string(
                         description:
-                            "End of the date range (exclusive). If timezone is omitted, local time is assumed. A date-only value includes that whole local day.",
+                            "End of the date range (exclusive). Local time if no timezone is given; date-only includes that whole day.",
                         format: .dateTime
                     ),
                     "isRead": .boolean(
-                        description: "If true, fetch read messages; if false, unread; if omitted, fetch all"
+                        description: "If true, only read messages; if false, only unread; if omitted, both"
                     ),
                     "limit": .integer(
-                        description: "Maximum messages to return (1 to 500)",
+                        description: "Maximum messages to return",
                         default: .int(defaultLimit),
                         minimum: 1,
                         maximum: maximumToolLimit
                     ),
                     "offset": .integer(
                         description:
-                            "Skip the first N matching messages (0 to 100000), counting from cursor when one is given",
+                            "Skip the first N matching messages, counting from cursor when one is given",
                         default: .int(0),
                         minimum: 0,
                         maximum: maximumOffset
                     ),
                     "sort": .string(
                         description:
-                            "received (default). sent and display are refused: the Envelope index exposes only the received date.",
+                            "Default received. sent and display are refused without query, or if the index lacks those dates.",
                         enum: ["received", "sent", "display"]
                     ),
                     "fields": .string(
                         description:
-                            "Row detail: minimal (id, date, sender, subject, read state), standard (default), or full (adds messageID and mailboxURL). Flagged and conversation fields are not in the Envelope index at any width.",
+                            "Row detail. minimal drops the mailbox; full adds messageID and mailboxURL. Default standard.",
                         enum: ["minimal", "standard", "full"]
                     ),
                     "cursor": .string(
-                        description: "The nextCursor value from a previous search with the same filters"
+                        description: "nextCursor from a previous search with the same filters"
                     ),
                 ],
                 additionalProperties: false
@@ -819,15 +819,15 @@ final class MailService: NSObject, Service, NSOpenSavePanelDelegate, Sendable {
         Tool(
             name: "mail_messages_read",
             description:
-                "Read local MIME content by a returned message identifier: a mail_messages_search @id, a bare row number, mid:<Message-ID>, or gid:<global_message_id> (a mid: or gid: naming several rows describes the lowest and says so under matches). HTML is returned as labeled data; remote content is never loaded. Attachments are listed without their content; isStoredSeparately marks parts that Mail keeps outside the message file. maxChars cuts the text after that many characters and adds truncated.",
+                "Read one message's local MIME content. HTML is returned as labeled data; remote content is never loaded. Attachments are listed without their content; isStoredSeparately marks parts that Mail keeps outside the message file. When a mid: or gid: names several rows, the lowest is described and matches says so.",
             inputSchema: .object(
                 properties: [
                     "id": .string(
                         description:
-                            "Message @id from mail_messages_search, a bare row number, mid:<Message-ID>, or gid:<global_message_id>"
+                            "Message @id, a bare row number, mid:<Message-ID>, or gid:<global_message_id>"
                     ),
                     "maxChars": .integer(
-                        description: "Cut the text after this many characters (1 to 200000)",
+                        description: "Cut the text after this many characters",
                         minimum: 1,
                         maximum: 200_000
                     ),
@@ -856,14 +856,14 @@ final class MailService: NSObject, Service, NSOpenSavePanelDelegate, Sendable {
         Tool(
             name: "mail_messages_headers",
             description:
-                "The decoded headers of one message, in source order, duplicates kept. Values have RFC 2047 encoded words decoded and folded lines joined. raw returns the header block exactly as received (folding kept, no decoding) from the message file. id accepts a mail_messages_search @id, a bare row number, mid:, or gid:, as mail_messages_read does. Requires folder access.",
+                "The decoded headers of one message, in source order, duplicates kept.",
             inputSchema: .object(
                 properties: [
                     "id": .string(
-                        description: "Message identifier from mail_messages_search"
+                        description: "Message @id, a bare row number, mid:<Message-ID>, or gid:<global_message_id>"
                     ),
                     "raw": .boolean(
-                        description: "Return the raw header block as text instead of decoded headers"
+                        description: "Return the header block exactly as received instead"
                     ),
                 ],
                 required: ["id"],
@@ -903,23 +903,25 @@ final class MailService: NSObject, Service, NSOpenSavePanelDelegate, Sendable {
         Tool(
             name: "mail_messages_body",
             description:
-                "The decoded body of one message. By default the plain-text body when Mail has one (a blank plain part beside an HTML part falls back to the HTML text), else the HTML source; html returns the HTML source instead when Mail kept one. maxChars cuts text after that many characters, default 20000. part returns one MIME part by the partId mail_messages_attachments lists: a downloaded text part as text, other downloaded bytes as base64; a part Mail has not fetched is partial, never empty bytes. raw returns the whole message as received: rfc822 is the RFC 822 bytes and emlx the whole .emlx file, both base64, up to 4 MiB as stored (larger is partial with bodyAvailability too_large), and raw wins over part and html. A message whose file cannot be read is partial with bodyAvailability not_downloaded. id accepts a mail_messages_search @id, a bare row number, mid:, or gid:, as mail_messages_read does. Requires folder access.",
+                "The decoded body of one message: the plain text when Mail has it, else the HTML source. A message or part that Mail has not downloaded is partial, with bodyAvailability not_downloaded, never empty.",
             inputSchema: .object(
                 properties: [
                     "id": .string(
-                        description: "Message identifier from mail_messages_search"
+                        description: "Message @id, a bare row number, mid:<Message-ID>, or gid:<global_message_id>"
                     ),
                     "html": .boolean(
-                        description: "Return the HTML source instead of plain text when Mail kept an HTML part"
+                        description: "Return the HTML source when Mail kept an HTML part"
                     ),
                     "raw": .boolean(
-                        description: "Return the whole message as received, base64 (rfc822 and the whole .emlx file)"
+                        description:
+                            "Return the whole message as received, base64: rfc822 and the .emlx file, up to 4 MiB (larger is partial, too_large). Wins over part and html."
                     ),
                     "part": .string(
-                        description: "One MIME part, by the partId mail_messages_attachments lists"
+                        description:
+                            "One MIME part, by its partId from mail_messages_attachments: text as text, other bytes as base64"
                     ),
                     "maxChars": .integer(
-                        description: "Cut the text after this many characters (1 to 200000, default 20000)",
+                        description: "Cut the text after this many characters. Default 20000.",
                         minimum: 1,
                         maximum: 200_000
                     ),
@@ -939,11 +941,11 @@ final class MailService: NSObject, Service, NSOpenSavePanelDelegate, Sendable {
         Tool(
             name: "mail_messages_links",
             description:
-                "Mail's rich links for one message first (source rich_links, title and url, from the index), then the HTML part's link targets (source html), then web addresses found in the decoded body text (source body), duplicates by url removed keeping the first source, at most 100 body-derived links. When this store's index has no rich-link tables that is named under unavailable and the other sources still answer. id accepts a mail_messages_search @id, a bare row number, mid:, or gid:, as mail_messages_read does. Requires folder access.",
+                "The links in one message, without duplicates: Mail's rich links, then up to 100 more from the HTML part's link targets and the body text. source says which.",
             inputSchema: .object(
                 properties: [
                     "id": .string(
-                        description: "Message identifier from mail_messages_search"
+                        description: "Message @id, a bare row number, mid:<Message-ID>, or gid:<global_message_id>"
                     )
                 ],
                 required: ["id"],
@@ -961,11 +963,11 @@ final class MailService: NSObject, Service, NSOpenSavePanelDelegate, Sendable {
         Tool(
             name: "mail_messages_attachments",
             description:
-                "The attachments of one message, merged from three sources: the MIME parts inside the message file, the index attachments table (attachment_id, name), and the files Mail saved beside the message. Each row has index (its position here), partId (pass it to mail_attachment_fetch), name, media type, whether Mail stores the part outside the message file, size, downloaded state, and stub flag. id accepts a mail_messages_search @id, a bare row number, mid:, or gid:. Requires folder access.",
+                "List one message's attachments with name, media type, size and whether each is downloaded. Pass partId to mail_attachment_fetch.",
             inputSchema: .object(
                 properties: [
                     "id": .string(
-                        description: "Message identifier from mail_messages_search"
+                        description: "Message @id, a bare row number, mid:<Message-ID>, or gid:<global_message_id>"
                     )
                 ],
                 required: ["id"],
@@ -1014,11 +1016,11 @@ final class MailService: NSObject, Service, NSOpenSavePanelDelegate, Sendable {
         Tool(
             name: "mail_messages_unsubscribe_info",
             description:
-                "The unsubscribe read side for one message: the index's unsubscribe_type bitmask decoded (code, mailto, http, oneClick, flags, present, usable) when this store's index records the column, the List-Unsubscribe targets parsed from its headers (mailto and http, in order, duplicates removed), whether List-Unsubscribe-Post asks for one-click unsubscribe, and the accept/ignore decision Mail recorded in listUnsubscribeInfo.plist for the message's List-Id or sender. When the index has no unsubscribe_type column, type reports code null with present false and says so under unavailable; targets still come from the headers themselves. id accepts a mail_messages_search @id, a bare row number, mid:, or gid:. Requires folder access.",
+                "How to unsubscribe from one message's sender: the mailto and http targets in its List-Unsubscribe header, whether one-click unsubscribe is offered, Mail's own unsubscribe type, and the accept or ignore decision Mail recorded. Reads only; it never unsubscribes.",
             inputSchema: .object(
                 properties: [
                     "id": .string(
-                        description: "Message identifier from mail_messages_search"
+                        description: "Message @id, a bare row number, mid:<Message-ID>, or gid:<global_message_id>"
                     )
                 ],
                 required: ["id"],
@@ -1060,51 +1062,51 @@ final class MailService: NSObject, Service, NSOpenSavePanelDelegate, Sendable {
         Tool(
             name: "mail_messages_flagged",
             description:
-                "Flagged messages from the Envelope Index, read directly (messages.flagged, with flag_color when the store records it). color filters by flag colour name (red, orange, yellow, green, blue, purple, gray) or its number 1-7. The other list arguments match mail_messages_search: account, mailbox, all_mailboxes (accepted; flagged is already cross-mailbox), unread, since, limit (1-500, default 50), offset, fields, and threads (group by conversation, paging conversations). sort is received, or sent/display when the index records those dates. Rows carry flagged, flagColor, conversationId and threadRef. Requires folder access.",
+                "List flagged messages, each with its flag colour and a threadRef for mail_thread.",
             inputSchema: .object(
                 properties: [
                     "color": .string(
-                        description: "Flag colour name or number 1-7"
+                        description: "Flag colour: red, orange, yellow, green, blue, purple, gray, or its number 1-7"
                     ),
                     "account": .string(
                         description: "Only this account: its @id or email from mail_accounts_list"
                     ),
                     "mailbox": .string(
                         description:
-                            "Matching mailboxes: an @id from mail_mailboxes_list, a role, a name, or a url substring"
+                            "An @id from mail_mailboxes_list, a role, a name, or a url substring"
                     ),
                     "all_mailboxes": .boolean(
-                        description: "Accepted; flagged messages are already cross-mailbox"
+                        description: "No effect: these already come from every mailbox"
                     ),
                     "allMailboxes": .boolean(
-                        description: "Accepted; flagged messages are already cross-mailbox"
+                        description: "No effect: these already come from every mailbox"
                     ),
                     "unread": .boolean(description: "Only unread messages"),
                     "threads": .boolean(
-                        description: "Group by conversation_id, paging by conversation"
+                        description: "Group and page by conversation"
                     ),
                     "since": .string(
                         description: "Received at or after this day (YYYY-MM-DD, local) or ISO 8601 date"
                     ),
                     "limit": .integer(
-                        description: "Maximum rows to return (1 to 500, default 50)",
+                        description: "Maximum rows to return",
                         default: .int(50),
                         minimum: 1,
                         maximum: maximumToolLimit
                     ),
                     "offset": .integer(
-                        description: "Skip the first N matching rows (0 to 100000)",
+                        description: "Skip the first N matching rows",
                         default: .int(0),
                         minimum: 0,
                         maximum: maximumOffset
                     ),
                     "sort": .string(
                         description:
-                            "received (default), sent, or display. sent and display refuse when the index does not record those dates.",
+                            "Default received. sent and display are refused if the index lacks those dates.",
                         enum: ["received", "sent", "display"]
                     ),
                     "fields": .string(
-                        description: "Row detail: minimal, standard (default), or full",
+                        description: "Row detail. Default standard.",
                         enum: ["minimal", "standard", "full"]
                     ),
                 ],
@@ -1126,7 +1128,7 @@ final class MailService: NSObject, Service, NSOpenSavePanelDelegate, Sendable {
         Tool(
             name: "mail_messages_urgent",
             description:
-                "Time-sensitive messages from the Envelope Index, read directly (messages.is_urgent = 1): Mail's urgent suggestions. The list arguments match mail_messages_flagged: account, mailbox, all_mailboxes, unread, threads, since, limit, offset, sort, and fields. Rows carry timeSensitive true, the decorated category, primaryReason and any follow-up window. Refuses when the store's index has no is_urgent column. Requires folder access.",
+                "List the messages Mail marked as time-sensitive. Refused when this Mac's index doesn't record that.",
             inputSchema: .object(
                 properties: [
                     "account": .string(
@@ -1134,40 +1136,40 @@ final class MailService: NSObject, Service, NSOpenSavePanelDelegate, Sendable {
                     ),
                     "mailbox": .string(
                         description:
-                            "Matching mailboxes: an @id from mail_mailboxes_list, a role, a name, or a url substring"
+                            "An @id from mail_mailboxes_list, a role, a name, or a url substring"
                     ),
                     "all_mailboxes": .boolean(
-                        description: "Accepted; urgent messages are already cross-mailbox"
+                        description: "No effect: these already come from every mailbox"
                     ),
                     "allMailboxes": .boolean(
-                        description: "Accepted; urgent messages are already cross-mailbox"
+                        description: "No effect: these already come from every mailbox"
                     ),
                     "unread": .boolean(description: "Only unread messages"),
                     "threads": .boolean(
-                        description: "Group by conversation_id, paging by conversation"
+                        description: "Group and page by conversation"
                     ),
                     "since": .string(
                         description: "Received at or after this day (YYYY-MM-DD, local) or ISO 8601 date"
                     ),
                     "limit": .integer(
-                        description: "Maximum rows to return (1 to 500, default 50)",
+                        description: "Maximum rows to return",
                         default: .int(50),
                         minimum: 1,
                         maximum: maximumToolLimit
                     ),
                     "offset": .integer(
-                        description: "Skip the first N matching rows (0 to 100000)",
+                        description: "Skip the first N matching rows",
                         default: .int(0),
                         minimum: 0,
                         maximum: maximumOffset
                     ),
                     "sort": .string(
                         description:
-                            "received (default), sent, or display. sent and display refuse when the index does not record those dates.",
+                            "Default received. sent and display are refused if the index lacks those dates.",
                         enum: ["received", "sent", "display"]
                     ),
                     "fields": .string(
-                        description: "Row detail: minimal, standard (default), or full",
+                        description: "Row detail. Default standard.",
                         enum: ["minimal", "standard", "full"]
                     ),
                 ],
@@ -1185,7 +1187,7 @@ final class MailService: NSObject, Service, NSOpenSavePanelDelegate, Sendable {
         Tool(
             name: "mail_messages_follow_up",
             description:
-                "Follow Up suggestions from the Envelope Index, read directly (message_global_data follow_up_start_date / follow_up_end_date): messages Mail suggests following up on. Each row carries its followUp window. The list arguments match mail_messages_flagged: account, mailbox, all_mailboxes, unread, threads, since, limit, offset, sort, and fields. Refuses when the store's index has neither follow-up column. Requires folder access.",
+                "List the messages Mail suggests following up on, each with its followUp window. Refused when this Mac's index doesn't record that.",
             inputSchema: .object(
                 properties: [
                     "account": .string(
@@ -1193,40 +1195,40 @@ final class MailService: NSObject, Service, NSOpenSavePanelDelegate, Sendable {
                     ),
                     "mailbox": .string(
                         description:
-                            "Matching mailboxes: an @id from mail_mailboxes_list, a role, a name, or a url substring"
+                            "An @id from mail_mailboxes_list, a role, a name, or a url substring"
                     ),
                     "all_mailboxes": .boolean(
-                        description: "Accepted; follow-up messages are already cross-mailbox"
+                        description: "No effect: these already come from every mailbox"
                     ),
                     "allMailboxes": .boolean(
-                        description: "Accepted; follow-up messages are already cross-mailbox"
+                        description: "No effect: these already come from every mailbox"
                     ),
                     "unread": .boolean(description: "Only unread messages"),
                     "threads": .boolean(
-                        description: "Group by conversation_id, paging by conversation"
+                        description: "Group and page by conversation"
                     ),
                     "since": .string(
                         description: "Received at or after this day (YYYY-MM-DD, local) or ISO 8601 date"
                     ),
                     "limit": .integer(
-                        description: "Maximum rows to return (1 to 500, default 50)",
+                        description: "Maximum rows to return",
                         default: .int(50),
                         minimum: 1,
                         maximum: maximumToolLimit
                     ),
                     "offset": .integer(
-                        description: "Skip the first N matching rows (0 to 100000)",
+                        description: "Skip the first N matching rows",
                         default: .int(0),
                         minimum: 0,
                         maximum: maximumOffset
                     ),
                     "sort": .string(
                         description:
-                            "received (default), sent, or display. sent and display refuse when the index does not record those dates.",
+                            "Default received. sent and display are refused if the index lacks those dates.",
                         enum: ["received", "sent", "display"]
                     ),
                     "fields": .string(
-                        description: "Row detail: minimal, standard (default), or full",
+                        description: "Row detail. Default standard.",
                         enum: ["minimal", "standard", "full"]
                     ),
                 ],
@@ -1244,16 +1246,16 @@ final class MailService: NSObject, Service, NSOpenSavePanelDelegate, Sendable {
         Tool(
             name: "mail_thread",
             description:
-                "One conversation from the Envelope Index, read directly: every message sharing a conversation_id, newest first, with unread and flagged counts and the sender addresses seen across it. id accepts a row's threadRef (conv:<conversation_id>), a message @id from mail_messages_search, a bare row number, mid:<Message-ID>, or gid:<global_message_id>; for mid: and gid: the result says how many rows the reference named under matches and describes the first. bodies adds each message's text, cut at maxChars (default 20000). Requires folder access.",
+                "One conversation, newest first: every message in it, with unread and flagged counts and the senders. When a mid: or gid: names several rows, the first is described and matches gives the count.",
             inputSchema: .object(
                 properties: [
                     "id": .string(
                         description:
-                            "threadRef (conv:<id>), a message @id, a bare row number, mid:<Message-ID>, or gid:<id>"
+                            "A row's threadRef (conv:<id>), a message @id, a bare row number, mid:<Message-ID>, or gid:<global_message_id>"
                     ),
                     "bodies": .boolean(description: "Include each message's text"),
                     "maxChars": .integer(
-                        description: "With bodies: cut each text after this many characters (1 to 200000)",
+                        description: "With bodies: cut each text after this many characters. Default 20000.",
                         minimum: 1,
                         maximum: 200_000
                     ),
@@ -1273,7 +1275,7 @@ final class MailService: NSObject, Service, NSOpenSavePanelDelegate, Sendable {
         Tool(
             name: "mail_categories",
             description:
-                "Inbox category counts from the Envelope Index, read directly (message_global_data model_category / model_subcategory): counts, high-impact and temporary tallies per category type and subtype, plus the uncategorized count. Scoped to inbox mailboxes by default, narrowed by account (an @id or email) or mailbox (an @id, role, name, or url substring), widened by all_mailboxes, with unread and since filters. Category types are primary, transactions, updates, promotions. Refuses when the store's index has no model_category column. Requires folder access.",
+                "Count inbox messages by category (primary, transactions, updates, promotions) and subcategory, with high-impact, temporary and uncategorized counts. Refused when this Mac's index doesn't record categories.",
             inputSchema: .object(
                 properties: [
                     "account": .string(
@@ -1281,13 +1283,13 @@ final class MailService: NSObject, Service, NSOpenSavePanelDelegate, Sendable {
                     ),
                     "mailbox": .string(
                         description:
-                            "Matching mailboxes: an @id from mail_mailboxes_list, a role, a name, or a url substring"
+                            "An @id from mail_mailboxes_list, a role, a name, or a url substring"
                     ),
                     "all_mailboxes": .boolean(
-                        description: "Count every mailbox instead of only inbox mailboxes"
+                        description: "Count every mailbox, not only inboxes"
                     ),
                     "allMailboxes": .boolean(
-                        description: "Count every mailbox instead of only inbox mailboxes"
+                        description: "Same as all_mailboxes"
                     ),
                     "unread": .boolean(description: "Only unread messages"),
                     "since": .string(
@@ -1308,7 +1310,7 @@ final class MailService: NSObject, Service, NSOpenSavePanelDelegate, Sendable {
         Tool(
             name: "mail_messages_high_impact",
             description:
-                "High-impact messages from the Envelope Index, read directly (message_global_data model_high_impact = 1): messages Mail marked high-impact. The list arguments match mail_messages_flagged: account, mailbox, all_mailboxes, unread, threads (group by conversation), since, limit (1-500, default 50), offset, sort (received, sent, display when the index records them), and fields. Rows carry highImpact true, the decorated category, primaryReason and any follow-up window. Refuses when the store's index has no model_high_impact column. Requires folder access.",
+                "List the messages Mail marked high-impact. Refused when this Mac's index doesn't record that.",
             inputSchema: .object(
                 properties: [
                     "account": .string(
@@ -1316,40 +1318,40 @@ final class MailService: NSObject, Service, NSOpenSavePanelDelegate, Sendable {
                     ),
                     "mailbox": .string(
                         description:
-                            "Matching mailboxes: an @id from mail_mailboxes_list, a role, a name, or a url substring"
+                            "An @id from mail_mailboxes_list, a role, a name, or a url substring"
                     ),
                     "all_mailboxes": .boolean(
-                        description: "Accepted; high-impact messages are already cross-mailbox"
+                        description: "No effect: these already come from every mailbox"
                     ),
                     "allMailboxes": .boolean(
-                        description: "Accepted; high-impact messages are already cross-mailbox"
+                        description: "No effect: these already come from every mailbox"
                     ),
                     "unread": .boolean(description: "Only unread messages"),
                     "threads": .boolean(
-                        description: "Group by conversation_id, paging by conversation"
+                        description: "Group and page by conversation"
                     ),
                     "since": .string(
                         description: "Received at or after this day (YYYY-MM-DD, local) or ISO 8601 date"
                     ),
                     "limit": .integer(
-                        description: "Maximum rows to return (1 to 500, default 50)",
+                        description: "Maximum rows to return",
                         default: .int(50),
                         minimum: 1,
                         maximum: maximumToolLimit
                     ),
                     "offset": .integer(
-                        description: "Skip the first N matching rows (0 to 100000)",
+                        description: "Skip the first N matching rows",
                         default: .int(0),
                         minimum: 0,
                         maximum: maximumOffset
                     ),
                     "sort": .string(
                         description:
-                            "received (default), sent, or display. sent and display refuse when the index does not record those dates.",
+                            "Default received. sent and display are refused if the index lacks those dates.",
                         enum: ["received", "sent", "display"]
                     ),
                     "fields": .string(
-                        description: "Row detail: minimal, standard (default), or full",
+                        description: "Row detail. Default standard.",
                         enum: ["minimal", "standard", "full"]
                     ),
                 ],
@@ -1367,7 +1369,7 @@ final class MailService: NSObject, Service, NSOpenSavePanelDelegate, Sendable {
         Tool(
             name: "mail_messages_send_later",
             description:
-                "Send Later messages from the Envelope Index, read directly: messages with a non-zero message_global_data send_later_date, plus every row filed in a Send Later mailbox. The list arguments match mail_messages_flagged: account, mailbox, all_mailboxes, unread, threads (group by conversation), since, limit (1-500, default 50), offset, sort (received, sent, display when the index records them), and fields. Rows carry the decorated category, primaryReason and any follow-up window. When this store's index has no send_later_date column, only Send Later mailbox rows are listed and that is said under unavailable; when neither half can be named the tool refuses naming the column. Requires folder access.",
+                "List messages scheduled with Send Later, and every message in a Send Later mailbox. When this Mac's index has no send-later dates, only the mailbox's messages are listed and unavailable says so; when it has neither, the call is refused.",
             inputSchema: .object(
                 properties: [
                     "account": .string(
@@ -1375,40 +1377,40 @@ final class MailService: NSObject, Service, NSOpenSavePanelDelegate, Sendable {
                     ),
                     "mailbox": .string(
                         description:
-                            "Matching mailboxes: an @id from mail_mailboxes_list, a role, a name, or a url substring"
+                            "An @id from mail_mailboxes_list, a role, a name, or a url substring"
                     ),
                     "all_mailboxes": .boolean(
-                        description: "Accepted; send-later messages are already cross-mailbox"
+                        description: "No effect: these already come from every mailbox"
                     ),
                     "allMailboxes": .boolean(
-                        description: "Accepted; send-later messages are already cross-mailbox"
+                        description: "No effect: these already come from every mailbox"
                     ),
                     "unread": .boolean(description: "Only unread messages"),
                     "threads": .boolean(
-                        description: "Group by conversation_id, paging by conversation"
+                        description: "Group and page by conversation"
                     ),
                     "since": .string(
                         description: "Received at or after this day (YYYY-MM-DD, local) or ISO 8601 date"
                     ),
                     "limit": .integer(
-                        description: "Maximum rows to return (1 to 500, default 50)",
+                        description: "Maximum rows to return",
                         default: .int(50),
                         minimum: 1,
                         maximum: maximumToolLimit
                     ),
                     "offset": .integer(
-                        description: "Skip the first N matching rows (0 to 100000)",
+                        description: "Skip the first N matching rows",
                         default: .int(0),
                         minimum: 0,
                         maximum: maximumOffset
                     ),
                     "sort": .string(
                         description:
-                            "received (default), sent, or display. sent and display refuse when the index does not record those dates.",
+                            "Default received. sent and display are refused if the index lacks those dates.",
                         enum: ["received", "sent", "display"]
                     ),
                     "fields": .string(
-                        description: "Row detail: minimal, standard (default), or full",
+                        description: "Row detail. Default standard.",
                         enum: ["minimal", "standard", "full"]
                     ),
                 ],
@@ -1426,20 +1428,21 @@ final class MailService: NSObject, Service, NSOpenSavePanelDelegate, Sendable {
         Tool(
             name: "mail_businesses_list",
             description:
-                "Businesses and brands Mail recognizes, from the Envelope Index businesses table, read directly: every column this store records for each row, with id from the row identifier when the table has no id column of its own. search matches text in address_comment, domain, localized_brand_name, and name (each only when this store records the column) or in the row identifier as text. limit (1-500, default 50) and offset page the rows in row order; count is the exact number of matching rows. Refuses when the store's index has no businesses table. Requires folder access.",
+                "List the businesses and brands Mail recognizes. count is the exact number of matching rows. Refused when this Mac's index has no businesses table.",
             inputSchema: .object(
                 properties: [
                     "search": .string(
-                        description: "Only rows whose brand text or row identifier contains this text"
+                        description:
+                            "Only rows whose brand name, domain, address comment, or row identifier contains this text"
                     ),
                     "limit": .integer(
-                        description: "Maximum rows to return (1 to 500, default 50)",
+                        description: "Maximum rows to return",
                         default: .int(50),
                         minimum: 1,
                         maximum: maximumToolLimit
                     ),
                     "offset": .integer(
-                        description: "Skip the first N matching rows (0 to 100000)",
+                        description: "Skip the first N matching rows",
                         default: .int(0),
                         minimum: 0,
                         maximum: maximumOffset
@@ -1459,20 +1462,21 @@ final class MailService: NSObject, Service, NSOpenSavePanelDelegate, Sendable {
         Tool(
             name: "mail_senders_list",
             description:
-                "Senders Mail records, from the Envelope Index senders table, read directly: every column this store records for each sender, with id from the row identifier when the table has no id column of its own, plus bucket and userInitiated under those spellings. search matches contact_identifier and, through sender_addresses, the sender's addresses and their comments, keeping each sender once; a sender matched only through an address needs this store's sender_addresses and addresses tables, and matches nothing when they are absent. limit (1-500, default 50) and offset page the rows in row order; count is the exact number of matching rows. Refuses when the store's index has no senders table. Requires folder access.",
+                "List the senders Mail records, each once. count is the exact number of matching rows. Refused when this Mac's index has no senders table.",
             inputSchema: .object(
                 properties: [
                     "search": .string(
-                        description: "Only senders whose contact identifier or addresses contain this text"
+                        description:
+                            "Only senders whose contact identifier or addresses contain this text. Addresses match only when the index has address tables."
                     ),
                     "limit": .integer(
-                        description: "Maximum rows to return (1 to 500, default 50)",
+                        description: "Maximum rows to return",
                         default: .int(50),
                         minimum: 1,
                         maximum: maximumToolLimit
                     ),
                     "offset": .integer(
-                        description: "Skip the first N matching rows (0 to 100000)",
+                        description: "Skip the first N matching rows",
                         default: .int(0),
                         minimum: 0,
                         maximum: maximumOffset
@@ -1492,7 +1496,7 @@ final class MailService: NSObject, Service, NSOpenSavePanelDelegate, Sendable {
         Tool(
             name: "mail_vips_list",
             description:
-                "VIP senders and VIP mailbox unread counts from VIPs.plist and VIPMailboxes.plist in the scoped Mail folder: each VIP's key, email, and name as Mail records them (any other stored fields under raw), and each VIP mailbox with its unread count. Absent plists answer empty lists. Requires folder access.",
+                "List VIP senders, and the unread count of each VIP mailbox.",
             inputSchema: .object(
                 properties: [:],
                 additionalProperties: false
@@ -1509,7 +1513,7 @@ final class MailService: NSObject, Service, NSOpenSavePanelDelegate, Sendable {
         Tool(
             name: "mail_flags_list",
             description:
-                "Flag mailboxes from FlagMailboxes.plist in the scoped Mail folder: each flag's id (parsed from its flag-<n> key when it carries one), key, and unread count, sorted by id then key. When Mail's preferences name the flag colours and can be read, each named flag also carries name and nameSource prefs; unreadable preferences leave the rows unnamed, never guessed. Requires folder access.",
+                "List Mail's flag mailboxes with their unread counts. Colour names appear only when Mail's preferences can be read, never guessed.",
             inputSchema: .object(
                 properties: [:],
                 additionalProperties: false
@@ -1526,7 +1530,7 @@ final class MailService: NSObject, Service, NSOpenSavePanelDelegate, Sendable {
         Tool(
             name: "mail_index_schema",
             description:
-                "A census of this store's Envelope Index: the store's schema version label, UUID, and properties; every table with its columns and row count; which optional columns the store records; which feature reads the schema supports (categories, high-impact, send-later dates, events, rich links, and the rest, with bodyIndex false because body search scans on demand and keeps no index to build); and warnings for missing required tables, an unknown schema version, or a table whose count could not be read. Requires folder access.",
+                "Describe this Mac's Mail index for troubleshooting: schema version, tables with columns and row counts, which features it supports, and warnings.",
             inputSchema: .object(
                 properties: [:],
                 additionalProperties: false
@@ -1543,12 +1547,12 @@ final class MailService: NSObject, Service, NSOpenSavePanelDelegate, Sendable {
         Tool(
             name: "mail_messages_events",
             description:
-                "Calendar events for one message from the Envelope Index and its own iCalendar parts, read directly: the events table's rows for the message first (source table, with start, end, location, all-day, uid, and response-requested), then the VEVENTs declared in its text/calendar or application/ics parts and .ics attachments (source text/calendar, with uid, summary, location, start, end, and description as stored). When this store's index has no events table that half is named under unavailable and the parts still answer. A message with no local file and no table events is partial with bodyAvailability not_downloaded. id accepts a mail_messages_search @id, a bare row number, mid:, or gid:, as mail_messages_read does. Requires folder access.",
+                "Calendar events for one message: those in Mail's index, then those in its calendar parts and .ics attachments. source says which. With no local file and no indexed events, the result is partial with bodyAvailability not_downloaded.",
             inputSchema: .object(
                 properties: [
                     "id": .string(
                         description:
-                            "Message @id from mail_messages_search, a bare row number, mid:<Message-ID>, or gid:<id>"
+                            "Message @id, a bare row number, mid:<Message-ID>, or gid:<global_message_id>"
                     )
                 ],
                 required: ["id"],
@@ -1566,24 +1570,24 @@ final class MailService: NSObject, Service, NSOpenSavePanelDelegate, Sendable {
         Tool(
             name: "mail_summaries",
             description:
-                "Apple Intelligence generated summaries from the Envelope Index, read directly: the generated_summaries blob behind message_global_data.generated_summary, decoded to topLine and synopsis. With id (a message @id, a bare row number, mid:, or gid:) it returns that message's summary; without id it lists messages that have one, newest first, with limit, offset, and an optional account scope. A message with no decodable summary reports topLine and synopsis as null, with an unavailable note when this store's index has no summary columns at all. Requires folder access.",
+                "Apple Intelligence summaries that Mail generated (topLine and synopsis). With id, that message's summary, null when it has none; without id, the messages that have one, newest first.",
             inputSchema: .object(
                 properties: [
                     "id": .string(
-                        description: "Optional message @id, bare row number, mid:<Message-ID>, or gid:<id>"
+                        description: "Message @id, a bare row number, mid:<Message-ID>, or gid:<global_message_id>"
                     ),
                     "account": .string(
                         description:
-                            "List form only: only this account, its @id or email from mail_accounts_list"
+                            "Without id: only this account, its @id or email from mail_accounts_list"
                     ),
                     "limit": .integer(
-                        description: "Maximum rows to return (1 to 500, default 50)",
+                        description: "Maximum rows to return",
                         default: .int(50),
                         minimum: 1,
                         maximum: maximumToolLimit
                     ),
                     "offset": .integer(
-                        description: "Skip the first N matching rows (0 to 100000)",
+                        description: "Skip the first N matching rows",
                         default: .int(0),
                         minimum: 0,
                         maximum: maximumOffset
@@ -1603,7 +1607,7 @@ final class MailService: NSObject, Service, NSOpenSavePanelDelegate, Sendable {
         Tool(
             name: "mail_inbox",
             description:
-                "Inbox messages from the Envelope Index, read directly: inbox-role mailboxes by default (roles corrected by the account's special-mailbox settings when the Accounts grant is on), narrowed by account or mailbox, widened by all_mailboxes. category picks an inbox category: primary (category primary or time-sensitive), transactions, updates, promotions, uncategorized, or all (default). The list arguments match mail_messages_flagged: account, mailbox, all_mailboxes, unread, threads (group by conversation), since, limit (1-500, default 50), offset, sort (received, sent, display when the index records them), and fields. Rows carry the decorated category, primaryReason for primary/all, and any follow-up window. Refuses a category this store's index cannot name. Requires folder access.",
+                "List inbox messages: every inbox by default, narrowed by account or mailbox, widened by all_mailboxes. The primary category includes time-sensitive messages. Refused for a category this Mac's index doesn't record.",
             inputSchema: .object(
                 properties: self.inboxListProperties(),
                 additionalProperties: false
@@ -1620,7 +1624,7 @@ final class MailService: NSObject, Service, NSOpenSavePanelDelegate, Sendable {
         Tool(
             name: "mail_drafts",
             description:
-                "Draft messages from the Envelope Index, read directly: drafts-role mailboxes plus every message carrying the draft flag (messages.flags & 64), wherever Mail filed it. The list arguments match mail_messages_flagged: account, mailbox, all_mailboxes (accepted; drafts are already cross-mailbox), unread, threads, since, limit (1-500, default 50), offset, sort, and fields. When this store's index has no flags column, only drafts-role mailboxes can be named and that is said under unavailable. Requires folder access.",
+                "List draft messages: those in drafts mailboxes, and any other message marked as a draft. all_mailboxes has no effect. When this Mac's index has no flags, only drafts mailboxes are listed and unavailable says so.",
             inputSchema: .object(
                 properties: self.inboxListProperties(includeCategory: false),
                 additionalProperties: false
@@ -1637,7 +1641,7 @@ final class MailService: NSObject, Service, NSOpenSavePanelDelegate, Sendable {
         Tool(
             name: "mail_messages_in_mailbox",
             description:
-                "The messages in one mailbox, read directly from the Envelope Index: mailbox names the mailbox (an @id from mail_mailboxes_list, a role, a name, or a url substring, required) and the other list arguments match mail_messages_flagged: account, all_mailboxes (accepted; the named mailbox governs), unread, threads (group by conversation), since, limit (1-500, default 50), offset, sort (received, sent, display when the index records them), and fields. Deleted rows are kept only when every matched mailbox is a trash mailbox. Requires folder access.",
+                "List the messages in one mailbox. all_mailboxes has no effect. Deleted messages are left out unless every matched mailbox is a trash mailbox.",
             inputSchema: .object(
                 properties: self.inboxListProperties(includeCategory: false),
                 required: ["mailbox"],
@@ -1655,18 +1659,18 @@ final class MailService: NSObject, Service, NSOpenSavePanelDelegate, Sendable {
         Tool(
             name: "mail_show",
             description:
-                "One message in full: the full index row (flags decoded, category, labels, recipients), its body text (html returns the HTML source instead), bodyFormat, truncated, bodyAvailability (not_downloaded when Mail has no local file for it, never an empty body claimed as ok), the .emlx path and kind when the locator resolves one, and its merged attachment list. id accepts a mail_messages_search @id, a bare row number, mid:, or gid: (a mid:/gid: naming several rows describes the lowest and says so under matches). maxChars cuts the body (default 20000). Fields this store's index or files do not record are named under unavailable. Requires folder access.",
+                "One message with its flags, category, labels, recipients, body text and attachment list. When Mail has no local file for it, bodyAvailability is not_downloaded. When a mid: or gid: names several rows, the lowest is described and matches says so. What this Mac doesn't record is named under unavailable.",
             inputSchema: .object(
                 properties: [
                     "id": .string(
                         description:
-                            "Message @id from mail_messages_search, a bare row number, mid:<Message-ID>, or gid:<id>"
+                            "Message @id, a bare row number, mid:<Message-ID>, or gid:<global_message_id>"
                     ),
                     "html": .boolean(
-                        description: "Return the HTML source instead of plain text when Mail kept an HTML part"
+                        description: "Return the HTML source when Mail kept an HTML part"
                     ),
                     "maxChars": .integer(
-                        description: "Cut the body after this many characters (1 to 200000, default 20000)",
+                        description: "Cut the text after this many characters. Default 20000.",
                         minimum: 1,
                         maximum: 200_000
                     ),
@@ -1686,14 +1690,16 @@ final class MailService: NSObject, Service, NSOpenSavePanelDelegate, Sendable {
         Tool(
             name: "mail_info",
             description:
-                "The full record for one message: the full index row (flags, category, labels, recipients), the .emlx path, kind and trailer when resolvable, the server_messages state (junk level, draft/forwarded/redirected, remote id), rich links, calendar events from the index events table, the decoded generated summary, headers, and attachments. Fields this store's index does not record (no server_messages, events, rich-link or summary tables) are null and named under unavailable, never estimated. all lists every row a mid:/gid: id names, in every mailbox, with where each is filed and no content. A message with no local file is partial with bodyAvailability not_downloaded. Requires folder access.",
+                "Everything Mail records about one message except its body: flags, category, labels, recipients, file path, server state, links, events, summary, headers and attachments. What this Mac doesn't record is null and named under unavailable, never estimated. A message with no local file is partial, with bodyAvailability not_downloaded.",
             inputSchema: .object(
                 properties: [
                     "id": .string(
                         description:
-                            "Message @id from mail_messages_search, a bare row number, mid:<Message-ID>, or gid:<id>"
+                            "Message @id, a bare row number, mid:<Message-ID>, or gid:<global_message_id>"
                     ),
-                    "all": .boolean(description: "List every row the id names instead of describing one"),
+                    "all": .boolean(
+                        description: "List every row a mid: or gid: names, in every mailbox, without content"
+                    ),
                 ],
                 required: ["id"],
                 additionalProperties: false
@@ -1710,24 +1716,24 @@ final class MailService: NSObject, Service, NSOpenSavePanelDelegate, Sendable {
         Tool(
             name: "mail_attachment_fetch",
             description:
-                "One attachment's bytes, by the partId mail_messages_attachments lists: the MediaObject like messages_attachment_read, base64, with name, media type, size, sha256, and whether Mail fetched the part. Bytes come from the file Mail saved beside the message or from the fully downloaded MIME part inside the message file; a part Mail has not downloaded is reported not_downloaded, never fetched, and a part over maxBytes (default 256 KiB, at most 4 MiB) is reported too_large with no bytes. output content returns an image or audio file as MCP content instead; other files fall back to object. Saving attachments into a caller-named directory is deliberately not offered: a directory a client names bypasses iMCP's read roots, so the bytes come back here instead. id accepts a message @id, a bare row number, mid:, or gid:. Requires folder access.",
+                "One attachment's bytes, base64, with name, media type, size and sha256. A part that Mail has not downloaded is reported not_downloaded, never fetched; one over maxBytes is reported too_large with no bytes. It can't save to a folder.",
             inputSchema: .object(
                 properties: [
                     "id": .string(
-                        description: "Message @id, bare row number, mid:<Message-ID>, or gid:<id>"
+                        description: "Message @id, a bare row number, mid:<Message-ID>, or gid:<global_message_id>"
                     ),
                     "part": .string(
-                        description: "partId, as mail_messages_attachments lists it"
+                        description: "partId from mail_messages_attachments"
                     ),
                     "maxBytes": .integer(
-                        description: "Largest file to return (1 to 4194304, default 262144)",
+                        description: "Largest file to return, in bytes",
                         default: .int(262_144),
                         minimum: 1,
                         maximum: 4_194_304
                     ),
                     "output": .string(
                         description:
-                            "object: a MediaObject with base64 content. content: an image or audio file as MCP content (other files fall back to object)",
+                            "object: base64 content. content: an image or audio file as MCP content; other files fall back to object",
                         default: "object",
                         enum: ["object", "content"]
                     ),
@@ -1747,12 +1753,13 @@ final class MailService: NSObject, Service, NSOpenSavePanelDelegate, Sendable {
         Tool(
             name: "mail_messages_archive",
             description:
-                "Archive messages by moving them in Apple Mail to their account's archive mailbox (or to the mailbox named). This changes mail in Mail and syncs it. Each id is an @id from mail_messages_search (bare row numbers and mid:<Message-ID> are also accepted; gid: is refused because the Envelope index does not expose a global message id). Every message is resolved and checked in Mail before any change, and the change is read back; a row reports changed, verified, and any new @id. Refused for Gmail-label accounts (Mail's scripting interface can add a Gmail label but never remove one, so the message would end up in two places) and refused when the destination is one of Superhuman's state labels. expect, when given, has one object per id in the same order — {\"id\": <row number or @id>, \"mailbox\": <mailbox @id, role, or name>, \"messageID\": \"...\", \"isRead\": true|false} — and nothing changes unless every message still matches it. account only checks which account each message is in; it never moves a message to another account. Home-mailbox note: the @id's mailbox component is the message's home mailbox; a Gmail message visible under several labels is addressed through its home mailbox only.",
+                "Archive messages by moving them in Apple Mail to their account's archive mailbox, or to the mailbox named. This changes mail in Mail and syncs it. Every message is checked in Mail before any change, and the change is read back: each row reports changed, verified, and any new @id. Refused for Gmail-label accounts, because Mail can add a Gmail label but not remove one, and for Superhuman's state labels. A message under several labels is addressed through its home mailbox only.",
             inputSchema: .object(
                 properties: [
                     "ids": .array(
                         items: .string(
-                            description: "Message @id from mail_messages_search, a bare row number, or mid:<Message-ID>"
+                            description:
+                                "Message @id, a bare row number, mid:<Message-ID>, or gid:<global_message_id>. Refused if it names several messages."
                         ),
                         minItems: 1,
                         maxItems: 100
@@ -1763,7 +1770,7 @@ final class MailService: NSObject, Service, NSOpenSavePanelDelegate, Sendable {
                     ),
                     "mailbox": .string(
                         description:
-                            "Archive somewhere other than the account's archive mailbox: a mailbox @id from mail_mailboxes_list, a role, or a name."
+                            "Archive here instead of the account's archive mailbox: an @id from mail_mailboxes_list, a role, or a name"
                     ),
                     "expect": MailWriteSchemas.expectEach,
                 ],
@@ -1792,19 +1799,20 @@ final class MailService: NSObject, Service, NSOpenSavePanelDelegate, Sendable {
         Tool(
             name: "mail_messages_move",
             description:
-                "Move messages in Apple Mail into the named mailbox. This changes mail in Mail and syncs it. ids and expect mean what mail_messages_archive says they mean. mailbox (required) is the destination: a mailbox @id from mail_mailboxes_list, a role, or a name, resolving to exactly one mailbox. Refused for Gmail-label accounts and for Superhuman's state labels, for the reasons mail_messages_archive gives. A moved message gets a new @id; the result reports it when the destination scan finds the message, and verified says whether Mail's own read-back after the move agreed.",
+                "Move messages in Apple Mail into the named mailbox. This changes mail in Mail and syncs it. Refused for Gmail-label accounts and for Superhuman's state labels. A moved message gets a new @id, reported when it is found; verified says whether Mail's read-back agreed.",
             inputSchema: .object(
                 properties: [
                     "ids": .array(
                         items: .string(
-                            description: "Message @id from mail_messages_search, a bare row number, or mid:<Message-ID>"
+                            description:
+                                "Message @id, a bare row number, mid:<Message-ID>, or gid:<global_message_id>. Refused if it names several messages."
                         ),
                         minItems: 1,
                         maxItems: 100
                     ),
                     "mailbox": .string(
                         description:
-                            "Destination mailbox: an @id from mail_mailboxes_list, a role (inbox, drafts, sent, junk, trash, archive, all-mail, outbox, send-later), or a name. Must resolve to exactly one mailbox."
+                            "Destination: an @id from mail_mailboxes_list, a role (inbox, drafts, sent, junk, trash, archive, all-mail, outbox, send-later), or a name. Must resolve to exactly one mailbox."
                     ),
                     "account": .string(
                         description:
@@ -1841,18 +1849,19 @@ final class MailService: NSObject, Service, NSOpenSavePanelDelegate, Sendable {
         Tool(
             name: "mail_messages_flag",
             description:
-                "Flag messages in Apple Mail, or clear the flag with flagged false. Mail picks the flag colour: setting a colour over Apple events (flag index) reaches neither Gmail nor iCloud messages, so no colour argument is offered. ids and expect mean what mail_messages_archive says they mean. The Envelope index does not expose the flagged state, so the read-back is Mail's own answer after the change, and the result says so.",
+                "Flag messages in Apple Mail, or clear the flag with flagged false. Mail picks the flag colour; it can't be set here. The result is Mail's own answer after the change.",
             inputSchema: .object(
                 properties: [
                     "ids": .array(
                         items: .string(
-                            description: "Message @id from mail_messages_search, a bare row number, or mid:<Message-ID>"
+                            description:
+                                "Message @id, a bare row number, mid:<Message-ID>, or gid:<global_message_id>. Refused if it names several messages."
                         ),
                         minItems: 1,
                         maxItems: 100
                     ),
                     "flagged": .boolean(
-                        description: "True to flag, false to clear the flag. Default true.",
+                        description: "True to flag, false to clear the flag",
                         default: true
                     ),
                     "account": .string(
@@ -1886,18 +1895,19 @@ final class MailService: NSObject, Service, NSOpenSavePanelDelegate, Sendable {
         Tool(
             name: "mail_messages_mark_read",
             description:
-                "Mark messages read in Apple Mail, or unread with read false. ids and expect mean what mail_messages_archive says they mean. The result is read back twice where the index allows: Mail's own read status after the change, and a fresh Envelope record for the read state (Envelope exposes isRead but not the flagged state).",
+                "Mark messages read in Apple Mail, or unread with read false. The result is read back from Mail.",
             inputSchema: .object(
                 properties: [
                     "ids": .array(
                         items: .string(
-                            description: "Message @id from mail_messages_search, a bare row number, or mid:<Message-ID>"
+                            description:
+                                "Message @id, a bare row number, mid:<Message-ID>, or gid:<global_message_id>. Refused if it names several messages."
                         ),
                         minItems: 1,
                         maxItems: 100
                     ),
                     "read": .boolean(
-                        description: "True to mark read, false to mark unread. Default true.",
+                        description: "True to mark read, false to mark unread",
                         default: true
                     ),
                     "account": .string(
@@ -1931,11 +1941,12 @@ final class MailService: NSObject, Service, NSOpenSavePanelDelegate, Sendable {
         Tool(
             name: "mail_mailboxes_create",
             description:
-                "Make one mailbox in a Mail account, as Apple Mail does, and read it back. A path that already exists is reported and left alone; missing levels of a nested path are created. account is the account name as Mail names it, its @id or email from mail_accounts_list, or \"On My Mac\". name separates levels with /, as in Receipts/2026. Refused inside Gmail's [Gmail] folder and for Superhuman's state labels. Mailboxes are neither renamed nor deleted here.",
+                "Make one mailbox in a Mail account and read it back. A path that already exists is reported and left alone; missing levels of a nested path are created. Refused inside Gmail's [Gmail] folder and for Superhuman's state labels. Mailboxes can't be renamed or deleted here.",
             inputSchema: .object(
                 properties: [
                     "account": .string(
-                        description: "Account name as Mail names it, its @id or email, or \"On My Mac\"."
+                        description:
+                            "Account name as Mail names it, its @id or email from mail_accounts_list, or \"On My Mac\""
                     ),
                     "name": .string(
                         description: "Mailbox path; separate levels with /, as in Receipts/2026.",
@@ -1970,25 +1981,28 @@ final class MailService: NSObject, Service, NSOpenSavePanelDelegate, Sendable {
         Tool(
             name: "mail_draft_create",
             description:
-                "Save a new draft in Apple Mail. It is never sent. Calling this twice leaves two drafts unless both calls pass the same request_id. attachments are inline objects {\"name\": \"file.pdf\", \"content_base64\": \"...\"} (contentBase64 is also accepted); a path is refused, because a sandboxed caller cannot hand Mail a file it may name. At most 20 attachments, 15 MB each, 18 MB in all. template starts from a saved template (see mail_templates_list); every {{placeholder}} must have a value in variables, and fields given here win over the template's. The saved draft is read back through Mail scripting (subject, content, recipients, attachment names); the result's draftId is a best-effort Envelope find in Drafts afterwards, or null. Staged attachment files are written under iMCP's Application Support folder for Mail to read; if Mail cannot read that folder the read-back will say so.",
+                "Save a new draft in Apple Mail. It is never sent. Calling this twice leaves two drafts unless both calls pass the same request_id. With a template, every {{placeholder}} must have a value in variables, and fields given here win over the template's. The saved draft is read back from Mail; draftId is null when the draft can't be found in Drafts afterwards.",
             inputSchema: .object(
                 properties: [
                     "to": .array(
                         items: .string(
-                            description: "Recipient address, optionally a display name with an address in <>."
+                            description: "Recipient: an address, or a name with the address in <>"
                         ),
                         maxItems: 100
                     ),
                     "cc": .array(items: .string(description: "Carbon-copy address."), maxItems: 100),
                     "bcc": .array(items: .string(description: "Blind carbon-copy address."), maxItems: 100),
                     "subject": .string(description: "Subject line.", maxLength: 2048),
-                    "body": .string(description: "Message body, as plain text.", maxLength: 100_000),
+                    "body": .string(description: "Message body, as plain text", maxLength: 100_000),
                     "account": .string(
                         description:
                             "Send from this account, as Mail names it or by an address it owns. Refused when the account is unknown, names more than one account, or has no address."
                     ),
                     "attachments": MailWriteSchemas.attachments,
-                    "template": .string(description: "A saved template to start from.", maxLength: 64),
+                    "template": .string(
+                        description: "A saved template to start from; see mail_templates_list",
+                        maxLength: 64
+                    ),
                     "variables": MailWriteSchemas.variables,
                     "request_id": MailWriteSchemas.requestID,
                 ],
@@ -2014,17 +2028,18 @@ final class MailService: NSObject, Service, NSOpenSavePanelDelegate, Sendable {
         Tool(
             name: "mail_reply_draft",
             description:
-                "Save a reply to one message as a draft in Apple Mail, never sent. Mail sets the subject, the recipients (Reply-To before From; with all, everyone else too, minus the person's own addresses) and the threading headers (In-Reply-To, References) itself, by replying through Mail scripting; body goes above a quote of the original. Refused when the message is itself in Drafts or Outbox: Mail cannot reply to a draft. expect is one object as mail_messages_archive describes it. request_id dedupes like mail_draft_create. The draft is read back through scripting; threading is reported only when the saved draft's source could be read and names the original's Message-ID, else null with a warning — never guessed.",
+                "Save a reply to one message as a draft in Apple Mail, never sent. Mail sets the subject, recipients (Reply-To before From) and threading itself. Refused when the message is itself in Drafts or Outbox, or no longer matches expect. The draft is read back; threading is null with a warning when it couldn't be confirmed, never guessed.",
             inputSchema: .object(
                 properties: [
                     "id": .string(
-                        description: "Message @id from mail_messages_search, a bare row number, or mid:<Message-ID>"
+                        description:
+                            "Message @id, a bare row number, mid:<Message-ID>, or gid:<global_message_id>. Refused if it names several messages."
                     ),
                     "body": .string(
                         description: "Reply text, plain. The original is quoted under it.",
                         maxLength: 100_000
                     ),
-                    "all": .boolean(description: "Reply to everyone, as Reply All does.", default: false),
+                    "all": .boolean(description: "Reply to everyone, minus the person's own addresses", default: false),
                     "cc": .array(items: .string(description: "Extra carbon-copy address."), maxItems: 100),
                     "bcc": .array(items: .string(description: "Extra blind carbon-copy address."), maxItems: 100),
                     "attachments": MailWriteSchemas.attachments,
@@ -2056,11 +2071,12 @@ final class MailService: NSObject, Service, NSOpenSavePanelDelegate, Sendable {
         Tool(
             name: "mail_forward_draft",
             description:
-                "Save a forward of one message as a draft in Apple Mail, never sent. to is required. The original's headers and text follow body, as Mail's own forward makes them. Attachment carry-over: when body is given, the forward's text is set as a whole, and measured Mail behaviour is that Mail drops the attachments it carried into the forward at that moment; the Envelope index holds no attachment bytes to re-attach, so each of the original's attachments is then reported per file as not carried. With no body, Mail's own forward text and carried attachments are kept, and the read-back names what arrived. Refused for a message that is itself a draft. expect and request_id mean what mail_reply_draft says they mean.",
+                "Save a forward of one message as a draft in Apple Mail, never sent. The original's headers and text follow body. When body is given, Mail drops the original's attachments, and each is reported as not carried; without body they are kept, and the read-back names what arrived. Refused when the message is itself a draft, or no longer matches expect.",
             inputSchema: .object(
                 properties: [
                     "id": .string(
-                        description: "Message @id from mail_messages_search, a bare row number, or mid:<Message-ID>"
+                        description:
+                            "Message @id, a bare row number, mid:<Message-ID>, or gid:<global_message_id>. Refused if it names several messages."
                     ),
                     "to": .array(items: .string(description: "Recipient address."), minItems: 1, maxItems: 100),
                     "cc": .array(items: .string(description: "Carbon-copy address."), maxItems: 100),
@@ -2095,7 +2111,7 @@ final class MailService: NSObject, Service, NSOpenSavePanelDelegate, Sendable {
         Tool(
             name: "mail_rule_set_enabled",
             description:
-                "Turn one Mail rule on or off by its exact name, as mail_rules_list prints it, and read the state back through Apple Mail scripting. Refused when no rule or two rules share the name, or when Mail is not running; nothing is changed by a refusal. A rule can delete, forward or redirect new mail, or run a script: read its actions in mail_rules_list first, and tell the user what it does. The result repeats the rule's stored actions when the Mail folder can be read.",
+                "Turn one Mail rule on or off and read the state back. Refused, with nothing changed, when no rule or two rules share the name, or when Mail is not running. A rule can delete, forward or redirect new mail, or run a script: read its actions in mail_rules_list first, and tell the user what it does.",
             inputSchema: .object(
                 properties: [
                     "name": .string(
@@ -2257,12 +2273,12 @@ final class MailService: NSObject, Service, NSOpenSavePanelDelegate, Sendable {
         Tool(
             name: "mail_messages_open",
             description:
-                "Show one message in Apple Mail. The message is resolved in its home mailbox and verified (ROWID, subject, sender, received second, Message-ID when known) before Mail is asked to open it; an ambiguous or changed message refuses and nothing opens. A message with no Message-ID header opens too. Needs folder access and Mail's Automation permission.",
+                "Show one message in Apple Mail. It is checked in Mail first: an ambiguous or changed message is refused and nothing opens. Needs folder access and Mail's Automation permission.",
             inputSchema: .object(
                 properties: [
                     "id": .string(
                         description:
-                            "Message @id from mail_messages_search, a bare row number, or mid:<Message-ID>, as mail_messages_read takes."
+                            "Message @id, a bare row number, mid:<Message-ID>, or gid:<global_message_id>. Refused if it names several messages."
                     )
                 ],
                 required: ["id"],
@@ -2753,42 +2769,41 @@ final class MailService: NSObject, Service, NSOpenSavePanelDelegate, Sendable {
     private func inboxListProperties(includeCategory: Bool = true) -> OrderedDictionary<String, JSONSchema> {
         var properties: OrderedDictionary<String, JSONSchema> = [
             "account": .string(
-                description: "Only this account: its @id, email, or name (name needs the Accounts grant)"
+                description: "Only this account: its @id, email, or name (a name needs the Accounts grant)"
             ),
             "mailbox": .string(
-                description: "Matching mailboxes: an @id from mail_mailboxes_list, a role, a name, or a url substring"
+                description: "An @id from mail_mailboxes_list, a role, a name, or a url substring"
             ),
-            "all_mailboxes": .boolean(description: "Search every mailbox, not just the role-scoped ones"),
-            "allMailboxes": .boolean(description: "Search every mailbox, not just the role-scoped ones"),
+            "all_mailboxes": .boolean(description: "Search every mailbox"),
+            "allMailboxes": .boolean(description: "Same as all_mailboxes"),
             "unread": .boolean(description: "Only unread messages"),
-            "threads": .boolean(description: "Group by conversation_id, paging by conversation"),
+            "threads": .boolean(description: "Group and page by conversation"),
             "since": .string(description: "Received at or after this day (YYYY-MM-DD, local) or ISO 8601 date"),
             "limit": .integer(
-                description: "Maximum rows to return (1 to 500, default 50)",
+                description: "Maximum rows to return",
                 default: .int(50),
                 minimum: 1,
                 maximum: maximumToolLimit
             ),
             "offset": .integer(
-                description: "Skip the first N matching rows (0 to 100000)",
+                description: "Skip the first N matching rows",
                 default: .int(0),
                 minimum: 0,
                 maximum: maximumOffset
             ),
             "sort": .string(
                 description:
-                    "received (default), sent, or display. sent and display refuse when the index does not record those dates.",
+                    "Default received. sent and display are refused if the index lacks those dates.",
                 enum: ["received", "sent", "display"]
             ),
             "fields": .string(
-                description: "Row detail: minimal, standard (default), or full",
+                description: "Row detail. Default standard.",
                 enum: ["minimal", "standard", "full"]
             ),
         ]
         if includeCategory {
             properties["category"] = .string(
-                description:
-                    "Inbox category: primary, transactions, updates, promotions, uncategorized, or all (default)",
+                description: "Inbox category. Default all.",
                 enum: ["primary", "transactions", "updates", "promotions", "uncategorized", "all"]
             )
         }
