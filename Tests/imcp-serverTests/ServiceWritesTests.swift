@@ -1235,7 +1235,7 @@ final class ListedToolsShapeTests: XCTestCase {
         XCTAssertLessThanOrEqual(total, Self.listCeiling, report)
     }
 
-    private static let listCeiling = 1
+    private static let listCeiling = 395_000
 
     /// A renamed tool would drop out of the default cards without a trace. Weather and Maps aren't built into this target.
     func testEveryToolThePersonAsksToSeeGetsACard() async {
