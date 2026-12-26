@@ -393,6 +393,19 @@ final class MCPServiceLoopTests: XCTestCase {
         XCTAssertEqual(session.messages.all, [])
     }
 
+    /// A session that the app has answered goes on over a new connection, but not after a shutdown.
+    func testShutdownEndsASessionThatCouldGoOn() {
+        for (isShuttingDown, expected) in [(false, MCPServiceLoop.Decision.reconnect(seconds: 1)), (true, .terminate)] {
+            let decision = MCPServiceLoop.decision(
+                error: StdioProxyError.connectionClosed,
+                hasReadClientInput: true,
+                canResume: true,
+                isShuttingDown: isShuttingDown
+            )
+            XCTAssertEqual(decision, expected)
+        }
+    }
+
     /// While the app isn't running, the loop waits between attempts.
     func testShutdownEndsTheWaitForTheApp() async throws {
         let waiting = expectation(description: "The loop waits")

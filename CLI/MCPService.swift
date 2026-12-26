@@ -47,11 +47,7 @@ actor MCPService: Service {
                     await log.info("Will retry connection in 5 seconds...")
                 }
             },
-            sleep: { seconds in
-                do {
-                    try await cancelWhenGracefulShutdown { try await Task.sleep(for: .seconds(seconds)) }
-                } catch  where Task.isShuttingDownGracefully {}
-            },
+            sleep: { seconds in try await Task.sleep(for: .seconds(seconds)) },
             shouldGiveUp: {
                 if let since = lostConnection.since { return ContinuousClock.now - since > Self.reconnectLimit }
                 // The client is gone, so nobody is left to answer. A moment is left for iMCP to open.
@@ -95,12 +91,7 @@ actor MCPService: Service {
         let sessionError: (any Swift.Error)?
         do {
             // Send the client's credential and evidence only to an app that passed the check.
-            // SIGTERM has to end the session too, since nothing else would while the client stays connected.
-            try await withGracefulShutdownHandler {
-                try await proxy.start(hello: wire)
-            } onGracefulShutdown: {
-                Task { await proxy.stop() }
-            }
+            try await proxy.start(hello: wire)
             sessionError = nil
         } catch {
             sessionError = error
@@ -110,7 +101,8 @@ actor MCPService: Service {
         let decision = MCPServiceLoop.decision(
             error: sessionError,
             hasReadClientInput: hasReadClientInput,
-            canResume: await clientSession.canResume
+            canResume: await clientSession.canResume,
+            isShuttingDown: Task.isShuttingDownGracefully
         )
         if case .reconnect = decision {
             try await proxy.writeToClient(await clientSession.answersForLostRequests())
