@@ -472,18 +472,8 @@ final class CalendarService: Service {
                     isDateOnly: parsedEnd.isDateOnly
                 )
 
-                // Only the days count for an all-day event.
                 let isAllDay = arguments["isAllDay"]?.boolValue
-                guard endDate >= (isAllDay == true ? calendar.startOfDay(for: startDate) : startDate) else {
-                    throw NSError(
-                        domain: "CalendarError",
-                        code: 2,
-                        userInfo: [
-                            NSLocalizedDescriptionKey:
-                                "End date \(endDate.formatted(.iso8601)) is before start date \(startDate.formatted(.iso8601))."
-                        ]
-                    )
-                }
+                try Self.requireOrder(start: startDate, end: endDate, isAllDay: isAllDay == true)
                 Self.setDates(
                     of: event,
                     start: startDate,
@@ -1109,8 +1099,6 @@ final class CalendarService: Service {
                 )
             }
 
-            // Compute effective all-day state and snap boundaries before validating the range
-            // so converting a timed event to all-day with a date-only end does not falsely fail.
             switch arguments["isAllDay"] {
             case nil, .bool: break
             default:
@@ -1121,52 +1109,15 @@ final class CalendarService: Service {
                 )
             }
 
-            let effectiveIsAllDay: Bool
-            if case .bool(let isAllDay) = arguments["isAllDay"] {
-                effectiveIsAllDay = isAllDay
-            } else {
-                effectiveIsAllDay = event.isAllDay
-            }
-
-            var resolvedStart = newStartDate ?? event.startDate
-            var resolvedEnd = newEndDate ?? event.endDate
-            if effectiveIsAllDay, let startToSnap = resolvedStart, let endToSnap = resolvedEnd {
-                let calendar = Calendar.current
-                var startComponents = calendar.dateComponents([.year, .month, .day], from: startToSnap)
-                startComponents.hour = 0
-                startComponents.minute = 0
-                startComponents.second = 0
-
-                var endComponents = calendar.dateComponents([.year, .month, .day], from: endToSnap)
-                endComponents.hour = 23
-                endComponents.minute = 59
-                endComponents.second = 59
-
-                guard let snappedStart = calendar.date(from: startComponents),
-                    let snappedEnd = calendar.date(from: endComponents)
-                else {
-                    throw NSError(
-                        domain: "CalendarError",
-                        code: 2,
-                        userInfo: [NSLocalizedDescriptionKey: "Could not resolve all-day boundaries."]
-                    )
-                }
-                resolvedStart = snappedStart
-                resolvedEnd = snappedEnd
-            }
-
             // An inverted range only fails at save, after the shared EKEvent
             // has been mutated; check the effective bounds first.
-            if let effectiveStart = resolvedStart, let effectiveEnd = resolvedEnd, effectiveEnd < effectiveStart {
-                let formatter = ISO8601DateFormatter()
-                formatter.timeZone = .current
-                throw NSError(
-                    domain: "CalendarError",
-                    code: 2,
-                    userInfo: [
-                        NSLocalizedDescriptionKey:
-                            "End date \(formatter.string(from: effectiveEnd)) is before start date \(formatter.string(from: effectiveStart))."
-                    ]
+            if let effectiveStart = newStartDate ?? event.startDate,
+                let effectiveEnd = newEndDate ?? event.endDate
+            {
+                try Self.requireOrder(
+                    start: effectiveStart,
+                    end: effectiveEnd,
+                    isAllDay: arguments["isAllDay"]?.boolValue ?? event.isAllDay
                 )
             }
 
@@ -1349,6 +1300,26 @@ final class CalendarService: Service {
                 return result
             }
         }
+    }
+
+    /// Throws an error for an end before the start.
+    ///
+    /// Only the days count for an all-day event,
+    /// so a date-only end can be the day of a start that has a time.
+    static func requireOrder(start: Date, end: Date, isAllDay: Bool, calendar: Calendar = .current) throws {
+        let first = isAllDay ? calendar.startOfDay(for: start) : start
+        guard end < first else { return }
+
+        let formatter = ISO8601DateFormatter()
+        formatter.timeZone = .current
+        throw NSError(
+            domain: "CalendarError",
+            code: 2,
+            userInfo: [
+                NSLocalizedDescriptionKey:
+                    "End date \(formatter.string(from: end)) is before start date \(formatter.string(from: start))."
+            ]
+        )
     }
 
     /// Changes when an event happens. A `nil` argument leaves that part of the event as it is.
