@@ -2483,6 +2483,16 @@ extension HTTPRequestMessage {
         "notifications/roots/list_changed",
     ]
 
+    /// The JSON-RPC method in the body, if there is one.
+    private var rpcMethod: String? {
+        (try? JSONSerialization.jsonObject(with: body) as? [String: Any])?["method"] as? String
+    }
+
+    /// Whether the reply is a stream that stays open until the client closes it.
+    var opensListeningStream: Bool {
+        method == "GET" || rpcMethod == "subscriptions/listen"
+    }
+
     /// The request in a log line: its method, path, JSON-RPC method and a short hash of its session,
     /// which matches the lines of one session without giving the session's ID away.
     ///
@@ -2492,7 +2502,7 @@ extension HTTPRequestMessage {
         let isKnownPath =
             path == "/mcp" || OAuthEndpoints.handles(path: path) || PublicSite.handles(path: path)
         var name = "\(Self.httpMethods.contains(method) ? method : "other") \(isKnownPath ? path : "other path")"
-        if let rpc = (try? JSONSerialization.jsonObject(with: body) as? [String: Any])?["method"] as? String {
+        if let rpc = rpcMethod {
             name += " \(Self.rpcMethods.contains(rpc) ? rpc : "other method")"
         }
         guard let session = header(HTTPHeaderName.sessionID) else { return "\(name), no session" }
@@ -2663,9 +2673,10 @@ final class HTTPServerConnection: @unchecked Sendable {
     }
 
     /// What to log about a reply that the client didn't get in full, or `nil` if it missed nothing.
-    /// A client closes its listening stream (`GET /mcp`) when it's done with it, which loses no reply.
+    /// A client closes its listening stream (`GET /mcp` or `subscriptions/listen`) when it's done with it,
+    /// which loses no reply.
     static func cutReplyNotice(for request: HTTPRequestMessage, delivered: Bool, after elapsed: Duration) -> String? {
-        guard !delivered, request.method != "GET" || request.path != "/mcp" else { return nil }
+        guard !delivered, request.path != "/mcp" || !request.opensListeningStream else { return nil }
         let seconds = elapsed.formatted(.units(allowed: [.seconds], fractionalPart: .show(length: 1)))
         return "The reply to \(request.logName) was cut off after \(seconds)"
     }

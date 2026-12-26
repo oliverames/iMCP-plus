@@ -2793,6 +2793,8 @@ final class RemoteAccessAuthorizationTests: XCTestCase {
         }
         let call = message("POST", #"{"jsonrpc":"2.0","id":1,"method":"tools/call"}"#)
         XCTAssertNil(HTTPServerConnection.cutReplyNotice(for: message("GET"), delivered: false, after: .seconds(300)))
+        let listen = message("POST", #"{"jsonrpc":"2.0","id":1,"method":"subscriptions/listen"}"#)
+        XCTAssertNil(HTTPServerConnection.cutReplyNotice(for: listen, delivered: false, after: .seconds(127)))
         XCTAssertNil(HTTPServerConnection.cutReplyNotice(for: call, delivered: true, after: .seconds(1)))
         let notice = HTTPServerConnection.cutReplyNotice(for: call, delivered: false, after: .seconds(1)) ?? ""
         XCTAssertTrue(notice.contains("tools/call"), notice)

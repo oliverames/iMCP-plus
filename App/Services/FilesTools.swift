@@ -499,7 +499,7 @@ enum FilesTools {
             Tool(
                 name: "files_append",
                 description:
-                    "Add to the end of a file, up to \(FilesLimits.maximumWriteBytes / 1_048_576) MB per call. It never changes what is already in the file. To send a big file in pieces safely, pass expectedSize: a piece that was already added is refused and nothing is written twice, and the error says the file's real size. Needs \(settingName) on.",
+                    "Add to the end of a file, up to \(FilesLimits.maximumWriteBytes / 1_048_576) MB per call. Text goes in with the file's own encoding (UTF-8, UTF-16 or Windows), or is refused if that isn't clear. It never changes what is already in the file. To send a big file in pieces safely, pass expectedSize: a piece that was already added is refused and nothing is written twice, and the error says the file's real size. Needs \(settingName) on.",
                 inputSchema: .object(
                     properties: [
                         "path": .string(description: pathDescription),

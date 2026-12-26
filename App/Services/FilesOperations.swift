@@ -875,6 +875,41 @@ enum FilesOperations {
         return path
     }
 
+    /// Text for the end of an open file, in the file's own encoding.
+    ///
+    /// The encoding is read through the descriptor that writes, so it is the encoding of the file that changes.
+    private static func textToAppend(
+        _ content: String,
+        to descriptor: Int32,
+        size: Int,
+        displayPath: String
+    ) throws -> (data: Data, encoding: FilesText.Encoding) {
+        guard
+            let encoding = try FilesText.certainEncoding(
+                descriptor: descriptor,
+                size: size,
+                needsWholeFile: !content.utf8.allSatisfy { $0 < 0x80 }
+            )
+        else {
+            throw FilesError.invalidArgument(
+                "iMCP+ can't tell the text encoding of \"\(displayPath)\", or it isn't a text file, so adding text could damage it. Nothing was changed. To add raw bytes, set format to base64."
+            )
+        }
+        // A legacy encoding has "é" as one character only, and not as "e" and an accent.
+        let text = encoding == .windows1252 ? content.precomposedStringWithCanonicalMapping : content
+        guard let data = text.data(using: encoding.stringEncoding) else {
+            throw FilesError.invalidArgument(
+                "\"\(displayPath)\" is \(encoding.rawValue) text, and the content has characters that this encoding doesn't have. Nothing was changed."
+            )
+        }
+        guard data.count <= FilesLimits.maximumWriteBytes else {
+            throw FilesError.tooLarge(
+                "The content is \(data.count) bytes in this file's encoding, over the \(FilesLimits.maximumWriteBytes) bytes that one append takes."
+            )
+        }
+        return (data, encoding)
+    }
+
     static func append(
         _ file: FilesAccess.Resolved,
         content: String,
@@ -885,7 +920,8 @@ enum FilesOperations {
         guard !file.isRoot, let name = file.canonicalComponents.last else {
             throw FilesError.notAFile(file.displayPath)
         }
-        let data = try payload(content, format: format, tool: "append")
+        // Text is encoded once the file's own encoding is known; base64 goes in as it is.
+        let bytes = try payload(content, format: format, tool: "append")
         if let expectedSize, expectedSize < 0 {
             throw FilesError.invalidArgument("expectedSize can't be negative")
         }
@@ -901,7 +937,7 @@ enum FilesOperations {
         }
         let output = try parent.openFile(
             name,
-            flags: O_WRONLY | O_APPEND | (createIfMissing ? O_CREAT : 0),
+            flags: O_RDWR | O_APPEND | (createIfMissing ? O_CREAT : 0),
             displayPath: file.displayPath
         )
         defer { close(output) }
@@ -917,6 +953,14 @@ enum FilesOperations {
                 "\"\(file.displayPath)\" is \(info.st_size) bytes, not the \(expectedSize) bytes that you expected. Nothing was appended. If your last append reported success for this piece, don't send it again."
             )
         }
+        let data: Data
+        let encoding: FilesText.Encoding?
+        switch format {
+        case .base64: (data, encoding) = (bytes, nil)
+        case .text:
+            let encoded = try textToAppend(content, to: output, size: Int(info.st_size), displayPath: file.displayPath)
+            (data, encoding) = (encoded.data, encoded.encoding)
+        }
         do {
             try writeAll(data, to: output, displayPath: file.displayPath)
         } catch {
@@ -925,15 +969,13 @@ enum FilesOperations {
             throw error
         }
         fsync(output)
-        return try changeResult(
-            file,
-            in: parent,
-            extra: [
-                "created": .bool(existing == nil),
-                "bytesAppended": .int(data.count),
-                "sha256OfAppended": .string(FilesHash.sha256(of: data)),
-            ]
-        )
+        var extra: [String: Value] = [
+            "created": .bool(existing == nil),
+            "bytesAppended": .int(data.count),
+            "sha256OfAppended": .string(FilesHash.sha256(of: data)),
+        ]
+        if let encoding { extra["encoding"] = .string(encoding.rawValue) }
+        return try changeResult(file, in: parent, extra: extra)
     }
 
     static func makeDirectory(_ directory: FilesAccess.Resolved) throws -> Value {
