@@ -301,15 +301,7 @@ final class CaptureService: NSObject, Service {
                     rawValue: arguments["format"]?.stringValue ?? AudioFormat.default.rawValue
                 )
                 ?? .mp4
-            let rawDuration = arguments["duration"].flatMap(\.numberValue) ?? 10.0
-            guard rawDuration.isFinite, (1.0 ... 300.0).contains(rawDuration) else {
-                throw NSError(
-                    domain: "CaptureServiceError",
-                    code: 10,
-                    userInfo: [NSLocalizedDescriptionKey: "duration must be between 1 and 300 seconds"]
-                )
-            }
-            let duration = rawDuration
+            let duration = try arguments.number("duration", in: 1 ... 300) ?? 10.0
             let quality = arguments["quality"]?.stringValue ?? "medium"
 
             // `AVAudioRecorder` records from the system's input when it starts,
