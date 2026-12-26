@@ -210,7 +210,7 @@ struct GeneralSettingsView: View {
             Section {
                 Picker(selection: $cardMode) {
                     Text("No cards").tag(AppWidget.CardMode.none)
-                    Text("Key lookups").tag(AppWidget.CardMode.asked)
+                    Text("Key results").tag(AppWidget.CardMode.asked)
                     Text("Changes only").tag(AppWidget.CardMode.changes)
                     Text("Every result").tag(AppWidget.CardMode.every)
                 } label: {
@@ -229,7 +229,7 @@ struct GeneralSettingsView: View {
                 case .none: Text("Everything comes back as text.")
                 case .asked:
                     Text(
-                        "Today's reminders, events, weather, directions, and message drafts get a card. Changes and other lookups come back as text."
+                        "Today's reminders, weather, directions, drafts, and new reminders, events, and contacts get a card. Other lookups and changes come back as text."
                     )
                 case .changes: Text("New and changed items get a card. Lookups come back as text.")
                 case .every: Text("Everything iMCP+ can draw gets a card.")

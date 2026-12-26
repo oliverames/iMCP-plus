@@ -318,7 +318,8 @@ enum AppWidget: String, CaseIterable, Sendable {
     enum CardMode: String, CaseIterable {
         /// No tool gets one.
         case none
-        /// Only the lookups in ``askedToSee``. Routine changes come back as text and don't fill the chat.
+        /// Only the lookups in ``askedToSee`` and the new items in ``worthConfirming``. Other lookups and routine
+        /// changes come back as text and don't fill the chat.
         /// The stored value is from when this choice was called "Only when I need to act".
         case asked = "actionNeeded"
         /// Every tool that makes changes the person might want to check.
@@ -335,12 +336,19 @@ enum AppWidget: String, CaseIterable, Sendable {
     }
 
     /// Lookups whose result is the answer the person asked for, such as what is due today. Lookups that a model
-    /// mostly makes for itself on the way to something else (IDs, searches, reading notes or mail) stay out.
+    /// mostly makes for itself on the way to something else (IDs, searches, a check for duplicates or conflicts,
+    /// reading notes or mail) stay out, because the card opens for those calls too (#146).
     static let askedToSee: Set<String> = [
         "reminders_today", "reminders_overdue", "reminders_upcoming", "reminders_flagged", "reminders_urgent",
-        "reminders_fetch", "reminders_smart_list_items", "reminders_groups", "events_fetch", "mail_inbox",
         "weather_current", "weather_daily", "weather_hourly", "weather_minute", "music_now_playing",
         "maps_search", "maps_directions", "maps_eta",
+    ]
+
+    /// Changes that make something new, which the person wants to check at once: that it has the right date, list,
+    /// number or words. Edits and routine changes stay out, so that they don't fill the chat (#99).
+    static let worthConfirming: Set<String> = [
+        "reminders_create", "events_create", "contacts_create",
+        "mail_draft_create", "mail_reply_draft", "mail_forward_draft",
     ]
 
     /// Tools whose card is the way to act on the result, so they get one whenever cards are on at all.
@@ -363,7 +371,8 @@ enum AppWidget: String, CaseIterable, Sendable {
         let reads = tool.annotations.readOnlyHint == true
         switch mode {
         case .none: return false
-        case .asked: guard askedToSee.contains(tool.name) else { return false }
+        case .asked:
+            guard askedToSee.contains(tool.name) || worthConfirming.contains(tool.name) else { return false }
         case .changes: guard !reads else { return false }
         case .every: break
         }

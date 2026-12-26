@@ -45,7 +45,7 @@ Session notes go in this repository's `WORKLOG.md`, newest first.
 
 ## Result cards
 
-A client allocates a card frame from the tool list before a call runs and cannot retract it, so card eligibility cannot depend on runtime outcome (#101). `AppWidget.CardMode` picks which tools show cards (`AppWidget.showsCard(for:)` and `kind(forTool:)`). For the "changes" set:
+A client allocates a card frame from the tool list before a call runs and cannot retract it, so card eligibility cannot depend on runtime outcome (#101). `AppWidget.CardMode` picks which tools show cards (`AppWidget.showsCard(for:)` and `kind(forTool:)`). The default, "Key results", shows only the lookups in `askedToSee` and the new items in `worthConfirming`: a lookup that a model makes for itself on the way to something else stays out, whatever it returns (#146). For the "changes" set:
 
 - **Card:** a change made, a failed change (`<Tool title> Failed` + reason), or a user choice. Unchanged/dry-run calls render under `AppWidget.unchangedPrefix` ("Preview", no check mark).
 - **No card:** read/list/search/status tools and routine side-effect actions with nothing to inspect (opening apps, playback/device control, starting sync).

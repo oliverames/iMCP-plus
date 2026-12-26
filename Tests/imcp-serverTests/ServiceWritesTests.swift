@@ -1239,9 +1239,10 @@ final class ListedToolsShapeTests: XCTestCase {
     private static let listCeiling = 395_000
 
     /// A renamed tool would drop out of the default cards without a trace. Weather and Maps aren't built into this target.
-    func testEveryToolThePersonAsksToSeeGetsACard() async {
+    func testEveryToolInTheDefaultCardsGetsACard() async {
         let tools = await offered(writesDefaults: writesOn, isToolAllowed: nil)
-        for name in AppWidget.askedToSee where !name.hasPrefix("weather_") && !name.hasPrefix("maps_") {
+        for name in AppWidget.askedToSee.union(AppWidget.worthConfirming)
+        where !name.hasPrefix("weather_") && !name.hasPrefix("maps_") {
             guard let tool = tools.first(where: { $0.name == name }) else {
                 XCTFail("No tool is named \(name)")
                 continue
@@ -1440,10 +1441,11 @@ final class CardModeTests: XCTestCase {
         let tools = [
             tool("reminders_create", readOnly: false), tool("reminders_today", readOnly: true),
             tool("notes_read", readOnly: true), tool("reminders_groups", readOnly: false),
+            tool("reminders_fetch", readOnly: true),
         ]
         let expected: [(AppWidget.CardMode, [Bool])] = [
-            (.none, [false, false, false, false]), (.asked, [false, true, false, true]),
-            (.changes, [true, false, false, true]), (.every, [true, true, true, true]),
+            (.none, [false, false, false, false, false]), (.asked, [true, true, false, false, false]),
+            (.changes, [true, false, false, true, false]), (.every, [true, true, true, true, true]),
         ]
         for (mode, values) in expected {
             for (tool, listed) in zip(tools, values) {
