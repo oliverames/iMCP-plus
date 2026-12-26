@@ -551,15 +551,17 @@ final class ServerController: ObservableObject {
     ///
     /// - Parameters:
     ///   - connectionID: The connection that sent the login.
+    ///   - isReadOnly: Whether the login asks for access that only reads.
     ///   - isPeerWaiting: Whether `imcp` still waits for the answer.
     private func loginCommandLineClient(
         connectionID: UUID,
+        isReadOnly: Bool,
         isPeerWaiting: @escaping () -> Bool,
         finish: @escaping (CommandLineClient.LoginOutcome) -> Void
     ) {
         // `imcp` can quit before the request is in the queue, where closing the connection would find it.
         guard isPeerWaiting() else { return finish(.denied) }
-        let request = credentials.loginRequest
+        let request = credentials.loginRequest(isReadOnly: isReadOnly)
         log.notice("Login requested for client: \(request.claimedName)")
         let waiter = ApprovalWaiter(
             approve: { [weak self] _ in
@@ -567,7 +569,7 @@ final class ServerController: ObservableObject {
                 guard isPeerWaiting() else { return finish(.denied) }
                 self.objectWillChange.send()
                 do {
-                    finish(.approved(credential: try self.credentials.login().credential))
+                    finish(.approved(credential: try self.credentials.login(isReadOnly: isReadOnly).credential))
                 } catch {
                     log.error(
                         "Failed to log in the command-line client: \(String(describing: error), privacy: .public)"
@@ -690,13 +692,16 @@ final class ServerController: ObservableObject {
                 await self?.recordTrustedClientUse(for: connectionID)
             }
             await networkManager.setCommandLineClientHandlers(
-                login: { [weak self] connectionID, isPeerWaiting in
+                login: { [weak self] connectionID, isReadOnly, isPeerWaiting in
                     guard let self else { return .failed }
                     return await withCheckedContinuation { continuation in
                         let resumeGate = ResumeGate()
                         Task { @MainActor in
-                            self.loginCommandLineClient(connectionID: connectionID, isPeerWaiting: isPeerWaiting) {
-                                outcome in
+                            self.loginCommandLineClient(
+                                connectionID: connectionID,
+                                isReadOnly: isReadOnly,
+                                isPeerWaiting: isPeerWaiting
+                            ) { outcome in
                                 Task {
                                     guard await resumeGate.shouldResume() else { return }
                                     continuation.resume(returning: outcome)
@@ -1175,8 +1180,10 @@ actor ServerNetworkManager {
     private var connectionApprovalHandler: ConnectionApprovalHandler?
 
     /// Asks the person to approve the command-line client for a connection that sent a login.
-    /// The second argument tells whether `imcp` still waits for the answer.
-    typealias LoginHandler = @Sendable (UUID, @escaping @Sendable () -> Bool) async -> CommandLineClient.LoginOutcome
+    /// The second argument is whether the login asks for access that only reads,
+    /// and the third tells whether `imcp` still waits for the answer.
+    typealias LoginHandler =
+        @Sendable (UUID, Bool, @escaping @Sendable () -> Bool) async -> CommandLineClient.LoginOutcome
     private var loginHandler: LoginHandler?
 
     /// Removes earlier logins after `imcp` saved the credential of a new one.
@@ -1400,7 +1407,7 @@ actor ServerNetworkManager {
         case .session(let sessionPrompts):
             prompts = sessionPrompts
         case .login:
-            await login(connectionID, descriptor: descriptor)
+            await login(connectionID, isReadOnly: hello.readOnly == true, descriptor: descriptor)
             return
         case .logout:
             let reply = await logoutHandler?(hello.credential) ?? LocalSocketReply(error: LocalSocketReply.failed)
@@ -1460,8 +1467,8 @@ actor ServerNetworkManager {
     ///
     /// The new credential counts only when `imcp` says that it saved it.
     /// Until then the earlier login stays, and after a failure the new record is removed.
-    private func login(_ connectionID: UUID, descriptor: Int32) async {
-        let outcome = await loginOutcome(connectionID, descriptor: descriptor)
+    private func login(_ connectionID: UUID, isReadOnly: Bool, descriptor: Int32) async {
+        let outcome = await loginOutcome(connectionID, isReadOnly: isReadOnly, descriptor: descriptor)
         guard case .approved(let credential) = outcome else {
             log.notice("Login on connection \(connectionID) ended: \(outcome.reply.error ?? "", privacy: .public)")
             unapprovedConnections.remove(connectionID)
@@ -1471,7 +1478,9 @@ actor ServerNetworkManager {
 
         let isSaved = await withCheckedContinuation { continuation in
             DispatchQueue.global(qos: .userInitiated).async {
-                continuation.resume(returning: CommandLineClient.deliver(credential, to: descriptor))
+                continuation.resume(
+                    returning: CommandLineClient.deliver(credential, isReadOnly: isReadOnly, to: descriptor)
+                )
             }
         }
         loginConnection = nil
@@ -1487,7 +1496,11 @@ actor ServerNetworkManager {
     }
 
     /// Asks the person about a login. After an approval, ``loginConnection`` stays set.
-    private func loginOutcome(_ connectionID: UUID, descriptor: Int32) async -> CommandLineClient.LoginOutcome {
+    private func loginOutcome(
+        _ connectionID: UUID,
+        isReadOnly: Bool,
+        descriptor: Int32
+    ) async -> CommandLineClient.LoginOutcome {
         // iMCP can be turned off while the hello is read.
         guard isEnabledState, let loginHandler else { return .disabled }
         guard loginConnection == nil else { return .busy }
@@ -1499,7 +1512,7 @@ actor ServerNetworkManager {
         let monitor = SocketPeerMonitor(descriptor: descriptor) {
             Task { await closedHandler?(connectionID) }
         }
-        var outcome = await loginHandler(connectionID) { LocalSocket.isPeerWaiting(on: descriptor) }
+        var outcome = await loginHandler(connectionID, isReadOnly) { LocalSocket.isPeerWaiting(on: descriptor) }
         await monitor.stop()
         awaitingApproval.remove(connectionID)
 
@@ -1676,6 +1689,7 @@ actor ServerNetworkManager {
                                 log.debug("Skipping disabled tool: \(tool.name)")
                                 continue
                             }
+                            if client.isReadOnly, tool.isWrite { continue }
                             log.debug("Adding tool: \(tool.name)")
                             tools.append(try tool.listing())
                         }
@@ -1720,6 +1734,16 @@ actor ServerNetworkManager {
                     refusal: .toolDisabled,
                     text: "Tool \(params.name) is currently disabled in iMCP settings."
                 )
+            }
+
+            if client.isReadOnly,
+                let tool = await self.services.lazy.compactMap({ $0.tools.first { $0.name == params.name } }).first,
+                let refusal = CommandLineClient.refusal(of: tool, for: client)
+            {
+                log.notice(
+                    "Tool call rejected: \(toolName, privacy: .public) for client \(clientLabel, privacy: .public) \(clientName, privacy: .private(mask: .hash)), the client only reads"
+                )
+                return refusal
             }
 
             for service in await self.services {

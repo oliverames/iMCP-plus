@@ -1,4 +1,5 @@
 import Foundation
+import MCP
 
 /// The client that `imcp` connects as for a one-shot command.
 ///
@@ -8,6 +9,8 @@ import Foundation
 enum CommandLineClient {
     /// The name of the client's record, which iMCP sets itself.
     static let name = "Command Line"
+    /// The name of the record for a login that only reads, so that Settings shows the difference.
+    static let readOnlyName = "Command Line (Read Only)"
 
     /// How a login ended.
     enum LoginOutcome: Equatable, Sendable {
@@ -43,8 +46,13 @@ enum CommandLineClient {
     /// Writes a new credential to `imcp` and waits until `imcp` has saved it.
     ///
     /// - Returns: Whether `imcp` saved the credential. If not, the caller removes its record.
-    static func deliver(_ credential: String, to descriptor: Int32, timeout: Duration = saveTimeout) -> Bool {
-        guard LocalSocketReply(credential: credential).write(to: descriptor),
+    static func deliver(
+        _ credential: String,
+        isReadOnly: Bool = false,
+        to descriptor: Int32,
+        timeout: Duration = saveTimeout
+    ) -> Bool {
+        guard LocalSocketReply(credential: credential, readOnly: isReadOnly ? true : nil).write(to: descriptor),
             let line = try? LocalSocket.readLine(
                 from: descriptor,
                 maximumLength: LocalSocketReply.maximumLength,
@@ -65,6 +73,18 @@ enum CommandLineClient {
     static func notifies(for record: ClientRecord, now: Date = Date()) -> Bool {
         guard let lastUsedAt = record.lastUsedAt else { return true }
         return now.timeIntervalSince(lastUsedAt) >= notificationInterval
+    }
+
+    /// Returns the refusal of a call to `tool` by a client that only reads, or `nil` if `client` can use the tool.
+    ///
+    /// This applies whether or not the tool's service allows changes.
+    static func refusal(of tool: Tool, for client: ToolCallClient) -> CallTool.Result? {
+        guard client.isReadOnly, tool.isWrite else { return nil }
+        return CallTool.Result(
+            refusal: .clientReadOnly,
+            text:
+                "\(tool.name) changes things, and the command line is logged in to read only. Nothing was changed. To allow changes, run \"imcp auth login\" without --read-only."
+        )
     }
 
     /// Returns the line that iMCP writes after a logout.
@@ -89,14 +109,15 @@ extension ClientCredentialStore {
     ///
     /// The request names no credential and no signature, so it shares no dialog with another client.
     /// After a denial, iMCP refuses logins for a while: see ``Request/cooldownKey``.
-    var loginRequest: Request {
+    func loginRequest(isReadOnly: Bool = false) -> Request {
         Request(
             claimedName: CommandLineClient.name,
             record: nil,
             hasUnrecognizedCredential: false,
             wasTrustedByName: false,
             verification: .unidentified,
-            isLogin: true
+            isLogin: true,
+            isReadOnly: isReadOnly
         )
     }
 
@@ -105,8 +126,13 @@ extension ClientCredentialStore {
     /// The record of an earlier login stays until `imcp` has saved the new credential
     /// and ``completeLogin(credential:sessions:)`` runs,
     /// so that a login that fails on the way leaves the earlier one in place.
-    func login() throws -> (credential: String, record: ClientRecord) {
-        try issue(name: CommandLineClient.name, trusted: true, isCommandLine: true)
+    func login(isReadOnly: Bool = false) throws -> (credential: String, record: ClientRecord) {
+        try issue(
+            name: isReadOnly ? CommandLineClient.readOnlyName : CommandLineClient.name,
+            trusted: true,
+            isCommandLine: true,
+            isReadOnly: isReadOnly
+        )
     }
 
     /// Removes every login of the command line except the one that issued `credential`,

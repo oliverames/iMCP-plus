@@ -43,6 +43,8 @@ final class StubApp: @unchecked Sendable {
 
     /// How the person answers a login.
     var loginOutcome: CommandLineClient.LoginOutcome?
+    /// Whether the app is one that doesn't know read-only logins.
+    var ignoresReadOnly = false
 
     var hellos: [LocalSocketHello] { lock.withLock { _hellos } }
     var calls: [CallTool.Parameters] { lock.withLock { _calls } }
@@ -89,6 +91,12 @@ final class StubApp: @unchecked Sendable {
     @MainActor
     func trusts(_ credential: String?) -> Bool { store.recordWithoutPrompt(credential: credential) != nil }
 
+    /// Whether the app limits the client with `credential` to reading.
+    @MainActor
+    func limitsToReading(_ credential: String?) -> Bool {
+        store.recordWithoutPrompt(credential: credential)?.isReadOnly == true
+    }
+
     /// How many clients the app trusts.
     @MainActor
     var trustedCount: Int { store.trustedRecords.count }
@@ -102,16 +110,21 @@ final class StubApp: @unchecked Sendable {
             var sessions = CredentialSessions()
             switch hello.purpose {
             case .login:
+                let isReadOnly = hello.readOnly == true && !ignoresReadOnly
                 var outcome = loginOutcome ?? .denied
                 if case .approved = outcome {
-                    outcome = (try? store.login()).map { .approved(credential: $0.credential) } ?? .failed
+                    outcome =
+                        (try? store.login(isReadOnly: isReadOnly))
+                        .map { .approved(credential: $0.credential) } ?? .failed
                 }
                 guard case .approved(let credential) = outcome else {
                     _ = outcome.reply.write(to: descriptor)
                     close(descriptor)
                     return
                 }
-                let isSaved = await Task.detached { CommandLineClient.deliver(credential, to: descriptor) }.value
+                let isSaved = await Task.detached {
+                    CommandLineClient.deliver(credential, isReadOnly: isReadOnly, to: descriptor)
+                }.value
                 if isSaved, let result = store.completeLogin(credential: credential, sessions: &sessions) {
                     _ = LocalSocketReply(revoked: result.removedEarlier, saved: true).write(to: descriptor)
                 } else {

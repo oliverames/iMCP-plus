@@ -818,6 +818,16 @@ iMCP asks whether to let the command connect.
 > not only the commands that you type.
 > To end this access, run `imcp auth logout`.
 
+To let commands read but not change anything, log in with `--read-only`:
+
+```console
+imcp auth login --read-only
+```
+
+iMCP then refuses every command that changes something,
+whatever the settings of its service allow.
+To change the access later, log in again with or without the flag.
+
 Each service in iMCP has its own commands.
 A command works only when its [service is on](#turn-on-services),
 and a command that changes something also needs
@@ -851,7 +861,7 @@ The exit code says what happened:
 | 2    | You declined or interrupted the command.                                 |
 | 3    | iMCP isn't open, its server is off, or it failed the signature check.    |
 | 4    | iMCP hasn't approved the command. Run `imcp auth login`.                 |
-| 5    | The service, the tool, or its permission to make changes is off.         |
+| 5    | The service, the tool, or permission to make changes is off.             |
 | 64   | The command has a wrong or missing argument.                             |
 
 MCP clients start iMCP with `imcp-server`, not with `imcp`.

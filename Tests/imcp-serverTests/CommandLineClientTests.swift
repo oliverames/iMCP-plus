@@ -27,6 +27,83 @@ final class CommandLineClientTests: XCTestCase {
         ClientCredentialStore(storage: storage, defaults: defaults, now: { Date(timeIntervalSince1970: 1_800_000_000) })
     }
 
+    // MARK: - Read-only login
+
+    func testReadOnlyLoginRoundTripsAndIsLeftOutOtherwise() throws {
+        let login = LocalSocketHello(login: true, readOnly: true)
+        XCTAssertEqual(
+            String(decoding: try login.encoded(), as: UTF8.self),
+            #"{"login":true,"readOnly":true,"version":1}"# + "\n"
+        )
+        XCTAssertEqual(try LocalSocketHello.decode(try login.encoded().dropLast()), login)
+        XCTAssertThrowsError(
+            try LocalSocketHello.decode(Data(#"{"login":true,"readOnly":"yes","version":1}"#.utf8))
+        )
+    }
+
+    func testReadOnlyLoginLimitsItsRecordAndConnections() throws {
+        let store = makeStore()
+        let login = try store.login(isReadOnly: true)
+        XCTAssertEqual(login.record.isReadOnly, true)
+        XCTAssertEqual(login.record.isCommandLine, true)
+        XCTAssertEqual(login.record.name, "Command Line (Read Only)")
+
+        // The limit comes from the stored record, not from what the connection says.
+        let record = try XCTUnwrap(makeStore().recordWithoutPrompt(credential: login.credential))
+        XCTAssertTrue(record.admission.isReadOnly)
+        XCTAssertTrue(record.admission.toolCallClient(reportedName: "x", claimedName: nil).isReadOnly)
+
+        let full = try store.login().record
+        XCTAssertNil(full.isReadOnly)
+        XCTAssertFalse(full.admission.toolCallClient(reportedName: "x", claimedName: nil).isReadOnly)
+    }
+
+    func testAnotherLoginReplacesAReadOnlyOne() throws {
+        let store = makeStore()
+        var sessions = CredentialSessions()
+        let readOnly = try store.login(isReadOnly: true)
+        let full = try store.login()
+        XCTAssertEqual(store.completeLogin(credential: full.credential, sessions: &sessions)?.removedEarlier, true)
+        XCTAssertNil(store.recordWithoutPrompt(credential: readOnly.credential))
+        XCTAssertNotNil(store.recordWithoutPrompt(credential: full.credential))
+    }
+
+    func testReadOnlyClientIsRefusedOnlyToolsThatChangeThings() throws {
+        func tool(_ annotations: MCP.Tool.Annotations) -> Tool {
+            Tool(
+                name: "fake",
+                description: "",
+                inputSchema: .object(properties: [:], additionalProperties: false),
+                annotations: annotations
+            ) { _ in "ran" }
+        }
+        let read = tool(.init(readOnlyHint: true))
+        let write = tool(.init(readOnlyHint: false))
+        // MCP treats a tool that doesn't say as one that changes things.
+        let unmarked = tool(.init())
+        let limited = ToolCallClient(name: nil, isVerified: false, isReadOnly: true)
+        let full = ToolCallClient(name: nil, isVerified: false)
+
+        let refusal = try XCTUnwrap(CommandLineClient.refusal(of: write, for: limited))
+        XCTAssertEqual(refusal.refusal, .clientReadOnly)
+        XCTAssertEqual(refusal.isError, true)
+        XCTAssertNotNil(CommandLineClient.refusal(of: unmarked, for: limited))
+        XCTAssertNil(CommandLineClient.refusal(of: read, for: limited))
+        XCTAssertNil(CommandLineClient.refusal(of: write, for: full))
+    }
+
+    func testReadOnlyLoginSaysSoInTheDialog() {
+        let note = makeStore().loginRequest(isReadOnly: true).sharedAccessNote
+        XCTAssertEqual(
+            note,
+            "It can read, but not change anything. Other apps and scripts that run imcp get the same access."
+        )
+        XCTAssertEqual(
+            makeStore().loginRequest().sharedAccessNote,
+            "Other apps and scripts that run imcp get the same access."
+        )
+    }
+
     // MARK: - Hello
 
     func testNewFieldsRoundTrip() throws {
@@ -156,7 +233,7 @@ final class CommandLineClientTests: XCTestCase {
     // MARK: - Login and logout
 
     func testLoginRequestNamesTheCommandLineAndSharesNoDialog() {
-        let request = makeStore().loginRequest
+        let request = makeStore().loginRequest()
         XCTAssertTrue(request.isLogin)
         XCTAssertEqual(request.claimedName, "Command Line")
         XCTAssertEqual(request.title, "Allow “Command Line” to connect to iMCP?")
@@ -225,7 +302,7 @@ final class CommandLineClientTests: XCTestCase {
     }
 
     func testDeniedLoginMakesTheNextOneWait() {
-        let request = makeStore().loginRequest
+        let request = makeStore().loginRequest()
         var queue = ApprovalQueue<ClientCredentialStore.Request, Int>()
         let start = ContinuousClock.now
         func enqueue(_ id: UUID, at now: ContinuousClock.Instant)

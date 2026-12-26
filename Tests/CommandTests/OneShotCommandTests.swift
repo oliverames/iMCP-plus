@@ -122,6 +122,33 @@ final class OneShotCommandTests: XCTestCase {
 
     // MARK: - Login and logout
 
+    func testReadOnlyLoginAsksTheAppForThatLimit() async throws {
+        app = try StubApp()
+        app.loginOutcome = .approved(credential: "")
+        let runner = CommandRunner(app: app)
+
+        let login = await runner.run("auth", "login", "--read-only")
+        XCTAssertEqual(login.exitCode, 0, login.errors)
+        XCTAssertEqual(app.hellos, [LocalSocketHello(login: true, readOnly: true)])
+        XCTAssertTrue(app.limitsToReading(runner.credentials.credential))
+
+        // A login without the flag takes the place of the limited one.
+        let full = await runner.run("auth", "login")
+        XCTAssertEqual(full.exitCode, 0, full.errors)
+        XCTAssertTrue(app.trusts(runner.credentials.credential))
+        XCTAssertFalse(app.limitsToReading(runner.credentials.credential))
+    }
+
+    func testReadOnlyLoginRefusesMoreAccessThanItAskedFor() async throws {
+        app = try StubApp()
+        app.loginOutcome = .approved(credential: "")
+        app.ignoresReadOnly = true
+        let runner = CommandRunner(app: app)
+        let login = await runner.run("auth", "login", "--read-only")
+        XCTAssertEqual(login.exitCode, 1)
+        XCTAssertNil(runner.credentials.credential)
+    }
+
     func testLoginStoresACredentialThatLaterCommandsUse() async throws {
         app = try StubApp { _ in Self.text("true") }
         app.loginOutcome = .approved(credential: "")
@@ -263,7 +290,7 @@ final class OneShotCommandTests: XCTestCase {
         }
         let runner = CommandRunner(app: app, credential: try app.trustedCredential())
         let expected: [ToolRefusal: Int32] = [
-            .serviceOff: 5, .toolDisabled: 5, .writesDisabled: 5, .disabled: 3, .notFound: 1,
+            .serviceOff: 5, .toolDisabled: 5, .writesDisabled: 5, .clientReadOnly: 5, .disabled: 3, .notFound: 1,
         ]
         for refusal in ToolRefusal.allCases {
             let outcome = await runner.run("api", refusal.rawValue)

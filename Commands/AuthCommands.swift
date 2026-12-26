@@ -22,11 +22,18 @@ struct AuthCommand: ParsableCommand {
             discussion: """
                 Examples:
                   imcp auth login
+                  imcp auth login --read-only
 
                 iMCP shows a dialog. When you allow it, imcp keeps a credential in your Keychain,
                 and later commands connect without a dialog.
+
+                With --read-only, iMCP refuses every command that changes something,
+                for any app or script that runs imcp. A new login replaces the earlier one.
                 """
         )
+
+        @Flag(help: "Let commands read, but not change anything.")
+        var readOnly = false
 
         /// How long to wait for the app's answer. The app's dialog expires first.
         static let timeout: Duration = .seconds(600)
@@ -35,12 +42,20 @@ struct AuthCommand: ParsableCommand {
             try reportingFailures { environment in
                 try environment.requireNoEnvironmentCredential()
                 environment.printMessage("Allow \"Command Line\" in the iMCP window to continue.")
-                let reply = try ToolSession.login(environment: environment, timeout: Self.timeout) { credential in
+                let reply = try ToolSession.login(
+                    readOnly: readOnly,
+                    environment: environment,
+                    timeout: Self.timeout
+                ) { credential in
                     try store(credential, environment: environment)
                 }
                 switch reply.error {
                 case nil where reply.saved == true:
-                    environment.printMessage("Logged in. Commands can now connect to iMCP.")
+                    environment.printMessage(
+                        readOnly
+                            ? "Logged in to read only. Commands that change something are refused."
+                            : "Logged in. Commands can now connect to iMCP."
+                    )
                     environment.printMessage("Other apps and scripts that run imcp get the same access.")
                 case _ where reply.saved == true:
                     throw CommandFailure(

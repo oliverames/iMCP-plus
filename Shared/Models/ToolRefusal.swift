@@ -13,6 +13,8 @@ enum ToolRefusal: String, CaseIterable, Sendable {
     case toolDisabled
     /// The tool changes things, and the service's "Allow tools that make changes" setting is off.
     case writesDisabled
+    /// The tool changes things, and the client can only read.
+    case clientReadOnly
     /// iMCP has no tool with the name.
     case notFound
 

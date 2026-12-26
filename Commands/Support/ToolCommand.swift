@@ -177,7 +177,7 @@ extension ToolResult {
 
     private var failureCode: CommandExitCode {
         switch refusal {
-        case .serviceOff, .toolDisabled, .writesDisabled: .turnedOff
+        case .serviceOff, .toolDisabled, .writesDisabled, .clientReadOnly: .turnedOff
         case .disabled: .unavailable
         case .notFound, nil: .failure
         }
