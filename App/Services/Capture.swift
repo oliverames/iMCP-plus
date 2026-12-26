@@ -393,13 +393,15 @@ final class CaptureService: NSObject, Service {
                         default: .string(ScreenCaptureQuality.default.rawValue),
                         enum: ScreenCaptureQuality.allCases.map { .string($0.rawValue) }
                     ),
-                    "displayId": .number(
+                    "displayId": .integer(
                         description: "Display ID for display capture (optional)",
-                        minimum: 0
+                        minimum: 0,
+                        maximum: Int(UInt32.max)
                     ),
-                    "windowId": .number(
+                    "windowId": .integer(
                         description: "Window ID for window capture (optional)",
-                        minimum: 0
+                        minimum: 0,
+                        maximum: Int(UInt32.max)
                     ),
                     "bundleId": .string(
                         description: "Bundle ID for application capture (optional)"
@@ -431,32 +433,8 @@ final class CaptureService: NSObject, Service {
                 ) ?? .medium
             let includesCursor = arguments["includesCursor"]?.boolValue ?? true
 
-            let displayId: CGDirectDisplayID?
-            if let rawDisplay = arguments["displayId"]?.intValue {
-                guard let id = UInt32(exactly: rawDisplay) else {
-                    throw NSError(
-                        domain: "CaptureServiceError",
-                        code: 10,
-                        userInfo: [NSLocalizedDescriptionKey: "displayId must be an unsigned 32-bit integer"]
-                    )
-                }
-                displayId = id
-            } else {
-                displayId = nil
-            }
-            let windowId: CGWindowID?
-            if let rawWindow = arguments["windowId"]?.intValue {
-                guard let id = UInt32(exactly: rawWindow) else {
-                    throw NSError(
-                        domain: "CaptureServiceError",
-                        code: 10,
-                        userInfo: [NSLocalizedDescriptionKey: "windowId must be an unsigned 32-bit integer"]
-                    )
-                }
-                windowId = id
-            } else {
-                windowId = nil
-            }
+            let displayId = try arguments.unsignedInteger32("displayId")
+            let windowId = try arguments.unsignedInteger32("windowId")
             let bundleId = arguments["bundleId"]?.stringValue
 
             // Get available content
