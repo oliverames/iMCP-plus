@@ -73,7 +73,7 @@ final class MapsService: NSObject, Service {
                 )
             }
 
-            let limit = arguments["limit"]?.intValue ?? defaultMapsSearchLimit
+            let limit = arguments.resultLimit(default: defaultMapsSearchLimit)
 
             // Set up search request
             let searchRequest = MKLocalSearch.Request()
@@ -109,7 +109,7 @@ final class MapsService: NSObject, Service {
                     }
 
                     // Convert MKMapItems to Ontology Place objects
-                    let places = response.mapItems.prefix(max(limit, 1)).map { item -> Place in
+                    let places = response.mapItems.prefix(limit).map { item -> Place in
                         return Place(item)
                     }
 
@@ -274,7 +274,7 @@ final class MapsService: NSObject, Service {
 
             let center = try arguments.coordinate()
             let radius = try arguments.radius(default: defaultSearchRadius)
-            let limit = max(arguments["limit"]?.intValue ?? defaultSearchLimit, 1)
+            let limit = arguments.resultLimit(default: defaultSearchLimit)
 
             guard let category = MKPointOfInterestCategory.from(string: categoryString) else {
                 throw NSError(
