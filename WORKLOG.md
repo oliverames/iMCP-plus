@@ -1,6 +1,12 @@
+## 2026-12-26 - Build 130 on both Macs
+
+**Installed**: build 130 (dfa87ca3) has the two entries below and mattt/iMCP #481, which checks number arguments one way in every tool (#152). Home and Notes answered on the MacBook Pro. On home-server, the app, its helper and the tunnel started, but no tool has been called there yet. The live checks are in #13.
+
+**Offered**: `imcp auth login --read-only`, on top of mattt/iMCP #477, is on `pr/imcp-read-only-login` and isn't in main. #153 tracks it.
+
 ## 2026-12-26 - More of upstream's open work, and open issues
 
-**Added, not installed**: on top of the entry below, mattt/iMCP #487 (`photos_analyze`) and #484 (a shutdown isn't logged as a failure, a result finishes before the proxy exits, a stalled client can't block it, and approval windows and the photo picker show checked client names). #482 and #486 are covered by the Contacts and Messages changes here.
+**Added, installed in build 130**: on top of the entry below, mattt/iMCP #487 (`photos_analyze`) and #484 (a shutdown isn't logged as a failure, a result finishes before the proxy exits, a stalled client can't block it, and approval windows and the photo picker show checked client names). #482 and #486 are covered by the Contacts and Messages changes here.
 
 - **Contacts (#148)**: a property, address field or value that can't be used is an error that names it. Before, it was skipped and the call succeeded. An address from a contact card can be sent back as it is.
 - **Messages (#148)**: `messages_fetch`, `messages_attachments` and `messages_export` say `truncated` and `searchedBackTo` when older messages were left out. A message row that can't be read no longer ends a search early.
@@ -11,7 +17,7 @@
 
 ## 2026-12-26 - Fixes from upstream's open pull requests, and a health check
 
-**Added, not installed**: fixes from mattt/iMCP #478, #479, #480 and #485, which upstream hasn't merged yet. A later merge of upstream will meet them again. The fork keeps its own approval windows, journal and short schema text around them.
+**Added, installed in build 130**: fixes from mattt/iMCP #478, #479, #480 and #485, which upstream hasn't merged yet. A later merge of upstream will meet them again. The fork keeps its own approval windows, journal and short schema text around them.
 
 - **Files**: a PDF is read as binary, and `files_append` writes in the file's own encoding or refuses.
 - **Notes**: the Markdown converter keeps inline code in backtick fences, a `#` at the end of a heading, and a table right after a paragraph.
