@@ -20,7 +20,7 @@ final class ContactsTests: XCTestCase {
         XCTAssertLessThan(lastAdded.lowerBound, firstRemoved.lowerBound)
     }
 
-    /// Contacts.app rewrites only what the call really changed, so a value that is ignored leaves the card alone.
+    /// Contacts.app rewrites only what the call really changed, so a value that is null leaves the card alone.
     func testOnlyEditedPropertiesAreSaved() throws {
         let contact = CNMutableContact()
         let address = CNMutablePostalAddress()
@@ -31,11 +31,8 @@ final class ContactsTests: XCTestCase {
         let edited = try contact.populate(from: [
             "identifier": "id",
             "jobTitle": "Editor",
-            "familyName": 3,
             "phoneNumbers": ["mobile": "+1-202-555-0100"],
-            "emailAddresses": "a@example.com",
             "postalAddresses": .null,
-            "birthday": ["day": 3],
         ])
         XCTAssertEqual(edited, ["jobTitle", "phoneNumbers"])
         XCTAssertEqual(contact.postalAddresses.first?.value.subLocality, "Downtown")
@@ -55,8 +52,7 @@ final class ContactsTests: XCTestCase {
         contact.emailAddresses = [CNLabeledValue(label: CNLabelHome, value: "a@example.com")]
 
         let edited = try contact.populate(from: [
-            "phoneNumbers": ["work": "+1-202-555-0199", "mobile": "+1-202-555-0102"],
-            "emailAddresses": ["home": 3],
+            "phoneNumbers": ["work": "+1-202-555-0199", "mobile": "+1-202-555-0102"]
         ])
         XCTAssertEqual(edited, ["phoneNumbers"])
         XCTAssertEqual(
@@ -87,12 +83,63 @@ final class ContactsTests: XCTestCase {
 
         try contact.populate(from: ["phoneNumbers": ["work": ["+1-202-555-0101", "+1-202-555-0199"]]])
         XCTAssertEqual(numbers(), ["1", "+1-202-555-0101", "+1-202-555-0199"])
-        // A list with a value of the wrong type changes nothing, and an empty value removes the label.
-        XCTAssertEqual(try contact.populate(from: ["phoneNumbers": ["work": ["2", 3]]]), [])
+        // A list with a value of the wrong type is refused, and an empty value removes the label.
+        XCTAssertThrowsError(try contact.populate(from: ["phoneNumbers": ["work": ["2", 3]]]))
         XCTAssertEqual(numbers().count, 3)
         try contact.populate(from: ["phoneNumbers": ["work": ""]])
         XCTAssertEqual(numbers(), ["1"])
         XCTAssertThrowsError(try contact.populate(from: ["phoneNumbers": ["Work": "2", "work": "3"]]))
+    }
+
+    /// A value that was skipped would leave out part of what was asked without a word (#148).
+    func testAValueThatCannotBeUsedIsAnError() throws {
+        let cases: [(name: String, value: Value, message: String)] = [
+            ("givenName", 5, "givenName has the wrong type"),
+            ("note", "Met in May", "unknown property \"note\""),
+            ("phoneNumbers", "408-555-0100", "phoneNumbers must be an object"),
+            ("phoneNumbers", ["mobile": 4_085_550_100], "phoneNumbers.mobile must be a string"),
+            ("phoneNumbers", ["mobile": .null], "phoneNumbers.mobile must be a string"),
+            ("emailAddresses", ["home": ["a@example.com", true]], "emailAddresses.home must be a string"),
+            ("postalAddresses", ["home": "1 Main St"], "postalAddresses.home must be an object"),
+            ("postalAddresses", ["home": ["postalCode": 97201]], "postalAddresses.home.postalCode must be a string"),
+            ("postalAddresses", ["home": ["street": "2 Main St", "zip": "97201"]], "unknown field \"zip\""),
+            ("postalAddresses", ["home": ["street": .null]], "at least one of"),
+            (
+                "postalAddresses", ["home": ["street": "2 Main St", "streetAddress": "3 Main St"]],
+                "different values for street and streetAddress"
+            ),
+            ("birthday", "1990-04-15", "birthday must be an object"),
+            ("birthday", ["day": 15], "birthday.month must be an integer"),
+            ("birthday", ["day": 15, "month": 4, "year": "1990"], "birthday.year must be an integer"),
+        ]
+        for (name, value, message) in cases {
+            XCTAssertThrowsError(try CNMutableContact().populate(from: [name: value]), message) {
+                XCTAssertTrue($0.localizedDescription.contains(message), $0.localizedDescription)
+            }
+        }
+        let contact = CNMutableContact()
+        XCTAssertEqual(try contact.populate(from: ["birthday": ["day": 15, "month": 4, "year": .null]]), ["birthday"])
+        XCTAssertEqual(contact.birthday?.month, 4)
+        XCTAssertNil(contact.birthday?.year)
+    }
+
+    func testACardsAddressCanBeSentBackUnchanged() throws {
+        let address = CNMutablePostalAddress()
+        address.street = "1 Main St"
+        address.city = "Portland"
+        address.state = "OR"
+        address.postalCode = "97201"
+        address.country = "United States"
+        let contact = CNMutableContact()
+        contact.givenName = "Avery"
+        contact.postalAddresses = [CNLabeledValue(label: CNLabelHome, value: address)]
+        let card = try JSONDecoder().decode(Value.self, from: JSONEncoder().encode(ContactCard(contact)))
+        let sent = try XCTUnwrap(card.objectValue?["address"]?.arrayValue?.first)
+        XCTAssertEqual(sent.objectValue?["addressLocality"], "Portland")
+
+        try contact.populate(from: ["postalAddresses": ["home": sent]])
+        XCTAssertEqual(contact.postalAddresses.map(\.label), [CNLabelHome])
+        XCTAssertEqual(contact.postalAddresses.first?.value, address)
     }
 
     /// An update waits for the one before it, including the part that Contacts.app saves.
