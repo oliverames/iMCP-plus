@@ -1,3 +1,15 @@
+## 2026-12-26 - Fixes from upstream's open pull requests, and a health check
+
+**Added, not installed**: fixes from mattt/iMCP #478, #479, #480 and #485, which upstream hasn't merged yet. A later merge of upstream will meet them again. The fork keeps its own approval windows, journal and short schema text around them.
+
+- **Files**: a PDF is read as binary, and `files_append` writes in the file's own encoding or refuses.
+- **Notes**: the Markdown converter keeps inline code in backtick fences, a `#` at the end of a heading, and a table right after a paragraph.
+- **Calendar and Reminders**: an all-day event that becomes timed keeps its times and alarms, a new start keeps a reminder's due time, a date that doesn't exist is an error, and the event tools refuse arguments they don't know.
+
+**Log**: a client that closes `subscriptions/listen` is no longer logged as a reply that was cut off. Both such lines on Dec. 26 match requests that the hub recorded as canceled by the client.
+
+**Already covered here**: #483, #484 and most of #481. #482 and #486 are only partly covered.
+
 ## 2026-12-24 - Build 129 on both Macs, and the hub
 
 **Deployed**: `imcp-hub` Worker version `3b5a6c3e` (before it: `38259de0`), then build 129 on the MacBook Pro and home-server, from identical copies. It has #141 to #144.
