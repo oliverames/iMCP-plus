@@ -414,6 +414,8 @@ final class CalendarService: Service {
                 openWorldHint: false
             )
         ) { arguments in
+            try Self.checkCreateArguments(arguments)
+
             // Isolate staged changes. A failed save must not leak into a later request.
             let store = EKEventStore()
             guard try await store.requestFullAccessToEvents() else {
@@ -661,6 +663,8 @@ final class CalendarService: Service {
                 openWorldHint: false
             )
         ) { arguments in
+            try arguments.rejectUnknownKeys(allowed: Self.deleteProperties)
+
             // Isolate staged changes. A failed save must not leak into a later request.
             let store = EKEventStore()
             guard try await store.requestFullAccessToEvents() else {
@@ -930,6 +934,8 @@ final class CalendarService: Service {
                 openWorldHint: false
             )
         ) { arguments in
+            try arguments.rejectUnknownKeys(allowed: Self.updateProperties)
+
             // Isolate staged changes. A failed save must not leak into a later request.
             let store = EKEventStore()
             guard try await store.requestFullAccessToEvents() else {
@@ -1779,6 +1785,27 @@ final class CalendarService: Service {
 }
 
 extension CalendarService {
+    // The properties in the input schemas of the tools that change events.
+    static let createProperties: Set<String> = [
+        "title", "start", "end", "calendar", "calendarIdentifier", "location", "notes", "url", "isAllDay",
+        "availability", "alarms", "recurrence",
+    ]
+    static let updateProperties: Set<String> = [
+        "identifier", "title", "start", "end", "occurrence", "calendar", "calendarIdentifier", "location", "notes",
+        "url", "isAllDay", "availability", "alarms", "span",
+    ]
+    static let deleteProperties: Set<String> = ["identifier", "start", "span"]
+
+    /// Throws if `events_create` would ignore an argument, because it's unknown or has the wrong type.
+    /// The tool checks its other arguments where it reads them.
+    static func checkCreateArguments(_ arguments: [String: Value]) throws {
+        try arguments.rejectUnknownKeys(allowed: createProperties)
+        _ = try arguments.bool("isAllDay")
+        for name in ["location", "notes", "availability"] {
+            _ = try arguments.string(name)
+        }
+    }
+
     /// The arguments of `events_fetch`.
     struct FetchFilters {
         /// The values that `status` can have.
