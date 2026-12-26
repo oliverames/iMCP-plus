@@ -85,8 +85,9 @@ actor MCPService: Service {
                 FileHandle.standardError.write(Data(line.utf8))
             }
         }
-        let proxy = StdioProxy(
+        let proxy = await StdioProxy(
             socket: connection.descriptor,
+            logger: log,
             pendingNotice: notice,
             clientSession: clientSession
         )
@@ -116,7 +117,9 @@ actor MCPService: Service {
         }
         switch decision {
         case .terminate:
-            if let sessionError {
+            if Task.isShuttingDownGracefully {
+                await log.info("Shutting down, closed the connection")
+            } else if let sessionError {
                 // A new connection wouldn't have this session's approval.
                 await log.critical(
                     "Connection error: \(sessionError). Exiting so that the MCP client can start a new session."

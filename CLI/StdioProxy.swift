@@ -1,6 +1,7 @@
 import Dispatch
 import Logging
 import MCP
+import ServiceLifecycle
 import SystemPackage
 
 import Foundation
@@ -13,7 +14,17 @@ actor StdioProxy {
     private let stdinChunkSize: Int
     private let inputDescriptor: FileDescriptor
     private let outputDescriptor: FileDescriptor
+    private let logger: Logger
     private var isRunning = false
+
+    /// How long a client can take to read the data that the proxy already has, once the session ends.
+    ///
+    /// The proxy reads the socket faster than a client can read stdout,
+    /// so a session can end in the middle of a long result.
+    private static let drainLimit = Duration.seconds(1)
+
+    /// When the proxy gives up on a client that doesn't read, or `nil` while the session is open.
+    private var drainDeadline: ContinuousClock.Instant?
 
     /// Whether the proxy has read anything from stdin.
     ///
@@ -36,16 +47,19 @@ actor StdioProxy {
     ///   - stdinChunkSize: Read chunk size for stdin; frames grow dynamically up to `MCPStdinFrames.maximumFrameBytes`.
     ///   - inputDescriptor: Descriptor to read client frames from (defaults to standard input).
     ///   - outputDescriptor: Descriptor to write server responses to (defaults to standard output).
+    ///   - logger: The logger for the session.
     ///   - pendingNotice: Armed when the client first writes and cancelled when the app first answers.
     init(
         socket: Int32,
         stdinChunkSize: Int = 64 * 1024,
         inputDescriptor: FileDescriptor = .standardInput,
         outputDescriptor: FileDescriptor = .standardOutput,
+        logger: Logger,
         pendingNotice: DelayedNotice? = nil,
         clientSession: ClientSession = ClientSession()
     ) {
         self.clientSession = clientSession
+        self.logger = logger
         self.pendingNotice = pendingNotice
         self.channel = DispatchIO(type: .stream, fileDescriptor: socket, queue: queue) { _ in
             close(socket)
@@ -78,7 +92,7 @@ actor StdioProxy {
                 do {
                     try await self.handleStdinToSocket(chunkSize: stdinChunkSize)
                 } catch {
-                    await log.error("Stdin handler failed: \(error)")
+                    self.logFailure(of: "Stdin handler", error)
                     throw error
                 }
             }
@@ -87,7 +101,7 @@ actor StdioProxy {
                 do {
                     try await self.handleSocketToStdout()
                 } catch {
-                    await log.error("Socket handler failed: \(error)")
+                    self.logFailure(of: "Socket handler", error)
                     throw error
                 }
             }
@@ -107,6 +121,15 @@ actor StdioProxy {
             if let firstError {
                 throw firstError
             }
+        }
+    }
+
+    /// Logs why a handler ended. A shutdown ends both of them, which isn't an error.
+    private nonisolated func logFailure(of handler: String, _ error: any Swift.Error) {
+        if Task.isShuttingDownGracefully {
+            logger.info("\(handler) stopped for the shutdown: \(error)")
+        } else {
+            logger.error("\(handler) failed: \(error)")
         }
     }
 
@@ -153,7 +176,7 @@ actor StdioProxy {
 
         while true {
             guard isRunning else {
-                await log.debug("Connection no longer active, stopping stdin handler")
+                logger.debug("Connection no longer active, stopping stdin handler")
                 throw StdioProxyError.connectionClosed
             }
 
@@ -173,7 +196,7 @@ actor StdioProxy {
                 // The MCP client closed stdin. Exit rather than return:
                 // a clean return made MCPService reconnect in a tight loop
                 // while stdin stayed at EOF.
-                await log.debug("EOF reached on stdin, stopping stdin handler")
+                logger.debug("EOF reached on stdin, stopping stdin handler")
                 throw StdioProxyError.clientClosed
             }
 
@@ -181,7 +204,7 @@ actor StdioProxy {
             for frame in try await clientSession.framesFromClient(Data(buffer[0 ..< bytesRead])) {
                 try await write(frame)
                 pendingNotice?.arm()
-                await log.debug("Sent \(frame.count) bytes to iMCP")
+                logger.debug("Sent \(frame.count) bytes to iMCP")
             }
         }
     }
@@ -193,6 +216,9 @@ actor StdioProxy {
     }
 
     private func handleSocketToStdout() async throws {
+        // A client that stops reading would otherwise block a write, and with it this actor.
+        try setNonBlocking(fileDescriptor: outputDescriptor)
+
         let chunks = AsyncThrowingStream<DispatchData, Swift.Error> { continuation in
             channel.read(offset: 0, length: Int.max, queue: queue) { done, data, error in
                 if let data, !data.isEmpty {
@@ -209,7 +235,7 @@ actor StdioProxy {
 
         do {
             for try await chunk in chunks {
-                await log.debug("Received \(chunk.count) bytes from iMCP")
+                logger.debug("Received \(chunk.count) bytes from iMCP")
                 let (forClient, forApp) = await clientSession.linesFromApp(Data(chunk))
                 // iMCP can still be asking about the client after it answered `server/discover`.
                 if await clientSession.hasAnswered { pendingNotice?.cancel() }
@@ -223,15 +249,21 @@ actor StdioProxy {
             // The app reset the connection.
         }
 
-        await log.debug("iMCP closed the connection")
+        logger.debug("iMCP closed the connection")
         throw StdioProxyError.connectionClosed
     }
 
     /// Fork-only: answers the calls that the closed connection left open.
     func writeToClient(_ data: Data) async throws {
-        if !data.isEmpty { try await writeToStdout(data) }
+        guard !data.isEmpty else { return }
+        // The answers get a time limit of their own.
+        drainDeadline = nil
+        try await writeToStdout(data)
     }
 
+    /// Writes `data` to stdout, and waits while the client hasn't read what the pipe holds.
+    ///
+    /// The end of the session doesn't end the wait at once, because that would cut a result short.
     private func writeToStdout(_ data: Data) async throws {
         let stdout = outputDescriptor
         var remaining = data[...]
@@ -240,16 +272,15 @@ actor StdioProxy {
                 let written = try remaining.withUnsafeBytes { try stdout.write($0) }
                 remaining = remaining.dropFirst(written)
             } catch let error as Errno where error == .wouldBlock {
-                // Stdout can share a nonblocking file description with stdin; wait for writability.
-                try await waitUntilWritable(stdout)
+                if !isRunning || Task.isCancelled {
+                    let deadline = drainDeadline ?? .now + Self.drainLimit
+                    drainDeadline = deadline
+                    guard .now < deadline else { throw StdioProxyError.connectionClosed }
+                }
+                // A new task doesn't inherit cancellation, which would end the sleep.
+                await Task { try? await Task.sleep(for: .milliseconds(1)) }.value
             }
         }
-    }
-
-    private func waitUntilWritable(_ descriptor: FileDescriptor) async throws {
-        try Task.checkCancellation()
-        let source = DispatchSource.makeWriteSource(fileDescriptor: descriptor.rawValue, queue: queue)
-        try await waitForSource(source)
     }
 
     private func waitForSource(_ source: any DispatchSourceProtocol) async throws {

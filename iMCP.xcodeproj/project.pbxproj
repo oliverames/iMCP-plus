@@ -139,6 +139,7 @@
 		AB0055000000000000000001 /* TSRP in Frameworks */ = {isa = PBXBuildFile; productRef = AB0055000000000000000002 /* TSRP */; };
 		B0D1DEADBEEF000000000002 /* BonjourDiscovery.swift in Sources */ = {isa = PBXBuildFile; fileRef = B0D1DEADBEEF000000000001 /* BonjourDiscovery.swift */; };
 		B0D1DEADBEEF000000000006 /* MCPServiceLoop.swift in Sources */ = {isa = PBXBuildFile; fileRef = B0D1DEADBEEF000000000005 /* MCPServiceLoop.swift */; };
+		51675E4D0000000000000002 /* StdioProxy.swift in Sources */ = {isa = PBXBuildFile; fileRef = 51675E4D0000000000000001 /* StdioProxy.swift */; };
 		B0D1DEADBEEF000000000008 /* MCPServiceLoopTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B0D1DEADBEEF000000000007 /* MCPServiceLoopTests.swift */; };
 		B0D1DEADBEEF00000000000A /* MCPStdinFrames.swift in Sources */ = {isa = PBXBuildFile; fileRef = B0D1DEADBEEF000000000009 /* MCPStdinFrames.swift */; };
 		B0D1DEADBEEF00000000000C /* MCPStdinFramesTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B0D1DEADBEEF00000000000B /* MCPStdinFramesTests.swift */; };
@@ -521,6 +522,7 @@
 		AEA9566F574C683C4FB198FB /* ../../Shared/Mobile/MobileTransport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../Shared/Mobile/MobileTransport.swift; sourceTree = "<group>"; };
 		B0D1DEADBEEF000000000001 /* BonjourDiscovery.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = BonjourDiscovery.swift; path = ../../CLI/BonjourDiscovery.swift; sourceTree = "<group>"; };
 		B0D1DEADBEEF000000000005 /* MCPServiceLoop.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = MCPServiceLoop.swift; path = ../../CLI/MCPServiceLoop.swift; sourceTree = "<group>"; };
+		51675E4D0000000000000001 /* StdioProxy.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = StdioProxy.swift; path = ../../CLI/StdioProxy.swift; sourceTree = "<group>"; };
 		B0D1DEADBEEF000000000007 /* MCPServiceLoopTests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = MCPServiceLoopTests.swift; sourceTree = "<group>"; };
 		B0D1DEADBEEF000000000009 /* MCPStdinFrames.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = MCPStdinFrames.swift; path = ../../CLI/MCPStdinFrames.swift; sourceTree = "<group>"; };
 		B0D1DEADBEEF00000000000B /* MCPStdinFramesTests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = MCPStdinFramesTests.swift; sourceTree = "<group>"; };
@@ -1254,6 +1256,7 @@
 				FA1100000000000000000001 /* ../../App/Controllers/MacHub.swift */,
 				FA1100000000000000000002 /* ../../App/Controllers/PublicSite.swift */,
 				B0D1DEADBEEF000000000005 /* MCPServiceLoop.swift */,
+				51675E4D0000000000000001 /* StdioProxy.swift */,
 				5EC5A1E70000000000000001 /* LocalSocket.swift */,
 				5EC5A1E70000000000000004 /* LocalSocketTests.swift */,
 				C1E5161A0000000000000001 /* ClientSignature.swift */,
@@ -1959,6 +1962,7 @@
 				B0D1DEADBEEF000000000002 /* BonjourDiscovery.swift in Sources */,
 				B0D1DEADBEEF000000000008 /* MCPServiceLoopTests.swift in Sources */,
 				B0D1DEADBEEF000000000006 /* MCPServiceLoop.swift in Sources */,
+				51675E4D0000000000000002 /* StdioProxy.swift in Sources */,
 				B0D1DEADBEEF00000000000A /* MCPStdinFrames.swift in Sources */,
 				B0D1DEADBEEF00000000000C /* MCPStdinFramesTests.swift in Sources */,
 				485454500000000000000020 /* RemoteAccessTests.swift in Sources */,
