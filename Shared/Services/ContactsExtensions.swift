@@ -55,7 +55,7 @@ extension CNMutableContact {
         into current: [CNLabeledValue<Item>],
         describe: (Item) -> String,
         isEmpty: (Value) -> Bool,
-        item: (Value) -> Item?
+        item: (_ value: Value, _ label: String) throws -> Item
     ) throws -> [CNLabeledValue<Item>]? {
         var result = current
         var isChanged = false
@@ -69,9 +69,7 @@ extension CNMutableContact {
                         == .orderedSame
             }
             let values = value.arrayValue ?? [value]
-            let items = values.filter { !isEmpty($0) }.compactMap(item)
-            // A value of the wrong type changes nothing.
-            guard items.count == values.count(where: { !isEmpty($0) }) else { continue }
+            let items = try values.filter { !isEmpty($0) }.map { try item($0, name) }
             guard seen.insert(label.lowercased()).inserted else { throw ContactLabelError.repeated(name) }
             let existing = current.filter(hasLabel)
             if value.arrayValue == nil, !items.isEmpty, existing.count > 1 {
@@ -89,67 +87,69 @@ extension CNMutableContact {
         return isChanged ? result : nil
     }
 
-    /// Populate a contact from provided arguments dictionary
-    /// Sets the properties that `arguments` gives a usable value for, and returns their names.
-    /// A value of the wrong type changes nothing.
+    /// The names of the arguments that ``populate(from:)`` reads.
+    private static let argumentNames: Set<String> = [
+        "givenName", "familyName", "organizationName", "jobTitle", "phoneNumbers", "emailAddresses",
+        "postalAddresses", "birthday",
+    ]
+
+    /// Sets the properties that `arguments` gives, and returns their names. A null argument counts as absent.
+    /// - Throws: An error that names the first value that can't be used, so that no part of what was asked is left out
+    ///   without a word. Don't save the contact then: some of its properties can have changed.
     @discardableResult
     func populate(from arguments: [String: Value]) throws -> Set<String> {
+        try arguments.rejectUnknownKeys(allowed: Self.argumentNames.union(["identifier"]))
         var edited: Set<String> = []
 
-        // Set given name
-        if case let .string(givenName) = arguments["givenName"] {
-            self.givenName = givenName
-            edited.insert("givenName")
-        }
-
-        // Set family name
-        if case let .string(familyName) = arguments["familyName"] {
-            self.familyName = familyName
-            edited.insert("familyName")
-        }
-
-        // Set organization name
-        if case let .string(organizationName) = arguments["organizationName"] {
-            self.organizationName = organizationName
-            edited.insert("organizationName")
-        }
-
-        // Set job title
-        if case let .string(jobTitle) = arguments["jobTitle"] {
-            self.jobTitle = jobTitle
-            edited.insert("jobTitle")
+        let names: [(String, ReferenceWritableKeyPath<CNMutableContact, String>)] = [
+            ("givenName", \.givenName), ("familyName", \.familyName),
+            ("organizationName", \.organizationName), ("jobTitle", \.jobTitle),
+        ]
+        for (name, property) in names {
+            guard let text = try arguments.string(name) else { continue }
+            self[keyPath: property] = text
+            edited.insert(name)
         }
 
         // Phone numbers, email addresses and postal addresses change by label, so that an update that gives one
         // doesn't delete the others.
         let isEmptyText = { (value: Value) in value.stringValue?.isEmpty == true }
-        if case let .object(phoneNumbers) = arguments["phoneNumbers"],
+        let phoneForm =
+            #"an object with a string or a list of strings for each label, such as {"mobile": "408-555-0100"}"#
+        if let phoneNumbers = try Self.object("phoneNumbers", in: arguments, form: phoneForm),
             let merged = try Self.merging(
                 phoneNumbers,
                 into: self.phoneNumbers,
                 describe: \.stringValue,
                 isEmpty: isEmptyText,
-                item: { $0.stringValue.map(CNPhoneNumber.init(stringValue:)) }
+                item: { value, label in
+                    CNPhoneNumber(stringValue: try Self.text(value, at: "phoneNumbers.\(label)", form: phoneForm))
+                }
             )
         {
             self.phoneNumbers = merged
             edited.insert("phoneNumbers")
         }
 
-        if case let .object(emailAddresses) = arguments["emailAddresses"],
+        let emailForm =
+            #"an object with a string or a list of strings for each label, such as {"work": "name@example.com"}"#
+        if let emailAddresses = try Self.object("emailAddresses", in: arguments, form: emailForm),
             let merged = try Self.merging(
                 emailAddresses,
                 into: self.emailAddresses,
                 describe: { $0 as String },
                 isEmpty: isEmptyText,
-                item: { $0.stringValue.map { $0 as NSString } }
+                item: { value, label in
+                    try Self.text(value, at: "emailAddresses.\(label)", form: emailForm) as NSString
+                }
             )
         {
             self.emailAddresses = merged
             edited.insert("emailAddresses")
         }
 
-        if case let .object(postalAddresses) = arguments["postalAddresses"],
+        let addressForm = #"an object with an address for each label, such as {"home": {"street": "1 Main St"}}"#
+        if let postalAddresses = try Self.object("postalAddresses", in: arguments, form: addressForm),
             let merged = try Self.merging(
                 postalAddresses,
                 into: self.postalAddresses,
@@ -158,39 +158,92 @@ extension CNMutableContact {
                         .replacingOccurrences(of: "\n", with: ", ")
                 },
                 isEmpty: { $0.objectValue?.isEmpty == true },
-                item: { value in
-                    guard case let .object(parts) = value else { return nil }
-                    let address = CNMutablePostalAddress()
-                    if case let .string(street) = parts["street"] { address.street = street }
-                    if case let .string(city) = parts["city"] { address.city = city }
-                    if case let .string(state) = parts["state"] { address.state = state }
-                    if case let .string(postalCode) = parts["postalCode"] { address.postalCode = postalCode }
-                    if case let .string(country) = parts["country"] { address.country = country }
-                    return address
-                }
+                item: { try Self.postalAddress(from: $0, label: $1) }
             )
         {
             self.postalAddresses = merged
             edited.insert("postalAddresses")
         }
 
-        // Set birthday
-        if case let .object(birthdayData) = arguments["birthday"],
-            case let .int(day) = birthdayData["day"],
-            case let .int(month) = birthdayData["month"]
-        {
-            var dateComponents = DateComponents()
-            dateComponents.day = day
-            dateComponents.month = month
-
-            if case let .int(year) = birthdayData["year"] {
-                dateComponents.year = year
+        let birthdayForm =
+            #"an object with integers for day, month, and an optional year, such as {"day": 15, "month": 4}"#
+        if let birthday = try Self.object("birthday", in: arguments, form: birthdayForm) {
+            var components = DateComponents()
+            for (key, property) in [("day", \DateComponents.day), ("month", \.month), ("year", \.year)] {
+                let value = birthday[key] ?? .null
+                if key == "year", value.isNull { continue }
+                guard let number = value.intValue ?? value.doubleValue.flatMap(Int.init(exactly:)) else {
+                    throw ArgumentError.invalid("birthday.\(key) must be an integer; birthday is \(birthdayForm)")
+                }
+                components[keyPath: property] = number
             }
-
-            self.birthday = dateComponents
+            self.birthday = components
             edited.insert("birthday")
         }
 
         return edited
+    }
+
+    private static func object(
+        _ name: String,
+        in arguments: [String: Value],
+        form: String
+    ) throws -> [String: Value]? {
+        guard let value = arguments[name], !value.isNull else { return nil }
+        guard let object = value.objectValue else { throw ArgumentError.invalid("\(name) must be \(form)") }
+        return object
+    }
+
+    private static func text(_ value: Value, at path: String, form: String) throws -> String {
+        guard let text = value.stringValue else {
+            throw ArgumentError.invalid("\(path) must be a string; \(path.prefix { $0 != "." }) is \(form)")
+        }
+        return text
+    }
+
+    /// The fields of an address argument, and the name of each in the contact cards that the tools return.
+    private static let addressFields:
+        [(name: String, cardName: String, property: ReferenceWritableKeyPath<CNMutablePostalAddress, String>)] = [
+            ("street", "streetAddress", \.street),
+            ("city", "addressLocality", \.city),
+            ("state", "addressRegion", \.state),
+            ("postalCode", "postalCode", \.postalCode),
+            ("country", "addressCountry", \.country),
+        ]
+
+    /// Reads one address, which can have the field names of a contact card,
+    /// so that a client can send back an address that it got.
+    /// - Throws: An error if the address has a field that would be lost, or has none at all.
+    private static func postalAddress(from value: Value, label: String) throws -> CNPostalAddress {
+        let path = "postalAddresses.\(label)"
+        let accepted =
+            "the fields street, city, state, postalCode, and country, or streetAddress, addressLocality, addressRegion, postalCode, and addressCountry as in a contact card"
+        guard let fields = value.objectValue else {
+            throw ArgumentError.invalid("\(path) must be an object with \(accepted)")
+        }
+
+        let address = CNMutablePostalAddress()
+        var names: [String: String] = [:]
+        for (key, value) in fields.sorted(by: { $0.key < $1.key }) {
+            // A card names the type of each of its objects.
+            if key == "@type" { continue }
+            guard let field = addressFields.first(where: { $0.name == key || $0.cardName == key }) else {
+                throw ArgumentError.invalid("\(path) has an unknown field \"\(key)\"; an address has \(accepted)")
+            }
+            if value.isNull { continue }
+            guard let text = value.stringValue else {
+                throw ArgumentError.invalid("\(path).\(key) must be a string")
+            }
+            if let other = names.updateValue(key, forKey: field.name), address[keyPath: field.property] != text {
+                throw ArgumentError.invalid(
+                    "\(path) has different values for \(other) and \(key), which are the same field"
+                )
+            }
+            address[keyPath: field.property] = text
+        }
+        guard !names.isEmpty else {
+            throw ArgumentError.invalid("\(path) must have at least one of \(accepted)")
+        }
+        return address
     }
 }

@@ -268,7 +268,8 @@ final class MessageService: NSObject, Service, NSOpenSavePanelDelegate {
                         format: .dateTime
                     ),
                     "query": .string(
-                        description: "Text to find in messages, ignoring case, across the whole history"
+                        description:
+                            "Text to find in messages, ignoring case, across the whole history. If the result has truncated: true, the search stopped early; pass its searchedBackTo as end to go on"
                     ),
                     "isRead": .boolean(
                         description: "If true, only read messages; if false, only unread incoming; if omitted, both"
@@ -340,15 +341,16 @@ final class MessageService: NSObject, Service, NSOpenSavePanelDelegate {
             filter.attachmentKinds = try Self.attachmentKinds(from: arguments)
             filter.includeEvents = try arguments.bool("includeEvents") ?? false
 
+            var page = MessagesStore.MessagePage()
             let parts: [[String: Value]]? = try self.withStore { store -> [[String: Value]]? in
                 try store.snapshot { () -> [[String: Value]]? in
                     if !participants.isEmpty {
                         filter.handles = try Self.handles(for: participants, in: store, names: names)
                         guard !filter.handles.isEmpty else { return nil }
                     }
-                    let rows = try store.messages(filter, limit: limit, accept: Self.isWorthShowing)
+                    page = try store.messagePage(filter, limit: limit, accept: Self.isWorthShowing)
                     let described = try Self.describe(
-                        rows,
+                        page.rows,
                         in: store,
                         includeAttachments: includeAttachments,
                         names: names,
@@ -364,6 +366,7 @@ final class MessageService: NSObject, Service, NSOpenSavePanelDelegate {
                 "@type": "Conversation",
                 "hasPart": .array((parts ?? []).map { .object($0) }),
             ]
+            result.merge(Self.truncation(of: page)) { $1 }
             if parts == nil {
                 result["description"] = .string(
                     "No one in the Messages database matches the participants given. Pass a phone number, an email address, or a contact name."
@@ -926,6 +929,14 @@ final class MessageService: NSObject, Service, NSOpenSavePanelDelegate {
             if let date = checkIn.date { app["date"] = .string(date.formatted(.iso8601)) }
         }
         return app
+    }
+
+    /// What a result says when older messages were left out: that it did, and the `end` to go on from.
+    static func truncation(of page: MessagesStore.MessagePage) -> [String: Value] {
+        guard page.isTruncated else { return [:] }
+        var fields: [String: Value] = ["truncated": true]
+        if let date = page.searchedBackTo { fields["searchedBackTo"] = .string(date.formatted(.iso8601)) }
+        return fields
     }
 
     /// Whether a row is worth returning: text, attachments, an app, an edit or unsend, or an event.

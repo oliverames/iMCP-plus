@@ -928,6 +928,7 @@ final class ResultCardsTests: XCTestCase {
             "notes_native_tags": "note",
             "notes_tags": "collection:Tags",
             "photos_albums_list": "auto",
+            "photos_analyze": "auto",
             "photo_image_fetch": nil,
             "photos_contact_sheet": nil,
             "notes_attachment_image": nil,
@@ -1238,9 +1239,10 @@ final class ListedToolsShapeTests: XCTestCase {
     private static let listCeiling = 395_000
 
     /// A renamed tool would drop out of the default cards without a trace. Weather and Maps aren't built into this target.
-    func testEveryToolThePersonAsksToSeeGetsACard() async {
+    func testEveryToolInTheDefaultCardsGetsACard() async {
         let tools = await offered(writesDefaults: writesOn, isToolAllowed: nil)
-        for name in AppWidget.askedToSee where !name.hasPrefix("weather_") && !name.hasPrefix("maps_") {
+        for name in AppWidget.askedToSee.union(AppWidget.worthConfirming)
+        where !name.hasPrefix("weather_") && !name.hasPrefix("maps_") {
             guard let tool = tools.first(where: { $0.name == name }) else {
                 XCTFail("No tool is named \(name)")
                 continue
@@ -1302,7 +1304,7 @@ final class ListedToolsShapeTests: XCTestCase {
         "notes_status", "notes_stored_transcript", "notes_structure", "notes_sync_nudge",
         "notes_sync_push", "notes_table", "notes_tags", "notes_template", "notes_transcribe_audio",
         "notes_update", "notes_validate_template", "notes_workspace_settings", "phone_call", "phone_calls_fetch",
-        "photo_image_fetch", "photos_albums_list", "photos_contact_sheet", "photos_fetch",
+        "photo_image_fetch", "photos_albums_list", "photos_analyze", "photos_contact_sheet", "photos_fetch",
         "photos_pick", "photos_save", "reminders_add_link", "reminders_assign", "reminders_attachment_add",
         "reminders_attachments", "reminders_complete", "reminders_create", "reminders_delete",
         "reminders_delete_batch", "reminders_early_reminder", "reminders_export", "reminders_fetch",
@@ -1360,7 +1362,7 @@ final class ListedToolsShapeTests: XCTestCase {
         "notes_read", "notes_recent_changes", "notes_selected", "notes_smart_folders",
         "notes_stats", "notes_status", "notes_stored_transcript", "notes_structure", "notes_table",
         "notes_tags", "notes_template", "notes_transcribe_audio", "notes_validate_template",
-        "phone_calls_fetch", "photo_image_fetch", "photos_albums_list", "photos_contact_sheet",
+        "phone_calls_fetch", "photo_image_fetch", "photos_albums_list", "photos_analyze", "photos_contact_sheet",
         "photos_fetch", "photos_pick", "reminders_attachments", "reminders_export",
         "reminders_fetch", "reminders_flagged", "reminders_get", "reminders_get_private",
         "reminders_list_icons", "reminders_lists", "reminders_lists_get", "reminders_overdue",
@@ -1439,10 +1441,11 @@ final class CardModeTests: XCTestCase {
         let tools = [
             tool("reminders_create", readOnly: false), tool("reminders_today", readOnly: true),
             tool("notes_read", readOnly: true), tool("reminders_groups", readOnly: false),
+            tool("reminders_fetch", readOnly: true),
         ]
         let expected: [(AppWidget.CardMode, [Bool])] = [
-            (.none, [false, false, false, false]), (.asked, [false, true, false, true]),
-            (.changes, [true, false, false, true]), (.every, [true, true, true, true]),
+            (.none, [false, false, false, false, false]), (.asked, [true, true, false, false, false]),
+            (.changes, [true, false, false, true, false]), (.every, [true, true, true, true, true]),
         ]
         for (mode, values) in expected {
             for (tool, listed) in zip(tools, values) {

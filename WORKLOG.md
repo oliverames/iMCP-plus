@@ -1,3 +1,14 @@
+## 2026-12-26 - More of upstream's open work, and open issues
+
+**Added, not installed**: on top of the entry below, mattt/iMCP #487 (`photos_analyze`) and #484 (a shutdown isn't logged as a failure, a result finishes before the proxy exits, a stalled client can't block it, and approval windows and the photo picker show checked client names). #482 and #486 are covered by the Contacts and Messages changes here.
+
+- **Contacts (#148)**: a property, address field or value that can't be used is an error that names it. Before, it was skipped and the call succeeded. An address from a contact card can be sent back as it is.
+- **Messages (#148)**: `messages_fetch`, `messages_attachments` and `messages_export` say `truncated` and `searchedBackTo` when older messages were left out. A message row that can't be read no longer ends a search early.
+- **Cards (#146)**: the default, now "Key results", has cards for new reminders, events, contacts and drafts, and none for the lookups that a model makes for itself (`reminders_fetch`, `reminders_smart_list_items`, `reminders_groups`, `events_fetch`, `mail_inbox`).
+- **Reminders (#135)**: `reminders_smart_lists` takes a `color`, and moving a subtask takes a `position` among its new siblings. Both write through ReminderKit and need a live check on a throwaway list (#13).
+
+**Left out**: mattt/iMCP #477, the `imcp` command line. It is a beta, it conflicts in 13 files, and its build needs a command for every tool, which the fork's extra tools don't have.
+
 ## 2026-12-26 - Fixes from upstream's open pull requests, and a health check
 
 **Added, not installed**: fixes from mattt/iMCP #478, #479, #480 and #485, which upstream hasn't merged yet. A later merge of upstream will meet them again. The fork keeps its own approval windows, journal and short schema text around them.

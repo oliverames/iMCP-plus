@@ -3,7 +3,7 @@
 //
 // Portions ported from viticci/remctl 2.10.4 (MIT), Copyright (c) 2026 RemCTL contributors.
 // See THIRD-PARTY-NOTICES.md. They are the calls that set a smart list's badge
-// (remctl-private.m, "applyListAppearance").
+// and color (remctl-private.m, "applyListAppearance" and "makeREMColor").
 #import "ReminderKitBridgeInternal.h"
 
 #pragma mark - Smart lists
@@ -182,10 +182,39 @@ static void applySmartListBadge(id change, NSString *icon, NSString *emoji) {
     [ctx setBadge:badge];
 }
 
-/// Whether a saved smart list reads back with the filter and badge that were asked for.
+/// Sets a smart list's color from #RRGGBB. RemCTL found that ReminderKit refuses some of its own color names,
+/// so every color goes in as a custom one.
+static void applySmartListColor(id change, NSString *hex) {
+    if (!hex) return;
+    unsigned int rgb = 0;
+    if (![hex hasPrefix:@"#"] || hex.length != 7 || ![[NSScanner scannerWithString:[hex substringFromIndex:1]] scanHexInt:&rgb]) {
+        rkFail(@"invalid_arguments", @"color must be #RRGGBB.");
+    }
+    NEED(change, customContext);
+    id ctx = [change customContext];
+    NEED(ctx, setColor:);
+    id color = [rkCls(@"REMColor") alloc];
+    NEED(color, initWithRed:green:blue:alpha:colorSpace:daSymbolicColorName:daHexString:ckSymbolicColorName:);
+    color = [color initWithRed:((rgb >> 16) & 0xFF) / 255.0
+                         green:((rgb >> 8) & 0xFF) / 255.0
+                          blue:(rgb & 0xFF) / 255.0
+                         alpha:1
+                    colorSpace:2
+           daSymbolicColorName:@"custom"
+                   daHexString:hex
+           ckSymbolicColorName:@"custom"];
+    if (!color) rkFail(@"invalid_arguments", @"Reminders did not accept that color.");
+    [ctx setColor:color];
+}
+
+/// Whether a saved smart list reads back with the filter, badge, and color that were asked for.
 static BOOL smartListMatches(id smartList, NSDictionary *args) {
     if (!smartList) return NO;
     if (args[@"filter"] && ![rkDecodeJSONData(rkSafeValue(smartList, @"filterData")) isEqual:args[@"filter"]]) return NO;
+    if (args[@"color"]) {
+        id color = rkSmartSummary(smartList)[@"colorHex"];
+        if (![color isKindOfClass:[NSString class]] || [color caseInsensitiveCompare:args[@"color"]] != NSOrderedSame) return NO;
+    }
     NSDictionary *badge = rkBadgeInfo(smartList);
     if (args[@"icon"]) return [badge[@"icon"] isEqual:args[@"icon"]];
     return !args[@"emoji"] || [badge[@"emoji"] isEqual:args[@"emoji"]];
@@ -233,6 +262,7 @@ NSDictionary *rkActionSmartLists(NSDictionary *args) {
         [sl setSmartListType:@"com.apple.reminders.smartlist.custom"];
         [sl setFilterData:filter];
         applySmartListBadge(sl, args[@"icon"], args[@"emoji"]);
+        applySmartListColor(sl, args[@"color"]);
         NSString *sid = rkUuidString([sl remObjectID]);
         rkCommit(save);
         BOOL found = NO;
@@ -269,6 +299,7 @@ NSDictionary *rkActionSmartLists(NSDictionary *args) {
             [sc setFilterData:filter];
         }
         applySmartListBadge(sc, args[@"icon"], args[@"emoji"]);
+        applySmartListColor(sc, args[@"color"]);
         rkCommit(save);
         id got = nil;
         for (id s in rkCustomSmartLists()) if ([rkIdOf(s) caseInsensitiveCompare:sid] == NSOrderedSame) got = s;

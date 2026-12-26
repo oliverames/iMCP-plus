@@ -107,7 +107,9 @@ static NSArray *probeTable(void) {
         @[ @"REMSmartListStorage", @"i", @[ @"smartListType", @"setSmartListType:", @"setFilterData:", @"unsavedSectionIDsOrdering" ] ],
         @[ @"REMSmartListSection", @"i", @[ @"remObjectID" ] ],
         @[ @"REMSmartListChangeItem", @"i", @[ @"customContext" ] ],
-        @[ @"REMSmartListCustomContextChangeItem", @"i", @[ @"setBadge:" ] ],
+        @[ @"REMSmartListCustomContextChangeItem", @"i", @[ @"setBadge:", @"setColor:" ] ],
+        @[ @"REMSmartListCustomContext", @"i", @[ @"color" ] ],
+        @[ @"REMColor", @"i", @[ @"initWithRed:green:blue:alpha:colorSpace:daSymbolicColorName:daHexString:ckSymbolicColorName:", @"hexString" ] ],
         @[ @"REMListBadge", @"i", @[ @"initWithEmblem:", @"initWithEmoji:" ] ],
         // Template contents (M7). The contents candidates are probe-read via
         // rkSafeValue in templateContents; listing the runtime on this Mac

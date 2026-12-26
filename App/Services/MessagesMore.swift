@@ -61,13 +61,15 @@ extension MessageService {
             let kinds = try Self.attachmentKinds(from: arguments)
             filter.attachmentKinds = kinds.isEmpty ? Set(MessagesDecoding.AttachmentKind.allCases) : kinds
 
+            var page = MessagesStore.MessagePage()
             let items: [Value] = try self.withStore { store -> [Value] in
                 try store.snapshot { () -> [Value] in
                     if !participants.isEmpty {
                         filter.handles = try Self.handles(for: participants, in: store, names: names)
                         guard !filter.handles.isEmpty else { return [] }
                     }
-                    let rows = try store.messages(filter, limit: limit)
+                    page = try store.messagePage(filter, limit: limit)
+                    let rows = page.rows
                     let attachments = try store.attachments(ofMessages: rows.map(\.rowID))
                     var items: [Value] = []
                     for row in rows {
@@ -89,8 +91,9 @@ extension MessageService {
                 }
             }
             log.debug("Listed \(items.count) attachments")
-            let result: Value = ["@context": "https://schema.org", "@graph": .array(items)]
-            return result
+            var result: [String: Value] = ["@context": "https://schema.org", "@graph": .array(items)]
+            result.merge(Self.truncation(of: page)) { $1 }
+            return Value.object(result)
         }
 
         Tool(
@@ -99,7 +102,8 @@ extension MessageService {
                 """
                 Export one conversation, oldest first, as Markdown or JSON text, \
                 with replies, reactions, edits, and group events. Attachments are named, not included. \
-                No file is written on this Mac. Narrow long conversations with start and end.
+                No file is written on this Mac. Narrow long conversations with start and end. \
+                truncated: true means that older messages were left out; pass searchedBackTo as end to get them.
                 """,
             inputSchema: .object(
                 properties: [
@@ -146,13 +150,16 @@ extension MessageService {
             filter.dateRange = try Self.dateRange(from: arguments)
             filter.includeEvents = true
 
+            var page = MessagesStore.MessagePage()
             let (chat, messages) = try self.withStore {
                 store -> (MessagesStore.ChatRow?, [[String: Value]]) in
                 try store.snapshot { () -> (MessagesStore.ChatRow?, [[String: Value]]) in
                     let chat = try store.chatRows(guids: [chatID]).values.first
-                    let rows = try store.messages(filter, limit: limit, accept: Self.isWorthShowing)
+                    // The extra message tells whether any are left out.
+                    page = try store.messagePage(filter, limit: limit + 1, accept: Self.isWorthShowing)
+                    if page.rows.count > limit { page.truncate(at: page.rows.removeLast().date) }
                     let described = try Self.describe(
-                        Array(rows.reversed()),
+                        Array(page.rows.reversed()),
                         in: store,
                         includeAttachments: true,
                         names: names,
@@ -169,17 +176,17 @@ extension MessageService {
                 var object = conversation
                 object["@context"] = "https://schema.org"
                 object["hasPart"] = .array(messages.map { .object($0) })
-                return Value.object(object)
+                return Value.object(object.merging(Self.truncation(of: page)) { $1 })
             }
             let title = conversation["name"]?.stringValue ?? chatID
-            let result: Value = [
+            let result: [String: Value] = [
                 "@context": "https://schema.org",
                 "@type": "DigitalDocument",
                 "name": .string(Self.exportFileName(title)),
                 "encodingFormat": "text/markdown",
                 "text": .string(Self.markdown(conversation: conversation, messages: messages)),
             ]
-            return result
+            return Value.object(result.merging(Self.truncation(of: page)) { $1 })
         }
 
         Tool(

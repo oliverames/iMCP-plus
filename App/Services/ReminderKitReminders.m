@@ -506,6 +506,25 @@ static BOOL hasSubtasks(id reminder) {
     return NO;
 }
 
+/// The result of a move between levels, after the reminder was also put where `position` says among its new siblings.
+/// The move is saved by then, so a position that can't be set is reported and not thrown.
+static NSDictionary *placed(NSDictionary *args, NSDictionary *moved) {
+    NSString *position = args[@"position"];
+    if (!position || ![moved[@"verified"] boolValue]) return moved;
+    NSMutableDictionary *result = [moved mutableCopy];
+    NSMutableDictionary *order = [@{ @"id" : args[@"id"], @"mode" : position } mutableCopy];
+    order[@"target_id"] = args[@"target_id"];
+    @try {
+        NSDictionary *done = rkActionReminderMoveOrder(order);
+        result[@"verified"] = done[@"verified"];
+        result[@"order"] = done[@"order"];
+    } @catch (NSException *ex) {
+        result[@"verified"] = @NO;
+        result[@"positionError"] = [@"The reminder moved, but its position was not set: " stringByAppendingString:ex.reason ?: @"unknown error"];
+    }
+    return result;
+}
+
 NSDictionary *rkActionSubtasks(NSDictionary *args) {
     NSString *mode = args[@"mode"];
     id store = rkTheStore();
@@ -537,11 +556,22 @@ NSDictionary *rkActionSubtasks(NSDictionary *args) {
     // move
     id child = rkFetchReminder(args[@"id"]);
     BOOL topLevel = [args[@"top_level"] boolValue];
+    if (args[@"target_id"]) {
+        // Checked before the move, so that a wrong target doesn't leave it half done.
+        id target = rkFetchReminder(args[@"target_id"]);
+        NSString *targetParent = rkParentIDOf(target);
+        BOOL isSibling = topLevel
+            ? !targetParent && [rkListIDOfReminder(target) isEqualToString:rkListIDOfReminder(child)]
+            : targetParent && [targetParent caseInsensitiveCompare:args[@"parent_id"]] == NSOrderedSame;
+        if (!isSibling || [rkIdOf(target) caseInsensitiveCompare:rkIdOf(child)] == NSOrderedSame) {
+            rkFail(@"invalid_arguments", topLevel ? @"target_id must be another top-level reminder in the same list." : @"target_id must be another subtask of that parent.");
+        }
+    }
     if (hasSubtasks(child)) rkFail(@"invalid_target", @"That reminder has subtasks of its own, and Reminders allows one level.");
     id save = rkNewSave();
     id cc = [save updateReminder:child];
     if (topLevel) {
-        if (!rkParentIDOf(child)) return @{ @"id" : args[@"id"], @"parentId" : [NSNull null], @"verified" : @YES, @"note" : @"The reminder was already top level." };
+        if (!rkParentIDOf(child)) return placed(args, @{ @"id" : args[@"id"], @"parentId" : [NSNull null], @"verified" : @YES, @"note" : @"The reminder was already top level." });
         NEED(cc, removeFromParentReminder);
         NSString *lid = rkListIDOfReminder(child);
         id list = [store fetchListWithObjectID:rkObjectIDFor(@"REMList", lid) error:nil];
@@ -564,7 +594,7 @@ NSDictionary *rkActionSubtasks(NSDictionary *args) {
     id after = rkFetchReminder(args[@"id"]);
     NSString *p = rkParentIDOf(after);
     BOOL verified = topLevel ? (p == nil) : (p && [p caseInsensitiveCompare:args[@"parent_id"]] == NSOrderedSame);
-    return @{ @"id" : args[@"id"], @"parentId" : p ?: [NSNull null], @"verified" : @(verified) };
+    return placed(args, @{ @"id" : args[@"id"], @"parentId" : p ?: [NSNull null], @"verified" : @(verified) });
 }
 
 #pragma mark - Recently Deleted and restore

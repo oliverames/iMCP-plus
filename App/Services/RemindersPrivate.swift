@@ -561,8 +561,14 @@ enum RemindersPrivate {
     }
 
     private static func subtasks(_ args: [String: Any]) throws -> Request {
-        try reject(args, allowed: ["action", "id", "parent_id", "title", "top_level"])
+        try reject(
+            args,
+            allowed: ["action", "id", "parent_id", "title", "top_level", "position", "target_id"]
+        )
         let action = try oneOf(args, "action", ["create", "list", "move"])
+        if action != "move", args["position"] != nil || args["target_id"] != nil {
+            throw fail("invalid_arguments", "position and target_id only apply to move.")
+        }
         switch action {
         case "create":
             return Request(
@@ -585,6 +591,16 @@ enum RemindersPrivate {
             }
             var out: [String: Any] = ["mode": "move", "id": try identifier(args, "id")!, "top_level": top]
             if let parent { out["parent_id"] = parent }
+            if args["position"] != nil {
+                let position = try oneOf(args, "position", ["first", "last", "before", "after"])
+                out["position"] = position
+                if position == "before" || position == "after" {
+                    out["target_id"] = try identifier(args, "target_id")!
+                }
+            }
+            if args["target_id"] != nil, out["target_id"] == nil {
+                throw fail("invalid_arguments", "target_id needs position before or after.")
+            }
             return Request(action: "subtasks", args: out)
         }
     }
@@ -1361,7 +1377,9 @@ enum RemindersPrivate {
     private static func smartLists(_ args: [String: Any]) throws -> Request {
         try reject(
             args,
-            allowed: ["action", "name", "tags", "rules", "filter", "symbol", "emoji", "smart_list", "smart_list_id"]
+            allowed: [
+                "action", "name", "tags", "rules", "filter", "symbol", "emoji", "color", "smart_list", "smart_list_id",
+            ]
         )
         let action = try oneOf(args, "action", ["list", "get", "create", "edit", "delete"])
         var out: [String: Any] = ["mode": action]
@@ -1384,6 +1402,11 @@ enum RemindersPrivate {
             }
             return try RemindersSmartFilter.normalizedForSaving(filter)
         }
+        func appearance() throws -> [String: Any] {
+            var out = try badgeOptions(args)
+            if let color = try string(args, "color") { out["color"] = try RemindersQuery.parseListColor(color).hex }
+            return out
+        }
         func selector() throws {
             let name = try string(args, "smart_list")
             let id = try identifier(args, "smart_list_id", required: false)
@@ -1399,7 +1422,7 @@ enum RemindersPrivate {
         switch action {
         case "list":
             guard args["smart_list"] == nil, args["smart_list_id"] == nil, args["name"] == nil,
-                given.isEmpty, args["symbol"] == nil, args["emoji"] == nil
+                given.isEmpty, args["symbol"] == nil, args["emoji"] == nil, args["color"] == nil
             else {
                 throw fail("invalid_arguments", "list takes no other properties.")
             }
@@ -1409,18 +1432,18 @@ enum RemindersPrivate {
                 throw fail("invalid_arguments", "Pass exactly one of tags, rules, or filter.")
             }
             out["filter"] = try validatedFilter()
-            out.merge(try badgeOptions(args)) { $1 }
+            out.merge(try appearance()) { $1 }
         case "edit":
             try selector()
             guard given.count <= 1 else {
                 throw fail("invalid_arguments", "Pass only one of tags, rules, or filter.")
             }
-            let badge = try badgeOptions(args)
-            if given.isEmpty, badge.isEmpty {
-                throw fail("nothing_to_change", "Pass rules, filter, or tags, or a symbol or emoji.")
+            let appearance = try appearance()
+            if given.isEmpty, appearance.isEmpty {
+                throw fail("nothing_to_change", "Pass rules, filter, or tags, or a symbol, emoji, or color.")
             }
             if !given.isEmpty { out["filter"] = try validatedFilter() }
-            out.merge(badge) { $1 }
+            out.merge(appearance) { $1 }
         default:  // get, delete
             try selector()
         }

@@ -15,7 +15,7 @@ Files with ported material say so in a header.
 
 - Project: <https://github.com/viticci/remctl>
 - Author named by the project: Federico Viticci
-- Version ported from: 2.7.1, commit `7361bbec`; smart list badges from 2.10.4
+- Version ported from: 2.7.1, commit `7361bbec`; smart list badges and colors from 2.10.4
 - Used from it: the names of Reminders' list icons, the Groceries locale rule, the order of ReminderKit calls for
   pinning a list, changing a list's Groceries settings, and moving a list into or out of a group, and the shape of the
   list, group, and sharee reads.

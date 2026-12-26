@@ -173,13 +173,18 @@ enum RemindersPrivateTools {
             name: "reminders_subtasks",
             title: "Reminder Subtasks",
             description:
-                "Create subtasks and move reminders between levels. Actions: create (parent_id, title), list (parent_id), and move (id, then parent_id to nest it, or top_level true to make it a top-level reminder). A reminder keeps its identifier. There is one level of subtasks, so a parent cannot itself be a subtask, a reminder with subtasks cannot be nested, and a parent must be in the same list.",
+                "Create subtasks and move reminders between levels. Actions: create (parent_id, title), list (parent_id), and move (id, then parent_id to nest it, or top_level true to make it a top-level reminder; position places it among its new siblings). A reminder keeps its identifier. There is one level of subtasks, so a parent cannot itself be a subtask, a reminder with subtasks cannot be nested, and a parent must be in the same list.",
             properties: [
                 "action": actions(["create", "list", "move"]),
                 "id": .string(description: "Reminder to move, by identifier or deepLink"),
                 "parent_id": .string(description: "Parent reminder identifier or deepLink"),
                 "title": .string(),
                 "top_level": .boolean(),
+                "position": .string(
+                    description: "For move. before and after need target_id",
+                    enum: [.string("first"), .string("last"), .string("before"), .string("after")]
+                ),
+                "target_id": .string(description: "New sibling to place it next to, by identifier or deepLink"),
             ],
             required: ["action"],
             defaults: defaults
@@ -274,7 +279,7 @@ enum RemindersPrivateTools {
             name: "reminders_smart_lists",
             title: "Custom Smart Lists",
             description:
-                "Manage custom smart lists. Actions: list (custom lists with their filters, and built-in ones when Reminders exposes them), get (one list with its filter and sections), create (name, then one of rules, filter, or tags), edit (new rules, filter, or tags in place of the old ones, a symbol or emoji, or both), and delete. get, edit, and delete take smart_list or smart_list_id. Built-in smart lists are never changed. Needs an iCloud Reminders account. rules covers most needs; filter also takes a place or a car. What Reminders shows no rule for is refused; reminders_smart_filter_preview can still match it.",
+                "Manage custom smart lists. Actions: list (custom lists with their filters, and built-in ones when Reminders exposes them), get (one list with its filter and sections), create (name, then one of rules, filter, or tags), edit (new rules, filter, or tags in place of the old ones, a symbol or emoji, or a color), and delete. get, edit, and delete take smart_list or smart_list_id. Built-in smart lists are never changed. Needs an iCloud Reminders account. rules covers most needs; filter also takes a place or a car. What Reminders shows no rule for is refused; reminders_smart_filter_preview can still match it.",
             properties: [
                 "action": actions(["list", "get", "create", "edit", "delete"]),
                 "name": .string(description: "Name of the new smart list"),
@@ -283,6 +288,7 @@ enum RemindersPrivateTools {
                 "tags": .array(description: "Match reminders with any of these tags", items: .string()),
                 "symbol": .string(description: "Icon name from reminders_list_icons"),
                 "emoji": .string(description: "A single emoji instead of symbol"),
+                "color": .string(description: "A color name that reminders_lists_create takes, or #RRGGBB"),
                 "smart_list": .string(description: "Smart list name"),
                 "smart_list_id": .string(),
             ],

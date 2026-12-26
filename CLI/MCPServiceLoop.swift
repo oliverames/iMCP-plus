@@ -1,5 +1,6 @@
 import Darwin
 import Foundation
+import ServiceLifecycle
 
 /// Errors thrown by ``StdioProxy`` I/O handlers.
 enum StdioProxyError: Swift.Error {
@@ -36,7 +37,14 @@ enum MCPServiceLoop {
     ///   - error: The error that ended the session, if any.
     ///   - hasReadClientInput: Whether the proxy read anything from stdin.
     ///   - canResume: Whether the app answered this session, so it can go on over a new connection.
-    static func decision(error: (any Error)?, hasReadClientInput: Bool, canResume: Bool = false) -> Decision {
+    ///   - isShuttingDown: Whether a shutdown ended the session, which then doesn't go on.
+    static func decision(
+        error: (any Error)?,
+        hasReadClientInput: Bool,
+        canResume: Bool = false,
+        isShuttingDown: Bool = false
+    ) -> Decision {
+        if isShuttingDown { return .terminate }
         if canResume, let closed = error as? StdioProxyError, case .connectionClosed = closed {
             return .reconnect(seconds: 1)
         }
@@ -88,7 +96,17 @@ struct MCPConnectionLoop<Hello, Connection> {
     /// Whether to stop waiting for an app that isn't there.
     var shouldGiveUp: () -> Bool = { false }
 
+    /// Connects until a session ends the loop, or until the service group shuts down,
+    /// which ends an open session or a wait between attempts.
     func run() async throws {
+        do {
+            try await cancelWhenGracefulShutdown { try await connectUntilDone() }
+        } catch is CancellationError where isShuttingDown() {
+            // The shutdown ended a wait.
+        }
+    }
+
+    private func connectUntilDone() async throws {
         var hasReportedUnavailable = false
         while !isShuttingDown() {
             do {
@@ -97,15 +115,17 @@ struct MCPConnectionLoop<Hello, Connection> {
                     throw LocalSocket.Error.posix(call: "connect", code: ENOENT)
                 }
                 let hello = await makeHello()
+                try Task.checkCancellation()
                 let connection = try connect()
                 hasReportedUnavailable = false
                 switch try await session(connection, hello) {
                 case .terminate:
                     return
                 case .reconnect(let seconds):
-                    if isShuttingDown() { return }
                     try await sleep(seconds)
                 }
+            } catch let error as CancellationError {
+                throw error
             } catch let error as CodeRequirement.UntrustedPeer {
                 await report(.untrusted(error))
                 try await sleep(5)

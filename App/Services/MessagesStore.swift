@@ -1327,6 +1327,34 @@ final class MessagesStore {
         limit: Int,
         accept: (MessageRow) -> Bool = { _ in true }
     ) throws -> [MessageRow] {
+        try messagePage(filter, limit: limit, accept: accept).rows
+    }
+
+    /// The messages that ``messages(_:limit:accept:)`` returns, and whether the search ended early.
+    struct MessagePage {
+        var rows: [MessageRow] = []
+        /// Whether older messages were left unread, though `limit` wasn't reached.
+        var isTruncated = false
+        /// The end of the date range that goes on where a truncated search stopped.
+        /// It covers the whole second of the message it stopped at, because a tool gives dates in seconds.
+        var searchedBackTo: Date?
+
+        /// Marks the page as one that stopped at a message with this date.
+        mutating func truncate(at date: Date?) {
+            isTruncated = true
+            searchedBackTo = date.map {
+                Date(timeIntervalSince1970: $0.timeIntervalSince1970.rounded(.down) + 1)
+            }
+        }
+    }
+
+    /// Like ``messages(_:limit:accept:)``. The search ends after `maximumScanned` messages.
+    func messagePage(
+        _ filter: MessageFilter,
+        limit: Int,
+        maximumScanned: Int = 200_000,
+        accept: (MessageRow) -> Bool = { _ in true }
+    ) throws -> MessagePage {
         var conditions = [
             filter.includeEvents ? try notReactionCondition(alias: "m") : try plainMessageCondition(alias: "m")
         ]
@@ -1457,20 +1485,27 @@ final class MessagesStore {
             """
         let pageSize = max(limit * 2, 100)
         var offset = 0
-        var result: [MessageRow] = []
-        while result.count < limit {
+        var result = MessagePage()
+        while result.rows.count < limit {
+            let count = min(pageSize, maximumScanned - offset)
             var page: [MessageRow] = []
-            try query(sql, bindings + [.integer(Int64(pageSize)), .integer(Int64(offset))]) {
-                if let message = Self.messageRow($0) { page.append(message) }
+            var rowsRead = 0
+            // The extra row tells whether any are left.
+            try query(sql, bindings + [.integer(Int64(count + 1)), .integer(Int64(offset))]) {
+                rowsRead += 1
+                if rowsRead <= count, let message = Self.messageRow($0) { page.append(message) }
             }
             for message in page where verify(message) && accept(message) {
-                result.append(message)
-                if result.count == limit { break }
+                result.rows.append(message)
+                if result.rows.count == limit { return result }
             }
-            if page.count < pageSize { break }
-            offset += pageSize
+            if rowsRead <= count { break }
+            offset += count
             // A search can't scan the whole history page by page forever.
-            if offset >= 200_000 { break }
+            if offset >= maximumScanned {
+                result.truncate(at: page.last?.date)
+                break
+            }
         }
         return result
     }

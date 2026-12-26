@@ -69,6 +69,8 @@
 - (id)appearanceContext;
 - (void)setBadgeEmblem:(NSString *)e;
 - (void)setBadge:(id)b;
+- (void)setColor:(id)c;
+- (instancetype)initWithRed:(double)r green:(double)g blue:(double)b alpha:(double)a colorSpace:(NSUInteger)s daSymbolicColorName:(NSString *)n daHexString:(NSString *)h ckSymbolicColorName:(NSString *)c;
 - (void)setName:(NSString *)n;
 - (void)setDisplayName:(NSString *)n;
 - (void)setFilterData:(NSData *)d;

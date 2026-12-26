@@ -268,7 +268,8 @@ enum ServiceRegistry {
             ),
             ServiceConfig(
                 name: "Photos",
-                summary: "Find photos and videos by album, date, type, or place, and view them as images.",
+                summary:
+                    "Find photos and videos by album, date, type, or place, view them as images, and find the objects and text in them on this Mac.",
                 iconName: "photo.on.rectangle",
                 color: .pink,
                 service: PhotosService.shared,
@@ -411,7 +412,7 @@ final class ServerController: ObservableObject {
     @AppStorage("musicEnabled") private var musicEnabled = false
     @AppStorage("notesEnabled") private var notesEnabled = false
     @AppStorage("phoneEnabled") private var phoneEnabled = false
-    @AppStorage("photosEnabled") private var photosEnabled = false
+    @AppStorage(PhotosService.enabledKey) private var photosEnabled = false
     @AppStorage("remindersEnabled") private var remindersEnabled = false
     @AppStorage("safariEnabled") private var safariEnabled = false
     @AppStorage("shortcutsEnabled") private var shortcutsEnabled = false
@@ -1117,10 +1118,10 @@ final class ServerController: ObservableObject {
         approvalWindowController.showApprovalWindow(
             id: key,
             request: entry.request,
-            enabledServiceNames:
-                computedServiceConfigs
-                .filter { $0.binding.wrappedValue }
-                .map { $0.name },
+            enabledServiceNames: ClientCredentialStore.Request.serviceNames(
+                turnedOn: computedServiceConfigs.filter(\.binding.wrappedValue).map(\.name),
+                includingUtilities: utilitiesEnabled
+            ),
             onApprove: { alwaysTrust in
                 self.finishApproval(key: key, approved: true, alwaysTrust: alwaysTrust)
             },
@@ -3234,6 +3235,9 @@ actor ServerNetworkManager {
         log.notice(
             "Updated service bindings: \(newBindings.count) services, on: \(enabled.joined(separator: ", "), privacy: .public)"
         )
+
+        // This runs at launch and after each change to a service's switch.
+        PhotosService.shared.warmVisionModelsIfNeeded()
 
         announceToolList()
     }
