@@ -135,7 +135,7 @@ final class CalendarService: Service {
                     "includeAllDay": .boolean(
                         default: true
                     ),
-                    "status": .string(enum: ["none", "tentative", "confirmed", "canceled"]),
+                    "status": .string(enum: FetchFilters.statuses.map { .string($0) }),
                     "availability": .string(
                         enum: EKEventAvailability.allCases.map { .string($0.stringValue) }
                     ),
@@ -1781,6 +1781,9 @@ final class CalendarService: Service {
 extension CalendarService {
     /// The arguments of `events_fetch`.
     struct FetchFilters {
+        /// The values that `status` can have.
+        static let statuses = ["none", "tentative", "confirmed", "canceled"]
+
         let start: (date: Date, isDateOnly: Bool)?
         let end: (date: Date, isDateOnly: Bool)?
         /// The names of the calendars to fetch from, or an empty array for every shared calendar.
@@ -1798,8 +1801,11 @@ extension CalendarService {
             calendars = try arguments.strings("calendars") ?? []
             query = try arguments.string("query")
             includeAllDay = try arguments.bool("includeAllDay") ?? true
-            status = try arguments.string("status")
-            availability = try arguments.string("availability")
+            status = try arguments.string("status", oneOf: Self.statuses)
+            availability = try arguments.string(
+                "availability",
+                oneOf: EKEventAvailability.allCases.map(\.stringValue)
+            )
             hasAlarms = try arguments.bool("hasAlarms")
             isRecurring = try arguments.bool("isRecurring")
         }
