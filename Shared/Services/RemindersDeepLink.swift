@@ -59,7 +59,7 @@ enum RemindersDeepLink {
         "reminders_flag": ["id"],
         "reminders_get_private": ["id"],
         "reminders_sections": ["id"],
-        "reminders_subtasks": ["id", "parent_id"],
+        "reminders_subtasks": ["id", "parent_id", "target_id"],
         "reminders_restore": ["id"],
         "reminders_assign": ["id"],
         "reminders_early_reminder": ["id"],

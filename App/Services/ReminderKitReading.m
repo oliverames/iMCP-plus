@@ -211,9 +211,11 @@ id rkDecodeJSONData(id data) {
 
 NSDictionary *rkSmartSummary(id s) {
     id pinned = rkSafeValue(s, @"isPinned");
+    id color = rkSafeValue(rkSafeValue(rkSafeValue(s, @"customContext"), @"color"), @"hexString");
     return @{
         @"id" : rkIdOf(s),
         @"name" : rkNameOf(s),
+        @"colorHex" : [color isKindOfClass:[NSString class]] ? [color uppercaseString] : [NSNull null],
         @"filter" : rkDecodeJSONData(rkSafeValue(s, @"filterData")),
         @"badge" : rkBadgeInfo(s),
         @"pinned" : @((BOOL)([pinned respondsToSelector:@selector(boolValue)] && [pinned boolValue])),

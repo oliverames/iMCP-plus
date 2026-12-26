@@ -1939,6 +1939,44 @@ final class RemindersPrivateTests: XCTestCase {
 
     // MARK: - Review regressions
 
+    func testMovingBetweenLevelsCanSayWhereItGoes() throws {
+        let move: [String: Any] = ["action": "move", "id": id1, "parent_id": id2]
+        XCTAssertNil(try request("reminders_subtasks", move).args["position"])
+        let first = try request("reminders_subtasks", move.merging(["position": "first"]) { $1 })
+        XCTAssertEqual(first.args["position"] as? String, "first")
+        let after = try request(
+            "reminders_subtasks",
+            ["action": "move", "id": id1, "top_level": true, "position": "after", "target_id": id2]
+        )
+        XCTAssertEqual(after.args["target_id"] as? String, id2)
+
+        assertFails("reminders_subtasks", move.merging(["position": "after"]) { $1 }, code: "missing_target_id")
+        for extra in [["target_id": id1], ["position": "last", "target_id": id1]] {
+            assertFails("reminders_subtasks", move.merging(extra) { $1 }, code: "invalid_arguments")
+        }
+        assertFails(
+            "reminders_subtasks",
+            ["action": "create", "parent_id": id2, "title": "T", "position": "first"],
+            code: "invalid_arguments"
+        )
+    }
+
+    func testASmartListTakesAColor() throws {
+        let edit = try request("reminders_smart_lists", ["action": "edit", "smart_list": "S", "color": "#3366ff"])
+        XCTAssertEqual(edit.args["color"] as? String, "#3366FF")
+        XCTAssertNil(edit.args["filter"])
+        let create = try request(
+            "reminders_smart_lists",
+            ["action": "create", "name": "S", "tags": ["a"], "color": "Purple"]
+        )
+        XCTAssertEqual(create.args["color"] as? String, try RemindersQuery.parseListColor("purple").hex)
+        assertFails(
+            "reminders_smart_lists",
+            ["action": "edit", "smart_list": "S", "color": "plaid"],
+            code: "invalid_color"
+        )
+    }
+
     func testFieldsToolAcceptsExistingSectionIDs() throws {
         let req = try request(
             RemindersPrivate.fieldsTool,

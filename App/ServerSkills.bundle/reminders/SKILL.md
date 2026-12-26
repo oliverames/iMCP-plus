@@ -67,7 +67,7 @@ A write can save part of the change and then fail. The result then carries `part
 
 ## Move reminders
 
-`reminders_update` with `list` or `list_id` moves a reminder. Moves of a reminder with subtasks, or to a shared list, copy it and delete the original: the result then has the new `identifier` (and `oldId`) to use from then on. If a move reports the copy did not match, both reminders are kept: check both lists and ask the user before retrying. Order within a list is `reminders_move`; nesting is `reminders_subtasks`.
+`reminders_update` with `list` or `list_id` moves a reminder. Moves of a reminder with subtasks, or to a shared list, copy it and delete the original: the result then has the new `identifier` (and `oldId`) to use from then on. If a move reports the copy did not match, both reminders are kept: check both lists and ask the user before retrying. Order within a list is `reminders_move`; nesting is `reminders_subtasks`, whose move also takes a `position` among the new siblings. If its result has `positionError`, the reminder moved but isn't in that place: use `reminders_move`.
 
 ## Delete and restore safely
 
