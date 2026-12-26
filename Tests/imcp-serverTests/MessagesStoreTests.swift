@@ -338,6 +338,28 @@ final class MessagesStoreTests: XCTestCase {
         XCTAssertEqual(rows.first { $0.guid == "M1" }?.date, Date(timeIntervalSinceReferenceDate: 100_000_000))
     }
 
+    /// A search that stops early says so, and where to go on, without losing a message in between (#148).
+    func testASearchThatStopsEarlySaysWhereToGoOn() throws {
+        let store = try MessagesStore(path: try makeDatabase(), immutable: false)
+        defer { store.close() }
+        var filter = MessagesStore.MessageFilter()
+        let first = try store.messagePage(filter, limit: 10, maximumScanned: 3)
+        XCTAssertEqual(first.rows.map(\.guid), ["A1", "S1", "M2"])
+        XCTAssertTrue(first.isTruncated)
+        XCTAssertEqual(MessageService.truncation(of: first)["truncated"], true)
+
+        let end = try XCTUnwrap(first.searchedBackTo)
+        filter.dateRange = Date(timeIntervalSinceReferenceDate: 0) ..< end
+        let rest = try store.messagePage(filter, limit: 10, maximumScanned: 3)
+        XCTAssertEqual(rest.rows.map(\.guid), ["M2", "M1"])
+        XCTAssertFalse(rest.isTruncated)
+        XCTAssertEqual(MessageService.truncation(of: rest), [:])
+
+        // Neither a search that read everything nor one that found enough was cut short.
+        XCTAssertFalse(try store.messagePage(.init(), limit: 10, maximumScanned: 4).isTruncated)
+        XCTAssertFalse(try store.messagePage(.init(), limit: 2, maximumScanned: 3).isTruncated)
+    }
+
     func testThreadRootFindsRepliesOnlyInTheRootsConversation() throws {
         let store = try MessagesStore(path: try makeDatabase(), immutable: false)
         defer { store.close() }
