@@ -472,51 +472,25 @@ final class CalendarService: Service {
                     isDateOnly: parsedEnd.isDateOnly
                 )
 
-                // For all-day events, ensure we use local midnight
-                let resolvedStart: Date
-                let resolvedEnd: Date
-                if case .bool(true) = arguments["isAllDay"] {
-                    var startComponents = calendar.dateComponents(
-                        [.year, .month, .day],
-                        from: startDate
-                    )
-                    startComponents.hour = 0
-                    startComponents.minute = 0
-                    startComponents.second = 0
-
-                    var endComponents = calendar.dateComponents([.year, .month, .day], from: endDate)
-                    endComponents.hour = 23
-                    endComponents.minute = 59
-                    endComponents.second = 59
-
-                    guard let snappedStart = calendar.date(from: startComponents),
-                        let snappedEnd = calendar.date(from: endComponents)
-                    else {
-                        throw NSError(
-                            domain: "CalendarError",
-                            code: 2,
-                            userInfo: [NSLocalizedDescriptionKey: "Could not resolve all-day boundaries."]
-                        )
-                    }
-                    resolvedStart = snappedStart
-                    resolvedEnd = snappedEnd
-                    event.isAllDay = true
-                } else {
-                    resolvedStart = startDate
-                    resolvedEnd = endDate
-                }
-                guard resolvedEnd >= resolvedStart else {
+                // Only the days count for an all-day event.
+                let isAllDay = arguments["isAllDay"]?.boolValue
+                guard endDate >= (isAllDay == true ? calendar.startOfDay(for: startDate) : startDate) else {
                     throw NSError(
                         domain: "CalendarError",
                         code: 2,
                         userInfo: [
                             NSLocalizedDescriptionKey:
-                                "End date \(resolvedEnd.formatted(.iso8601)) is before start date \(resolvedStart.formatted(.iso8601))."
+                                "End date \(endDate.formatted(.iso8601)) is before start date \(startDate.formatted(.iso8601))."
                         ]
                     )
                 }
-                event.startDate = resolvedStart
-                event.endDate = resolvedEnd
+                Self.setDates(
+                    of: event,
+                    start: startDate,
+                    end: endDate,
+                    endIsDateOnly: parsedEnd.isDateOnly,
+                    isAllDay: isAllDay
+                )
 
                 let selection = self.calendarSelectionStore.selection
                 let target =
