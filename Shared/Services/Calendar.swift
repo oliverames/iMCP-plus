@@ -295,7 +295,8 @@ final class CalendarService: Service {
                         format: .dateTime
                     ),
                     "end": .string(
-                        description: "Read the same way as start. In an all-day event, a date-only end includes that day",
+                        description:
+                            "Read the same way as start. In an all-day event, a date-only end includes that day",
                         format: .dateTime
                     ),
                     "calendar": .string(
@@ -769,7 +770,8 @@ final class CalendarService: Service {
                         format: .dateTime
                     ),
                     "end": .string(
-                        description: "Read the same way as start. In an all-day event, a date-only end includes that day",
+                        description:
+                            "Read the same way as start. In an all-day event, a date-only end includes that day",
                         format: .dateTime
                     ),
                     "occurrence": .string(

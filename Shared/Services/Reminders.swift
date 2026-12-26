@@ -4014,7 +4014,7 @@ final class RemindersService: Service {
     /// The filter is evaluated over the visible reminders (there is no ReminderKit contents read).
     private func smartListItems(_ arguments: [String: Value]) async throws -> Value {
         try arguments.rejectUnknownKeys(
-                allowed: ["smart_list", "smart_list_id", "limit", "offset"]
+            allowed: ["smart_list", "smart_list_id", "limit", "offset"]
         )
         let name = try arguments.string("smart_list")
         let identifier = try arguments.string("smart_list_id")
