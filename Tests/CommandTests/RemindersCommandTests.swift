@@ -317,7 +317,7 @@ final class RemindersOneShotTests: XCTestCase {
 
     private func runner(returning text: String) throws -> CommandRunner {
         app = try StubApp(tools: []) { _ in
-            CallTool.Result(content: [.text(text: text, annotations: nil, _meta: nil)], isError: false)
+            CallTool.Result(content: [.text(text)], isError: false)
         }
         return CommandRunner(app: app, credential: try app.trustedCredential())
     }

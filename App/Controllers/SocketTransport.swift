@@ -108,7 +108,7 @@ actor SocketTransport: Transport {
             var error: Failure?
         }
         let response = try? JSONDecoder().decode(Response.self, from: message)
-        return response?.error?.code == MCPError.connectionClosed.code
+        return response?.error?.code == MCPError.connectionClosed.code.rawValue
     }
 
     func send(_ data: Data, options: TransportSendOptions) async throws {

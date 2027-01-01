@@ -255,7 +255,7 @@ final class ToolSession {
             let result: Result = try exchange("initialize", parameters: Parameters())
             serverVersion = result.serverInfo.version
         } catch let error as RemoteError {
-            guard error.code == MCPError.connectionClosed.code else {
+            guard error.code == MCPError.connectionClosed.code.rawValue else {
                 throw CommandFailure(code: .failure, message: "iMCP refused the connection: \(error.message)")
             }
             throw source == .environment ? CommandFailure.environmentCredentialNotApproved : .notApproved

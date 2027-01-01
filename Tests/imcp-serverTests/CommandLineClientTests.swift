@@ -423,7 +423,7 @@ final class CommandLineClientTests: XCTestCase {
         XCTAssertTrue(responses.allSatisfy { $0["result"] == nil })
         let denial = try XCTUnwrap(responses.last)
         XCTAssertEqual(denial["id"] as? Int, 7)
-        XCTAssertEqual((denial["error"] as? [String: Any])?["code"] as? Int, MCPError.connectionClosed.code)
+        XCTAssertEqual((denial["error"] as? [String: Any])?["code"] as? Int, MCPError.connectionClosed.code.rawValue)
         let isApproved = await gate.isApproved
         XCTAssertFalse(isApproved)
         await server.stop()

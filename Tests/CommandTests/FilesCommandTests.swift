@@ -41,7 +41,7 @@ final class FilesCommandTests: XCTestCase {
     }
 
     private nonisolated static func text(_ text: String, isError: Bool = false) -> CallTool.Result {
-        CallTool.Result(content: [.text(text: text, annotations: nil, _meta: nil)], isError: isError)
+        CallTool.Result(content: [.text(text)], isError: isError)
     }
 
     /// Starts an app that answers each call with `handler`, and returns a runner that it trusts.

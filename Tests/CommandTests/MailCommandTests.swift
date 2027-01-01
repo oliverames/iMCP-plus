@@ -173,7 +173,7 @@ final class MailCommandOutputTests: XCTestCase {
         let app = try StubApp { call in
             let page = #"{"itemListElement":[{"@id":"V1:1:1","subject":"A"}],"nextCursor":"c2"}"#
             let text = call.arguments?["subject"]?.stringValue.flatMap { answers[$0] } ?? page
-            return CallTool.Result(content: [.text(text: text, annotations: nil, _meta: nil)], isError: false)
+            return CallTool.Result(content: [.text(text)], isError: false)
         }
         defer { app.stop() }
         let runner = CommandRunner(app: app, credential: try app.trustedCredential())
@@ -205,7 +205,7 @@ final class MailCommandOutputTests: XCTestCase {
                 case "music_catalog_search", "maps_search", "shortcuts_list": "[]"
                 default: #"{"itemListElement":[]}"#
                 }
-            return CallTool.Result(content: [.text(text: text, annotations: nil, _meta: nil)], isError: false)
+            return CallTool.Result(content: [.text(text)], isError: false)
         }
         defer { app.stop() }
         let runner = CommandRunner(app: app, credential: try app.trustedCredential())

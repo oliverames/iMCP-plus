@@ -243,7 +243,7 @@ final class MusicCommandOutputTests: XCTestCase {
         let app = try StubApp { call in
             let id = call.arguments?["items"]?.arrayValue?.first?.objectValue?["id"]?.stringValue ?? ""
             let text = #"[{"id":"1","type":"song","status":"added"},{"id":"2","type":"song","status":"\#(id)"}]"#
-            return CallTool.Result(content: [.text(text: text, annotations: nil, _meta: nil)], isError: false)
+            return CallTool.Result(content: [.text(text)], isError: false)
         }
         defer { app.stop() }
         let runner = CommandRunner(app: app, credential: try app.trustedCredential())
@@ -262,7 +262,7 @@ final class MusicCommandOutputTests: XCTestCase {
             let count = call.arguments?["limit"]?.intValue ?? 10
             let items = (0 ..< count).map { #"{"id":"\#($0)","type":"song","title":"A"}"# }
             let text = "[\(items.joined(separator: ",")),{\"id\":\"x\",\"type\":\"album\"}]"
-            return CallTool.Result(content: [.text(text: text, annotations: nil, _meta: nil)], isError: false)
+            return CallTool.Result(content: [.text(text)], isError: false)
         }
         defer { app.stop() }
         let runner = CommandRunner(app: app, credential: try app.trustedCredential())

@@ -187,7 +187,7 @@ final class PhotosCommandTests: XCTestCase {
 
     func testSaveFromAFileOrStandardInput() async throws {
         app = try StubApp { _ in
-            CallTool.Result(content: [.text(text: "{}", annotations: nil, _meta: nil)], isError: false)
+            CallTool.Result(content: [.text("{}")], isError: false)
         }
         var runner = CommandRunner(app: app, credential: try app.trustedCredential())
         let bytes = Data([0xFF, 0xD8, 0xFF])
@@ -247,7 +247,7 @@ final class PhotosCommandTests: XCTestCase {
             + #"{"@id":"C","@type":"VideoObject","animals":[{"confidence":0.9,"name":"cat"}],"text":""},"#
             + #"{"@id":"D","@type":"ImageObject","text":"Long","textTruncated":true}],"numberOfItems":4}"#
         app = try StubApp { _ in
-            CallTool.Result(content: [.text(text: json, annotations: nil, _meta: nil)], isError: false)
+            CallTool.Result(content: [.text(json)], isError: false)
         }
         let runner = CommandRunner(app: app, credential: try app.trustedCredential())
         let text = await runner.run("photos", "analyze", "A", "B", "C", "D")
@@ -283,7 +283,7 @@ final class PhotosCommandTests: XCTestCase {
     func testCancelledPickExitsAsCancelled() async throws {
         let json = #"{"@type":"ItemList","cancelled":true,"itemListElement":[],"numberOfItems":0}"#
         app = try StubApp { _ in
-            CallTool.Result(content: [.text(text: json, annotations: nil, _meta: nil)], isError: false)
+            CallTool.Result(content: [.text(json)], isError: false)
         }
         let runner = CommandRunner(app: app, credential: try app.trustedCredential())
         let text = await runner.run("photos", "pick")

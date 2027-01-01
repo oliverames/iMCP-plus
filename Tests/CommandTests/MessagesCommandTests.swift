@@ -144,7 +144,7 @@ final class MessagesAttachmentOutputTests: XCTestCase {
         let app = try StubApp { call in
             let isKnown = call.arguments?["id"] == "A"
             return CallTool.Result(
-                content: [.text(text: isKnown ? json : "No attachment", annotations: nil, _meta: nil)],
+                content: [.text(isKnown ? json : "No attachment")],
                 isError: call.arguments?["id"] == "missing"
             )
         }

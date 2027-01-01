@@ -15,7 +15,7 @@ final class OneShotCommandTests: XCTestCase {
     }
 
     private nonisolated static func text(_ text: String, isError: Bool = false) -> CallTool.Result {
-        CallTool.Result(content: [.text(text: text, annotations: nil, _meta: nil)], isError: isError)
+        CallTool.Result(content: [.text(text)], isError: isError)
     }
 
     // MARK: - Status
@@ -608,7 +608,7 @@ final class OneShotCommandTests: XCTestCase {
         app = try StubApp { _ in
             CallTool.Result(
                 content: [
-                    .image(data: image.base64EncodedString(), mimeType: "image/png", annotations: nil, _meta: nil)
+                    .image(image, mimeType: "image/png")
                 ],
                 isError: false
             )

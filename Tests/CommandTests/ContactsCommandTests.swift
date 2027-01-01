@@ -121,7 +121,7 @@ final class ContactsCommandTests: OrganizerCommandTestCase {
             }
             let streets = contact.postalAddresses.map { "\"\($0.value.street)\"" }.joined(separator: ",")
             return CallTool.Result(
-                content: [.text(text: "[\(streets)]", annotations: nil, _meta: nil)],
+                content: [.text("[\(streets)]")],
                 isError: false
             )
         }

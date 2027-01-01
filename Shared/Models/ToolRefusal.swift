@@ -24,14 +24,14 @@ extension CallTool.Result {
     /// Creates the result for a call that iMCP refused.
     init(refusal: ToolRefusal, text: String) {
         self.init(
-            content: [.text(text: text, annotations: nil, _meta: nil)],
+            content: [.text(text)],
             isError: true,
-            _meta: Metadata(additionalFields: [ToolRefusal.metadataKey: .string(refusal.rawValue)])
+            meta: Metadata(fields: [ToolRefusal.metadataKey: .string(refusal.rawValue)])
         )
     }
 
     /// Why iMCP refused the call, if it did.
     var refusal: ToolRefusal? {
-        _meta?[ToolRefusal.metadataKey]?.stringValue.flatMap(ToolRefusal.init(rawValue:))
+        meta?.fields[ToolRefusal.metadataKey]?.stringValue.flatMap(ToolRefusal.init(rawValue:))
     }
 }

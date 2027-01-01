@@ -215,7 +215,7 @@ final class NotesOneShotTests: XCTestCase {
                 {"description":"The search stopped early.","itemListElement":[{"@id":"n1","name":"Plan"}],
                 "nextCursor":"c1","unreadableNoteIDs":["n2","n3"]}
                 """#
-            return CallTool.Result(content: [.text(text: text, annotations: nil, _meta: nil)], isError: false)
+            return CallTool.Result(content: [.text(text)], isError: false)
         }
         defer { app.stop() }
         let runner = CommandRunner(app: app, credential: try app.trustedCredential())

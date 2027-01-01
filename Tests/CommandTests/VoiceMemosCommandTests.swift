@@ -85,7 +85,7 @@ final class VoiceMemosOutputTests: XCTestCase {
         let app = try StubApp { _ in
             CallTool.Result(
                 content: [
-                    .audio(data: audio.base64EncodedString(), mimeType: "audio/mp4", annotations: nil, _meta: nil)
+                    .audio(audio, mimeType: "audio/mp4")
                 ],
                 isError: false
             )

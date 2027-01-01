@@ -3348,7 +3348,7 @@ actor ServerNetworkManager {
                             let failureMeta = AppWidget.failureMeta(for: tool)
                             if let refusal = (error as? any ToolRefusalError)?.refusal {
                                 var fields = failureMeta?.fields ?? [:]
-                                fields[ToolRefusal.metaKey] = .string(refusal.rawValue)
+                                fields[ToolRefusal.metadataKey] = .string(refusal.rawValue)
                                 return CallTool.Result(
                                     content: [.text(message)],
                                     isError: true,
