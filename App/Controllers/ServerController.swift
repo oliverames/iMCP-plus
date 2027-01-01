@@ -752,9 +752,27 @@ final class ServerController: ObservableObject {
         tokenStore.all.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
     }
 
+    private struct UIToolCacheKey: Hashable {
+        let serviceID: String
+        let writesEnabled: Bool
+    }
+    private var cachedUIServiceTools: [UIToolCacheKey: [Tool]] = [:]
+
+    private func cachedTools(for service: any Service) -> [Tool] {
+        if service.hasDynamicTools { return service.tools }
+        let key = UIToolCacheKey(
+            serviceID: String(describing: type(of: service)),
+            writesEnabled: service.areWritesEnabled()
+        )
+        if let cached = cachedUIServiceTools[key] { return cached }
+        let built = service.tools
+        cachedUIServiceTools[key] = built
+        return built
+    }
+
     /// Every tool that iMCP has, whether or not its service is on.
     var allTools: [Tool] {
-        ServiceRegistry.services.flatMap(\.tools)
+        ServiceRegistry.services.flatMap { cachedTools(for: $0) }
     }
 
     /// The tokens and grants whose last fetched tool list isn't the current one.
@@ -764,8 +782,8 @@ final class ServerController: ObservableObject {
 
     /// Each service's tools, in Settings order, with Utilities last.
     var toolGroups: [ToolGroup] {
-        var groups = computedServiceConfigs.map { ToolGroup(name: $0.name, tools: $0.service.tools) }
-        groups.append(ToolGroup(name: "Utilities", tools: UtilitiesService.shared.tools))
+        var groups = computedServiceConfigs.map { ToolGroup(name: $0.name, tools: cachedTools(for: $0.service)) }
+        groups.append(ToolGroup(name: "Utilities", tools: cachedTools(for: UtilitiesService.shared)))
         return groups
     }
 
@@ -777,7 +795,7 @@ final class ServerController: ObservableObject {
         var names: Set<String> = []
         for service in ServiceRegistry.services
         where bindings[String(describing: type(of: service))]?.wrappedValue == true {
-            for tool in service.tools where !disabled.contains(tool.name) {
+            for tool in cachedTools(for: service) where !disabled.contains(tool.name) {
                 names.insert(tool.name)
             }
         }
@@ -1131,15 +1149,19 @@ final class ServerController: ObservableObject {
                 self.finishApproval(key: key, approved: false, alwaysTrust: false)
             }
         )
-        offerOnPhone(
-            key: key,
-            kind: .connection,
-            title: entry.request.title,
-            details: connectionDetails(entry.request),
-            lifetime: approvals.policy.expiry
-        ) { [weak self] outcome in
-            // Approving from the phone allows this connection once; it never trusts the client.
-            self?.finishApproval(key: key, approved: outcome.isApproved, alwaysTrust: false)
+        // CLI login (`imcp auth login`) creates a permanently trusted credential and relies on matching the
+        // 6-digit code shown in the Mac's terminal, so it must be approved on the Mac, never from the phone.
+        if !entry.request.isLogin {
+            offerOnPhone(
+                key: key,
+                kind: .connection,
+                title: entry.request.title,
+                details: connectionDetails(entry.request),
+                lifetime: approvals.policy.expiry
+            ) { [weak self] outcome in
+                // Approving from the phone allows this connection once; it never trusts the client.
+                self?.finishApproval(key: key, approved: outcome.isApproved, alwaysTrust: false)
+            }
         }
     }
 
@@ -1691,6 +1713,7 @@ final class ServerController: ObservableObject {
             with: Set(MobileDomain.allCases.map(\.preferenceKey))
                 .union(MobileDomain.allCases.map(\.preferenceTimeKey))
         )
+        let cardModeChanged = keys.contains(AppWidget.cardModeKey)
         if activityChanged { refreshRemoteMobileConfiguration() }
         disabledToolsGeneration += 1
         let generation = disabledToolsGeneration
@@ -1701,6 +1724,7 @@ final class ServerController: ObservableObject {
             if phonePreferencesChanged { await MobileService.shared.pushConfiguration() }
             await networkManager.updateDisabledTools(tools, generation: generation)
             await networkManager.updateServiceBindings(self.currentServiceBindings)
+            if cardModeChanged { await networkManager.notifyToolListChanged() }
         }
     }
 
@@ -1902,7 +1926,7 @@ extension RemoteAccessServer {
             tokenStore: tokenStore,
             stateDirectory: Self.nodeStateDirectory,
             makeNode: { try await EmbeddedTailnetNode.start($0) },
-            makeSessionServer: Self.sessionServer(tokenStore: tokenStore, networkManager: networkManager),
+            makeSessionServerWithCalls: Self.sessionServer(tokenStore: tokenStore, networkManager: networkManager),
             toolListDigest: { [weak networkManager] tokenID in
                 await networkManager?.toolListDigest { Self.allows($0, tokenID: tokenID, tokenStore: tokenStore) }
             },
@@ -1921,8 +1945,8 @@ extension RemoteAccessServer {
     private static func sessionServer(
         tokenStore: AccessTokenStore,
         networkManager: ServerNetworkManager
-    ) -> @Sendable (UUID) async -> MCP.Server? {
-        { [weak networkManager] tokenID in
+    ) -> @Sendable (UUID, ConnectionToolCalls) async -> MCP.Server? {
+        { [weak networkManager] tokenID, calls in
             guard let networkManager else { return nil }
             let server = MCP.Server.iMCP()
             // A valid access token approves a remote session,
@@ -1945,6 +1969,7 @@ extension RemoteAccessServer {
                 connectionID: UUID(),
                 client: ToolCallClient(name: initialClientName, isVerified: false),
                 gate: gate,
+                calls: calls,
                 clientNameProvider: {
                     tokenStore.token(id: tokenID)?.name
                         ?? OAuthAuthority.shared.grant(id: tokenID)?.displayName
@@ -2261,6 +2286,15 @@ actor ServerNetworkManager {
     private var answerNote: (@Sendable (Bool, Bool) async -> String?)?
 
     private let services = ServiceRegistry.services
+    /// Static services build their tools once per `(serviceID, writesEnabled)` state (Notes & Reminders bake
+    /// writesEnabled into their tool schemas and closures); dynamic services (such as Terminal) are read fresh.
+    private struct StaticToolCacheKey: Hashable {
+        let serviceID: String
+        let writesEnabled: Bool
+    }
+    private var cachedStaticServiceTools: [StaticToolCacheKey: [Tool]] = [:]
+    private var cachedStaticToolsByName:
+        (writesStates: [String: Bool], byName: [String: [(service: any Service, tool: Tool)]])?
     private var serviceBindings: [String: Binding<Bool>] = [:]
     private var disabledTools = DisabledTools()
     private var disabledToolsLastGeneration = -1
@@ -3038,12 +3072,7 @@ actor ServerNetworkManager {
 
                 let start = ContinuousClock.now
                 let resolvedClient = clientNameProvider?() ?? client.name ?? "Unknown client"
-                let services = await self.services
-                // A service builds its tools each time it is asked, so they are looked up once. Services can share
-                // a tool, such as mobile_status, and the first one that is on answers.
-                let matches = services.compactMap { service in
-                    service.tools.first { $0.name == params.name }.map { (service: service, tool: $0) }
-                }
+                let matches = await self.matchingTools(named: params.name)
                 let matchedService = matches.first?.service
                 let matchedTool = matches.first?.tool
                 // What the call is classified, confirmed and run with: the arguments as the tool's schema reads them.
@@ -3333,9 +3362,11 @@ actor ServerNetworkManager {
                             log.error(
                                 "Error executing tool \(toolName, privacy: .public) for \(connectionID), client \(clientLabel, privacy: .public) \(clientName, privacy: .private(mask: .hash)): \(error.localizedDescription, privacy: .private)"
                             )
+                            let refusal = (error as? any ToolRefusalError)?.refusal
                             let outcome: MobileActivityEvent.Outcome =
                                 (error is WritesDisabledError || error is OutboundConfirmationError
-                                    || error is ToolNotAllowedError) ? .denied : .failed
+                                    || error is ToolNotAllowedError || refusal == .writesDisabled
+                                    || refusal == .toolDisabled) ? .denied : .failed
                             await record(
                                 outcome,
                                 serviceName: serviceName,
@@ -3398,6 +3429,53 @@ actor ServerNetworkManager {
         return AppWidget.digest(of: tools)
     }
 
+    private func cachedTools(for service: any Service) -> [Tool] {
+        if service.hasDynamicTools { return service.tools }
+        let key = StaticToolCacheKey(
+            serviceID: String(describing: type(of: service)),
+            writesEnabled: service.areWritesEnabled()
+        )
+        if let cached = cachedStaticServiceTools[key] { return cached }
+        let built = service.tools
+        cachedStaticServiceTools[key] = built
+        return built
+    }
+
+    private func staticToolsByName() -> [String: [(service: any Service, tool: Tool)]] {
+        var states: [String: Bool] = [:]
+        for service in services where !service.hasDynamicTools {
+            states[String(describing: type(of: service))] = service.areWritesEnabled()
+        }
+        if let cached = cachedStaticToolsByName, cached.writesStates == states {
+            return cached.byName
+        }
+        var byName: [String: [(service: any Service, tool: Tool)]] = [:]
+        for service in services where !service.hasDynamicTools {
+            for tool in cachedTools(for: service) {
+                byName[tool.name, default: []].append((service: service, tool: tool))
+            }
+        }
+        cachedStaticToolsByName = (writesStates: states, byName: byName)
+        return byName
+    }
+
+    /// Returns every service offering a tool named `name`, in registry order, using the cached static tool map
+    /// so normal MCP calls never rebuild ~200+ `Tool` and `JSONSchema` trees.
+    private func matchingTools(named name: String) -> [(service: any Service, tool: Tool)] {
+        let staticMatches = staticToolsByName()[name] ?? []
+        let dynamicMatches = services.filter(\.hasDynamicTools).compactMap { service in
+            service.tools.first { $0.name == name }.map { (service: service, tool: $0) }
+        }
+        if dynamicMatches.isEmpty { return staticMatches }
+        if staticMatches.isEmpty { return dynamicMatches }
+        // Preserve registry order if a tool name ever appears in both static and dynamic services.
+        let byServiceID = Dictionary(
+            (staticMatches + dynamicMatches).map { (String(describing: type(of: $0.service)), $0) },
+            uniquingKeysWith: { first, _ in first }
+        )
+        return services.compactMap { byServiceID[String(describing: type(of: $0))] }
+    }
+
     /// The tools that a client is offered now, each once.
     /// A service must be on, its writes allowed for a tool that changes things,
     /// the tool switched on, and `isToolAllowed` must allow it, such as for an access token.
@@ -3409,7 +3487,9 @@ actor ServerNetworkManager {
         for service in services {
             let serviceId = String(describing: type(of: service))
             guard serviceBindings[serviceId]?.wrappedValue == true else { continue }
-            for tool in service.listedTools() {
+            let writesAllowed = service.areWritesEnabled()
+            for tool in cachedTools(for: service) {
+                if !writesAllowed, tool.isWrite { continue }
                 if disabledTools.contains(tool.name) {
                     log.debug("Skipping disabled tool: \(tool.name)")
                     continue

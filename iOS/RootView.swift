@@ -12,7 +12,12 @@ struct RootView: View {
     @State private var showingOnboarding = false
 
     private var showsActivity: Bool {
-        connection.credentials?.configuration?.features.activityHistory ?? true
+        connection.connectedActivityHistoryEnabled ?? connection.credentials?.configuration?.features.activityHistory
+            ?? true
+    }
+
+    private var nextApprovalExpiry: Date? {
+        approvals.requests.map(\.expiresAt).min()
     }
 
     var body: some View {
@@ -44,7 +49,7 @@ struct RootView: View {
 
             if showsActivity {
                 Tab("Activity", systemImage: "clock.arrow.circlepath", value: TabID.activity) {
-                    NavigationStack { ActivityView(activity: activity) }
+                    NavigationStack { ActivityView(activity: activity, onRefresh: { await connection.refresh() }) }
                 }
             }
         }
@@ -70,11 +75,16 @@ struct RootView: View {
                 Task { await approvals.requestNotificationPermission() }
             }
             await connection.refreshQueue()
-            // Expired requests leave the screen on their own.
-            while !Task.isCancelled {
-                approvals.refresh()
-                try? await Task.sleep(for: .seconds(1))
+        }
+        .task(id: nextApprovalExpiry) {
+            // Wake only when the earliest open approval actually expires instead of polling every second while idle.
+            guard let expiry = nextApprovalExpiry else { return }
+            let remaining = expiry.timeIntervalSinceNow
+            if remaining > 0 {
+                try? await Task.sleep(for: .seconds(remaining + 0.1))
             }
+            guard !Task.isCancelled else { return }
+            approvals.refresh()
         }
     }
 
@@ -163,7 +173,9 @@ struct MacHomeView: View {
                     Text(
                         connection.credentials == nil
                             ? "Your data goes only to the Mac you pair, encrypted. Nothing goes through iCloud."
-                            : "Your data goes only to this Mac, encrypted. Nothing goes through iCloud."
+                            : (connection.isConnectedToAlternateMac
+                                ? "Your data goes only to your Macs, encrypted. Nothing goes through iCloud."
+                                : "Your data goes only to this Mac, encrypted. Nothing goes through iCloud.")
                     )
                 }
 
@@ -235,6 +247,10 @@ private struct RecentActivitySection: View {
             }
         } header: {
             Text("Recent Activity")
+        } footer: {
+            if let checked = activity.lastChecked {
+                Text("Checked \(checked, format: .dateTime.month(.abbreviated).day().hour().minute())")
+            }
         }
         .onCalendarDayChange { now = Date() }
     }
@@ -254,7 +270,7 @@ private struct MacStatusCard: View {
         layout {
             SettingsIcon(symbol: "macbook", color: .blue, size: iconSize)
             VStack(alignment: .leading, spacing: 4) {
-                Text(connection.credentials?.macName ?? "Your Mac")
+                Text(connection.displayMacName)
                     .font(.headline)
                     .fixedSize(horizontal: false, vertical: true)
                 MacConnectionBadge(connection: connection)
@@ -328,6 +344,11 @@ extension PhoneConnection {
     /// A line under the badge when the state needs explaining.
     var statusDetail: String? {
         switch phase {
+        case .connected:
+            if isConnectedToAlternateMac, let paired = credentials?.macName, !paired.isEmpty {
+                return "Serving while \(paired) is offline."
+            }
+            return nil
         case .failed(let message):
             if credentials == nil { return message }
             return "Changes wait on this device and go when it reconnects."

@@ -670,18 +670,17 @@ extension Digest {
 }
 
 enum FilesDate {
+    private static let fractionalStyle = Date.ISO8601FormatStyle(includingFractionalSeconds: true)
+    private static let wholeStyle = Date.ISO8601FormatStyle()
+
     /// A date as clients see it, with milliseconds so that it can be passed back as a precondition.
     static func string(_ date: Date) -> String {
-        let formatter = ISO8601DateFormatter()
-        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        return formatter.string(from: date)
+        date.formatted(fractionalStyle)
     }
 
     static func parse(_ string: String) -> Date? {
-        let withFraction = ISO8601DateFormatter()
-        withFraction.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        if let date = withFraction.date(from: string) { return date }
-        return ISO8601DateFormatter().date(from: string)
+        if let date = try? fractionalStyle.parse(string) { return date }
+        return try? wholeStyle.parse(string)
     }
 
     /// Whether two modification dates are the same to the millisecond, which is what clients are told.

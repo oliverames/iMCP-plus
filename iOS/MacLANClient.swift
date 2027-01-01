@@ -43,12 +43,23 @@ enum MacLANClient {
         let device = credentials.device
         let name = await MainActor.run { UIDevice.current.name }
         let candidates = MacRouteMemory.ordered(credentials.candidates(for: .automatic))
+        let deadline = ContinuousClock.now.advanced(by: timeout)
         var lastError: Error?
         for candidate in candidates {
             if Task.isCancelled { throw CancellationError() }
+            let remaining = ContinuousClock.now.duration(to: deadline)
+            if remaining < .seconds(1) { break }
+            let candidateCap: Duration = candidate.mode == .localOnly ? .seconds(4) : .seconds(6)
+            let candidateTimeout = min(timeout, min(candidateCap, remaining))
             let start = ContinuousClock.now
             do {
-                let channel = try await dial(candidate, device: device, name: name, key: key, timeout: timeout)
+                let channel = try await dial(
+                    candidate,
+                    device: device,
+                    name: name,
+                    key: key,
+                    timeout: candidateTimeout
+                )
                 let client = MCP.Client(
                     name: "iMCP iOS",
                     version: Bundle.main.shortVersionString ?? "unknown",

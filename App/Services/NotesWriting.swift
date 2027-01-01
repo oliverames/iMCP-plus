@@ -16,12 +16,16 @@ enum NotesContentFormat: String, CaseIterable, Sendable {
 }
 
 /// A request that the Notes service refuses, and the reason.
-enum NotesWriteError: ClientReadableError, CustomStringConvertible, Equatable {
+enum NotesWriteError: ToolRefusalError, CustomStringConvertible, Equatable {
     case invalid(String)
     case writesDisabled
     case automationDenied
     case stale
     case scriptFailed(String)
+
+    var refusal: ToolRefusal? {
+        self == .writesDisabled ? .writesDisabled : nil
+    }
 
     var description: String { localizedDescription }
 

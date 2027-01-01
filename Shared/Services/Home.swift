@@ -371,7 +371,9 @@ actor HomeService: Service, HomeBackend {
         -> Value
     {
         let request = try JSONEncoder().encode(HomeXPCRequest(tool: tool, arguments: input))
-        let reply = try await Self.ask(connection) { proxy, reply in proxy.callTool(request, reply: reply) }
+        let reply = try await Self.ask(connection, timeout: .seconds(30)) { proxy, reply in
+            proxy.callTool(request, reply: reply)
+        }
         let response: HomeXPCResponse
         do { response = try JSONDecoder().decode(HomeXPCResponse.self, from: reply) } catch {
             throw HomeError("iMCP+ Helper returned an unreadable response.")
@@ -617,7 +619,7 @@ actor HomeService: Service, HomeBackend {
     func homeKitStatus() async throws -> HomeXPCStatus {
         let link = try await openLink()
         do {
-            let reply = try await Self.ask(link) { proxy, reply in proxy.status(reply: reply) }
+            let reply = try await Self.ask(link, timeout: .seconds(15)) { proxy, reply in proxy.status(reply: reply) }
             return try JSONDecoder().decode(HomeXPCStatus.self, from: reply)
         } catch is ConnectionLost {
             drop(link)
@@ -630,7 +632,9 @@ actor HomeService: Service, HomeBackend {
     func requestHomeAccess() async throws -> HomeXPCStatus {
         let link = try await openLink()
         do {
-            let reply = try await Self.ask(link) { proxy, reply in proxy.requestHomeAccess(reply: reply) }
+            let reply = try await Self.ask(link, timeout: .seconds(30)) { proxy, reply in
+                proxy.requestHomeAccess(reply: reply)
+            }
             return try JSONDecoder().decode(HomeXPCStatus.self, from: reply)
         } catch is ConnectionLost {
             drop(link)
@@ -660,8 +664,11 @@ actor HomeService: Service, HomeBackend {
         let link = try await openLink()
         let data = try JSONEncoder().encode(request)
         let reply: Data
+        let xpcTimeout = Duration.seconds(max(request.timeoutSeconds, TerminalLimits.defaultTimeout) + 15)
         do {
-            reply = try await Self.ask(link) { proxy, reply in proxy.terminal(data, reply: reply) }
+            reply = try await Self.ask(link, timeout: xpcTimeout) { proxy, reply in
+                proxy.terminal(data, reply: reply)
+            }
         } catch is ConnectionLost {
             drop(link)
             // A lost response does not prove that a command didn't run. Never send it again.
@@ -682,7 +689,9 @@ actor HomeService: Service, HomeBackend {
         let data = try JSONEncoder().encode(request)
         let reply: Data
         do {
-            reply = try await Self.ask(link) { proxy, reply in proxy.stageFile(data, reply: reply) }
+            reply = try await Self.ask(link, timeout: .seconds(60)) { proxy, reply in
+                proxy.stageFile(data, reply: reply)
+            }
         } catch is ConnectionLost {
             drop(link)
             throw EngineError("The iMCP+ Helper connection was lost. Nothing was sent.")
@@ -698,7 +707,9 @@ actor HomeService: Service, HomeBackend {
         let data = try JSONEncoder().encode(request)
         let reply: Data
         do {
-            reply = try await Self.ask(link) { proxy, reply in proxy.voiceMemoRename(data, reply: reply) }
+            reply = try await Self.ask(link, timeout: .seconds(30)) { proxy, reply in
+                proxy.voiceMemoRename(data, reply: reply)
+            }
         } catch is ConnectionLost {
             drop(link)
             throw EngineError(
@@ -716,7 +727,9 @@ actor HomeService: Service, HomeBackend {
         let data = try JSONEncoder().encode(request)
         let reply: Data
         do {
-            reply = try await Self.ask(link) { proxy, reply in proxy.signShortcut(data, reply: reply) }
+            reply = try await Self.ask(link, timeout: .seconds(60)) { proxy, reply in
+                proxy.signShortcut(data, reply: reply)
+            }
         } catch is ConnectionLost {
             drop(link)
             throw EngineError("The iMCP+ Helper connection was lost. Nothing was added to Shortcuts.")
@@ -732,7 +745,9 @@ actor HomeService: Service, HomeBackend {
         let data = try JSONEncoder().encode(TagColorsRequest(names: names))
         let reply: Data
         do {
-            reply = try await Self.ask(link) { proxy, reply in proxy.tagColors(data, reply: reply) }
+            reply = try await Self.ask(link, timeout: .seconds(15)) { proxy, reply in
+                proxy.tagColors(data, reply: reply)
+            }
         } catch is ConnectionLost {
             drop(link)
             throw EngineError("The iMCP+ Helper connection was lost.")

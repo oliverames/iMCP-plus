@@ -5,6 +5,7 @@ import EventKit
 import Foundation
 import OSLog
 import Security
+import os
 
 private let log = Logger(subsystem: Bundle.main.bundleIdentifier ?? "me.mattt.iMCP", category: "hub")
 
@@ -563,6 +564,9 @@ enum SyncedSettings {
         RemoteApprovals.defaultsKey,
         RemoteApprovals.fullAccessDefaultsKey,
         MobileService.activityHistoryKey,
+        AppWidget.cardModeKey,
+        SiriWrites.defaultsKey,
+        NotesWorkspaceSettings.key,
     ]).union(calendarKeys)
         .union(Set(MobileDomain.allCases.map(\.preferenceKey)))
         .union(Set(MobileDomain.allCases.map(\.preferenceTimeKey)))
@@ -645,22 +649,44 @@ enum CalendarPortability {
     }
 
     private static let sharedStore = EKEventStore()
+    private static let cachedNamesLock = OSAllocatedUnfairLock<
+        (eventAuth: EKAuthorizationStatus, reminderAuth: EKAuthorizationStatus, names: [String: CalendarNames])?
+    >(initialState: nil)
+    private static let eventStoreObserver: any NSObjectProtocol = NotificationCenter.default.addObserver(
+        forName: .EKEventStoreChanged,
+        object: sharedStore,
+        queue: nil
+    ) { _ in
+        cachedNamesLock.withLock { $0 = nil }
+    }
 
     /// This Mac's calendars and reminder lists, or `nil` for a kind iMCP can't read, whose choice then isn't synced.
     static func currentNames(store: EKEventStore? = nil) -> [String: CalendarNames] {
-        let store = store ?? sharedStore
+        let eventAuth = EKEventStore.authorizationStatus(for: .event)
+        let reminderAuth = EKEventStore.authorizationStatus(for: .reminder)
+        if store == nil {
+            _ = eventStoreObserver
+            if let cached = cachedNamesLock.withLock({ $0 }),
+                cached.eventAuth == eventAuth, cached.reminderAuth == reminderAuth
+            {
+                return cached.names
+            }
+        }
+        let activeStore = store ?? sharedStore
         var result: [String: CalendarNames] = [:]
-        let kinds: [(String, EKEntityType)] = [
-            (CalendarSelectionStore.key, .event),
-            (CalendarSelectionStore.reminderListsKey, .reminder),
+        let kinds: [(String, EKEntityType, EKAuthorizationStatus)] = [
+            (CalendarSelectionStore.key, .event, eventAuth),
+            (CalendarSelectionStore.reminderListsKey, .reminder, reminderAuth),
         ]
-        for (key, type) in kinds
-        where EKEventStore.authorizationStatus(for: type) == .fullAccess {
+        for (key, type, auth) in kinds where auth == .fullAccess {
             result[key] = CalendarNames(
-                store.calendars(for: type).map {
+                activeStore.calendars(for: type).map {
                     (id: $0.calendarIdentifier, name: CalendarNames.name(account: $0.source.title, title: $0.title))
                 }
             )
+        }
+        if store == nil {
+            cachedNamesLock.withLock { $0 = (eventAuth, reminderAuth, result) }
         }
         return result
     }
@@ -1213,6 +1239,14 @@ final class HubController: ObservableObject {
     private var reportedSkips: Set<String> = []
     /// The signer of the hub's arrangement when this Mac didn't take it.
     private var refusedArranger: String?
+    /// Cached sealed pairings so steady-state 10s syncs skip redundant Curve25519 + ChaChaPoly sealing.
+    private var cachedSealedPairings:
+        (node: String, pairings: HubPairings, trusted: [String: String], sealed: [String: String])?
+    /// Cached Ed25519 verification result for unchanged remote settings + verifying keys.
+    private var cachedVerifiedSettings:
+        (
+            remote: [String: HubSettingEntry], keys: [String: String], verified: [String: HubSettingEntry]
+        )?
 
     init(
         tunnel: CloudflareTunnelController,
@@ -1382,6 +1416,8 @@ final class HubController: ObservableObject {
         settingRetries = [:]
         reportedSkips = []
         refusedArranger = nil
+        cachedSealedPairings = nil
+        cachedVerifiedSettings = nil
         for name in [
             HubSettingsState.defaultsKey, Self.resignedDefaultsKey, Self.appliedSignedArrangementDefaultsKey,
             Self.acceptedArrangementUpdatedAtDefaultsKey,
@@ -1752,12 +1788,23 @@ final class HubController: ObservableObject {
                 verifyingKey(for: node, presented: presented[node]).map { (node, $0) }
             }
         )
-        // Only settings that a trusted Mac signed: verify signatures off MainActor.
-        let verified = await Task.detached(priority: .utility) {
-            HubSigning.verifiedSettings(remoteSettings, now: received) { node in
-                verifyingKeys[node]
-            }
-        }.value
+        // Only settings that a trusted Mac signed: verify signatures off MainActor when anything changed.
+        // Skip caching when any entry had a future timestamp beyond clock lead, so it re-verifies once the clock catches up.
+        let hasFutureEntry = remoteSettings.values.contains { $0.updatedAt > received + HubSigning.maximumClockLead }
+        let verified: [String: HubSettingEntry]
+        if !hasFutureEntry, let cached = cachedVerifiedSettings, cached.remote == remoteSettings,
+            cached.keys == verifyingKeys
+        {
+            verified = cached.verified
+        } else {
+            let computed = await Task.detached(priority: .utility) {
+                HubSigning.verifiedSettings(remoteSettings, now: received) { node in
+                    verifyingKeys[node]
+                }
+            }.value
+            cachedVerifiedSettings = hasFutureEntry ? nil : (remoteSettings, verifyingKeys, computed)
+            verified = computed
+        }
         guard self.identity?.hubHost == identity.hubHost else { return }
         settleSentChanges(changes, response: response.settings, verified: verified, node: identity.node, now: received)
         applySettings(response.settings, verified: verified, names: names)
@@ -2030,12 +2077,25 @@ final class HubController: ObservableObject {
         guard !trusted.isEmpty else { return }
         let pairings = await pairingsProvider()
         guard !pairings.devices.isEmpty || !pairings.removed.isEmpty || pairings.unpairedKeys != nil
-        else { return }
-        snapshot.pairings = Dictionary(
+        else {
+            cachedSealedPairings = nil
+            return
+        }
+        if let cached = cachedSealedPairings,
+            cached.node == node,
+            cached.pairings == pairings,
+            cached.trusted == trusted
+        {
+            snapshot.pairings = cached.sealed
+            return
+        }
+        let sealed = Dictionary(
             uniqueKeysWithValues: trusted.compactMap { peer, key in
                 HubPairingSeal.seal(pairings, from: node, to: peer, with: own, publicKey: key).map { (peer, $0) }
             }
         )
+        cachedSealedPairings = (node, pairings, trusted, sealed)
+        snapshot.pairings = sealed
     }
 
     /// Reads a snapshot whose signature by a trusted Mac has been checked.

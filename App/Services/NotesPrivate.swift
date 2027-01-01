@@ -29,11 +29,18 @@ enum NotesPrivate {
         "Changing notes is turned off. Turn on \"Allow tools that make changes\" in iMCP+'s Notes settings to use this."
 
     /// An input or bridge error with a stable code.
-    struct Failure: ClientReadableError, CustomStringConvertible, Equatable {
+    struct Failure: ToolRefusalError, CustomStringConvertible, Equatable {
         let code: String
         let message: String
         var description: String { message }
         var errorDescription: String? { message }
+        var refusal: ToolRefusal? {
+            switch code {
+            case "writes_disabled": return .writesDisabled
+            case "tool_disabled": return .toolDisabled
+            default: return nil
+            }
+        }
     }
 
     /// One call into the bridge.
@@ -1769,7 +1776,7 @@ enum NotesPrivate {
                 "paperSVGAnalysis": feature(true),
             ],
             "os": bridge["os"] ?? "",
-            "mac": Host.current().localizedName ?? "Mac",
+            "mac": LocalHostName.localizedName ?? "Mac",
             // Most Notes tools work through the Notes app, which the store being readable says nothing about.
             "notesAppAccess": notesAppAccess,
             "speechRecognition": speechRecognition,
@@ -2785,7 +2792,11 @@ protocol NotesLinkCardFetching: Sendable {
 /// Fetches the preview with LinkPresentation, the way Notes does for a pasted link.
 struct LiveNotesLinkCardFetcher: NotesLinkCardFetching {
     func preview(for url: URL) async -> NotesLinkCards.Preview? {
-        await withTaskGroup(of: NotesLinkCards.Preview?.self) { group in
+        // Never fetch previews for plain HTTP or loopback/LAN/Tailscale/link-local hosts (SSRF guard).
+        guard url.scheme?.lowercased() == "https",
+            (try? await FilesDownloadRules.requirePublicHost(url)) != nil
+        else { return nil }
+        return await withTaskGroup(of: NotesLinkCards.Preview?.self) { group in
             group.addTask { await Self.fetch(url) }
             // LinkPresentation stops at its own timeout; this covers loading the pictures too.
             group.addTask {

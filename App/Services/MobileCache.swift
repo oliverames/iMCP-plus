@@ -271,7 +271,15 @@ enum MobileKeychain {
     /// Tests get items of their own. An item that `xctest` wrote makes macOS ask for the keychain password
     /// when iMCP reads it at launch, and iMCP waits for the answer.
     static let isTesting = ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
-    private static let service = isTesting ? "co.dododo.iMCP.Mobile.tests" : "co.dododo.iMCP.Mobile"
+    private static let legacyService = isTesting ? "co.dododo.iMCP.Mobile.tests" : "co.dododo.iMCP.Mobile"
+    private static let service: String = {
+        if isTesting { return "co.dododo.iMCP.Mobile.tests" }
+        return Bundle.main.bundleIdentifier.map { "\($0).Mobile" } ?? "co.dododo.iMCP.Mobile"
+    }()
+
+    private static var usesDataProtectionKeychain: Bool {
+        !isTesting && KeychainClientRecordStorage.usesDataProtectionKeychain
+    }
 
     static func cacheKey() throws -> SymmetricKey {
         if let data = try read("cache-key") { return SymmetricKey(data: data) }
@@ -281,6 +289,33 @@ enum MobileKeychain {
     }
 
     static func read(_ account: String) throws -> Data? {
+        if usesDataProtectionKeychain {
+            var query: [String: Any] = [
+                kSecClass as String: kSecClassGenericPassword,
+                kSecAttrService as String: service,
+                kSecAttrAccount as String: account,
+                kSecReturnData as String: true,
+                kSecUseDataProtectionKeychain as String: true,
+            ]
+            var result: CFTypeRef?
+            let status = SecItemCopyMatching(query as CFDictionary, &result)
+            if status == errSecSuccess, let data = result as? Data { return data }
+            if status != errSecItemNotFound { throw keychainError(status) }
+
+            // One-time migration from the legacy login keychain so existing pairings survive smoothly.
+            query.removeValue(forKey: kSecUseDataProtectionKeychain as String)
+            query[kSecAttrService as String] = legacyService
+            var legacyResult: CFTypeRef?
+            let legacyStatus = SecItemCopyMatching(query as CFDictionary, &legacyResult)
+            if legacyStatus == errSecItemNotFound { return nil }
+            guard legacyStatus == errSecSuccess else { throw keychainError(legacyStatus) }
+            guard let legacyData = legacyResult as? Data else { return nil }
+            if (try? write(account, legacyData)) != nil {
+                deleteLegacy(account)
+            }
+            return legacyData
+        }
+
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
@@ -295,11 +330,14 @@ enum MobileKeychain {
     }
 
     static func write(_ account: String, _ data: Data) throws {
-        let query: [String: Any] = [
+        var query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
             kSecAttrAccount as String: account,
         ]
+        if usesDataProtectionKeychain {
+            query[kSecUseDataProtectionKeychain as String] = true
+        }
         let status = SecItemUpdate(query as CFDictionary, [kSecValueData as String: data] as CFDictionary)
         if status == errSecItemNotFound {
             var item = query
@@ -313,9 +351,24 @@ enum MobileKeychain {
     }
 
     static func delete(_ account: String) {
-        let query: [String: Any] = [
+        var query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
+            kSecAttrAccount as String: account,
+        ]
+        if usesDataProtectionKeychain {
+            query[kSecUseDataProtectionKeychain as String] = true
+            SecItemDelete(query as CFDictionary)
+            deleteLegacy(account)
+        } else {
+            SecItemDelete(query as CFDictionary)
+        }
+    }
+
+    private static func deleteLegacy(_ account: String) {
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: legacyService,
             kSecAttrAccount as String: account,
         ]
         SecItemDelete(query as CFDictionary)

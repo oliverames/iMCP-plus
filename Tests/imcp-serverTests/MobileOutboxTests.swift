@@ -111,6 +111,55 @@ final class MobileOutboxTests: XCTestCase {
         XCTAssertTrue(pull.reset)
     }
 
+    func testTwoMacFailoverKeepsAnchorsAndTracksPerMacCursors() async throws {
+        let anchorData = Data([42])
+        // First pull from Mac A and Mac B initialize both known caches once.
+        let initA = try await outbox.pull(cacheID: "cache-a", macID: "mac-a")
+        XCTAssertTrue(initA.reset)
+        let initB = try await outbox.pull(cacheID: "cache-b", macID: "mac-b")
+        XCTAssertTrue(initB.reset)
+
+        // Phone queues HealthKit changes with an anchor.
+        try await outbox.enqueue([record("w1")], syncedAt: [.health: Date()], state: ["anchor.workout": anchorData])
+
+        // Mac A pulls and acknowledges batch 1.
+        let pullA = try await outbox.pull(cacheID: "cache-a", macID: "mac-a")
+        XCTAssertFalse(pullA.reset)
+        XCTAssertEqual(pullA.batch.records.map(\.id), ["w1"])
+        try await outbox.ack(pullA.batch.sequence, macID: "mac-a")
+
+        // For Mac A nothing is pending, while Mac B still has batch 1 queued.
+        let pendingA = await outbox.pendingCount(for: "mac-a")
+        let pendingB = await outbox.pendingCount(for: "mac-b")
+        XCTAssertEqual(pendingA, 0)
+        XCTAssertEqual(pendingB, 1)
+
+        // Failover to Mac B must NOT wipe the anchor or trigger a reset.
+        let pullB = try await outbox.pull(cacheID: "cache-b", macID: "mac-b")
+        XCTAssertFalse(pullB.reset)
+        XCTAssertEqual(pullB.batch.records.map(\.id), ["w1"])
+        let anchorAfterFailover = await outbox.state("anchor.workout")
+        XCTAssertEqual(anchorAfterFailover, anchorData)
+
+        // Once Mac B acknowledges too, the batch is deleted from disk.
+        try await outbox.ack(pullB.batch.sequence, macID: "mac-b")
+        let totalRemaining = await outbox.pendingCount
+        XCTAssertEqual(totalRemaining, 0)
+
+        // Failback to Mac A still keeps anchors and does not reset.
+        let failbackA = try await outbox.pull(cacheID: "cache-a", macID: "mac-a")
+        XCTAssertFalse(failbackA.reset)
+        XCTAssertEqual(failbackA.batch.sequence, 0)
+        let anchorAfterFailback = await outbox.state("anchor.workout")
+        XCTAssertEqual(anchorAfterFailback, anchorData)
+
+        // Deleting Mac A's cache (new cacheID for same macID) still triggers a reset.
+        let resetA = try await outbox.pull(cacheID: "cache-a-new", macID: "mac-a")
+        XCTAssertTrue(resetA.reset)
+        let anchorAfterReset = await outbox.state("anchor.workout")
+        XCTAssertNil(anchorAfterReset)
+    }
+
     // MARK: - Suspension safety (0xdead10cc)
 
     /// iOS kills an app that is suspended holding a file lock in a shared container.

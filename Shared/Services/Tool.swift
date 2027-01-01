@@ -3,6 +3,7 @@ import JSONSchema
 import MCP
 import OSLog
 import Ontology
+import os
 
 private let log = Logger.server
 
@@ -15,6 +16,7 @@ public struct Tool: Sendable {
     let annotations: MCP.Tool.Annotations
     /// The `_meta` that clients get with the tool, such as the widget that shows its results.
     let meta: [String: Value]?
+    private let cachedInputSchema = OSAllocatedUnfairLock<Value?>(initialState: nil)
     private let implementation: @Sendable ([String: Value]) async throws -> Value
 
     public init<T: Encodable>(
@@ -60,9 +62,19 @@ extension Tool {
     /// argument added since, and sends an array or object for it as JSON text (claude.ai does). Reading
     /// that text as the value it spells lets a new argument work before the client lists the tools again.
     /// Text that isn't JSON of the schema's type is left as it is, for the tool to refuse.
+    /// Encodes `inputSchema` once per `Tool` instance so repeated `tools/list`, `toolListDigest`,
+    /// and argument decoding calls skip JSON encode/decode roundtrips.
+    func encodedInputSchema() throws -> Value {
+        if let rawInputSchema { return rawInputSchema }
+        if let cached = cachedInputSchema.withLock({ $0 }) { return cached }
+        let encoded = try Value(encoding: inputSchema)
+        cachedInputSchema.withLock { $0 = encoded }
+        return encoded
+    }
+
     func decodingJSONText(in arguments: [String: Value]) -> [String: Value] {
         guard arguments.values.contains(where: { $0.stringValue != nil }),
-            let schema = try? rawInputSchema ?? Value(encoding: inputSchema),
+            let schema = try? encodedInputSchema(),
             let properties = schema.objectValue?["properties"]?.objectValue
         else { return arguments }
         var arguments = arguments
@@ -122,7 +134,7 @@ extension Tool {
         return MCP.Tool(
             name: name,
             description: description,
-            inputSchema: try rawInputSchema ?? Value(encoding: inputSchema),
+            inputSchema: try encodedInputSchema(),
             // Clients show the top-level title in place of the name, as in "Apply Note Edit".
             title: annotations.title,
             annotations: annotations,

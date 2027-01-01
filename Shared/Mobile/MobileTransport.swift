@@ -232,12 +232,15 @@ actor MobileChannel: MobileTransportChannel {
     }
 
     func readLine() async throws -> Data {
+        var scanOffset = 0
         while true {
-            if let newline = buffer.firstIndex(of: UInt8(ascii: "\n")) {
+            let searchStart = buffer.index(buffer.startIndex, offsetBy: scanOffset)
+            if let newline = buffer[searchStart...].firstIndex(of: UInt8(ascii: "\n")) {
                 let line = buffer[buffer.startIndex ..< newline]
                 buffer = Data(buffer[buffer.index(after: newline)...])
                 return Data(line)
             }
+            scanOffset = buffer.count
             guard buffer.count < Self.maximumLine else { throw MobileError("A message exceeded the size limit.") }
             guard !closed else { throw MobileError("The connection closed.") }
             let chunk = try await receiveChunk()
@@ -778,6 +781,12 @@ enum MobileWebSocketHandshake {
             let value = String(line[line.index(after: colon)...]).trimmingCharacters(in: .whitespaces)
             headers[name] = value
         }
+        // Browsers always send an Origin header on cross-site WebSockets; native iOS clients do not.
+        if header("Origin", in: headers) != nil {
+            let reply = "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            try? await stream.send(Data(reply.utf8), timeout: .seconds(5))
+            throw MobileError("Rejected browser-origin WebSocket request.")
+        }
         guard allowedPaths.contains(path),
             isUpgradeRequest(method: method, headers: headers),
             let clientKey = header("Sec-WebSocket-Key", in: headers)
@@ -795,6 +804,7 @@ enum MobileWebSocketHandshake {
 actor MobileServerWebSocketWire: MobileFrameWire {
     private let stream: any MobileByteStream
     private var buffer: Data
+    private var bufferOffset = 0
     private var closed = false
     /// The cap once the peer is authenticated.
     static let authenticatedFrameSize = 64 * 1024 * 1024
@@ -961,17 +971,30 @@ actor MobileServerWebSocketWire: MobileFrameWire {
     }
 
     private func readExact(_ count: Int) async throws -> Data {
-        while buffer.count < count {
+        while buffer.count - bufferOffset < count {
             guard !closed else { throw MobileError("The WebSocket connection closed.") }
             let chunk = try await stream.receive(timeout: .seconds(180))
             guard !chunk.isEmpty else {
                 await close()
                 throw MobileError("The WebSocket connection closed.")
             }
+            if bufferOffset > 0, bufferOffset == buffer.count {
+                buffer.removeAll(keepingCapacity: true)
+                bufferOffset = 0
+            }
             buffer.append(chunk)
         }
-        let slice = Data(buffer.prefix(count))
-        buffer.removeFirst(count)
+        let start = buffer.index(buffer.startIndex, offsetBy: bufferOffset)
+        let end = buffer.index(start, offsetBy: count)
+        let slice = Data(buffer[start ..< end])
+        bufferOffset += count
+        if bufferOffset == buffer.count {
+            buffer.removeAll(keepingCapacity: true)
+            bufferOffset = 0
+        } else if bufferOffset >= 65_536 && bufferOffset * 2 >= buffer.count {
+            buffer = Data(buffer[buffer.index(buffer.startIndex, offsetBy: bufferOffset)...])
+            bufferOffset = 0
+        }
         return slice
     }
 
@@ -1157,7 +1180,13 @@ actor MobileEncryptedChannel: MobileTransportChannel {
         }
         guard !closed else { throw MobileError("The encrypted channel is closed.") }
         let sealed = try seal(data)
-        try await wire.sendFrame(sealed)
+        do {
+            try await wire.sendFrame(sealed)
+        } catch {
+            // `seal` already incremented the send nonce counter; closing prevents permanent AEAD desync.
+            await finish()
+            throw error
+        }
     }
 
     func receive() -> AsyncThrowingStream<Data, Swift.Error> {

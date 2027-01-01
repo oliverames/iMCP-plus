@@ -13,7 +13,7 @@ import MCP
 // `music_library_add` and `music_library_remove` change the library.
 
 /// A request that the playlist tools refuse, and the reason.
-enum MusicPlaylistWriteError: ClientReadableError, CustomStringConvertible, Equatable {
+enum MusicPlaylistWriteError: ToolRefusalError, CustomStringConvertible, Equatable {
     case invalid(String)
     case noSuchPlaylist(String)
     case notEditable(String)
@@ -27,6 +27,10 @@ enum MusicPlaylistWriteError: ClientReadableError, CustomStringConvertible, Equa
     case notShownYet(String)
     /// Apple Music was asked to make a playlist or folder, and its answer was lost.
     case unconfirmed(String)
+
+    var refusal: ToolRefusal? {
+        self == .writesTurnedOff ? .writesDisabled : nil
+    }
 
     var description: String { localizedDescription }
 

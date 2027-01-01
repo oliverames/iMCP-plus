@@ -479,6 +479,8 @@ final class ActivityFlyout {
     private var hideTask: Task<Void, Never>?
     private var refreshTask: Task<Void, Never>?
     private var state = ActivityFlyoutState()
+    private var lastMeasuredSignature: (count: Int, firstID: UUID?, lastID: UUID?)?
+    private var lastMeasuredHeight: CGFloat = 120
 
     private static let width: CGFloat = 320
 
@@ -549,10 +551,17 @@ final class ActivityFlyout {
     }
 
     /// How tall the list is now. The panel's own hosting view has no size of its own, so that the panel sets it,
-    /// and a separate one measures.
+    /// and a separate one measures. Reuses the previous measurement when the displayed events haven't changed.
     private func measuredHeight() -> CGFloat {
+        let signature = (model.events.count, model.events.first?.id, model.events.last?.id)
+        if let last = lastMeasuredSignature, last == signature {
+            return lastMeasuredHeight
+        }
         let controller = NSHostingController(rootView: ActivityFlyoutView(model: model, hover: { _ in }))
-        return controller.sizeThatFits(in: CGSize(width: Self.width, height: .greatestFiniteMagnitude)).height
+        let height = controller.sizeThatFits(in: CGSize(width: Self.width, height: .greatestFiniteMagnitude)).height
+        lastMeasuredSignature = signature
+        lastMeasuredHeight = height
+        return height
     }
 
     private func updatePanelFrame() {

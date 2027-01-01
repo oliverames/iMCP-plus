@@ -17,6 +17,16 @@ actor MobileOutbox {
     }
 
     static let batchSize = 500
+    /// Maximum un-acked batches kept on disk for an absent secondary Mac before pruning oldest ones.
+    static let maxRetainedBatches = 200
+    /// A secondary Mac that has not connected in this long stops pinning old batches in the outbox.
+    static let cursorExpiry: TimeInterval = 30 * 86_400
+
+    private struct CacheCursor: Codable, Equatable {
+        var cacheID: String
+        var acked: Int64
+        var lastSeen: Date
+    }
 
     /// A sync tried to write after the Mac's cache was reset.
     /// Its anchor predates the reset, so its changes must not be queued.
@@ -252,29 +262,111 @@ actor MobileOutbox {
     }
 
     var pendingCount: Int {
+        pendingCount(for: nil)
+    }
+
+    /// How many batches remain for `macID` (or total queued batches when `macID` is nil or unknown).
+    func pendingCount(for macID: String?) -> Int {
+        if let macID, !macID.isEmpty, let cursor = readCursors()[macID] {
+            var count = 0
+            try? database.run("SELECT count(*) FROM batches WHERE sequence > ?", [.int(cursor.acked)]) { row in
+                count = Int(row.int(0) ?? 0)
+            }
+            return count
+        }
         var count = 0
         try? database.run("SELECT count(*) FROM batches") { row in count = Int(row.int(0) ?? 0) }
         return count
     }
 
-    /// The oldest queued batch, or an empty batch with sequence 0.
-    func pull(cacheID: String) throws -> Pull {
-        if try readState("cache") != Data(cacheID.utf8) {
+    private func readCursors() -> [String: CacheCursor] {
+        guard let data = try? readState("cursors"),
+            let decoded = try? MobileCoding.decoder.decode([String: CacheCursor].self, from: data)
+        else { return [:] }
+        return decoded
+    }
+
+    private func readPrunedThrough() -> Int64 {
+        state("prunedThrough").flatMap { Int64(String(decoding: $0, as: UTF8.self)) } ?? 0
+    }
+
+    private func writeCursors(_ cursors: [String: CacheCursor]) throws {
+        try write("cursors", try MobileCoding.encoder.encode(cursors))
+    }
+
+    /// The oldest queued batch for `macID` (or the single paired Mac when `macID` is nil),
+    /// or an empty batch with sequence 0.
+    ///
+    /// When multiple Macs share a hub and each sends its own `macID`, the outbox tracks each Mac's
+    /// cache ID and acknowledgement cursor independently so failing over between Macs does not wipe
+    /// HealthKit anchors or trigger a full re-sync on every switch.
+    func pull(cacheID: String, macID: String? = nil, now: Date = Date()) throws -> Pull {
+        guard let macID, !macID.isEmpty else {
+            if try readState("cache") != Data(cacheID.utf8) {
+                let next = generation + 1
+                try database.transaction {
+                    try database.run("DELETE FROM batches")
+                    try database.run("DELETE FROM state")
+                    try write("cache", Data(cacheID.utf8))
+                    try write("generation", Data(String(next).utf8))
+                }
+                return Pull(batch: MobileBatch(sequence: 0, syncedAt: [:], records: []), reset: true)
+            }
+            return try nextBatch(after: 0)
+        }
+
+        var cursors = readCursors()
+        // Migrate a single-Mac outbox seamlessly on first pull with the same cache ID.
+        if cursors.isEmpty, let legacy = try readState("cache"), legacy == Data(cacheID.utf8) {
+            cursors[macID] = CacheCursor(cacheID: cacheID, acked: 0, lastSeen: now)
+            try writeCursors(cursors)
+        }
+        // Drop cursors for Macs not seen in cursorExpiry so retired Macs don't pin batches forever.
+        cursors = cursors.filter { key, cursor in
+            key == macID || now.timeIntervalSince(cursor.lastSeen) < Self.cursorExpiry
+        }
+
+        let prunedThrough = readPrunedThrough()
+        let existing = cursors[macID]
+        let needsReset = existing == nil || existing?.cacheID != cacheID || (existing?.acked ?? 0) < prunedThrough
+        if needsReset {
             let next = generation + 1
+            // Preserve other Macs' known cache IDs (resetting their acked cursor to 0 since batches clear;
+            // cache upserts are idempotent so other Macs stay consistent without triggering another reset).
+            var updated = cursors.mapValues { CacheCursor(cacheID: $0.cacheID, acked: 0, lastSeen: $0.lastSeen) }
+            updated[macID] = CacheCursor(cacheID: cacheID, acked: 0, lastSeen: now)
             try database.transaction {
                 try database.run("DELETE FROM batches")
                 try database.run("DELETE FROM state")
                 try write("cache", Data(cacheID.utf8))
+                try writeCursors(updated)
                 try write("generation", Data(String(next).utf8))
             }
             return Pull(batch: MobileBatch(sequence: 0, syncedAt: [:], records: []), reset: true)
         }
+
+        var cursor = existing!
+        cursor.lastSeen = now
+        cursors[macID] = cursor
+        try writeCursors(cursors)
+        return try nextBatch(after: cursor.acked)
+    }
+
+    private func nextBatch(after acked: Int64) throws -> Pull {
         var found: (Int64, Data)?
-        try database.run("SELECT sequence, body FROM batches ORDER BY sequence LIMIT 1") { row in
+        try database.run(
+            "SELECT sequence, body FROM batches WHERE sequence > ? ORDER BY sequence LIMIT 1",
+            [.int(acked)]
+        ) {
+            row in
             found = (row.int(0) ?? 0, row.blob(1) ?? Data())
         }
         guard let (sequence, data) = found else {
             return Pull(batch: MobileBatch(sequence: 0, syncedAt: [:], records: []), reset: false)
+        }
+        var remaining = 0
+        try database.run("SELECT count(*) FROM batches WHERE sequence > ?", [.int(acked)]) { row in
+            remaining = Int(row.int(0) ?? 0)
         }
         let body = try MobileCoding.decoder.decode(Body.self, from: data)
         return Pull(
@@ -283,15 +375,48 @@ actor MobileOutbox {
                 syncedAt: body.syncedAt,
                 records: body.records,
                 replacing: body.replacing,
-                hasMore: pendingCount > 1
+                hasMore: remaining > 1
             ),
             reset: false
         )
     }
 
-    /// Drops the batches up to and including `sequence`, which the Mac has stored.
-    func ack(_ sequence: Int64) throws {
-        try database.run("DELETE FROM batches WHERE sequence <= ?", [.int(sequence)])
+    /// Drops batches that all active Macs have acknowledged, and enforces a retention cap so an offline Mac
+    /// cannot grow the outbox unboundedly.
+    func ack(_ sequence: Int64, macID: String? = nil, now: Date = Date()) throws {
+        guard let macID, !macID.isEmpty else {
+            try database.run("DELETE FROM batches WHERE sequence <= ?", [.int(sequence)])
+            return
+        }
+        var cursors = readCursors()
+        if var cursor = cursors[macID] {
+            cursor.acked = max(cursor.acked, sequence)
+            cursor.lastSeen = now
+            cursors[macID] = cursor
+        }
+        cursors = cursors.filter { key, cursor in
+            key == macID || now.timeIntervalSince(cursor.lastSeen) < Self.cursorExpiry
+        }
+        let minAcked = cursors.values.map(\.acked).min() ?? sequence
+        try database.transaction {
+            if !cursors.isEmpty { try writeCursors(cursors) }
+            try database.run("DELETE FROM batches WHERE sequence <= ?", [.int(minAcked)])
+            var total = 0
+            try database.run("SELECT count(*) FROM batches") { row in total = Int(row.int(0) ?? 0) }
+            if total > Self.maxRetainedBatches {
+                let excess = total - Self.maxRetainedBatches
+                var cutoff: Int64 = 0
+                try database.run(
+                    "SELECT sequence FROM batches ORDER BY sequence LIMIT 1 OFFSET ?",
+                    [.int(Int64(excess - 1))]
+                ) { row in cutoff = row.int(0) ?? 0 }
+                if cutoff > 0 {
+                    try database.run("DELETE FROM batches WHERE sequence <= ?", [.int(cutoff)])
+                    let pruned = max(readPrunedThrough(), cutoff)
+                    try write("prunedThrough", Data(String(pruned).utf8))
+                }
+            }
+        }
     }
 }
 
@@ -316,7 +441,5 @@ enum MobileAppGroup {
         )
     }
 
-    static var defaults: UserDefaults {
-        identifier.flatMap(UserDefaults.init(suiteName:)) ?? .standard
-    }
+    static let defaults: UserDefaults = identifier.flatMap(UserDefaults.init(suiteName:)) ?? .standard
 }

@@ -64,20 +64,46 @@ enum HTTPRequestParser {
         case failure(status: Int, reason: String)
     }
 
+    /// A validated HTTP request head whose body may still be arriving across subsequent TCP chunks.
+    struct ParsedHead: Equatable {
+        let message: HTTPRequestMessage
+        let headerLength: Int
+        let contentLength: Int
+        let version: String
+        let expectsContinue: Bool
+
+        var totalLength: Int { headerLength + contentLength }
+
+        func complete(from buffer: Data) -> HTTPRequestMessage {
+            var request = message
+            let bodyStart = buffer.index(buffer.startIndex, offsetBy: headerLength)
+            request.body = Data(buffer[bodyStart ..< buffer.index(bodyStart, offsetBy: contentLength)])
+            let connection = request.header("Connection")?.lowercased() ?? ""
+            request.keepAlive =
+                version == "HTTP/1.1" ? !connection.contains("close") : connection.contains("keep-alive")
+            return request
+        }
+    }
+
+    enum HeadResult: Equatable {
+        case incomplete
+        case head(ParsedHead)
+        case failure(status: Int, reason: String)
+    }
+
     private static let headerTerminator = Data("\r\n\r\n".utf8)
 
-    /// - Parameter allowsLargerBody: checks a request's headers before its body is read,
-    ///   for the larger body that `limits.signedInMaximumBodyLength` allows.
-    static func parse(
+    /// Parses and validates only the request line and headers, without waiting for the body.
+    static func parseHead(
         _ buffer: Data,
         limits: Limits = .tailnet,
         allowsLargerBody: (HTTPRequestMessage) -> Bool = { _ in false }
-    ) -> Result {
+    ) -> HeadResult {
         guard let terminator = buffer.range(of: headerTerminator) else {
             if buffer.count > limits.maximumHeaderLength {
                 return .failure(status: 431, reason: "Request header fields are too large.")
             }
-            return .incomplete(expectsContinue: false)
+            return .incomplete
         }
         let headerLength = terminator.upperBound - buffer.startIndex
         guard headerLength <= limits.maximumHeaderLength else {
@@ -143,17 +169,36 @@ enum HTTPRequestParser {
             else { return .failure(status: 413, reason: "The request body is too large.") }
         }
 
-        let bodyStart = terminator.upperBound
-        guard buffer.endIndex - bodyStart >= contentLength else {
-            let expectsContinue = message.header("Expect")?.lowercased() == "100-continue"
-            return .incomplete(expectsContinue: expectsContinue)
-        }
+        let expectsContinue = message.header("Expect")?.lowercased() == "100-continue"
+        return .head(
+            ParsedHead(
+                message: message,
+                headerLength: headerLength,
+                contentLength: contentLength,
+                version: version,
+                expectsContinue: expectsContinue
+            )
+        )
+    }
 
-        var request = message
-        request.body = Data(buffer[bodyStart ..< bodyStart + contentLength])
-        let connection = request.header("Connection")?.lowercased() ?? ""
-        request.keepAlive = version == "HTTP/1.1" ? !connection.contains("close") : connection.contains("keep-alive")
-        return .request(request, length: headerLength + contentLength)
+    /// - Parameter allowsLargerBody: checks a request's headers before its body is read,
+    ///   for the larger body that `limits.signedInMaximumBodyLength` allows.
+    static func parse(
+        _ buffer: Data,
+        limits: Limits = .tailnet,
+        allowsLargerBody: (HTTPRequestMessage) -> Bool = { _ in false }
+    ) -> Result {
+        switch parseHead(buffer, limits: limits, allowsLargerBody: allowsLargerBody) {
+        case .incomplete:
+            return .incomplete(expectsContinue: false)
+        case .failure(let status, let reason):
+            return .failure(status: status, reason: reason)
+        case .head(let head):
+            guard buffer.count >= head.totalLength else {
+                return .incomplete(expectsContinue: head.expectsContinue)
+            }
+            return .request(head.complete(from: buffer), length: head.totalLength)
+        }
     }
 
     private static func isTokenCharacter(_ character: Character) -> Bool {

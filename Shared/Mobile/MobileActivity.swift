@@ -170,6 +170,15 @@ struct MobileActivityHistory: Codable, Equatable, Sendable {
         try container.encode(sources, forKey: .sources)
     }
 
+    /// The highest sequence this device has received (or cleared) from each Mac source.
+    var highestBySource: [String: Int64] {
+        var combined = highest
+        for (source, seq) in cleared {
+            combined[source] = max(combined[source] ?? 0, seq)
+        }
+        return combined
+    }
+
     /// Takes the events that a Mac sent, and returns the number to acknowledge.
     mutating func add(_ request: MobileActivitySyncRequest, limit: Int) -> Int64 {
         let source = request.source ?? Self.unnamed

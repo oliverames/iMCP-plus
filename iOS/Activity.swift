@@ -13,7 +13,12 @@ final class PhoneActivityStore: ObservableObject {
 
     private static let log = Logger(subsystem: "co.dododo.iMCP.iOS", category: "activity")
 
+    private static let lastCheckedDefaultsKey = "activity.lastChecked"
+
     @Published private(set) var events: [MobileActivityEvent] = []
+    /// When this device last heard from a Mac with activity history enabled (sync or check-in).
+    @Published private(set) var lastChecked: Date? =
+        MobileAppGroup.defaults.object(forKey: PhoneActivityStore.lastCheckedDefaultsKey) as? Date
 
     private let url: URL?
     private let maxEvents: Int
@@ -33,12 +38,26 @@ final class PhoneActivityStore: ObservableObject {
         load()
     }
 
+    /// Highest received/cleared sequence per Mac source, reported in `mobile_status` so Macs can
+    /// reconcile stale acknowledgement watermarks automatically.
+    var highestBySource: [String: Int64] {
+        loadIfNeeded()
+        return history.highestBySource
+    }
+
     /// Throws when the events couldn't be saved, such as while the phone is locked. The Mac sends events
     /// until they are acknowledged, so acknowledging unsaved ones would lose them when iOS ends the app.
     func sync(_ request: MobileActivitySyncRequest) throws -> MobileActivitySyncResponse {
         let acked = history.add(request, limit: maxEvents)
         guard save() else { throw MobileError("The activity history can't be saved right now.") }
+        noteChecked()
         return MobileActivitySyncResponse(ackedSequence: acked)
+    }
+
+    /// Notes that the connected Mac checked in with activity history enabled.
+    func noteChecked(at date: Date = Date()) {
+        lastChecked = date
+        MobileAppGroup.defaults.set(date, forKey: Self.lastCheckedDefaultsKey)
     }
 
     func clear() {
@@ -49,6 +68,8 @@ final class PhoneActivityStore: ObservableObject {
 
     func reset() {
         history = MobileActivityHistory()
+        lastChecked = nil
+        MobileAppGroup.defaults.removeObject(forKey: Self.lastCheckedDefaultsKey)
         if let url {
             try? FileManager.default.removeItem(at: url)
         }
@@ -161,12 +182,13 @@ enum ActivityFilter: String, CaseIterable, Identifiable {
 /// Every tool call that iMCP on the Mac handled, newest first, grouped by day.
 struct ActivityView: View {
     @ObservedObject var activity: PhoneActivityStore
+    var onRefresh: (() async -> Void)? = nil
     @State private var filter: ActivityFilter = .all
     @State private var searchText = ""
     @State private var confirmingClear = false
     @State private var now = Date()
 
-    private var filteredEvents: [MobileActivityEvent] {
+    private func computeFilteredEvents() -> [MobileActivityEvent] {
         let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
         return activity.events.filter { event in
             guard filter.matches(event) else { return false }
@@ -179,13 +201,15 @@ struct ActivityView: View {
         }
     }
 
-    private var days: [(day: Date, events: [MobileActivityEvent])] {
+    private func groupedDays(from events: [MobileActivityEvent]) -> [(day: Date, events: [MobileActivityEvent])] {
         let calendar = Calendar.current
-        let grouped = Dictionary(grouping: filteredEvents) { calendar.startOfDay(for: $0.timestamp) }
+        let grouped = Dictionary(grouping: events) { calendar.startOfDay(for: $0.timestamp) }
         return grouped.keys.sorted(by: >).map { ($0, grouped[$0] ?? []) }
     }
 
     var body: some View {
+        let filtered = computeFilteredEvents()
+        let days = groupedDays(from: filtered)
         List {
             ForEach(days, id: \.day) { day in
                 Section {
@@ -200,7 +224,7 @@ struct ActivityView: View {
             }
         }
         .overlay {
-            if filteredEvents.isEmpty {
+            if filtered.isEmpty {
                 if activity.events.isEmpty {
                     ContentUnavailableView(
                         "No Activity",
@@ -219,6 +243,9 @@ struct ActivityView: View {
             }
         }
         .listStyle(.insetGrouped)
+        .refreshable {
+            if let onRefresh { await onRefresh() }
+        }
         .onCalendarDayChange { now = Date() }
         .navigationTitle(filter == .all ? "Activity" : filter.rawValue)
         .navigationDestination(for: UUID.self) { id in

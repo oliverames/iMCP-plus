@@ -24,9 +24,17 @@ final class HomeKitBackend: HomeBackend {
         case "home_export":
             let home = try store.home(args.string("home"))
             let include = try args.bool("include_values") ?? false
+            let bridges = bridgeMap(for: home)
             var accessories: [AccessoryDetail] = []
             for accessory in home.accessories {
-                accessories.append(await accessoryDetail(accessory, includeValues: include))
+                accessories.append(
+                    await accessoryDetail(
+                        accessory,
+                        includeValues: include,
+                        home: home,
+                        bridgedBy: bridges[accessory.uniqueIdentifier]
+                    )
+                )
             }
             return .object([
                 "home": try Value(encoding: homeSummary(home)),
@@ -140,7 +148,12 @@ final class HomeKitBackend: HomeBackend {
                     || (accessory.room?.uniqueIdentifier == home.roomForEntireHome().uniqueIdentifier) == inDefault)
                 && (name == nil || accessory.name.localizedCaseInsensitiveContains(name!))
         }
-        return try Value(encoding: accessories.map(accessorySummary))
+        let bridges = bridgeMap(for: home)
+        return try Value(
+            encoding: accessories.map {
+                accessorySummary($0, home: home, bridgedBy: bridges[$0.uniqueIdentifier])
+            }
+        )
     }
 
     private func assignRoom(_ args: HomeArguments) async throws -> Value {
@@ -421,12 +434,25 @@ extension HomeKitBackend {
             description: service.localizedDescription
         )
     }
+    private func bridgeMap(for home: HMHome) -> [UUID: UUID] {
+        var map: [UUID: UUID] = [:]
+        for accessory in home.accessories {
+            guard let bridged = accessory.uniqueIdentifiersForBridgedAccessories else { continue }
+            for childID in bridged { map[childID] = accessory.uniqueIdentifier }
+        }
+        return map
+    }
+
     func accessorySummary(_ accessory: HMAccessory) -> AccessorySummary {
         let home = store.home(containing: accessory)
         let bridge = home?.accessories.first {
             $0.uniqueIdentifiersForBridgedAccessories?.contains(accessory.uniqueIdentifier) == true
         }
-        return AccessorySummary(
+        return accessorySummary(accessory, home: home, bridgedBy: bridge?.uniqueIdentifier)
+    }
+
+    func accessorySummary(_ accessory: HMAccessory, home: HMHome?, bridgedBy: UUID?) -> AccessorySummary {
+        AccessorySummary(
             id: accessory.uniqueIdentifier.uuidString,
             name: accessory.name,
             home: home?.uniqueIdentifier.uuidString,
@@ -438,11 +464,17 @@ extension HomeKitBackend {
             firmware: accessory.firmwareVersion,
             isReachable: accessory.isReachable,
             isBridged: accessory.isBridged,
-            bridgedBy: bridge?.uniqueIdentifier.uuidString,
+            bridgedBy: bridgedBy?.uuidString,
             services: accessory.services.map(serviceSummary)
         )
     }
-    func accessoryDetail(_ accessory: HMAccessory, includeValues: Bool) async -> AccessoryDetail {
+
+    func accessoryDetail(
+        _ accessory: HMAccessory,
+        includeValues: Bool,
+        home: HMHome? = nil,
+        bridgedBy: UUID? = nil
+    ) async -> AccessoryDetail {
         var values: [String: BatchResult] = [:]
         if includeValues {
             let ids = accessory.services.flatMap(\.characteristics).map { $0.uniqueIdentifier.uuidString }
@@ -474,25 +506,52 @@ extension HomeKitBackend {
                 }
             )
         }
+        let summary =
+            home != nil
+            ? accessorySummary(accessory, home: home, bridgedBy: bridgedBy)
+            : accessorySummary(accessory)
         return AccessoryDetail(
-            accessory: accessorySummary(accessory),
+            accessory: summary,
             uniqueIdentifiersForBridgedAccessories: accessory.uniqueIdentifiersForBridgedAccessories?.map(\.uuidString)
                 ?? [],
             services: services
         )
     }
+
     func readBatch(_ ids: [String]) async -> [BatchResult] {
+        // Pre-index all characteristics once so a batch of C reads is O(N + C) instead of O(N * C).
+        var index: [UUID: HMCharacteristic] = [:]
+        for home in store.homes {
+            for accessory in home.accessories {
+                for service in accessory.services {
+                    for characteristic in service.characteristics {
+                        index[characteristic.uniqueIdentifier] = characteristic
+                    }
+                }
+            }
+        }
         var rows: [BatchResult] = []
         // Each chunk preserves request order while permitting four concurrent reads.
         for start in stride(from: 0, to: ids.count, by: 4) {
             let chunk = Array(ids[start ..< min(start + 4, ids.count)])
             let results = await withTaskGroup(of: (Int, BatchResult).self) { group in
-                for (index, id) in chunk.enumerated() {
+                for (indexInChunk, id) in chunk.enumerated() {
                     group.addTask { @MainActor in
                         do {
-                            let value = try await self.store.read(self.store.characteristic(id))
-                            return (index, BatchResult(id: id, ok: true, value: value))
-                        } catch { return (index, BatchResult(id: id, ok: false, error: homeErrorMessage(error))) }
+                            guard let uuid = UUID(uuidString: id) else {
+                                throw HomeError("Invalid identifier: \(id).")
+                            }
+                            let characteristic: HMCharacteristic
+                            if let found = index[uuid] {
+                                characteristic = found
+                            } else {
+                                characteristic = try self.store.characteristic(id)
+                            }
+                            let value = try await self.store.read(characteristic)
+                            return (indexInChunk, BatchResult(id: id, ok: true, value: value))
+                        } catch {
+                            return (indexInChunk, BatchResult(id: id, ok: false, error: homeErrorMessage(error)))
+                        }
                     }
                 }
                 var result: [(Int, BatchResult)] = []

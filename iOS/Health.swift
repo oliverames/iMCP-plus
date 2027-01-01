@@ -164,12 +164,19 @@ struct HealthPhoneService: PhoneService {
         }
         let end = try args.date("end") ?? Date()
         let start = try args.date("start") ?? end.addingTimeInterval(-MobileTools.defaultStatisticsWindow)
+        guard start <= end else {
+            throw MobileError("start must be before or equal to end.")
+        }
         let interval = args.string("interval") ?? "day"
         let calendar = Calendar.current
         var components = DateComponents()
         var anchor = calendar.startOfDay(for: start)
+        let span = end.timeIntervalSince(start)
         switch interval {
         case "hour":
+            guard span <= 90 * 86_400 else {
+                throw MobileError("Hourly statistics support at most a 90-day range. Use day, week, or month instead.")
+            }
             components.hour = 1
             anchor = calendar.dateInterval(of: .hour, for: start)?.start ?? start
         case "week":
@@ -179,8 +186,12 @@ struct HealthPhoneService: PhoneService {
             components.month = 1
             anchor = calendar.dateInterval(of: .month, for: start)?.start ?? anchor
         default:
+            guard span <= 10 * 366 * 86_400 else {
+                throw MobileError("Daily statistics support at most a 10-year range. Use week or month instead.")
+            }
             components.day = 1
         }
+        anchor = min(anchor, end)
         let unit = try await unit(for: type)
         let results = try await Self.statistics(
             type: type,
@@ -720,8 +731,14 @@ actor HealthObservers {
             try? await Task.sleep(for: .seconds(2))
             await BackgroundWork.run("HealthKit sync") {
                 await PhoneBackend.shared.sync(.health)
-                await PhoneConnection.shared.flush()
+                // Release HealthKit's observer completion handlers as soon as local SQLite sync finishes
+                // so a slow/offline network flush cannot cause iOS to throttle future HealthKit wakes.
                 await self.finishCompletions()
+            }
+            Task {
+                await BackgroundWork.run("HealthKit flush") {
+                    await PhoneConnection.shared.flush()
+                }
             }
             self.clearSyncTask()
         }

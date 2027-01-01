@@ -110,12 +110,14 @@ extension MusicService {
 }
 
 extension MusicPlaylistTrack {
+    private static let isoDateStyle = Date.ISO8601FormatStyle()
+
     /// The track with what the library knows about it and Music's scripting doesn't.
     func adding(_ info: MusicLibrarySnapshot.Track?) -> Self {
         guard let info else { return self }
         var track = self
         track.catalogID = info.catalogID
-        track.dateAdded = info.dateAdded.map { ISO8601DateFormatter().string(from: $0) }
+        track.dateAdded = info.dateAdded.map { $0.formatted(Self.isoDateStyle) }
         track.contentRating = info.contentRating
         track.inLibrary = info.inLibrary
         return track

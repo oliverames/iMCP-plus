@@ -28,7 +28,7 @@ struct ConnectionView: View {
         _cloudflareURL = State(initialValue: connection.credentials?.cloudflareURL ?? "")
     }
 
-    private var macName: String { connection.credentials?.macName ?? "Your Mac" }
+    private var macName: String { connection.displayMacName }
 
     var body: some View {
         Form {
@@ -39,6 +39,9 @@ struct ConnectionView: View {
                 }
                 if connection.phase == .connected, let transport = connection.activeTransport {
                     LabeledContent("Connected over", value: transport.routeName)
+                }
+                if connection.isConnectedToAlternateMac, let paired = connection.credentials?.macName {
+                    LabeledContent("Paired Mac", value: paired)
                 }
             } footer: {
                 Text("Connects over your home network, or through the internet anywhere else. Nothing to set up.")
@@ -85,7 +88,7 @@ struct ConnectionView: View {
         .navigationBarTitleDisplayMode(.inline)
         .refreshable { await refreshConfiguration() }
         .confirmationDialog(
-            "Unpair from \(macName)?",
+            "Unpair from \(connection.credentials?.macName ?? macName)?",
             isPresented: $confirmingUnpair,
             titleVisibility: .visible
         ) {

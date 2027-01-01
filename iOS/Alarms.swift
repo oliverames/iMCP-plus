@@ -101,7 +101,10 @@ struct AlarmsPhoneService: PhoneService {
         case "alarms_create", "timers_create":
             return try await create(MobileAlarmRequest(tool: tool, args))
         case "alarms_cancel":
-            return try await cancel(try args.uuid("id") ?? UUID())
+            guard let id = try args.uuid("id") else {
+                throw MobileError("Missing argument: id")
+            }
+            return try await cancel(id)
         default:
             throw MobileError("Unknown Alarms tool: \(tool)")
         }

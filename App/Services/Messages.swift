@@ -1417,13 +1417,24 @@ final class MessageService: NSObject, Service, NSOpenSavePanelDelegate {
         id: String,
         maxBytes: Int
     ) async throws -> (data: Data, name: String) {
-        let response = try? await HomeService.shared.stageFile(
-            StageFileRequest(operation: .read, path: needed.path, maxBytes: maxBytes)
-        )
-        // Without the helper, the grant is still the way in, so say that.
-        guard let response else { throw needed.grantError }
+        let response: StageFileResponse
+        do {
+            response = try await HomeService.shared.stageFile(
+                StageFileRequest(operation: .read, path: needed.path, maxBytes: maxBytes)
+            )
+        } catch is HomeService.SetupError {
+            // Without the helper installed or running, the Attachments grant is still the way in.
+            throw needed.grantError
+        } catch {
+            throw AttachmentError.helperFailed(id, error.localizedDescription)
+        }
         if let size = response.size, size > maxBytes { throw AttachmentError.tooLarge(id, size, maxBytes) }
-        guard let content = response.content, let path = response.path else { throw needed.grantError }
+        if let error = response.error, !error.isEmpty {
+            throw AttachmentError.helperFailed(id, error)
+        }
+        guard let content = response.content, let path = response.path else {
+            throw AttachmentError.fileMissing(id)
+        }
         return (content, (path as NSString).lastPathComponent)
     }
 
@@ -1439,6 +1450,7 @@ final class MessageService: NSObject, Service, NSOpenSavePanelDelegate {
         case grantMissing
         case grantScopeFailed
         case wrongFolderSelected
+        case helperFailed(String, String)
 
         var isAboutTheGrant: Bool {
             switch self {
@@ -1469,6 +1481,8 @@ final class MessageService: NSObject, Service, NSOpenSavePanelDelegate {
             case .wrongFolderSelected:
                 return
                     "the selected folder is not the Attachments folder (~/Library/Messages/Attachments)"
+            case .helperFailed(let id, let message):
+                return "iMCP+ Helper could not read attachment \(id): \(message)"
             }
         }
     }

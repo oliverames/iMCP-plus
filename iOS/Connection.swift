@@ -182,6 +182,10 @@ final class PhoneConnection: ObservableObject {
     @Published private(set) var queuedBatches = 0
     @Published private(set) var activeTransport: MobileTransportMode?
     @Published private(set) var transportMode: MobileTransportMode
+    /// The Mac this device is currently connected to (may differ from the paired Mac during hub failover).
+    @Published private(set) var connectedMacName: String?
+    @Published private(set) var connectedMacID: String?
+    @Published private(set) var connectedActivityHistoryEnabled: Bool?
 
     private let log = Logger(subsystem: "co.dododo.iMCP.iOS", category: "connection")
     private var loop: Task<Void, Never>?
@@ -189,7 +193,27 @@ final class PhoneConnection: ObservableObject {
     /// Watches for the network changing under an open connection, while the app is open.
     private var pathMonitor: NWPathMonitor?
     private var networkWatch = MobileNetworkWatch()
+    /// Whether the current network path has Wi-Fi or wired Ethernet (Bonjour only works on local interfaces).
+    private var hasLocalInterface: Bool?
     private var leftForeground: ContinuousClock.Instant?
+
+    /// The Mac this device is currently talking to, or the paired Mac when disconnected.
+    var displayMacName: String {
+        if phase == .connected, let name = connectedMacName, !name.isEmpty { return name }
+        return credentials?.macName ?? "Your Mac"
+    }
+
+    /// True when connected through the hub to another of the owner's Macs instead of the originally paired Mac.
+    var isConnectedToAlternateMac: Bool {
+        guard phase == .connected, let current = credentials else { return false }
+        if let connectedMacID, let pairedMacID = current.configuration?.mac {
+            return connectedMacID != pairedMacID
+        }
+        if let connectedMacName, !connectedMacName.isEmpty {
+            return connectedMacName != current.macName
+        }
+        return false
+    }
 
     private init() {
         // The phone always connects automatically while the hub is the only way in (2026-12-07); a choice made
@@ -250,6 +274,10 @@ final class PhoneConnection: ObservableObject {
                 Task { await PhoneBackend.shared.applyDomainPreferences(domains, times: times) }
             }
         }
+        if !configuration.macName.isEmpty { connectedMacName = configuration.macName }
+        if let mac = configuration.mac { connectedMacID = mac }
+        connectedActivityHistoryEnabled = configuration.features.activityHistory
+        if configuration.features.activityHistory { PhoneActivityStore.shared.noteChecked() }
         if let held = current.configuration, !configuration.isFromSameMac(as: held) {
             // Another of the owner's Macs, reached through the hub. The phone takes its synced switches
             // and keeps its own Mac's routes.
@@ -370,7 +398,12 @@ final class PhoneConnection: ObservableObject {
         pathMonitor = monitor
         monitor.pathUpdateHandler = { [weak self] path in
             let names = path.status == .satisfied ? path.availableInterfaces.map(\.name) : []
-            Task { @MainActor in self?.networkChanged(to: names) }
+            let local =
+                path.status == .satisfied && (path.usesInterfaceType(.wifi) || path.usesInterfaceType(.wiredEthernet))
+            Task { @MainActor in
+                self?.hasLocalInterface = local
+                self?.networkChanged(to: names)
+            }
         }
         monitor.start(queue: .global(qos: .utility))
     }
@@ -396,6 +429,9 @@ final class PhoneConnection: ObservableObject {
         serveTask?.cancel()
         serveTask = nil
         activeTransport = nil
+        connectedMacName = nil
+        connectedMacID = nil
+        connectedActivityHistoryEnabled = nil
         let channel = self.channel
         self.channel = nil
         connectionID = UUID()
@@ -430,15 +466,18 @@ final class PhoneConnection: ObservableObject {
             try? updated.save()
             self.credentials = updated
         }
-        adopt(result.channel, transport: result.transport)
+        adopt(result.channel, transport: result.transport, welcome: result.welcome)
     }
 
     /// Makes `channel` the connection and serves the Mac's calls on it until it closes.
-    private func adopt(_ channel: any MobileTransportChannel, transport: MobileTransportMode) {
+    private func adopt(_ channel: any MobileTransportChannel, transport: MobileTransportMode, welcome: MobileWelcome) {
         let id = UUID()
         connectionID = id
         self.channel = channel
         activeTransport = transport
+        connectedMacName = welcome.macDisplayName
+        connectedMacID = welcome.configuration?.mac
+        connectedActivityHistoryEnabled = welcome.configuration?.features.activityHistory
         lastConnected = Date()
         phase = .connected
         // The welcome carried the Mac's configuration, but its domain
@@ -462,6 +501,9 @@ final class PhoneConnection: ObservableObject {
         guard connectionID == id else { return }
         channel = nil
         activeTransport = nil
+        connectedMacName = nil
+        connectedMacID = nil
+        connectedActivityHistoryEnabled = nil
         if credentials != nil, phase == .connected { phase = .searching }
     }
 
@@ -484,7 +526,13 @@ final class PhoneConnection: ObservableObject {
         guard !isRefreshing else { return }
         isRefreshing = true
         defer { isRefreshing = false }
-        reconnectNow()
+        if channel != nil {
+            // Re-establish on explicit pull-to-refresh so failover switches back if the primary Mac returned
+            // and the answering Mac immediately runs status reconciliation and activity sync.
+            redial()
+        } else {
+            reconnectNow()
+        }
         var collected = false
         Task { @MainActor in
             await PhoneBackend.shared.syncAll()
@@ -636,7 +684,7 @@ final class PhoneConnection: ObservableObject {
         MobileAppGroup.defaults.removeObject(forKey: DevBootstrap.iosUnpairedDefaultsKey)
         // A new Mac has a new cache, which resets the outbox on its first pull.
         self.credentials = credentials
-        adopt(channel, transport: result.transport)
+        adopt(channel, transport: result.transport, welcome: result.welcome)
         loop = Task { [weak self] in
             try? await self?.serveTask?.value
             guard !Task.isCancelled, let self, self.credentials != nil else { return }
@@ -730,6 +778,9 @@ final class PhoneConnection: ObservableObject {
             do {
                 switch candidate {
                 case .bonjour(let service):
+                    if hasLocalInterface == false {
+                        throw MobileError("Local network isn't available on this connection.")
+                    }
                     let endpoint = NWEndpoint.service(
                         name: service,
                         type: MobileLink.serviceType,
@@ -753,16 +804,33 @@ final class PhoneConnection: ObservableObject {
                         )
                     } catch {
                         guard pairing == nil else { throw error }
-                        let discovered = await discoverBonjourEndpoints(excludingService: service, timeout: .seconds(3))
+                        let browseTimeout: Duration
+                        if let deadline {
+                            let remaining = ContinuousClock.now.duration(to: deadline)
+                            if remaining < .seconds(1) { throw error }
+                            browseTimeout = min(.seconds(2), remaining)
+                        } else {
+                            browseTimeout = .seconds(2)
+                        }
+                        let discovered = await discoverBonjourEndpoints(
+                            excludingService: service,
+                            timeout: browseTimeout
+                        )
                         for altEndpoint in discovered {
                             if Task.isCancelled { throw CancellationError() }
+                            var altTimeout = min(candidateTimeout, .seconds(4))
+                            if let deadline {
+                                let remaining = ContinuousClock.now.duration(to: deadline)
+                                if remaining < .seconds(1) { break }
+                                altTimeout = min(altTimeout, remaining)
+                            }
                             if let session = try? await connectNW(
                                 endpoint: altEndpoint,
                                 pairing: nil,
                                 device: device,
                                 key: key,
                                 revoke: revoke,
-                                timeout: min(candidateTimeout, .seconds(5))
+                                timeout: altTimeout
                             ) {
                                 return DialResult(
                                     channel: session.channel,
@@ -875,40 +943,88 @@ final class PhoneConnection: ObservableObject {
     }
 
     /// Browses `_imcp-mobile._tcp` on `local.` to find a paired Mac whose Bonjour name differs from `excludingService`.
+    /// Stops as soon as a matching Mac appears instead of waiting out the full timeout.
     private func discoverBonjourEndpoints(excludingService: String, timeout: Duration) async -> [NWEndpoint] {
         let descriptor = NWBrowser.Descriptor.bonjour(type: MobileLink.serviceType, domain: "local.")
         let parameters = NWParameters.tcp
         parameters.includePeerToPeer = false
         let browser = NWBrowser(for: descriptor, using: parameters)
-        final class EndpointCollector: @unchecked Sendable {
+        final class DiscoveryState: @unchecked Sendable {
             private let lock = NSLock()
             private var seen: [NWEndpoint] = []
+            private var continuation: CheckedContinuation<[NWEndpoint], Never>?
+            private var finished = false
 
-            func append(_ endpoints: [NWEndpoint]) {
+            func setContinuation(_ continuation: CheckedContinuation<[NWEndpoint], Never>) -> [NWEndpoint]? {
                 lock.withLock {
+                    if finished { return seen }
+                    if !seen.isEmpty {
+                        finished = true
+                        return seen
+                    }
+                    self.continuation = continuation
+                    return nil
+                }
+            }
+
+            func add(_ endpoints: [NWEndpoint]) -> Bool {
+                let toResume: (CheckedContinuation<[NWEndpoint], Never>, [NWEndpoint])? = lock.withLock {
+                    guard !finished else { return nil }
                     for endpoint in endpoints where !seen.contains(endpoint) {
                         seen.append(endpoint)
                     }
+                    guard !seen.isEmpty, let continuation else { return nil }
+                    finished = true
+                    self.continuation = nil
+                    return (continuation, seen)
                 }
+                if let (continuation, results) = toResume {
+                    continuation.resume(returning: results)
+                    return true
+                }
+                return false
             }
 
-            func all() -> [NWEndpoint] {
-                lock.withLock { seen }
-            }
-        }
-        let collector = EndpointCollector()
-        browser.browseResultsChangedHandler = { results, _ in
-            let endpoints = results.compactMap { result -> NWEndpoint? in
-                if case .service(let name, _, _, _) = result.endpoint, name == excludingService {
-                    return nil
+            func finish() {
+                let toResume: (CheckedContinuation<[NWEndpoint], Never>, [NWEndpoint])? = lock.withLock {
+                    guard !finished else { return nil }
+                    finished = true
+                    guard let continuation else { return nil }
+                    self.continuation = nil
+                    return (continuation, seen)
                 }
-                return result.endpoint
+                toResume?.0.resume(returning: toResume!.1)
             }
-            collector.append(endpoints)
         }
-        browser.start(queue: .global())
-        try? await Task.sleep(for: timeout)
-        browser.cancel()
-        return collector.all()
+        let state = DiscoveryState()
+        let timeoutTask = Task {
+            try? await Task.sleep(for: timeout)
+            state.finish()
+        }
+        defer {
+            timeoutTask.cancel()
+            browser.cancel()
+        }
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                if let immediate = state.setContinuation(continuation) {
+                    continuation.resume(returning: immediate)
+                    return
+                }
+                browser.browseResultsChangedHandler = { results, _ in
+                    let endpoints = results.compactMap { result -> NWEndpoint? in
+                        if case .service(let name, _, _, _) = result.endpoint, name == excludingService {
+                            return nil
+                        }
+                        return result.endpoint
+                    }
+                    if state.add(endpoints) { browser.cancel() }
+                }
+                browser.start(queue: .global())
+            }
+        } onCancel: {
+            browser.cancel()
+            state.finish()
+        }
     }
 }
