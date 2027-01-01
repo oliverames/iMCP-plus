@@ -16,6 +16,7 @@ struct OutboundConfirmationRequest: Equatable, Sendable {
     let action: String
     /// The client's name, if known, from ``ToolCallContext/clientName``:
     /// the signing identifier of a client that iMCP verified,
+    /// the name in the record of its credential,
     /// or else the name that the MCP client gave when it connected.
     let clientName: String?
     /// Labeled lines such as "To" and "Service", in the order shown.
@@ -104,6 +105,8 @@ extension OutboundConfirming {
         _ request: OutboundConfirmationRequest,
         then perform: () async throws -> T
     ) async throws -> T {
+        // A call that was cancelled before it asks must not open a window, which takes the focus.
+        try Task.checkCancellation()
         let answer = await confirm(request)
         // The caller may have been cancelled while the window was up. Check before acting on
         // the answer, so a cancelled call can't still send, and so a cancellation is reported

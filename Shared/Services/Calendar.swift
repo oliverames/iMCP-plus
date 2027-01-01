@@ -443,44 +443,13 @@ final class CalendarService: Service {
                 }
                 event.title = title
 
-                // Parse dates
-                guard case .string(let startDateStr) = arguments["start"],
-                    let parsedStart = ISO8601DateFormatter.parsedLenientISO8601Date(
-                        fromISO8601String: startDateStr
-                    ),
-                    case .string(let endDateStr) = arguments["end"],
-                    let parsedEnd = ISO8601DateFormatter.parsedLenientISO8601Date(
-                        fromISO8601String: endDateStr
-                    )
-                else {
-                    throw NSError(
-                        domain: "CalendarError",
-                        code: 2,
-                        userInfo: [
-                            NSLocalizedDescriptionKey:
-                                "Invalid start or end date format. Expected ISO 8601 format."
-                        ]
-                    )
-                }
-
-                let calendar = Calendar.current
-                let startDate = calendar.normalizedStartDate(
-                    from: parsedStart.date,
-                    isDateOnly: parsedStart.isDateOnly
-                )
-                let endDate = calendar.normalizedStartDate(
-                    from: parsedEnd.date,
-                    isDateOnly: parsedEnd.isDateOnly
-                )
-
-                let isAllDay = arguments["isAllDay"]?.boolValue
-                try Self.requireOrder(start: startDate, end: endDate, isAllDay: isAllDay == true)
+                let dates = try Self.createDates(from: arguments)
                 Self.setDates(
                     of: event,
-                    start: startDate,
-                    end: endDate,
-                    endIsDateOnly: parsedEnd.isDateOnly,
-                    isAllDay: isAllDay
+                    start: dates.start,
+                    end: dates.end,
+                    endIsDateOnly: dates.endIsDateOnly,
+                    isAllDay: arguments["isAllDay"]?.boolValue
                 )
 
                 let selection = self.calendarSelectionStore.selection
@@ -1110,7 +1079,6 @@ final class CalendarService: Service {
                     userInfo: [NSLocalizedDescriptionKey: "isAllDay must be a boolean."]
                 )
             }
-
             // An inverted range only fails at save, after the shared EKEvent
             // has been mutated; check the effective bounds first.
             if let effectiveStart = newStartDate ?? event.startDate,
@@ -1761,6 +1729,44 @@ extension CalendarService {
         for name in ["location", "notes", "availability"] {
             _ = try arguments.string(name)
         }
+    }
+
+    /// The dates of a new event, before ``setDates(of:start:end:endIsDateOnly:isAllDay:calendar:)`` fits them to days.
+    ///
+    /// - Throws: An error that says what is wrong if a date is missing or unreadable, or the end is before the start.
+    static func createDates(
+        from arguments: [String: Value]
+    ) throws -> (start: Date, end: Date, endIsDateOnly: Bool) {
+        guard case .string(let startDateStr) = arguments["start"],
+            let parsedStart = ISO8601DateFormatter.parsedLenientISO8601Date(
+                fromISO8601String: startDateStr
+            ),
+            case .string(let endDateStr) = arguments["end"],
+            let parsedEnd = ISO8601DateFormatter.parsedLenientISO8601Date(
+                fromISO8601String: endDateStr
+            )
+        else {
+            throw NSError(
+                domain: "CalendarError",
+                code: 2,
+                userInfo: [
+                    NSLocalizedDescriptionKey:
+                        "Invalid start or end date format. Expected ISO 8601 format."
+                ]
+            )
+        }
+
+        let calendar = Calendar.current
+        let startDate = calendar.normalizedStartDate(
+            from: parsedStart.date,
+            isDateOnly: parsedStart.isDateOnly
+        )
+        let endDate = calendar.normalizedStartDate(
+            from: parsedEnd.date,
+            isDateOnly: parsedEnd.isDateOnly
+        )
+        try requireOrder(start: startDate, end: endDate, isAllDay: arguments["isAllDay"]?.boolValue ?? false)
+        return (startDate, endDate, parsedEnd.isDateOnly)
     }
 
     /// The arguments of `events_fetch`.

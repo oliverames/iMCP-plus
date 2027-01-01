@@ -258,6 +258,9 @@ Then follow the instructions for your AI app:
 - [ChatGPT desktop app](docs/other-clients.md#connect-to-the-chatgpt-desktop-app)
 - [Claude Code, llama.cpp, and other clients](docs/other-clients.md#connect-to-other-clients)
 
+You can also use iMCP without an AI app,
+from the [command line](#command-line).
+
 ### Download and open the app
 
 With [Homebrew](https://brew.sh):
@@ -358,7 +361,9 @@ While it is on, a tool's own switch still turns that one tool off.
 Services that already had tools that make changes,
 the ones in the first row,
 start with **Allow tools that make changes** on,
-so an update changes nothing for them.
+so their tools stay available after an update.
+Home and Shortcuts also ask you in a window
+before each change to your home and each run of a shortcut.
 A service that gets such tools later
 can start with the switch off until you turn it on.
 Music starts with it off since it got tools that change playlists,
@@ -373,9 +378,10 @@ and sends only after you click its button.
 When a verified code signature admitted the connection,
 through a trusted signature or the approval dialog for a verified client,
 the window names the signing identifier that the approval dialog showed.
-When a trusted credential admitted it, even for a signed client,
-or when iMCP+ couldn't verify the client's signature,
-the window gives the name that the client reports.
+When a credential that iMCP+ created admitted it, even for a signed client,
+the window gives the name that iMCP+ keeps with the credential,
+which the "Client Connected" notification also shows.
+Otherwise, the window gives the name that the client reports.
 The window waits 50 seconds and then cancels,
 shows one request at a time,
 and has no "always allow",
@@ -481,6 +487,24 @@ Most MCP clients can start iMCP+ as a local server: click "Copy server command t
 ### Connect from your other devices
 
 iMCP+ can serve clients on your other devices over your Tailscale network, with an access token for each one, and you can give your Mac a public address with Tailscale Funnel or your own Cloudflare domain. [Connecting from your other devices](docs/remote-access.md) has the steps.
+
+### Command line
+
+> [!NOTE]
+> The `imcp` command is a beta.
+> Its commands, flags, and text output can change in any release.
+
+You can also use iMCP+ from Terminal and from scripts, without an AI app.
+Your copy of iMCP+ has the `imcp` command inside it, at
+`/Applications/iMCP.app/Contents/Helpers/imcp`.
+To run it by name, link to it from a folder on your `PATH`:
+
+```console
+sudo mkdir -p /usr/local/bin
+sudo ln -s /Applications/iMCP.app/Contents/Helpers/imcp /usr/local/bin/imcp
+```
+
+Before you use the other commands, open iMCP+ and log in with `imcp auth login`, then run `imcp --help` for the list of services or `imcp api <tool>` to call any tool by name.
 
 ## More documentation
 

@@ -140,7 +140,8 @@ final class ShortcutsService: Service {
 
         Tool(
             name: "shortcuts_run",
-            description: "Run a shortcut by name, optionally with text input",
+            description:
+                "Run a shortcut by name, optionally with text input. The person approves each run in a window on the Mac.",
             inputSchema: .object(
                 properties: [
                     "name": .string(
@@ -193,6 +194,8 @@ final class ShortcutsService: Service {
         let standardError: ProcessOutput
         do {
             (standardOutput, standardError) = try await process.runReadingOutput(timeout: commandTimeout)
+        } catch let error as CancellationError {
+            throw error
         } catch is ProcessTimeoutError {
             log.error("shortcuts \(arguments[0]) timed out")
             throw NSError(
@@ -345,6 +348,9 @@ final class ShortcutsService: Service {
                         "Shortcut '\(name)' timed out after 5 minutes"
                 ]
             )
+        } catch let error as CancellationError {
+            log.notice("Stopped shortcut '\(name, privacy: .private)', because its call was cancelled")
+            throw error
         } catch {
             log.error(
                 "Failed to run shortcut '\(name, privacy: .private)': \(error.localizedDescription, privacy: .private)"

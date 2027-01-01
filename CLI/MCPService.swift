@@ -87,6 +87,7 @@ actor MCPService: Service {
             pendingNotice: notice,
             clientSession: clientSession
         )
+        self.currentProxy = proxy
 
         let sessionError: (any Swift.Error)?
         do {
