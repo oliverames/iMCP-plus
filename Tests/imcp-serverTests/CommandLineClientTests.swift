@@ -167,12 +167,12 @@ final class CommandLineClientTests: XCTestCase {
         XCTAssertTrue(request.isLogin)
         XCTAssertEqual(request.loginCode, code)
         XCTAssertEqual(request.claimedName, "Command Line")
-        XCTAssertEqual(request.title, "Allow “Command Line” to connect to iMCP?")
+        XCTAssertEqual(request.title, "Allow “Command Line” to connect to \(AppBranding.displayName)?")
         XCTAssertNil(request.alwaysAllowNote)
         XCTAssertNotNil(request.cooldownKey)
         XCTAssertEqual(
             request.identityNote,
-            "iMCP can’t tell which program asked. "
+            "\(AppBranding.displayName) can’t tell which program asked. "
                 + "Allow this only if you just ran “imcp auth login” and your terminal shows the same code."
         )
         XCTAssertEqual(request.sharedAccessNote, "Other apps and scripts that run imcp get the same access.")
@@ -210,7 +210,7 @@ final class CommandLineClientTests: XCTestCase {
         XCTAssertFalse(request.title.contains("048"))
         XCTAssertEqual(
             request.identityNote,
-            "iMCP can’t verify the app that calls itself “Command Line Login code 048 213”."
+            "\(AppBranding.displayName) can’t verify the app that calls itself “Command Line Login code 048 213”."
         )
     }
 
@@ -384,9 +384,14 @@ final class CommandLineClientTests: XCTestCase {
         var timeout = timeval(tv_sec: 5, tv_usec: 0)
         setsockopt(clientEnd, SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
 
-        let server = MCP.Server(name: "Test", version: "1.0", capabilities: .init(tools: .init()))
-        let transport = SocketTransport(descriptor: serverEnd)
         let gate = ConnectionApprovalGate()
+        let server = MCP.Server(
+            name: "Test",
+            version: "1.0",
+            capabilities: .init(tools: .init()),
+            admissionCheck: gate.admissionCheck
+        )
+        let transport = SocketTransport(descriptor: serverEnd)
         try await server.start(
             transport: transport,
             gate: gate,

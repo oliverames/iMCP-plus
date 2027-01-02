@@ -773,7 +773,8 @@ final class ToolDefinitionTests: XCTestCase {
             "Apple Music refused the request: Invalid Parameter Value. Value must be an integer less than or equal to 25"
         )
         // Apple's fixed sentences say what to do next, and a file error's text can name a file.
-        for domain in ["EKErrorDomain", "MKErrorDomain", "com.apple.healthkit", "WeatherKit.WeatherError"] {
+        // MKErrorDomain uses iMCP's own fixed messages (tested in ConnectionApprovalGateTests).
+        for domain in ["EKErrorDomain", "com.apple.healthkit", "WeatherKit.WeatherError"] {
             let refusal = NSError(domain: domain, code: 2, userInfo: [NSLocalizedDescriptionKey: "Not available."])
             XCTAssertEqual(ToolErrorText.message(for: refusal), "Not available. (\(domain) 2)")
         }

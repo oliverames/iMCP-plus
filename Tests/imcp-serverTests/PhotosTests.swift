@@ -917,7 +917,9 @@ final class PhotosTests: XCTestCase {
     private func recognizeText(in image: CGImage) async throws -> [String]? {
         do {
             return try await PhotosService.analyze(image, features: [.text]).text
-        } catch let error where String(describing: error) == "unknownError" {
+        } catch let error
+            where String(describing: error) == "unknownError" || String(describing: error).contains("e5rtError")
+        {
             throw XCTSkip("Vision can't recognize text on this machine: \(error) (\((error as NSError).domain))")
         }
     }

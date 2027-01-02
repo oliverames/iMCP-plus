@@ -172,9 +172,14 @@ final class StubApp: @unchecked Sendable {
     }
 
     private func serveSession(_ descriptor: Int32, isApproved: Bool) async {
-        let server = MCP.Server(name: "iMCP", version: "9.9.9", capabilities: .init(tools: .init(listChanged: true)))
-        let transport = SocketTransport(descriptor: descriptor)
         let gate = ConnectionApprovalGate()
+        let server = MCP.Server(
+            name: "iMCP",
+            version: "9.9.9",
+            capabilities: .init(tools: .init(listChanged: true)),
+            admissionCheck: gate.admissionCheck
+        )
+        let transport = SocketTransport(descriptor: descriptor)
         try? await server.start(
             transport: transport,
             gate: gate,

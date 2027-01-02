@@ -157,7 +157,6 @@ final class ServiceToolIndex: @unchecked Sendable {
     private let load: @Sendable () -> [(service: String, tools: [Tool])]
     private let lock = NSLock()
     private var owners: [String: Set<String>] = [:]
-    private var hasLoaded = false
 
     init(_ load: @escaping @Sendable () -> [(service: String, tools: [Tool])]) {
         self.load = load
@@ -167,10 +166,7 @@ final class ServiceToolIndex: @unchecked Sendable {
     func services(offering name: String) -> Set<String> {
         let suffix = ToolCallApproval.changingSuffix
         let name = name.hasSuffix(suffix) ? String(name.dropLast(suffix.count)) : name
-        let (known, loaded) = lock.withLock { (owners[name], hasLoaded) }
-        if let known { return known }
-        // Only dynamic Terminal tools can appear after initial load; unknown non-Terminal names skip full rebuild.
-        if loaded, !name.hasPrefix("terminal_") { return [] }
+        if let known = lock.withLock({ owners[name] }) { return known }
         return read()[name] ?? []
     }
 
@@ -195,10 +191,7 @@ final class ServiceToolIndex: @unchecked Sendable {
         for (service, tools) in load() {
             for tool in tools { found[tool.name, default: []].insert(service) }
         }
-        lock.withLock {
-            hasLoaded = true
-            owners.merge(found) { $1 }
-        }
+        lock.withLock { owners.merge(found) { $1 } }
         return found
     }
 }

@@ -281,7 +281,13 @@ actor MobileService: MobileBackend {
     private var bridgedLoopbackPorts: Set<UInt16> = []
     private var activeLoopbackWebSockets = 0
     private static let maxLoopbackWebSocketConnections = 16
-    private var cachedSharedPairings: HubPairings?
+    private struct SharedPairingsKey: Equatable {
+        let devices: [MobileDevice]
+        let removed: [String: Date]
+        let builtInKey: String?
+        let unpairedKeys: [String]
+    }
+    private var cachedSharedPairings: (key: SharedPairingsKey, value: HubPairings)?
 
     /// How long a pairing code works after iMCP shows it.
     static let pairingLifetime: TimeInterval = 600
@@ -940,10 +946,18 @@ actor MobileService: MobileBackend {
     /// The pairings and removals that the owner's other Macs take, so that a phone paired with one Mac is known to
     /// whichever Mac answers. The built-in pairing is left out: every Mac that has it makes its own.
     func sharedPairings() -> HubPairings {
-        if let cached = cachedSharedPairings { return cached }
         let builtInKey = storedBuiltInKey
         let unpairedKeys = (try? pairings.builtInRecord())?.unpaired.sorted() ?? []
-        let devices = pairings.devices().filter { builtInKey == nil || $0.id != builtIn?.id }
+        let listedDevices = pairings.devices()
+        let removed = removals()
+        let cacheKey = SharedPairingsKey(
+            devices: listedDevices,
+            removed: removed,
+            builtInKey: builtInKey,
+            unpairedKeys: unpairedKeys
+        )
+        if let cached = cachedSharedPairings, cached.key == cacheKey { return cached.value }
+        let devices = listedDevices.filter { builtInKey == nil || $0.id != builtIn?.id }
             .compactMap { device in
                 pairings.key(for: device.id).map { key in
                     HubPairings.Device(
@@ -957,10 +971,10 @@ actor MobileService: MobileBackend {
             .sorted { $0.id < $1.id }
         let result = HubPairings(
             devices: devices,
-            removed: removals(),
+            removed: removed,
             unpairedKeys: unpairedKeys.isEmpty ? nil : unpairedKeys
         )
-        cachedSharedPairings = result
+        cachedSharedPairings = (cacheKey, result)
         return result
     }
 
@@ -1172,7 +1186,20 @@ actor MobileService: MobileBackend {
             key.map {
                 MobileLink.verify(hello.proof, key: $0, device: hello.device, purpose: purpose, context: context)
             } ?? false
-        let device = pairings.devices().first(where: { $0.id == hello.device })
+        var device = pairings.devices().first(where: { $0.id == hello.device })
+        if device == nil, proven, let key, removedAt(hello.device) == nil {
+            // The device list lives in the app's container and the keys in the Keychain, so a container that was
+            // recreated loses the list alone. Unpairing deletes the key, so a phone that still proves it is paired.
+            let restored = MobileDevice(id: hello.device, name: hello.name, pairedAt: Date())
+            do {
+                try pairings.save(restored, key: key)
+                cachedSharedPairings = nil
+                device = restored
+                log.notice("Restored the pairing of \(hello.name, privacy: .public) from its key in the Keychain")
+            } catch {
+                log.error("Couldn't restore a pairing: \(error.localizedDescription, privacy: .public)")
+            }
+        }
         guard let key, let device, proven else {
             // Which check failed, never the key or the proof, so a refusal can be told apart in the log.
             let reason =
