@@ -18,13 +18,13 @@ struct AuthCommand: ParsableCommand {
 
     struct Login: ParsableCommand {
         static let configuration = CommandConfiguration(
-            abstract: "Ask iMCP to approve the command-line client.",
+            abstract: "Ask iMCP+ to approve the command-line client.",
             discussion: """
                 Examples:
                   imcp auth login
                   imcp auth login --read-only
 
-                This command prints a short code, and iMCP shows a dialog with a code.
+                This command prints a short code, and iMCP+ shows a dialog with a code.
                 Allow it only if both codes are the same. Then imcp keeps a credential in your Keychain,
                 and later commands connect without a dialog.
 
@@ -58,7 +58,7 @@ struct AuthCommand: ParsableCommand {
                     environment.printMessage(
                         readOnly
                             ? "Logged in to read only. Commands that change something are refused."
-                            : "Logged in. Commands can now connect to iMCP."
+                            : "Logged in. Commands can now connect to iMCP+."
                     )
                     environment.printMessage("Other apps and scripts that run imcp get the same access.")
                 case _ where reply.saved == true:

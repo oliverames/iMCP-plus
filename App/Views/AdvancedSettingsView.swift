@@ -26,6 +26,9 @@ struct AdvancedSettingsView: View {
     private let serverCommand = Bundle.main.bundleURL
         .appendingPathComponent("Contents/MacOS/imcp-server")
         .path
+    private let cliCommand = Bundle.main.bundleURL
+        .appendingPathComponent("Contents/Helpers/imcp")
+        .path
 
     private var activeTailnetHost: String? {
         if case .running(let endpoint) = serverController.remoteAccessState {
@@ -40,6 +43,13 @@ struct AdvancedSettingsView: View {
 
         Form {
             Section {
+                LabeledContent {
+                    CopyButton(accessibilityName: "Copy command-line tool path", text: cliCommand)
+                } label: {
+                    RowLabel(title: "Command-line tool", subtitle: cliCommand) {
+                        SettingsIcon(symbol: "apple.terminal.fill", color: .gray)
+                    }
+                }
                 LabeledContent {
                     CopyButton(accessibilityName: "Copy server command", text: serverCommand)
                 } label: {

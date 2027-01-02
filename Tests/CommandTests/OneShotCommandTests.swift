@@ -36,7 +36,7 @@ final class OneShotCommandTests: XCTestCase {
         XCTAssertEqual(report.services.first { $0.id == "location" }?.enabled, false)
 
         let text = await runner.run("status").text
-        XCTAssertTrue(text.contains("iMCP: running (9.9.9)"), text)
+        XCTAssertTrue(text.contains("iMCP+: running (9.9.9)"), text)
         // The names are padded to the longest one, whichever services there are.
         XCTAssertNotNil(text.range(of: "\nWeather {2,}2 tools\n?", options: .regularExpression), text)
         XCTAssertNotNil(text.range(of: "\nLocation {2,}off\n", options: .regularExpression), text)
@@ -56,7 +56,7 @@ final class OneShotCommandTests: XCTestCase {
         app = try StubApp()
         let outcome = await CommandRunner(app: app).run("status")
         XCTAssertEqual(outcome.exitCode, 4)
-        XCTAssertEqual(outcome.text, "iMCP: running\nClient: not approved\n")
+        XCTAssertEqual(outcome.text, "iMCP+: running\nClient: not approved\n")
         XCTAssertTrue(outcome.errors.contains("imcp auth login"))
     }
 
