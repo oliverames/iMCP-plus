@@ -52,6 +52,23 @@ actor MobileActivityStore {
                 if let maxSeq = self.events.map(\.sequence).max(), self.nextSequence <= maxSeq {
                     self.nextSequence = maxSeq + 1
                 }
+                let sequenceCeiling = self.nextSequence
+                let poisoned = self.ackedByDevice.filter { $0.value >= sequenceCeiling }
+                if !poisoned.isEmpty {
+                    for deviceID in poisoned.keys { self.ackedByDevice.removeValue(forKey: deviceID) }
+                    Self.log.warning(
+                        "Reset \(poisoned.count, privacy: .public) stale activity watermark(s) ahead of sequence \(sequenceCeiling, privacy: .public)"
+                    )
+                    Self.writeSnapshot(
+                        Snapshot(
+                            nextSequence: sequenceCeiling,
+                            events: self.events,
+                            ackedByDevice: self.ackedByDevice,
+                            source: self.source
+                        ),
+                        to: url
+                    )
+                }
             } catch {
                 Self.log.error(
                     "Couldn't decode the mobile activity log: \(error.localizedDescription, privacy: .private)"
@@ -101,9 +118,27 @@ actor MobileActivityStore {
     }
 
     func acknowledge(_ sequence: Int64, for deviceID: String) {
+        let clamped = min(sequence, nextSequence - 1)
         let current = ackedByDevice[deviceID] ?? 0
-        guard sequence > current else { return }
-        ackedByDevice[deviceID] = sequence
+        guard clamped > current else { return }
+        ackedByDevice[deviceID] = clamped
+        scheduleSave()
+    }
+
+    /// Lowers a device's watermark when the phone reports a lower highest sequence for this Mac's source
+    /// (for example after an old bug poisoned the watermark or the phone reset its history).
+    func reconcileAcknowledgement(_ phoneHighest: Int64, for deviceID: String) {
+        let clamped = max(0, min(phoneHighest, nextSequence - 1))
+        let current = ackedByDevice[deviceID] ?? 0
+        guard clamped < current else { return }
+        if clamped == 0 {
+            ackedByDevice.removeValue(forKey: deviceID)
+        } else {
+            ackedByDevice[deviceID] = clamped
+        }
+        Self.log.notice(
+            "Reconciled activity watermark for \(deviceID, privacy: .public) from \(current, privacy: .public) to \(clamped, privacy: .public)"
+        )
         scheduleSave()
     }
 
@@ -147,12 +182,18 @@ actor MobileActivityStore {
     }
 
     private func writeSnapshot() {
-        let snapshot = Snapshot(
-            nextSequence: nextSequence,
-            events: events,
-            ackedByDevice: ackedByDevice,
-            source: source
+        Self.writeSnapshot(
+            Snapshot(
+                nextSequence: nextSequence,
+                events: events,
+                ackedByDevice: ackedByDevice,
+                source: source
+            ),
+            to: url
         )
+    }
+
+    private nonisolated static func writeSnapshot(_ snapshot: Snapshot, to url: URL) {
         let data: Data
         do {
             data = try MobileCoding.encoder.encode(snapshot)
@@ -238,6 +279,15 @@ actor MobileService: MobileBackend {
     private var advertisedTailnetHost: String?
     private var advertisedFunnelURL: String?
     private var bridgedLoopbackPorts: Set<UInt16> = []
+    private var activeLoopbackWebSockets = 0
+    private static let maxLoopbackWebSocketConnections = 16
+    private struct SharedPairingsKey: Equatable {
+        let devices: [MobileDevice]
+        let removed: [String: Date]
+        let builtInKey: String?
+        let unpairedKeys: [String]
+    }
+    private var cachedSharedPairings: (key: SharedPairingsKey, value: HubPairings)?
 
     /// How long a pairing code works after iMCP shows it.
     static let pairingLifetime: TimeInterval = 600
@@ -414,7 +464,7 @@ actor MobileService: MobileBackend {
         // which reaches whichever Mac answers. The route settings are set aside (Oliver, 2026-12-07).
         if let hub = HubIdentity.joined(defaults: defaults) {
             return MobileMacState(
-                macName: Host.current().localizedName ?? "Mac",
+                macName: LocalHostName.localizedName ?? "Mac",
                 service: Self.serviceName,
                 recommendedMode: .automatic,
                 order: [.local, .cloudflare],
@@ -434,7 +484,7 @@ actor MobileService: MobileBackend {
             )
         }
         return MobileMacState(
-            macName: Host.current().localizedName ?? "Mac",
+            macName: LocalHostName.localizedName ?? "Mac",
             service: Self.serviceName,
             recommendedMode: mode,
             order: (defaults.stringArray(forKey: Self.routeOrderKey) ?? []).compactMap(MobileRouteKind.init(rawValue:)),
@@ -574,7 +624,7 @@ actor MobileService: MobileBackend {
 
     /// The Bonjour name that the iPhone or iPad looks for.
     nonisolated static var serviceName: String {
-        let name = "iMCP on \(Host.current().localizedName ?? "Mac")"
+        let name = "iMCP on \(LocalHostName.localizedName ?? "Mac")"
         var bytes = 0
         return String(
             name.prefix { character in
@@ -711,7 +761,8 @@ actor MobileService: MobileBackend {
         let parameters = NWParameters.tcp
         parameters.acceptLocalOnly = true
         let endpointPort: NWEndpoint.Port = wsPort == 0 ? .any : (NWEndpoint.Port(rawValue: wsPort) ?? .any)
-        let listener = try NWListener(using: parameters, on: endpointPort)
+        parameters.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: endpointPort)
+        let listener = try NWListener(using: parameters)
         listener.newConnectionHandler = { [weak self] connection in
             Task { await self?.acceptLoopbackWebSocket(connection) }
         }
@@ -842,6 +893,7 @@ actor MobileService: MobileBackend {
     /// `date` is when it was unpaired, which another Mac sends when the device was unpaired there,
     /// with the built-in keys that were unpaired with it. Without them, this build's own is.
     func unpair(_ device: String, at date: Date = Date(), builtInKeys: [String]? = nil) async {
+        cachedSharedPairings = nil
         pairings.remove(device)
         recordRemoval(of: device, at: date)
         if pairings is MobileKeychainPairings || builtIn?.id == device {
@@ -885,6 +937,7 @@ actor MobileService: MobileBackend {
     private func removedAt(_ device: String) -> Date? { removals()[device] }
 
     private func recordRemoval(of device: String, at date: Date) {
+        cachedSharedPairings = nil
         var removed = removals()
         removed[device] = max(removed[device] ?? date, date)
         defaults.set(removed, forKey: Self.removedDevicesKey)
@@ -895,7 +948,16 @@ actor MobileService: MobileBackend {
     func sharedPairings() -> HubPairings {
         let builtInKey = storedBuiltInKey
         let unpairedKeys = (try? pairings.builtInRecord())?.unpaired.sorted() ?? []
-        let devices = pairings.devices().filter { builtInKey == nil || $0.id != builtIn?.id }
+        let listedDevices = pairings.devices()
+        let removed = removals()
+        let cacheKey = SharedPairingsKey(
+            devices: listedDevices,
+            removed: removed,
+            builtInKey: builtInKey,
+            unpairedKeys: unpairedKeys
+        )
+        if let cached = cachedSharedPairings, cached.key == cacheKey { return cached.value }
+        let devices = listedDevices.filter { builtInKey == nil || $0.id != builtIn?.id }
             .compactMap { device in
                 pairings.key(for: device.id).map { key in
                     HubPairings.Device(
@@ -907,11 +969,13 @@ actor MobileService: MobileBackend {
                 }
             }
             .sorted { $0.id < $1.id }
-        return HubPairings(
+        let result = HubPairings(
             devices: devices,
-            removed: removals(),
+            removed: removed,
             unpairedKeys: unpairedKeys.isEmpty ? nil : unpairedKeys
         )
+        cachedSharedPairings = (cacheKey, result)
+        return result
     }
 
     /// The fingerprint of the built-in key while the built-in device still uses it. `nil` once a phone scanned a
@@ -928,6 +992,7 @@ actor MobileService: MobileBackend {
             guard !record.unpaired.isSuperset(of: keys) else { return }
             record.unpaired.formUnion(keys)
             try pairings.saveBuiltInRecord(record)
+            cachedSharedPairings = nil
         } catch {
             log.error("Couldn't record an unpaired built-in key: \(error.localizedDescription, privacy: .public)")
         }
@@ -985,6 +1050,7 @@ actor MobileService: MobileBackend {
                     MobileDevice(id: device.id, name: device.name, pairedAt: device.pairedAt),
                     key: SymmetricKey(data: device.key)
                 )
+                cachedSharedPairings = nil
                 changed = true
                 log.notice("Took the pairing of \(device.name, privacy: .public) from another Mac")
             } catch {
@@ -1088,6 +1154,7 @@ actor MobileService: MobileBackend {
             }
             let device = MobileDevice(id: hello.device, name: hello.name, pairedAt: Date())
             try pairings.save(device, key: deviceKey)
+            cachedSharedPairings = nil
             await endPairing()
             log.notice("Paired \(hello.name, privacy: .public)")
             let welcome = makeWelcome(
@@ -1126,6 +1193,7 @@ actor MobileService: MobileBackend {
             let restored = MobileDevice(id: hello.device, name: hello.name, pairedAt: Date())
             do {
                 try pairings.save(restored, key: key)
+                cachedSharedPairings = nil
                 device = restored
                 log.notice("Restored the pairing of \(hello.name, privacy: .public) from its key in the Keychain")
             } catch {
@@ -1228,6 +1296,12 @@ actor MobileService: MobileBackend {
     }
 
     private func acceptLoopbackWebSocket(_ connection: NWConnection) async {
+        guard activeLoopbackWebSockets < Self.maxLoopbackWebSocketConnections else {
+            connection.cancel()
+            return
+        }
+        activeLoopbackWebSockets += 1
+        defer { activeLoopbackWebSockets -= 1 }
         let stream = MobileNWByteStream(connection: connection)
         do {
             try await stream.open(timeout: .seconds(15))
@@ -1585,6 +1659,13 @@ actor MobileService: MobileBackend {
         guard let text = try? await link.call(MobileTools.statusTool, [:]),
             let status = try? JSONDecoder().decode(Value.self, from: Data(text.utf8))
         else { return nil }
+        if let highestBySource = status.objectValue?["activity_highest"]?.objectValue,
+            let store = try? openActivityStore()
+        {
+            let source = await store.source
+            let phoneHighest = Int64(highestBySource[source]?.intValue ?? 0)
+            await store.reconcileAcknowledgement(phoneHighest, for: link.device.id)
+        }
         guard self.link === link else {
             // Only a stamped toggle counts: the status in the cache is another device's.
             recordPhonePreferences(from: status, previous: nil)
@@ -1652,12 +1733,17 @@ actor MobileService: MobileBackend {
     private func syncLoop(_ link: any MobilePeerLink) async {
         // pushConfiguration reads fresh phone status first, so calling it here covers both.
         await pushConfiguration(to: link)
+        var idleDelay = pollInterval
+        let backsOff = pollInterval >= .seconds(10)
         while !Task.isCancelled, isLive(link) {
             // Activity first: it is small, and a long drain of queued batches
             // must not keep the phone's history empty if the connection is short.
-            await syncActivity(link)
-            await drain(link)
-            try? await Task.sleep(for: pollInterval)
+            let sentActivity = await syncActivity(link)
+            let drainedBatches = await drain(link)
+            if backsOff {
+                idleDelay = (sentActivity || drainedBatches) ? pollInterval : min(idleDelay * 2, .seconds(60))
+            }
+            try? await Task.sleep(for: idleDelay)
         }
     }
 
@@ -1739,23 +1825,26 @@ actor MobileService: MobileBackend {
     }
 
     /// Pushes unsent activity events to `link` and records the phone's acknowledgement.
-    func syncActivity(_ link: any MobilePeerLink) async {
-        guard currentState.features.activityHistory else { return }
+    /// Returns whether any events were acknowledged during this pass.
+    @discardableResult
+    func syncActivity(_ link: any MobilePeerLink) async -> Bool {
+        guard defaults.object(forKey: Self.activityHistoryKey) as? Bool ?? true else { return false }
         // Open the store from disk: after a relaunch it holds events that no phone has received yet.
         let store: MobileActivityStore
         do {
             store = try openActivityStore()
         } catch {
             log.error("Couldn't open the mobile activity store: \(error.localizedDescription, privacy: .private)")
-            return
+            return false
         }
         let device = link.device.id
         guard syncingActivity.insert(device).inserted else {
             needsActivitySync.insert(device)
-            return
+            return false
         }
         defer { syncingActivity.remove(device) }
 
+        var sentAny = false
         var activeLink: (any MobilePeerLink)? = link
         repeat {
             needsActivitySync.remove(device)
@@ -1777,29 +1866,39 @@ actor MobileService: MobileBackend {
                     // A phone paired with two Macs can answer with the other one's higher number.
                     let sent = pending.last?.sequence ?? 0
                     let acked = response.ackedSequence > 0 ? min(response.ackedSequence, sent) : sent
-                    guard acked > previousAcked else { return }
+                    guard acked > previousAcked else { return sentAny }
                     await store.acknowledge(acked, for: current.device.id)
+                    sentAny = true
                 } catch is MobileLinkLost {
                     detach(current)
                     break
                 } catch {
-                    log.debug("Activity sync skipped or failed: \(error.localizedDescription, privacy: .public)")
-                    return
+                    let message = error.localizedDescription
+                    if message.contains("Unknown tool") {
+                        log.debug("Activity sync skipped on older device: \(message, privacy: .public)")
+                    } else {
+                        log.warning("Activity sync failed: \(message, privacy: .public)")
+                    }
+                    return sentAny
                 }
             }
             activeLink = liveLink(to: device)
         } while needsActivitySync.contains(device) && activeLink != nil
+        return sentAny
     }
 
     /// Pulls queued batches from the phone, applies each to the cache,
     /// and acknowledges it so that the phone can drop it.
-    private func drain(_ link: any MobilePeerLink) async {
+    /// Returns whether any batch was pulled during this pass.
+    @discardableResult
+    private func drain(_ link: any MobilePeerLink) async -> Bool {
         let device = link.device.id
         guard draining.insert(device).inserted else {
             needsDrain.insert(device)
-            return
+            return false
         }
         defer { draining.remove(device) }
+        var drainedAny = false
         var activeLink: (any MobilePeerLink)? = link
         repeat {
             needsDrain.remove(device)
@@ -1820,6 +1919,7 @@ actor MobileService: MobileBackend {
                         continue
                     }
                     _ = try await current.call(MobileLink.ackTool, ["sequence": .int(Int(batch.sequence))])
+                    drainedAny = true
                     guard batch.hasMore else { break }
                 }
             } catch is MobileLinkLost {
@@ -1835,6 +1935,7 @@ actor MobileService: MobileBackend {
             }
             activeLink = liveLink(to: device)
         } while needsDrain.contains(device) && activeLink != nil
+        return drainedAny
     }
 
     // MARK: - Approvals
@@ -1879,7 +1980,7 @@ actor MobileService: MobileBackend {
         guard let definition = MobileTools.all(backend: self).first(where: { $0.name == tool }) else {
             throw MobileError("Unknown mobile tool: \(tool)")
         }
-        try ToolInput.validate(input, schema: definition.inputSchema)
+        try ToolInputValidator.validate(input, schema: definition.inputSchema)
         if tool == "alarms_create" { try MobileTools.checkAlarmSchedule(input) }
         if listener == nil, advertise { try? await start() }
         if tool == MobileTools.statusTool { return try await status() }
@@ -2105,7 +2206,7 @@ actor MobileService: MobileBackend {
     /// to the same device if it reconnects in time; any other write is reported as possibly
     /// completed, because the phone may have made the change before the connection went.
     private func sendRouted(_ matched: Tool, _ input: [String: Value]) async throws -> Value {
-        try ToolInput.validate(input, schema: matched.inputSchema)
+        try ToolInputValidator.validate(input, schema: matched.inputSchema)
         guard let domain = MobileTools.domain(of: matched.name) else {
             throw MobileError("Unknown mobile tool: \(matched.name)")
         }

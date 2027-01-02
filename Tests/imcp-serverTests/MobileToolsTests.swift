@@ -241,7 +241,7 @@ final class MobileToolsTests: XCTestCase {
 
     private func validate(_ name: String, _ input: [String: Value]) throws {
         let tool = try XCTUnwrap(MobileTools.all(backend: backend).first { $0.name == name })
-        try ToolInput.validate(input, schema: tool.inputSchema)
+        try ToolInputValidator.validate(input, schema: tool.inputSchema)
         if name == "alarms_create" { try MobileTools.checkAlarmSchedule(input) }
     }
 }

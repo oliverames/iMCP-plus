@@ -11,7 +11,7 @@ struct ToolInputError: ClientReadableError, CustomStringConvertible {
 
 /// Validates the schema features used by tools that forward to another process,
 /// such as Home and the iOS app, before the call reaches that process.
-enum ToolInput {
+enum ToolInputValidator {
     static func validate(_ input: [String: Value], schema: JSONSchema) throws {
         try validate(.object(input), schema: Value(encoding: schema), path: "arguments")
     }

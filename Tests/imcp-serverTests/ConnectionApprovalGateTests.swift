@@ -1,5 +1,7 @@
 import Foundation
 import MCP
+import MapKit
+import MusicKit
 import XCTest
 
 /// Tests that no request reaches a tool handler
@@ -165,21 +167,22 @@ final class ConnectionApprovalGateTests: XCTestCase {
         let gate = ConnectionApprovalGate()
         let calls = Counter()
         let server = MCP.Server(name: "test", version: "1.0")
-        await server.setApprovedHandler(for: CallTool.self, gate: gate) { _, _ in
+        let client = ToolCallClient(name: "test", isVerified: false)
+        await server.withToolCallHandler(gate: gate, connectionID: UUID(), client: client, calls: .init()) { _ in
             await calls.increment()
             return CallTool.Result(content: [])
         }
         try await server.start(transport: serverTransport)
-        let client = try await RawClient(transport: clientTransport)
+        let rawClient = try await RawClient(transport: clientTransport)
 
-        try await client.send(id: "call", method: CallTool.name, params: ["name": "probe"])
-        try await client.assertError(id: "call", code: MCPError.invalidRequest(nil).code.rawValue)
+        try await rawClient.send(id: "call", method: CallTool.name, params: ["name": "probe"])
+        try await rawClient.assertError(id: "call", code: MCPError.invalidRequest(nil).code.rawValue)
         let callsBeforeApproval = await calls.value
         XCTAssertEqual(callsBeforeApproval, 0)
 
         try await gate.approve { true }
-        try await client.send(id: "call-approved", method: CallTool.name, params: ["name": "probe"])
-        try await client.assertResult(id: "call-approved")
+        try await rawClient.send(id: "call-approved", method: CallTool.name, params: ["name": "probe"])
+        try await rawClient.assertResult(id: "call-approved")
 
         let count = await calls.value
         XCTAssertEqual(count, 1)
@@ -188,8 +191,9 @@ final class ConnectionApprovalGateTests: XCTestCase {
     }
 
     /// The tool call handler names the client that the approval admitted:
-    /// the signing identifier for a verified signature, whatever name the client reports,
-    /// and otherwise the reported name, marked as not verified.
+    /// the signing identifier for a verified signature or the stored name for a credential,
+    /// whatever name the client reports, and otherwise the reported name.
+    /// Only a signing identifier is marked as verified.
     /// The log gets the client's name, not its title.
     func testToolCallsGetTheClientThatTheApprovalAdmitted() async throws {
         let cases: [(ClientAdmission, expected: String)] = [
@@ -199,6 +203,7 @@ final class ConnectionApprovalGateTests: XCTestCase {
                 ),
                 "com.anthropic.claude-code|true"
             ),
+            (ClientAdmission(verifiedSignature: nil, credentialName: "Claude Desktop"), "Claude Desktop|false"),
             (ClientAdmission(verifiedSignature: nil), "Claude Code|false"),
         ]
         for (admission, expected) in cases {
@@ -212,13 +217,16 @@ final class ConnectionApprovalGateTests: XCTestCase {
                 admit: { clientInfo in admission.toolCallClient(for: clientInfo) },
                 registerHandlers: { client in
                     XCTAssertEqual(client.privateLogName, "claude-code")
-                    await server.setApprovedHandler(for: CallTool.self, gate: gate) { _, _ in
-                        await ToolCallContext.withCall(connectionID: connectionID, client: client) {
-                            let name = ToolCallContext.clientName ?? "nil"
-                            let text = "\(name)|\(ToolCallContext.clientNameIsVerified)"
-                            XCTAssertEqual(ToolCallContext.connectionID, connectionID)
-                            return CallTool.Result(content: [.text(text)])
-                        }
+                    await server.withToolCallHandler(
+                        gate: gate,
+                        connectionID: connectionID,
+                        client: client,
+                        calls: .init()
+                    ) { _ in
+                        let name = ToolCallContext.clientName ?? "nil"
+                        let text = "\(name)|\(ToolCallContext.clientNameIsVerified)"
+                        XCTAssertEqual(ToolCallContext.connectionID, connectionID)
+                        return CallTool.Result(content: [.text(text)])
                     }
                 }
             )
@@ -459,6 +467,44 @@ final class ToolErrorResultTests: XCTestCase {
         }
     }
 
+    /// MapKit's own text isn't used, because it can name a place from the request.
+    func testAMapKitErrorSaysWhatHappenedWithoutItsOwnText() async throws {
+        let codes: [(MKError.Code, String)] = [
+            (.unknown, "Apple Maps couldn't complete the request."),
+            (.serverFailure, "Apple Maps couldn't be reached or failed. Check the internet connection and try again."),
+            (.loadingThrottled, "Apple Maps got too many requests. Wait a minute and try again."),
+            (.placemarkNotFound, "Apple Maps found no such place."),
+            (.directionsNotFound, "Apple Maps found no route between these places."),
+            (.decodingFailed, "Apple Maps sent an answer that couldn't be read."),
+        ]
+        for (code, expected) in codes {
+            let error = NSError(
+                domain: MKErrorDomain,
+                code: Int(code.rawValue),
+                userInfo: [
+                    NSLocalizedDescriptionKey: "No route to 1 Example Street",
+                    NSLocalizedFailureReasonErrorKey: "1 Example Street",
+                ]
+            )
+            let described = try await text(for: error)
+            XCTAssertEqual(described, "Error: \(expected) (MKErrorDomain \(code.rawValue))")
+        }
+    }
+
+    /// These MusicKit errors are plain cases, so their texts can't hold anything from the request.
+    func testAMusicKitErrorKeepsItsText() async throws {
+        for error in [
+            MusicTokenRequestError.userNotSignedIn, .permissionDenied, .privacyAcknowledgementRequired,
+        ] {
+            let description = try XCTUnwrap(error.errorDescription)
+            let described = try await text(for: error)
+            XCTAssertTrue(described.hasPrefix("Error: \(description)"), described)
+            XCTAssertFalse(described.contains("The operation failed"), described)
+        }
+        let subscription = try await text(for: MusicSubscription.Error.permissionDenied)
+        XCTAssertFalse(subscription.contains("The operation failed"), subscription)
+    }
+
     func testAnErrorWithoutAMessageIsDescribedByItsDomainAndCode() async throws {
         enum Plain: Error, CustomNSError {
             case failed(String)
@@ -516,6 +562,168 @@ final class ToolErrorResultTests: XCTestCase {
         XCTAssertFalse(client.receivedResponse(to: "call"), "The cancelled call got a response")
 
         await server.stop()
+    }
+}
+
+/// Tests that the end of a connection cancels the tool calls that it runs.
+///
+/// The server and its transport are connected to `ConnectionToolCalls`
+/// as `MCPConnectionManager` in `ServerController` connects them.
+final class ClosedConnectionTests: XCTestCase {
+    /// A confirmation window that a person can answer.
+    @MainActor
+    private final class Window: OutboundConfirming {
+        nonisolated let gate = OutboundConfirmation.Gate()
+        var answer: (@MainActor (OutboundConfirmationAnswer) -> Void)?
+        var onShow: () -> Void = {}
+        var onClose: () -> Void = {}
+
+        nonisolated func confirm(_ request: OutboundConfirmationRequest) async -> OutboundConfirmationAnswer {
+            await OutboundConfirmation.ask(gate: gate) { answer in
+                self.answer = answer
+                self.onShow()
+                return { self.onClose() }
+            }
+        }
+    }
+
+    private struct Session {
+        let server: MCP.Server
+        let calls: ConnectionToolCalls
+        let client: RawClient
+        /// The client's end of the socket. Closing its transport is what the app sees when a client exits.
+        let clientTransport: SocketTransport
+    }
+
+    private func session(
+        handler: @escaping @Sendable (CallTool.Parameters) async throws -> CallTool.Result
+    ) async throws -> Session {
+        var descriptors: [Int32] = [0, 0]
+        guard socketpair(AF_UNIX, SOCK_STREAM, 0, &descriptors) == 0 else {
+            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+        }
+        let calls = ConnectionToolCalls()
+        let gate = ConnectionApprovalGate()
+        try await gate.approve { true }
+        let server = MCP.Server(name: "test", version: "1.0")
+        await server.withToolCallHandler(
+            gate: gate,
+            connectionID: UUID(),
+            client: ToolCallClient(name: "test", isVerified: false),
+            calls: calls,
+            handler: handler
+        )
+        try await server.start(transport: SocketTransport(descriptor: descriptors[0], onEnd: { calls.close() }))
+        let clientTransport = SocketTransport(descriptor: descriptors[1])
+        let client = try await RawClient(transport: clientTransport)
+        return Session(server: server, calls: calls, client: client, clientTransport: clientTransport)
+    }
+
+    /// Calls a tool that asks for confirmation, ends the connection with `end` while the window is open,
+    /// and then clicks the window's button.
+    @MainActor
+    private func assertWindowCloses(
+        request: (RawClient) async throws -> Void = {
+            try await $0.send(id: "call", method: CallTool.name, params: ["name": "probe"])
+        },
+        whenConnectionEndsBy end: (Session) async -> Void,
+        line: UInt = #line
+    ) async throws {
+        let window = Window()
+        let shown = expectation(description: "The window opens")
+        let closed = expectation(description: "The window closes")
+        let ended = expectation(description: "The call ends")
+        window.onShow = { shown.fulfill() }
+        window.onClose = { closed.fulfill() }
+        let actions = Counter()
+        let session = try await session { _ in
+            defer { ended.fulfill() }
+            let result = try await CallTool.Result.forToolCall(named: "probe", connectionID: UUID()) {
+                try await window.approve(.init(action: "Probe", clientName: nil, details: [])) {
+                    await actions.increment()
+                    return .null
+                }
+            }
+            return try XCTUnwrap(result)
+        }
+        try await request(session.client)
+        await fulfillment(of: [shown], timeout: 10)
+
+        await end(session)
+        let closing = await XCTWaiter().fulfillment(of: [closed, ended], timeout: 10)
+        XCTAssertEqual(closing, .completed, "The window stayed open", line: line)
+        window.answer?(.approved)
+        for _ in 0 ..< 100 { await Task.yield() }
+
+        let count = await actions.value
+        XCTAssertEqual(count, 0, "The action ran after the connection ended", line: line)
+        XCTAssertFalse(window.gate.isOpen, "The next confirmation would be refused", line: line)
+        await session.server.stop()
+    }
+
+    func testAConfirmationClosesWhenTheClientCloses() async throws {
+        try await assertWindowCloses { await $0.clientTransport.disconnect() }
+    }
+
+    /// The app also closes a connection itself, for example when its client is removed in Settings.
+    func testAConfirmationClosesWhenTheAppClosesTheConnection() async throws {
+        try await assertWindowCloses {
+            $0.calls.close()
+            await $0.server.stop()
+        }
+    }
+
+    /// The SDK's message loop waits for a batch, so it doesn't see the end of the connection meanwhile.
+    func testAConfirmationOfABatchClosesWhenTheClientCloses() async throws {
+        try await assertWindowCloses(
+            request: {
+                try await $0.sendBatch([(id: "call", method: CallTool.name, params: ["name": "probe"])])
+            },
+            whenConnectionEndsBy: { await $0.clientTransport.disconnect() }
+        )
+    }
+
+    /// A call can arrive just before its connection closes.
+    func testACallDoesNotStartAfterItsConnectionClosed() async throws {
+        let calls = ConnectionToolCalls()
+        calls.close()
+        do {
+            _ = try await calls.run {
+                XCTFail("The call ran")
+                return CallTool.Result(content: [])
+            }
+            XCTFail("The call got a result")
+        } catch is CancellationError {}
+    }
+
+    func testACancelledCallDoesNotStartItsTool() async throws {
+        let call = Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            return try await CallTool.Result.forToolCall(named: "probe", connectionID: UUID()) {
+                XCTFail("The tool ran")
+                return .null
+            }
+        }
+        do {
+            _ = try await call.value
+            XCTFail("The call got a result")
+        } catch is CancellationError {}
+    }
+
+    /// `notifications/cancelled` cancels the SDK's task, which must reach the task of the call.
+    func testCancellingTheCallerCancelsTheCall() async throws {
+        let calls = ConnectionToolCalls()
+        let caller = Task {
+            try await calls.run {
+                try await Task.sleep(for: .seconds(60))
+                return CallTool.Result(content: [])
+            }
+        }
+        caller.cancel()
+        do {
+            _ = try await caller.value
+            XCTFail("The call got a result")
+        } catch is CancellationError {}
     }
 }
 
@@ -653,6 +861,13 @@ final class RawClient {
     }
 
     func disconnect() async { await transport.disconnect() }
+
+    func sendBatch(_ requests: [(id: String, method: String, params: [String: Any])]) async throws {
+        let batch = requests.map { request -> [String: Any] in
+            ["jsonrpc": "2.0", "id": request.id, "method": request.method, "params": request.params]
+        }
+        try await transport.send(JSONSerialization.data(withJSONObject: batch))
+    }
 
     func notify(method: String, params: [String: Any] = [:]) async throws {
         let notification: [String: Any] = ["jsonrpc": "2.0", "method": method, "params": params]

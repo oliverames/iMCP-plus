@@ -2,6 +2,7 @@ import CryptoKit
 import Foundation
 import MCP
 import OSLog
+import os
 
 private let log = Logger.server
 
@@ -215,13 +216,25 @@ struct RemoteSessionRecords: @unchecked Sendable {
     static let maximumCount = 256
     static let maximumInitializeSize = 16_384
     var defaults: UserDefaults = .standard
+    private let cache = OSAllocatedUnfairLock<(raw: Data, records: [String: Record])?>(initialState: nil)
 
     private var all: [String: Record] {
-        defaults.data(forKey: Self.key).flatMap { try? JSONDecoder().decode([String: Record].self, from: $0) } ?? [:]
+        guard let raw = defaults.data(forKey: Self.key) else {
+            cache.withLock { $0 = nil }
+            return [:]
+        }
+        if let hit = cache.withLock({ $0?.raw == raw ? $0?.records : nil }) {
+            return hit
+        }
+        let decoded = (try? JSONDecoder().decode([String: Record].self, from: raw)) ?? [:]
+        cache.withLock { $0 = (raw, decoded) }
+        return decoded
     }
 
     private func save(_ records: [String: Record]) {
-        defaults.set(try? JSONEncoder().encode(records), forKey: Self.key)
+        guard let raw = try? JSONEncoder().encode(records) else { return }
+        defaults.set(raw, forKey: Self.key)
+        cache.withLock { $0 = (raw, records) }
     }
 
     func record(_ id: String) -> Record? { all[id] }
@@ -340,6 +353,7 @@ actor RemoteAccessServer {
         let deviceID: String?
         let transport: StatefulHTTPServerTransport
         let server: MCP.Server
+        let calls: ConnectionToolCalls
         var lastActivity: Date
         var openStreams: Int
         /// Requests received and not yet answered.
@@ -354,6 +368,7 @@ actor RemoteAccessServer {
     private struct StatelessServer {
         let transport: StatelessHTTPServerTransport
         let server: MCP.Server
+        let calls: ConnectionToolCalls
         var lastActivity: Date
     }
 
@@ -368,7 +383,7 @@ actor RemoteAccessServer {
     private let tokenStore: AccessTokenStore
     private let stateDirectory: URL
     private let makeNode: @Sendable (TailnetNodeConfiguration) async throws -> any TailnetNode
-    private let makeSessionServer: @Sendable (UUID) async -> MCP.Server?
+    private let makeSessionServer: @Sendable (UUID, ConnectionToolCalls) async -> MCP.Server?
     /// A digest of the tool list a token or grant is offered now, or `nil` when it can't be told.
     private let toolListDigest: (@Sendable (UUID) async -> String?)?
     /// Where the digest of the list each token last fetched is kept. A grant keeps its own, which the Macs share.
@@ -496,11 +511,43 @@ actor RemoteAccessServer {
         },
         oauth: OAuthAuthority = .shared
     ) {
+        self.init(
+            tokenStore: tokenStore,
+            stateDirectory: stateDirectory,
+            makeNode: makeNode,
+            makeSessionServerWithCalls: { tokenID, _ in await makeSessionServer(tokenID) },
+            toolListDigest: toolListDigest,
+            toolListDefaults: toolListDefaults,
+            sessionRecords: sessionRecords,
+            peerLifetime: peerLifetime,
+            idleSessionTimeout: idleSessionTimeout,
+            lateAnswerDelay: lateAnswerDelay,
+            makeLocalListener: makeLocalListener,
+            oauth: oauth
+        )
+    }
+
+    init(
+        tokenStore: AccessTokenStore,
+        stateDirectory: URL,
+        makeNode: @escaping @Sendable (TailnetNodeConfiguration) async throws -> any TailnetNode,
+        makeSessionServerWithCalls: @escaping @Sendable (UUID, ConnectionToolCalls) async -> MCP.Server?,
+        toolListDigest: (@Sendable (UUID) async -> String?)? = nil,
+        toolListDefaults: UserDefaults = .standard,
+        sessionRecords: RemoteSessionRecords? = RemoteSessionRecords(),
+        peerLifetime: TimeInterval = 60,
+        idleSessionTimeout: TimeInterval = RemoteAccessServer.sessionIdleTimeout,
+        lateAnswerDelay: Duration = .seconds(20),
+        makeLocalListener: @escaping @Sendable (PublicRoute) async throws -> any LocalForwardListener = { _ in
+            try await LoopbackListener.start()
+        },
+        oauth: OAuthAuthority = .shared
+    ) {
         self.oauthEndpoints = OAuthEndpoints(authority: oauth)
         self.tokenStore = tokenStore
         self.stateDirectory = stateDirectory
         self.makeNode = makeNode
-        self.makeSessionServer = makeSessionServer
+        self.makeSessionServer = makeSessionServerWithCalls
         self.toolListDigest = toolListDigest
         self.toolListDefaults = toolListDefaults
         self.sessionRecords = sessionRecords
@@ -1807,7 +1854,9 @@ actor RemoteAccessServer {
                 ?? Task { await startStatelessServer(key, caller: caller, peer: peer) }
             startingStatelessServers[key] = starting
             let failure = await starting.value
-            startingStatelessServers[key] = nil
+            if startingStatelessServers[key] == starting {
+                startingStatelessServers[key] = nil
+            }
             if let failure { return failure }
             // Another device can have started it, and the token is that device's now.
             if let rejection = bindToken(of: caller, to: peer) { return rejection }
@@ -1904,9 +1953,11 @@ actor RemoteAccessServer {
     ) async -> MCP.HTTPResponse? {
         let epoch = self.epoch(for: peer)
         await closeIdleSessions()
-        guard epoch == self.epoch(for: peer), let server = await makeSessionServer(caller.id),
+        let calls = ConnectionToolCalls()
+        guard epoch == self.epoch(for: peer), let server = await makeSessionServer(caller.id, calls),
             epoch == self.epoch(for: peer)
         else {
+            calls.close()
             return Self.unavailableResponse
         }
         // The origin is checked before each request gets here.
@@ -1920,19 +1971,27 @@ actor RemoteAccessServer {
         do {
             try await server.start(transport: Self.identified(transport, host: key.host))
         } catch {
+            calls.close()
             log.error("Couldn't start a server for remote requests without a session: \(error)")
             return .error(statusCode: 500, .internalError("Internal error: The server couldn't start."))
         }
         // The token could be deleted or its access could end while the server started.
         guard epoch == self.epoch(for: peer), isCurrent(caller) else {
+            calls.close()
             await server.stop()
             return Self.unavailableResponse
         }
         if let rejection = bindToken(of: caller, to: peer) {
+            calls.close()
             await server.stop()
             return rejection
         }
-        statelessServers[key] = StatelessServer(transport: transport, server: server, lastActivity: Date())
+        statelessServers[key] = StatelessServer(
+            transport: transport,
+            server: server,
+            calls: calls,
+            lastActivity: Date()
+        )
         tokenUsageHandler?()
         announceStart(caller: caller, peer: peer)
         return nil
@@ -2047,7 +2106,9 @@ actor RemoteAccessServer {
         }
         restoringSessions[sessionID] = restoring
         await restoring.value
-        restoringSessions[sessionID] = nil
+        if restoringSessions[sessionID] == restoring {
+            restoringSessions[sessionID] = nil
+        }
         if record == nil, sessions[sessionID]?.tokenID == caller.id {
             sessionRecords?.remember(
                 .init(tokenID: caller.id, deviceID: peer?.stableID, initialize: body, startedAt: Date()),
@@ -2107,9 +2168,11 @@ actor RemoteAccessServer {
                 return .error(statusCode: 503, .internalError("Service Unavailable: Too many sessions."))
             }
         }
-        guard epoch == self.epoch(for: peer), let server = await makeSessionServer(caller.id),
+        let calls = ConnectionToolCalls()
+        guard epoch == self.epoch(for: peer), let server = await makeSessionServer(caller.id, calls),
             epoch == self.epoch(for: peer)
         else {
+            calls.close()
             return Self.unavailableResponse
         }
 
@@ -2130,25 +2193,30 @@ actor RemoteAccessServer {
                 transport: Self.identified(transport, host: peer == nil ? Self.publicHost(of: request) : nil)
             )
         } catch {
+            calls.close()
             log.error("Couldn't start a remote session: \(error)")
             return .error(statusCode: 500, .internalError("Internal error: The session couldn't start."))
         }
         guard epoch == self.epoch(for: peer) else {
+            calls.close()
             await server.stop()
             return Self.unavailableResponse
         }
 
         let response = await transport.handleRequest(request)
         guard epoch == self.epoch(for: peer) else {
+            calls.close()
             await transport.disconnect()
             await server.stop()
             return Self.unavailableResponse
         }
         guard let sessionID = response.headers[HTTPHeaderName.sessionID] else {
+            calls.close()
             await server.stop()
             return response
         }
         if let rejection = bindToken(of: caller, to: peer) {
+            calls.close()
             await server.stop()
             return rejection
         }
@@ -2159,6 +2227,7 @@ actor RemoteAccessServer {
             deviceID: peer?.stableID,
             transport: transport,
             server: server,
+            calls: calls,
             lastActivity: Date(),
             openStreams: openStreams,
             isRestored: restoredID != nil
@@ -2208,15 +2277,16 @@ actor RemoteAccessServer {
         sessionID: String
     ) -> AsyncThrowingStream<Data, any Error> {
         let (result, continuation) = AsyncThrowingStream<Data, any Error>.makeStream()
-        Task {
+        let task = Task {
+            defer { self.callAnswered(sessionID: sessionID) }
             do {
                 for try await chunk in stream { continuation.yield(chunk) }
                 continuation.finish()
             } catch {
                 continuation.finish(throwing: error)
             }
-            self.callAnswered(sessionID: sessionID)
         }
+        continuation.onTermination = { _ in task.cancel() }
         return result
     }
 
@@ -2239,7 +2309,7 @@ actor RemoteAccessServer {
         // session silent past the timeout is closed whether or not its stream still reports
         // open; the client starts a new session on its next request.
         let cutoff = Date().addingTimeInterval(-idleSessionTimeout)
-        await closeSessions { $0.lastActivity < cutoff }
+        await closeSessions { $0.lastActivity < cutoff && $0.pendingCalls == 0 }
         await closeStatelessServers { $1.lastActivity < cutoff }
     }
 
@@ -2270,6 +2340,7 @@ actor RemoteAccessServer {
             sessions.removeValue(forKey: id)
         }
         for (_, session) in closing {
+            session.calls.close()
             await session.transport.disconnect()
             await session.server.stop()
         }
@@ -2284,6 +2355,7 @@ actor RemoteAccessServer {
             statelessServers.removeValue(forKey: key)
         }
         for running in closing.values {
+            running.calls.close()
             await running.transport.disconnect()
             await running.server.stop()
         }
@@ -2625,33 +2697,41 @@ final class HTTPServerConnection: @unchecked Sendable {
         var sentContinue = false
         // When the request's first byte arrived. Bytes left over from the last read count as arrived.
         var firstByte: ContinuousClock.Instant? = buffer.isEmpty ? nil : .now
+        var parsedHead: HTTPRequestParser.ParsedHead?
         while true {
-            let result = HTTPRequestParser.parse(buffer, limits: limits, allowsLargerBody: allowsLargerBody)
-            switch result {
-            case .request(_, let length):
+            if parsedHead == nil {
+                switch HTTPRequestParser.parseHead(buffer, limits: limits, allowsLargerBody: allowsLargerBody) {
+                case .head(let head):
+                    parsedHead = head
+                case .failure(let status, let reason):
+                    return .failure(status: status, reason: reason)
+                case .incomplete:
+                    break
+                }
+            }
+            if let head = parsedHead, buffer.count >= head.totalLength {
+                let message = head.complete(from: buffer)
+                let length = head.totalLength
                 buffer =
                     buffer.count > length ? buffer.subdata(in: buffer.startIndex + length ..< buffer.endIndex) : Data()
-                return result
-            case .failure:
-                return result
-            case .incomplete(let expectsContinue):
-                if expectsContinue, !sentContinue {
-                    sentContinue = true
-                    guard await send(HTTPResponseEncoder.continueResponse) else { return nil }
-                }
-                var timeout = idleTimeout
-                // A client that connects and sends nothing doesn't hold the slot for the whole idle time.
-                if servedRequests == 0, firstByte == nil, let firstRequestTimeout { timeout = firstRequestTimeout }
-                if let requestDeadline, let firstByte {
-                    let remaining = requestDeadline - (.now - firstByte)
-                    // The request took too long. Close the connection.
-                    guard remaining > .zero else { return nil }
-                    timeout = min(timeout, remaining)
-                }
-                guard let data = await receive(timeout: timeout) else { return nil }
-                firstByte = firstByte ?? .now
-                buffer.append(data)
+                return .request(message, length: length)
             }
+            if let head = parsedHead, head.expectsContinue, !sentContinue {
+                sentContinue = true
+                guard await send(HTTPResponseEncoder.continueResponse) else { return nil }
+            }
+            var timeout = idleTimeout
+            // A client that connects and sends nothing doesn't hold the slot for the whole idle time.
+            if servedRequests == 0, firstByte == nil, let firstRequestTimeout { timeout = firstRequestTimeout }
+            if let requestDeadline, let firstByte {
+                let remaining = requestDeadline - (.now - firstByte)
+                // The request took too long. Close the connection.
+                guard remaining > .zero else { return nil }
+                timeout = min(timeout, remaining)
+            }
+            guard let data = await receive(timeout: timeout) else { return nil }
+            firstByte = firstByte ?? .now
+            buffer.append(data)
         }
     }
 

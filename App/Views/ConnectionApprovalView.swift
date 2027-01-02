@@ -61,6 +61,10 @@ struct ConnectionApprovalView: View {
                     .accessibilityValue("Team \(client.signature.team)")
                 }
 
+                if let code = request.loginCode {
+                    LoginCodeView(code: code)
+                }
+
                 ForEach(notes, id: \.self) { note in
                     Text(note)
                         .font(.callout)
@@ -76,17 +80,20 @@ struct ConnectionApprovalView: View {
                     .accessibilityLabel("Pairing code \(code)")
             }
 
-            VStack(spacing: 4) {
-                if request.canAlwaysAllow {
-                    Toggle(request.alwaysAllowLabel, isOn: $alwaysAllow)
-                        .toggleStyle(.checkbox)
-                }
-                if let note = request.alwaysAllowNote {
-                    Text(note)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .multilineTextAlignment(.center)
-                        .fixedSize(horizontal: false, vertical: true)
+            // A login always trusts the command-line client, so it has no checkbox.
+            if !request.isLogin {
+                VStack(spacing: 4) {
+                    if request.canAlwaysAllow {
+                        Toggle(request.alwaysAllowLabel, isOn: $alwaysAllow)
+                            .toggleStyle(.checkbox)
+                    }
+                    if let note = request.alwaysAllowNote {
+                        Text(note)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .multilineTextAlignment(.center)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                 }
             }
 
@@ -148,6 +155,24 @@ extension View {
         } else {
             base.buttonStyle(.bordered)
         }
+    }
+}
+
+/// The code of a login, which the terminal shows too.
+private struct LoginCodeView: View {
+    let code: LoginCode
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text("Login code")
+                .foregroundStyle(.secondary)
+            Text(code.text)
+                .font(.system(.largeTitle, design: .monospaced))
+                .fontWeight(.semibold)
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Login code")
+        .accessibilityValue(code.spokenText)
     }
 }
 

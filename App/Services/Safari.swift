@@ -562,7 +562,7 @@ final class SafariService: NSObject, Service {
                     if let type = device.typeIdentifier { value["type"] = .string(type) }
                     if device.isThisMac(computerName: computerName) { value["thisMac"] = true }
                     if let modified = device.lastModified {
-                        value["lastModified"] = .string(ISO8601DateFormatter().string(from: modified))
+                        value["lastModified"] = .string(modified.formatted(.iso8601))
                     }
                     return .object(value)
                 }
@@ -719,7 +719,7 @@ final class SafariService: NSObject, Service {
         ]
         if !bookmark.folders.isEmpty { value["folder"] = .string(bookmark.folderPath) }
         if let added = bookmark.addedDate {
-            value["dateCreated"] = .string(ISO8601DateFormatter().string(from: added))
+            value["dateCreated"] = .string(added.formatted(.iso8601))
         }
         return .object(value)
     }
@@ -728,7 +728,7 @@ final class SafariService: NSObject, Service {
         [
             "title": .string(item.title),
             "url": .string(item.url),
-            "lastVisited": .string(ISO8601DateFormatter().string(from: item.lastVisited)),
+            "lastVisited": .string(item.lastVisited.formatted(.iso8601)),
             "visitCount": .int(item.visitCount),
         ]
     }
@@ -738,7 +738,7 @@ final class SafariService: NSObject, Service {
         [
             "type": .string(kind),
             "file": .string(file),
-            "modifiedAt": modified.map { .string(ISO8601DateFormatter().string(from: $0)) } ?? .null,
+            "modifiedAt": modified.map { .string($0.formatted(.iso8601)) } ?? .null,
             "bookmarks": .int(count),
         ]
     }

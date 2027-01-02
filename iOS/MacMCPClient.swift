@@ -255,6 +255,7 @@ enum MacMCPClient: Sendable {
         timeout: Duration,
         _ request: @escaping @Sendable (MCP.Client) async throws -> T
     ) async throws -> T {
+        let deadline = ContinuousClock.now.advanced(by: timeout)
         switch try resolve() {
         case .http(let endpoint):
             do {
@@ -264,10 +265,12 @@ enum MacMCPClient: Sendable {
             } catch let error as MacClientError where PhoneCredentials.load() != nil {
                 switch error {
                 case .notReachable(let message), .timedOut(let message):
+                    let remaining = ContinuousClock.now.duration(to: deadline)
+                    guard remaining > .seconds(1) else { throw error }
                     MacCallLog.note("the Mac address failed (\(message)); trying the paired routes")
                     guard let credentials = PhoneCredentials.load() else { throw error }
-                    return try await bounded(timeout, what: "The Mac didn't answer in time.") {
-                        try await onLAN(credentials, timeout: timeout, request)
+                    return try await bounded(remaining, what: "The Mac didn't answer in time.") {
+                        try await onLAN(credentials, timeout: remaining, request)
                     }
                 default:
                     throw error
@@ -287,7 +290,7 @@ enum MacMCPClient: Sendable {
     ) async throws -> T {
         let client: MCP.Client
         do {
-            client = try await MacLANClient.connect(credentials: credentials)
+            client = try await MacLANClient.connect(credentials: credentials, timeout: min(timeout, .seconds(8)))
         } catch let error as MacClientError {
             throw error
         } catch is CancellationError {

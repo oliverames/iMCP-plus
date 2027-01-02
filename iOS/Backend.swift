@@ -227,8 +227,9 @@ actor PhoneBackend: MobileBackend {
 
     private func pull(cacheID: String) async throws -> Value {
         let outbox = try openOutbox()
+        let macID = await MainActor.run { PhoneConnection.shared.connectedMacID }
         let pull = try await BackgroundWork.attempt("Queue changes for the Mac") {
-            try await outbox.pull(cacheID: cacheID)
+            try await outbox.pull(cacheID: cacheID, macID: macID)
         }
         if pull.reset {
             log.notice("The Mac's cache changed; sending all data again")
@@ -239,7 +240,8 @@ actor PhoneBackend: MobileBackend {
 
     private func ack(_ sequence: Int64) async throws -> Value {
         let outbox = try openOutbox()
-        try await BackgroundWork.attempt("Acknowledge changes") { try await outbox.ack(sequence) }
+        let macID = await MainActor.run { PhoneConnection.shared.connectedMacID }
+        try await BackgroundWork.attempt("Acknowledge changes") { try await outbox.ack(sequence, macID: macID) }
         return ["ok": true]
     }
 
@@ -377,7 +379,10 @@ actor PhoneBackend: MobileBackend {
     }
 
     var pendingBatches: Int {
-        get async { (try? await openOutbox().pendingCount) ?? 0 }
+        get async {
+            let macID = await MainActor.run { PhoneConnection.shared.connectedMacID }
+            return (try? await openOutbox().pendingCount(for: macID)) ?? 0
+        }
     }
 
     // MARK: - Status
@@ -397,10 +402,12 @@ actor PhoneBackend: MobileBackend {
             }
             services[domain.rawValue] = .object(object)
         }
+        let activityHighest = await MainActor.run { PhoneActivityStore.shared.highestBySource }
         return .object([
             "app_version": .string(Bundle.main.shortVersionString ?? "unknown"),
             "queued_batches": .int(await pendingBatches),
             "services": .object(services),
+            "activity_highest": .object(activityHighest.mapValues { .int(Int($0)) }),
         ])
     }
 }

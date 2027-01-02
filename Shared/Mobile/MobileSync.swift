@@ -133,11 +133,11 @@ enum MobileCoding {
         return try encoder.encode(value)
     }
 
+    private static let isoFormatterStyle = Date.ISO8601FormatStyle(includingFractionalSeconds: true)
+
     /// An ISO 8601 timestamp with milliseconds.
     static func format(_ date: Date) -> String {
-        let formatter = ISO8601DateFormatter()
-        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        return formatter.string(from: date)
+        date.formatted(isoFormatterStyle)
     }
 }
 

@@ -461,9 +461,19 @@ final class TerminalServiceTests: XCTestCase {
 
         release.finish()
         let id = try XCTUnwrap(runs.first?.objectValue?["job_id"])
+        // A different client must not be able to read another client's terminal run by job_id.
+        do {
+            _ = try await ToolCallContext.$clientName.withValue(UUID().uuidString) {
+                try await jobs.callAsFunction(["job_id": id])
+            }
+            XCTFail("Another client must not read this run.")
+        } catch is TerminalError {}
         var job: [String: Value] = [:]
         for _ in 0 ..< 200 {
-            job = try await jobs.callAsFunction(["job_id": id]).objectValue ?? [:]
+            job =
+                try await ToolCallContext.$clientName.withValue(client) {
+                    try await jobs.callAsFunction(["job_id": id]).objectValue ?? [:]
+                }
             if job["status"] != "running" { break }
             try await Task.sleep(for: .milliseconds(10))
         }

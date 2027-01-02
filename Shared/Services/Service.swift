@@ -32,6 +32,9 @@ extension Service {
 
     var writesEnabledByDefault: Bool { true }
 
+    /// Whether this service's `tools` list can change at runtime (for example user-defined Terminal tools).
+    var hasDynamicTools: Bool { false }
+
     func call(
         tool name: String,
         with arguments: [String: Value],

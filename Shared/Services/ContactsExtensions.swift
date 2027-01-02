@@ -244,6 +244,9 @@ extension CNMutableContact {
         guard !names.isEmpty else {
             throw ArgumentError.invalid("\(path) must have at least one of \(accepted)")
         }
+        if addressFields.allSatisfy({ address[keyPath: $0.property].allSatisfy(\.isWhitespace) }) {
+            throw ArgumentError.invalid("\(path) is empty. To remove a label, send an empty object, {}.")
+        }
         return address
     }
 }

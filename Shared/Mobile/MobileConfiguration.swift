@@ -408,3 +408,12 @@ extension MobileRoute {
         self.init(kind: kind, label: label, host: nil, port: nil, url: nil)
     }
 }
+
+extension MobileWelcome {
+    /// The answering Mac's display name, whether it sent a full configuration or only its Bonjour name.
+    var macDisplayName: String? {
+        if let name = configuration?.macName, !name.isEmpty { return name }
+        guard let mac, !mac.isEmpty else { return nil }
+        return mac.hasPrefix("iMCP on ") ? String(mac.dropFirst("iMCP on ".count)) : mac
+    }
+}

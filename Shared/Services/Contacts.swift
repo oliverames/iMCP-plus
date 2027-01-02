@@ -108,6 +108,13 @@ final class ContactsService: Service {
         )
     }
 
+    /// The contacts that every one of `results` has, in the order of the first result.
+    static func contactsInEveryResult(_ results: [[CNContact]]) -> [CNContact] {
+        guard let first = results.first else { return [] }
+        let others = results.dropFirst().map { Set($0.map(\.identifier)) }
+        return first.filter { contact in others.allSatisfy { $0.contains(contact.identifier) } }
+    }
+
     var isActivated: Bool {
         get async {
             let status = CNContactStore.authorizationStatus(for: .contacts)
@@ -255,28 +262,13 @@ final class ContactsService: Service {
                 )
             }
 
-            let contacts = try await self.runContactStore { () -> [CNContact] in
-                if predicates.count == 1 {
-                    return try self.contactStore.unifiedContacts(
-                        matching: predicates[0],
-                        keysToFetch: contactKeys
-                    )
-                }
-                var intersection: [CNContact]?
-                for predicate in predicates {
-                    let matched = try self.contactStore.unifiedContacts(
-                        matching: predicate,
-                        keysToFetch: contactKeys
-                    )
-                    if let current = intersection {
-                        let ids = Set(matched.map(\.identifier))
-                        intersection = current.filter { ids.contains($0.identifier) }
-                    } else {
-                        intersection = matched
+            // Contacts doesn't support compound predicates, so search with each one.
+            let contacts = try await self.runContactStore {
+                Self.contactsInEveryResult(
+                    try predicates.map {
+                        try self.contactStore.unifiedContacts(matching: $0, keysToFetch: contactKeys)
                     }
-                    if intersection?.isEmpty == true { break }
-                }
-                return intersection ?? []
+                )
             }
 
             let limit = arguments["limit"]?.intValue.map { max($0, 1) } ?? Int.max

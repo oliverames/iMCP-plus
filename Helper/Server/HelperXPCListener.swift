@@ -132,6 +132,10 @@ final class HelperXPCListener: NSObject, NSXPCListenerDelegate, @unchecked Senda
 }
 
 final class HelperXPCService: NSObject, HomeHelperXPC, @unchecked Sendable {
+    private static let voiceMemoQueue = DispatchQueue(
+        label: "co.dododo.iMCP.helper.voiceMemoRename",
+        qos: .userInitiated
+    )
     private let dispatcher: HomeToolDispatcher
     private let status: HelperPublishedStatus
     private let onHomeAccessRequest: @Sendable () async -> Void
@@ -171,43 +175,47 @@ final class HelperXPCService: NSObject, HomeHelperXPC, @unchecked Sendable {
     }
 
     func stageFile(_ request: Data, reply: @escaping @Sendable (Data) -> Void) {
-        let response: StageFileResponse
-        if let decoded = try? JSONDecoder().decode(StageFileRequest.self, from: request) {
-            response = MessagesFileStaging.perform(
-                decoded,
-                in: MessagesFileStaging.directory(home: URL(fileURLWithPath: NSHomeDirectory(), isDirectory: true))
+        DispatchQueue.global(qos: .userInitiated).async {
+            let response: StageFileResponse
+            if let decoded = try? JSONDecoder().decode(StageFileRequest.self, from: request) {
+                response = MessagesFileStaging.perform(
+                    decoded,
+                    in: MessagesFileStaging.directory(home: URL(fileURLWithPath: NSHomeDirectory(), isDirectory: true))
+                )
+            } else {
+                response = StageFileResponse(error: "iMCP+ Helper couldn't read the request.")
+            }
+            reply(
+                (try? JSONEncoder().encode(response))
+                    ?? Data(#"{"error":"iMCP Helper couldn't encode its response."}"#.utf8)
             )
-        } else {
-            response = StageFileResponse(error: "iMCP+ Helper couldn't read the request.")
         }
-        reply(
-            (try? JSONEncoder().encode(response))
-                ?? Data(#"{"error":"iMCP Helper couldn't encode its response."}"#.utf8)
-        )
     }
 
     func voiceMemoRename(_ request: Data, reply: @escaping @Sendable (Data) -> Void) {
-        let response: VoiceMemoRenameResponse
-        if let decoded = try? JSONDecoder().decode(VoiceMemoRenameRequest.self, from: request) {
-            let home = URL(fileURLWithPath: NSHomeDirectory(), isDirectory: true)
-            response = VoiceMemoWriter.perform(
-                decoded,
-                recordingsDirectory: home.appendingPathComponent(
-                    "Library/Group Containers/group.com.apple.VoiceMemos.shared/Recordings",
-                    isDirectory: true
-                ),
-                backupsDirectory: home.appendingPathComponent(
-                    "Library/Application Support/iMCP/VoiceMemosBackups",
-                    isDirectory: true
+        Self.voiceMemoQueue.async {
+            let response: VoiceMemoRenameResponse
+            if let decoded = try? JSONDecoder().decode(VoiceMemoRenameRequest.self, from: request) {
+                let home = URL(fileURLWithPath: NSHomeDirectory(), isDirectory: true)
+                response = VoiceMemoWriter.perform(
+                    decoded,
+                    recordingsDirectory: home.appendingPathComponent(
+                        "Library/Group Containers/group.com.apple.VoiceMemos.shared/Recordings",
+                        isDirectory: true
+                    ),
+                    backupsDirectory: home.appendingPathComponent(
+                        "Library/Application Support/iMCP/VoiceMemosBackups",
+                        isDirectory: true
+                    )
                 )
+            } else {
+                response = .failure("iMCP+ Helper couldn't read the request.")
+            }
+            reply(
+                (try? JSONEncoder().encode(response))
+                    ?? Data(#"{"ok":false,"error":"iMCP Helper couldn't encode its response."}"#.utf8)
             )
-        } else {
-            response = .failure("iMCP+ Helper couldn't read the request.")
         }
-        reply(
-            (try? JSONEncoder().encode(response))
-                ?? Data(#"{"ok":false,"error":"iMCP Helper couldn't encode its response."}"#.utf8)
-        )
     }
 
     func signShortcut(_ request: Data, reply: @escaping @Sendable (Data) -> Void) {
@@ -227,16 +235,18 @@ final class HelperXPCService: NSObject, HomeHelperXPC, @unchecked Sendable {
     }
 
     func tagColors(_ request: Data, reply: @escaping @Sendable (Data) -> Void) {
-        let response: TagColorsResponse
-        if let decoded = try? JSONDecoder().decode(TagColorsRequest.self, from: request) {
-            response = TagColors.perform(decoded)
-        } else {
-            response = .failure("iMCP+ Helper couldn't read the request.")
+        DispatchQueue.global(qos: .userInitiated).async {
+            let response: TagColorsResponse
+            if let decoded = try? JSONDecoder().decode(TagColorsRequest.self, from: request) {
+                response = TagColors.perform(decoded)
+            } else {
+                response = .failure("iMCP+ Helper couldn't read the request.")
+            }
+            reply(
+                (try? JSONEncoder().encode(response))
+                    ?? Data(#"{"error":"iMCP Helper couldn't encode its response."}"#.utf8)
+            )
         }
-        reply(
-            (try? JSONEncoder().encode(response))
-                ?? Data(#"{"error":"iMCP Helper couldn't encode its response."}"#.utf8)
-        )
     }
 
     func musicPlayback(_ request: Data, reply: @escaping @Sendable (Data) -> Void) {

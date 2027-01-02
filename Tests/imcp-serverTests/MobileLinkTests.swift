@@ -9,7 +9,7 @@ final class MobileLinkTests: XCTestCase {
     private var pairings: MobileMemoryPairings!
     private var service: MobileService!
     private var port: UInt16 = 0
-    private var enabled: Flag!
+    private var enabled: AtomicFlag!
     private var phoneTasks: [Task<Void, Error>] = []
     private var phoneChannels: [MobileChannel] = []
 
@@ -17,7 +17,7 @@ final class MobileLinkTests: XCTestCase {
         directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         pairings = MobileMemoryPairings()
-        enabled = Flag(true)
+        enabled = AtomicFlag(true)
         suiteName = "MobileLinkTests.\(UUID().uuidString)"
         defaults = TestDefaults.suite(named: suiteName)
         service = makeService()
@@ -1171,7 +1171,7 @@ private final class FakeLink: MobilePeerLink, @unchecked Sendable {
 }
 
 /// A Boolean that a test changes while the service reads it.
-final class Flag: @unchecked Sendable {
+private final class AtomicFlag: @unchecked Sendable {
     private let lock = NSLock()
     private var stored: Bool
 

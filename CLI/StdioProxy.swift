@@ -70,15 +70,20 @@ actor StdioProxy {
         self.outputDescriptor = outputDescriptor
     }
 
-    /// Sends `hello`, then relays messages until either side closes.
+    /// Sends `hello`, then relays messages until either side closes or the task is cancelled.
     func start(hello: Data) async throws {
         guard !isRunning else { return }
         isRunning = true
 
         do {
-            try await write(hello)
-            if let initialize = await clientSession.beginConnection() { try await write(initialize) }
-            try await relay()
+            try await withTaskCancellationHandler {
+                try await write(hello)
+                if let initialize = await clientSession.beginConnection() { try await write(initialize) }
+                try await relay()
+            } onCancel: {
+                // Closing the channel ends pending reads and writes, which cancellation alone doesn't.
+                channel.close(flags: .stop)
+            }
         } catch {
             await stop()
             throw error

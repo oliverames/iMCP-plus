@@ -418,7 +418,7 @@ struct HomeToolDispatcher: Sendable {
             guard let tool = tools.first(where: { $0.name == request.tool }) else {
                 throw HomeError("Unknown Home tool: \(request.tool)")
             }
-            try ToolInput.validate(request.arguments, schema: tool.inputSchema)
+            try ToolInputValidator.validate(request.arguments, schema: tool.inputSchema)
             let value = try await tool.callAsFunction(request.arguments)
             let encoder = JSONEncoder()
             encoder.userInfo[Ontology.DateTime.timeZoneOverrideKey] = TimeZone.current

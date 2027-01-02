@@ -1843,11 +1843,15 @@ final class RemindersService: Service {
             let journal = try self.journalContext(tool: "reminders_complete", arguments: arguments)
             if let replay = journal.replay { return replay }
             if let replay = try self.reserveJournal(journal) { return replay }
-            let batchResult = self.runBatch(
+            let store = self.eventStore
+            let batchResult = Self.runBatch(
                 operation: completed ? "complete" : "uncomplete",
                 plan: plan,
-                store: self.eventStore
-            ) { store, identifier in
+                find: {
+                    (store.calendarItem(withIdentifier: $0) as? EKReminder)
+                        .flatMap { self.listRefusal(for: $0) == nil ? $0 : nil }
+                }
+            ) { identifier in
                 guard let reminder = store.calendarItem(withIdentifier: identifier) as? EKReminder
                 else { return .failed("reminder_not_found", "No reminder found with that identifier.") }
                 if let refusal = self.listRefusal(for: reminder) {
@@ -1938,9 +1942,15 @@ final class RemindersService: Service {
             if let replay = journal.replay { return replay }
             if let replay = try self.reserveJournal(journal) { return replay }
             // Deletion uses its own store; see reminders_delete.
-            let batchResult = self.runBatch(operation: "delete", plan: plan, store: EKEventStore()) {
-                store,
-                identifier in
+            let store = EKEventStore()
+            let batchResult = Self.runBatch(
+                operation: "delete",
+                plan: plan,
+                find: {
+                    (store.calendarItem(withIdentifier: $0) as? EKReminder)
+                        .flatMap { self.listRefusal(for: $0) == nil ? $0 : nil }
+                }
+            ) { identifier in
                 guard let reminder = store.calendarItem(withIdentifier: identifier) as? EKReminder
                 else { return .failed("reminder_not_found", "No reminder found with that identifier.") }
                 if let refusal = self.listRefusal(for: reminder) {
@@ -5191,7 +5201,7 @@ final class RemindersService: Service {
     }
 
     /// What one write in a batch did.
-    private enum BatchOutcome {
+    enum BatchOutcome {
         case changed
         case unchanged
         case failed(String, String)
@@ -5200,12 +5210,13 @@ final class RemindersService: Service {
 
     /// Runs one write per identifier, in order, never retrying. After an
     /// uncertain write the rest are skipped, because they would likely stall
-    /// the same way and the first one needs checking.
-    private func runBatch(
+    /// the same way and the first one needs checking. After the call is
+    /// cancelled the rest are skipped too.
+    static func runBatch(
         operation: String,
         plan: (unique: [String], duplicatesIgnored: [String]),
-        store: EKEventStore,
-        _ write: (EKEventStore, String) -> BatchOutcome
+        find: (String) -> EKReminder?,
+        _ write: (String) -> BatchOutcome
     ) -> Value {
         var results: [Value] = []
         var statuses: [RemindersQuery.BatchStatus] = []
@@ -5225,15 +5236,17 @@ final class RemindersService: Service {
                 fields["status"] = .string("skipped")
                 fields["code"] = .string("skipped_after_uncertain")
                 fields["message"] = .string("Not attempted: an earlier write in this batch was uncertain.")
+            } else if Task.isCancelled {
+                status = .skipped
+                fields["status"] = .string("skipped")
+                fields["code"] = .string("skipped_after_cancel")
+                fields["message"] = .string("Not attempted: the call was cancelled before this reminder.")
             } else {
-                // The title and list of a reminder in a list that isn't shared stay out of the result.
-                let existing = (store.calendarItem(withIdentifier: identifier) as? EKReminder)
-                    .flatMap { listRefusal(for: $0) == nil ? $0 : nil }
-                if let existing {
+                if let existing = find(identifier) {
                     fields["title"] = .string(existing.title ?? "")
                     if let list = existing.calendar?.title { fields["list"] = .string(list) }
                 }
-                switch write(store, identifier) {
+                switch write(identifier) {
                 case .changed:
                     status = .succeeded
                     fields["status"] = .string("succeeded")

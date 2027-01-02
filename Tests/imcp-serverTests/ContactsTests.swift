@@ -123,6 +123,14 @@ final class ContactsTests: XCTestCase {
         XCTAssertNil(contact.birthday?.year)
     }
 
+    func testSearchKeepsTheContactsThatEveryFilterFinds() {
+        let (a, b, c) = (CNMutableContact(), CNMutableContact(), CNMutableContact())
+        XCTAssertEqual(ContactsService.contactsInEveryResult([[a, b, c], [c, a]]), [a, c])
+        XCTAssertEqual(ContactsService.contactsInEveryResult([[a, b, c], [c, a], [c]]), [c])
+        XCTAssertEqual(ContactsService.contactsInEveryResult([[b, a]]), [b, a])
+        XCTAssertEqual(ContactsService.contactsInEveryResult([[a], []]), [])
+    }
+
     func testACardsAddressCanBeSentBackUnchanged() throws {
         let address = CNMutablePostalAddress()
         address.street = "1 Main St"
@@ -169,6 +177,7 @@ final class ContactsTests: XCTestCase {
         }
     }
 
+    // MARK: - Cards
     func testPersonKeepsItsExistingJSON() throws {
         let contact = CNMutableContact()
         contact.givenName = "Avery"

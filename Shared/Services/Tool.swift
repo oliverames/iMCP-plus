@@ -3,6 +3,7 @@ import JSONSchema
 import MCP
 import OSLog
 import Ontology
+import os
 
 private let log = Logger.server
 
@@ -15,6 +16,7 @@ public struct Tool: Sendable {
     let annotations: MCP.Tool.Annotations
     /// The `_meta` that clients get with the tool, such as the widget that shows its results.
     let meta: [String: Value]?
+    private let cachedInputSchema = OSAllocatedUnfairLock<Value?>(initialState: nil)
     private let implementation: @Sendable ([String: Value]) async throws -> Value
 
     public init<T: Encodable>(
@@ -60,9 +62,19 @@ extension Tool {
     /// argument added since, and sends an array or object for it as JSON text (claude.ai does). Reading
     /// that text as the value it spells lets a new argument work before the client lists the tools again.
     /// Text that isn't JSON of the schema's type is left as it is, for the tool to refuse.
+    /// Encodes `inputSchema` once per `Tool` instance so repeated `tools/list`, `toolListDigest`,
+    /// and argument decoding calls skip JSON encode/decode roundtrips.
+    func encodedInputSchema() throws -> Value {
+        if let rawInputSchema { return rawInputSchema }
+        if let cached = cachedInputSchema.withLock({ $0 }) { return cached }
+        let encoded = try Value(encoding: inputSchema)
+        cachedInputSchema.withLock { $0 = encoded }
+        return encoded
+    }
+
     func decodingJSONText(in arguments: [String: Value]) -> [String: Value] {
         guard arguments.values.contains(where: { $0.stringValue != nil }),
-            let schema = try? rawInputSchema ?? Value(encoding: inputSchema),
+            let schema = try? encodedInputSchema(),
             let properties = schema.objectValue?["properties"]?.objectValue
         else { return arguments }
         var arguments = arguments
@@ -122,7 +134,7 @@ extension Tool {
         return MCP.Tool(
             name: name,
             description: description,
-            inputSchema: try rawInputSchema ?? Value(encoding: inputSchema),
+            inputSchema: try encodedInputSchema(),
             // Clients show the top-level title in place of the name, as in "Apply Note Edit".
             title: annotations.title,
             annotations: annotations,
@@ -153,7 +165,12 @@ extension CallTool.Result {
         if error is CancellationError, Task.isCancelled {
             throw error
         }
-        self.init(content: [.text("Error: \(ToolErrorText.message(for: error))")], isError: true)
+        let text = "Error: \(ToolErrorText.message(for: error))"
+        if let refusal = (error as? any ToolRefusalError)?.refusal {
+            self.init(refusal: refusal, text: text)
+        } else {
+            self.init(content: [.text(text)], isError: true)
+        }
     }
 
     /// Runs a tool call from a client connection and returns the result that iMCP's server sends:
@@ -167,6 +184,8 @@ extension CallTool.Result {
         operation: () async throws -> Value?
     ) async throws -> CallTool.Result? {
         do {
+            // The connection can close before the tool starts.
+            try Task.checkCancellation()
             guard let value = try await operation() else { return nil }
             log.notice(
                 "Tool \(name, privacy: .public) executed successfully for \(connectionID), client \(clientLabel, privacy: .public) \(clientName, privacy: .private(mask: .hash))"
@@ -429,6 +448,12 @@ enum ToolResultText {
 /// For any other error, the client gets only the domain and code.
 protocol ClientReadableError: LocalizedError {}
 
+/// An error that a tool throws when a setting in iMCP refuses the call.
+protocol ToolRefusalError: ClientReadableError {
+    /// Why the call was refused, or `nil` if the error is about something else.
+    var refusal: ToolRefusal? { get }
+}
+
 /// The text a client reads for a tool's error.
 enum ToolErrorText {
     /// Returns the text that tells the client what went wrong.
@@ -447,7 +472,9 @@ enum ToolErrorText {
         let systemError = error as NSError
         let (domain, code) = (systemError.domain, systemError.code)
         var message = "The operation failed"
-        if clientReadableDomains.contains(domain) || frameworkDomains.contains(domain) {
+        if domain == "MKErrorDomain", let text = mapKitMessages[code] {
+            message = text
+        } else if clientReadableDomains.contains(domain) || frameworkDomains.contains(domain) {
             message = systemError.localizedDescription
                 .adding(systemError.localizedFailureReason)
                 .adding(systemError.localizedRecoverySuggestion)
@@ -461,6 +488,19 @@ enum ToolErrorText {
         }
         return message
     }
+
+    /// What to say for each `MKError.Code`.
+    ///
+    /// iMCP writes these texts, because MapKit's own can name a place from the request.
+    /// The helper shares this file and doesn't use MapKit, so the codes are numbers.
+    private static let mapKitMessages: [Int: String] = [
+        1: "Apple Maps couldn't complete the request.",
+        2: "Apple Maps couldn't be reached or failed. Check the internet connection and try again.",
+        3: "Apple Maps got too many requests. Wait a minute and try again.",
+        4: "Apple Maps found no such place.",
+        5: "Apple Maps found no route between these places.",
+        6: "Apple Maps sent an answer that couldn't be read.",
+    ]
 
     /// The domains of the `NSError`s that iMCP's services create, whose messages iMCP writes.
     ///

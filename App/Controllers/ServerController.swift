@@ -244,7 +244,8 @@ enum ServiceRegistry {
             ),
             ServiceConfig(
                 name: "Music",
-                summary: "See what's playing in Music, control playback, and search the Apple Music catalog.",
+                summary:
+                    "See what's playing in Music, control playback, read your playlists and library, search the Apple Music catalog, and add to your library.",
                 iconName: "music.note",
                 color: .black,
                 service: MusicService.shared,
@@ -430,6 +431,7 @@ final class ServerController: ObservableObject {
     /// Which clients already got a connection notification, and which connection belongs to which client.
     private var connectionNotifications = ConnectionNotificationCoalescer()
     private var notifiedClients: [UUID: String] = [:]
+    private var commandLineNotifications = CommandLineClient.Notifications()
 
     // MARK: - AppStorage for Disabled Tools
     @AppStorage("disabledTools") private var disabledToolsData = Data()
@@ -750,9 +752,27 @@ final class ServerController: ObservableObject {
         tokenStore.all.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
     }
 
+    private struct UIToolCacheKey: Hashable {
+        let serviceID: String
+        let writesEnabled: Bool
+    }
+    private var cachedUIServiceTools: [UIToolCacheKey: [Tool]] = [:]
+
+    private func cachedTools(for service: any Service) -> [Tool] {
+        if service.hasDynamicTools { return service.tools }
+        let key = UIToolCacheKey(
+            serviceID: String(describing: type(of: service)),
+            writesEnabled: service.areWritesEnabled()
+        )
+        if let cached = cachedUIServiceTools[key] { return cached }
+        let built = service.tools
+        cachedUIServiceTools[key] = built
+        return built
+    }
+
     /// Every tool that iMCP has, whether or not its service is on.
     var allTools: [Tool] {
-        ServiceRegistry.services.flatMap(\.tools)
+        ServiceRegistry.services.flatMap { cachedTools(for: $0) }
     }
 
     /// The tokens and grants whose last fetched tool list isn't the current one.
@@ -762,8 +782,8 @@ final class ServerController: ObservableObject {
 
     /// Each service's tools, in Settings order, with Utilities last.
     var toolGroups: [ToolGroup] {
-        var groups = computedServiceConfigs.map { ToolGroup(name: $0.name, tools: $0.service.tools) }
-        groups.append(ToolGroup(name: "Utilities", tools: UtilitiesService.shared.tools))
+        var groups = computedServiceConfigs.map { ToolGroup(name: $0.name, tools: cachedTools(for: $0.service)) }
+        groups.append(ToolGroup(name: "Utilities", tools: cachedTools(for: UtilitiesService.shared)))
         return groups
     }
 
@@ -775,7 +795,7 @@ final class ServerController: ObservableObject {
         var names: Set<String> = []
         for service in ServiceRegistry.services
         where bindings[String(describing: type(of: service))]?.wrappedValue == true {
-            for tool in service.tools where !disabled.contains(tool.name) {
+            for tool in cachedTools(for: service) where !disabled.contains(tool.name) {
                 names.insert(tool.name)
             }
         }
@@ -1129,15 +1149,19 @@ final class ServerController: ObservableObject {
                 self.finishApproval(key: key, approved: false, alwaysTrust: false)
             }
         )
-        offerOnPhone(
-            key: key,
-            kind: .connection,
-            title: entry.request.title,
-            details: connectionDetails(entry.request),
-            lifetime: approvals.policy.expiry
-        ) { [weak self] outcome in
-            // Approving from the phone allows this connection once; it never trusts the client.
-            self?.finishApproval(key: key, approved: outcome.isApproved, alwaysTrust: false)
+        // CLI login (`imcp auth login`) creates a permanently trusted credential and relies on matching the
+        // 6-digit code shown in the Mac's terminal, so it must be approved on the Mac, never from the phone.
+        if !entry.request.isLogin {
+            offerOnPhone(
+                key: key,
+                kind: .connection,
+                title: entry.request.title,
+                details: connectionDetails(entry.request),
+                lifetime: approvals.policy.expiry
+            ) { [weak self] outcome in
+                // Approving from the phone allows this connection once; it never trusts the client.
+                self?.finishApproval(key: key, approved: outcome.isApproved, alwaysTrust: false)
+            }
         }
     }
 
@@ -1226,7 +1250,8 @@ final class ServerController: ObservableObject {
         guard let entry = resolution.removed.first else { return }
         let request = entry.request
 
-        if approved && alwaysTrust {
+        // A login issues its credential in its own waiter, and gives it to `imcp`, not to the person.
+        if approved && alwaysTrust && !request.isLogin {
             objectWillChange.send()
             do {
                 let trust = try credentials.alwaysTrust(request)
@@ -1239,18 +1264,7 @@ final class ServerController: ObservableObject {
                 showTrustError(error, clientName: request.displayName)
             }
 
-            // Ask for notification permission to alert on future trusted connections.
-            UNUserNotificationCenter.current().requestAuthorization(options: [
-                .alert, .sound, .badge,
-            ]) { granted, error in
-                if let error = error {
-                    log.error(
-                        "Failed to request notification permissions: \(error.localizedDescription)"
-                    )
-                } else {
-                    log.info("Notification permissions granted: \(granted)")
-                }
-            }
+            requestNotificationPermission()
         }
 
         log.notice(
@@ -1262,6 +1276,21 @@ final class ServerController: ObservableObject {
         resolution.promoted.forEach(presentApproval)
     }
 
+    /// Asks for notification permission, to alert on future trusted connections.
+    private func requestNotificationPermission() {
+        UNUserNotificationCenter.current().requestAuthorization(options: [
+            .alert, .sound, .badge,
+        ]) { granted, error in
+            if let error = error {
+                log.error(
+                    "Failed to request notification permissions: \(error.localizedDescription)"
+                )
+            } else {
+                log.info("Notification permissions granted: \(granted)")
+            }
+        }
+    }
+
     /// Denies requests that waited too long, and closes their dialogs.
     private func expireApprovals() {
         let resolution = approvals.expire(now: .now)
@@ -1269,11 +1298,110 @@ final class ServerController: ObservableObject {
             log.notice("Approval request for client \(entry.request.displayName) expired")
             withdrawFromPhone(key: entry.key)
             approvalWindowController.closeWindow(for: entry.key)
-            for (_, waiter) in entry.waiters {
+            for (id, waiter) in entry.waiters {
+                if let connectionID = id as? UUID, entry.request.isLogin {
+                    expiredLogins.insert(connectionID)
+                }
                 waiter.deny()
             }
         }
         resolution.promoted.forEach(presentApproval)
+    }
+
+    // MARK: - Command-line client
+
+    /// Logins whose dialogs expired, so that `imcp` learns that nobody answered.
+    private var expiredLogins: Set<UUID> = []
+
+    /// Asks the person to approve the command-line client, and issues it a trusted credential.
+    ///
+    /// - Parameters:
+    ///   - connectionID: The connection that sent the login.
+    ///   - sendCode: Sends the code that the dialog shows to `imcp`, and returns whether it could.
+    ///   - isPeerWaiting: Whether `imcp` still waits for the answer.
+    private func loginCommandLineClient(
+        connectionID: UUID,
+        sendCode: (LoginCode) -> Bool,
+        isPeerWaiting: @escaping () -> Bool,
+        finish: @escaping (CommandLineClient.LoginOutcome) -> Void
+    ) {
+        // `imcp` can quit before the request is in the queue, where closing the connection would find it.
+        guard isPeerWaiting() else { return finish(.denied) }
+        let code = LoginCode.generate()
+        let request = credentials.loginRequest(code: code)
+        log.notice("Login requested for client: \(request.claimedName)")
+        let waiter = ApprovalWaiter(
+            approve: { [weak self] _ in
+                guard let self else { return finish(.failed) }
+                guard isPeerWaiting() else { return finish(.denied) }
+                self.objectWillChange.send()
+                do {
+                    finish(.approved(credential: try self.credentials.login().credential))
+                    self.requestNotificationPermission()
+                } catch {
+                    log.error(
+                        "Failed to log in the command-line client: \(String(describing: error), privacy: .public)"
+                    )
+                    finish(.failed)
+                }
+            },
+            deny: { [weak self] in
+                finish(self?.expiredLogins.remove(connectionID) != nil ? .expired : .denied)
+            }
+        )
+        let admission = approvals.enqueue(
+            key: request.approvalKey(connectionID: connectionID),
+            cooldownKey: request.cooldownKey,
+            request: request,
+            id: connectionID,
+            waiter: waiter,
+            now: .now
+        )
+        if case .rejected = admission {
+            log.notice("Refused a login: one was denied moments ago, or too many requests are waiting")
+            return finish(.busy)
+        }
+        // The terminal gets the code before the dialog can show it, even if the dialog waits for others.
+        guard sendCode(code) else { return cancelApproval(for: connectionID) }
+        switch admission {
+        case .show(let deadline):
+            scheduleExpiry(at: deadline)
+            if let entry = approvals.entries.last {
+                presentApproval(entry)
+            }
+        case .queued(let deadline):
+            scheduleExpiry(at: deadline)
+        case .coalesced, .rejected:
+            break
+        }
+    }
+
+    /// Removes the earlier logins after `imcp` saved the credential of a new one.
+    private func completeCommandLineLogin(credential: String) -> LocalSocketReply {
+        guard let result = credentials.completeLogin(credential: credential, sessions: &credentialSessions) else {
+            return LocalSocketReply(error: LocalSocketReply.failed)
+        }
+        objectWillChange.send()
+        closeConnections(result.removal.connections)
+        if let error = result.removal.error {
+            log.error("Failed to remove an earlier login: \(String(describing: error), privacy: .public)")
+            // The new login works, but the earlier one can too.
+            return LocalSocketReply(error: LocalSocketReply.failed, revoked: false, saved: true)
+        }
+        return LocalSocketReply(revoked: result.removedEarlier, saved: true)
+    }
+
+    /// Removes the record for the credential that a logout presented.
+    private func logoutCommandLineClient(credential: String?) -> LocalSocketReply {
+        guard let removal = credentials.logout(credential: credential, sessions: &credentialSessions) else {
+            return CommandLineClient.logoutReply(revoked: false, error: nil)
+        }
+        objectWillChange.send()
+        closeConnections(removal.connections)
+        if let error = removal.error {
+            log.error("Failed to log out the command-line client: \(String(describing: error), privacy: .public)")
+        }
+        return CommandLineClient.logoutReply(revoked: true, error: removal.error)
     }
 
     /// Records that a trusted client connected or ran a tool.
@@ -1400,8 +1528,37 @@ final class ServerController: ObservableObject {
             await networkManager.setConnectionUsedHandler { [weak self] connectionID in
                 await self?.recordTrustedClientUse(for: connectionID)
             }
+            await networkManager.setCommandLineClientHandlers(
+                login: { [weak self] connectionID, sendCode, isPeerWaiting in
+                    guard let self else { return .failed }
+                    return await withCheckedContinuation { continuation in
+                        let resumeGate = ResumeGate()
+                        Task { @MainActor in
+                            self.loginCommandLineClient(
+                                connectionID: connectionID,
+                                sendCode: sendCode,
+                                isPeerWaiting: isPeerWaiting
+                            ) { outcome in
+                                Task {
+                                    guard await resumeGate.shouldResume() else { return }
+                                    continuation.resume(returning: outcome)
+                                }
+                            }
+                        }
+                    }
+                },
+                completeLogin: { [weak self] credential in
+                    await self?.completeCommandLineLogin(credential: credential)
+                        ?? LocalSocketReply(error: LocalSocketReply.failed)
+                },
+                logout: { [weak self] credential in
+                    await self?.logoutCommandLineClient(credential: credential)
+                        ?? LocalSocketReply(error: LocalSocketReply.failed)
+                }
+            )
             await networkManager.setConnectionApprovalHandler {
-                [weak self] connectionID, clientInfo, credential, pairing, verification, clientApplicationURL in
+                [weak self] connectionID, clientInfo, credential, pairing, verification, clientApplicationURL, prompts
+                in
                 guard let self = self else {
                     return nil
                 }
@@ -1428,6 +1585,7 @@ final class ServerController: ObservableObject {
                             pairing: pairing,
                             verification: verification,
                             clientApplicationURL: clientApplicationURL,
+                            prompts: prompts,
                             approve: { admission in
                                 Task { await resumeOnce(admission) }
                             },
@@ -1625,10 +1783,38 @@ final class ServerController: ObservableObject {
         pairing: PairingOffer?,
         verification: ClientVerification,
         clientApplicationURL: URL?,
+        prompts: Bool,
         approve: @escaping (ClientAdmission) -> Void,
         deny: @escaping () -> Void
     ) {
         log.notice("Connection approval requested for client: \(clientName)")
+
+        // A connection that turns the dialog off gets in only with a trusted credential.
+        guard prompts else {
+            guard let record = credentials.recordWithoutPrompt(credential: credential) else {
+                log.notice("Denied client \(clientName): it has no trusted credential and asked for no dialog")
+                deny()
+                return
+            }
+            credentialSessions.approve(connectionID, recordID: record.id)
+            recordTrustedClientUse(id: record.id)
+            approve(record.admission)
+            // Only `imcp` turns the dialog off.
+            if commandLineNotifications.connect(recordID: record.id) {
+                let signature = verification.verifiedClient?.signature ?? record.signature
+                announceConnection(
+                    ConnectionNotificationInfo(
+                        clientName: record.displayName,
+                        publisher: signature?.publisher,
+                        isSigned: signature != nil,
+                        route: .thisMac,
+                        trust: record.signature == nil ? .credential : .signature
+                    ),
+                    connectionID: connectionID
+                )
+            }
+            return
+        }
 
         // Only a trusted credential or signature skips the dialog; the reported name never does.
         let request: ClientCredentialStore.Request
@@ -1748,7 +1934,7 @@ extension RemoteAccessServer {
             tokenStore: tokenStore,
             stateDirectory: Self.nodeStateDirectory,
             makeNode: { try await EmbeddedTailnetNode.start($0) },
-            makeSessionServer: Self.sessionServer(tokenStore: tokenStore, networkManager: networkManager),
+            makeSessionServerWithCalls: Self.sessionServer(tokenStore: tokenStore, networkManager: networkManager),
             toolListDigest: { [weak networkManager] tokenID in
                 await networkManager?.toolListDigest { Self.allows($0, tokenID: tokenID, tokenStore: tokenStore) }
             },
@@ -1767,8 +1953,8 @@ extension RemoteAccessServer {
     private static func sessionServer(
         tokenStore: AccessTokenStore,
         networkManager: ServerNetworkManager
-    ) -> @Sendable (UUID) async -> MCP.Server? {
-        { [weak networkManager] tokenID in
+    ) -> @Sendable (UUID, ConnectionToolCalls) async -> MCP.Server? {
+        { [weak networkManager] tokenID, calls in
             guard let networkManager else { return nil }
             let server = MCP.Server.iMCP()
             // A valid access token approves a remote session,
@@ -1791,6 +1977,7 @@ extension RemoteAccessServer {
                 connectionID: UUID(),
                 client: ToolCallClient(name: initialClientName, isVerified: false),
                 gate: gate,
+                calls: calls,
                 clientNameProvider: {
                     tokenStore.token(id: tokenID)?.name
                         ?? OAuthAuthority.shared.grant(id: tokenID)?.displayName
@@ -1840,14 +2027,20 @@ actor MCPConnectionManager {
     private let transport: SocketTransport
     private let parentManager: ServerNetworkManager
     private let approvalGate = ConnectionApprovalGate()
+    private let toolCalls: ConnectionToolCalls
     private var isStopping = false
+
+    /// How long a denied connection stays open for the error response to `initialize`.
+    static let denialResponseTimeout: Duration = .seconds(1)
 
     /// Creates a manager for a socket whose client passed the code-signing check.
     /// The manager owns `descriptor` and closes it when it stops.
     init(connectionID: UUID, descriptor: Int32, parentManager: ServerNetworkManager) {
         self.connectionID = connectionID
         self.parentManager = parentManager
-        self.transport = SocketTransport(descriptor: descriptor)
+        let toolCalls = ConnectionToolCalls()
+        self.toolCalls = toolCalls
+        self.transport = SocketTransport(descriptor: descriptor, onEnd: { toolCalls.close() })
 
         // MCP server instance for this connection.
         // The person approves it on the client's first request, whichever revision it uses.
@@ -1885,7 +2078,16 @@ actor MCPConnectionManager {
                     )
 
                     guard let admission else {
-                        await self.parentManager.removeConnection(self.connectionID)
+                        // The client passed the signature check,
+                        // so it gets the error response to `initialize` and then end of file,
+                        // which tells it that iMCP is running and didn't approve it.
+                        await self.transport.disconnectAfterDenial()
+                        let (parentManager, connectionID) = (self.parentManager, self.connectionID)
+                        Task {
+                            // Close the connection even if the response is never sent.
+                            try? await Task.sleep(for: MCPConnectionManager.denialResponseTimeout)
+                            await parentManager.removeConnection(connectionID)
+                        }
                         return nil
                     }
                     return admission.toolCallClient(for: clientInfo)
@@ -1915,7 +2117,8 @@ actor MCPConnectionManager {
             for: server,
             connectionID: connectionID,
             client: client,
-            gate: approvalGate
+            gate: approvalGate,
+            calls: toolCalls
         )
     }
 
@@ -1944,6 +2147,8 @@ actor MCPConnectionManager {
         // App shutdown and message-loop completion can both stop this connection.
         guard !isStopping else { return }
         isStopping = true
+        // The SDK doesn't cancel the handlers that run when the server stops.
+        toolCalls.close()
         await server.stop()
         // The server disconnects only a transport that it started.
         await transport.disconnect()
@@ -2049,9 +2254,31 @@ actor ServerNetworkManager {
     /// its pairing offer, if any, what iMCP verified about its code signature,
     /// and the app that started it, for the dialog's icon.
     /// The handler returns how iMCP admitted the connection, or `nil` to deny it.
+    /// The last argument is whether the app can ask the person.
     typealias ConnectionApprovalHandler =
-        @Sendable (UUID, MCP.Implementation, String?, PairingOffer?, ClientVerification, URL?) async -> ClientAdmission?
+        @Sendable (UUID, MCP.Implementation, String?, PairingOffer?, ClientVerification, URL?, Bool) async ->
+        ClientAdmission?
     private var connectionApprovalHandler: ConnectionApprovalHandler?
+
+    /// Asks the person to approve the command-line client for a connection that sent a login.
+    /// The second argument tells whether `imcp` still waits for the answer.
+    typealias LoginHandler =
+        @Sendable (
+            UUID,
+            _ sendCode: @escaping @Sendable (LoginCode) -> Bool,
+            _ isPeerWaiting: @escaping @Sendable () -> Bool
+        ) async -> CommandLineClient.LoginOutcome
+    private var loginHandler: LoginHandler?
+
+    /// Removes earlier logins after `imcp` saved the credential of a new one.
+    typealias CompleteLoginHandler = @Sendable (String) async -> LocalSocketReply
+    private var completeLoginHandler: CompleteLoginHandler?
+    /// The connection whose login is open. There is one at a time.
+    private var loginConnection: UUID?
+
+    /// Removes the record for the credential that a logout presented.
+    typealias LogoutHandler = @Sendable (String?) async -> LocalSocketReply
+    private var logoutHandler: LogoutHandler?
 
     /// Called when a connection closes,
     /// so that its approval dialog and its record of the credential it used are released.
@@ -2067,6 +2294,15 @@ actor ServerNetworkManager {
     private var answerNote: (@Sendable (Bool, Bool) async -> String?)?
 
     private let services = ServiceRegistry.services
+    /// Static services build their tools once per `(serviceID, writesEnabled)` state (Notes & Reminders bake
+    /// writesEnabled into their tool schemas and closures); dynamic services (such as Terminal) are read fresh.
+    private struct StaticToolCacheKey: Hashable {
+        let serviceID: String
+        let writesEnabled: Bool
+    }
+    private var cachedStaticServiceTools: [StaticToolCacheKey: [Tool]] = [:]
+    private var cachedStaticToolsByName:
+        (writesStates: [String: Bool], byName: [String: [(service: any Service, tool: Tool)]])?
     private var serviceBindings: [String: Binding<Bool>] = [:]
     private var disabledTools = DisabledTools()
     private var disabledToolsLastGeneration = -1
@@ -2175,6 +2411,16 @@ actor ServerNetworkManager {
 
     func setAnswerNote(_ note: @escaping @Sendable (Bool, Bool) async -> String?) {
         answerNote = note
+    }
+
+    func setCommandLineClientHandlers(
+        login: @escaping LoginHandler,
+        completeLogin: @escaping CompleteLoginHandler,
+        logout: @escaping LogoutHandler
+    ) {
+        loginHandler = login
+        completeLoginHandler = completeLogin
+        logoutHandler = logout
     }
 
     func setConnectionApprovalHandler(_ handler: @escaping ConnectionApprovalHandler) {
@@ -2350,6 +2596,33 @@ actor ServerNetworkManager {
             return
         }
 
+        // A login or a logout gets lines of its own in answer, and no MCP session.
+        let prompts: Bool
+        switch hello.purpose {
+        case .session(let sessionPrompts):
+            prompts = sessionPrompts
+        case .login(showsCode: true):
+            await login(connectionID, descriptor: descriptor)
+            return
+        case .login(showsCode: false):
+            // The end of the connection makes such an `imcp` say to check that iMCP is up to date.
+            // It would misread a line that it doesn't know.
+            log.error("Rejected connection \(connectionID): its login can't show a code")
+            unapprovedConnections.remove(connectionID)
+            close(descriptor)
+            return
+        case .logout:
+            let reply = await logoutHandler?(hello.credential) ?? LocalSocketReply(error: LocalSocketReply.failed)
+            _ = await Self.finish(descriptor, with: reply)
+            unapprovedConnections.remove(connectionID)
+            return
+        case nil:
+            log.error("Rejected connection \(connectionID): its hello asks for both a login and a logout")
+            unapprovedConnections.remove(connectionID)
+            close(descriptor)
+            return
+        }
+
         let connectionManager = MCPConnectionManager(
             connectionID: connectionID,
             descriptor: descriptor,
@@ -2381,7 +2654,8 @@ actor ServerNetworkManager {
                             hello.credential,
                             hello.pairing,
                             verification,
-                            clientApplicationURL
+                            clientApplicationURL,
+                            prompts
                         )
                     }
                 }
@@ -2401,6 +2675,82 @@ actor ServerNetworkManager {
 
     /// Whether a client's connection is still open.
     func isConnected(_ id: UUID) -> Bool { connections[id] != nil }
+
+    /// Runs a login on a connection and closes it.
+    ///
+    /// The new credential counts only when `imcp` says that it saved it.
+    /// Until then the earlier login stays, and after a failure the new record is removed.
+    private func login(_ connectionID: UUID, descriptor: Int32) async {
+        let outcome = await loginOutcome(connectionID, descriptor: descriptor)
+        guard case .approved(let credential) = outcome else {
+            log.notice("Login on connection \(connectionID) ended: \(outcome.reply.error ?? "", privacy: .public)")
+            unapprovedConnections.remove(connectionID)
+            _ = await Self.finish(descriptor, with: outcome.reply)
+            return
+        }
+
+        let isSaved = await withCheckedContinuation { continuation in
+            DispatchQueue.global(qos: .userInitiated).async {
+                continuation.resume(returning: CommandLineClient.deliver(credential, to: descriptor))
+            }
+        }
+        loginConnection = nil
+        unapprovedConnections.remove(connectionID)
+        log.notice("Login on connection \(connectionID) approved, saved: \(isSaved)")
+        guard isSaved else {
+            _ = await logoutHandler?(credential)
+            close(descriptor)
+            return
+        }
+        let reply = await completeLoginHandler?(credential) ?? LocalSocketReply(error: LocalSocketReply.failed)
+        _ = await Self.finish(descriptor, with: reply)
+    }
+
+    /// Asks the person about a login. After an approval, ``loginConnection`` stays set.
+    private func loginOutcome(_ connectionID: UUID, descriptor: Int32) async -> CommandLineClient.LoginOutcome {
+        // iMCP can be turned off while the hello is read.
+        guard isEnabledState, let loginHandler else { return .disabled }
+        guard loginConnection == nil else { return .busy }
+        loginConnection = connectionID
+
+        // Close the dialog if `imcp` quits, or if the server stops.
+        awaitingApproval.insert(connectionID)
+        let closedHandler = connectionClosedHandler
+        let monitor = SocketPeerMonitor(descriptor: descriptor) {
+            Task { await closedHandler?(connectionID) }
+        }
+        var outcome = await loginHandler(
+            connectionID,
+            { LocalSocketReply(code: $0.digits).write(to: descriptor) },
+            { LocalSocket.isPeerWaiting(on: descriptor) }
+        )
+        await monitor.stop()
+        awaitingApproval.remove(connectionID)
+
+        // The person can turn iMCP off while the dialog is open.
+        if !isEnabledState || !isRunningState {
+            if case .approved(let credential) = outcome {
+                _ = await logoutHandler?(credential)
+            }
+            outcome = .disabled
+        }
+        if case .approved = outcome { return outcome }
+        loginConnection = nil
+        return outcome
+    }
+
+    /// Writes `reply` to a connection that asked for a login or a logout, and closes it.
+    ///
+    /// - Returns: Whether the whole reply was written.
+    private nonisolated static func finish(_ descriptor: Int32, with reply: LocalSocketReply) async -> Bool {
+        await withCheckedContinuation { continuation in
+            DispatchQueue.global(qos: .userInitiated).async {
+                let isDelivered = reply.write(to: descriptor)
+                close(descriptor)
+                continuation.resume(returning: isDelivered)
+            }
+        }
+    }
 
     /// Runs the approval handler for a connection under the approval timeout.
     /// Returns how iMCP admitted the connection, or `nil` if it's denied.
@@ -2551,6 +2901,7 @@ actor ServerNetworkManager {
         connectionID: UUID,
         client: ToolCallClient,
         gate: ConnectionApprovalGate,
+        calls: ConnectionToolCalls? = nil,
         clientNameProvider: (@Sendable () -> String)? = nil,
         isRemote: Bool = false,
         confirmWrite: (@Sendable (Tool, [String: Value], Metadata?) async -> Bool)? = nil,
@@ -2713,360 +3064,369 @@ actor ServerNetworkManager {
         }
 
         await server.setApprovedHandler(for: CallTool.self, gate: gate) { [weak self] params, _ in
-            guard let self = self else {
-                return CallTool.Result(
-                    content: [.text("Server unavailable")],
-                    isError: true
-                )
-            }
-
-            if !isRemote {
-                await self.connectionUsedHandler?(connectionID)
-            }
-
-            let start = ContinuousClock.now
-            let resolvedClient = clientNameProvider?() ?? client.name ?? "Unknown client"
-            let services = await self.services
-            // A service builds its tools each time it is asked, so they are looked up once. Services can share
-            // a tool, such as mobile_status, and the first one that is on answers.
-            let matches = services.compactMap { service in
-                service.tools.first { $0.name == params.name }.map { (service: service, tool: $0) }
-            }
-            let matchedService = matches.first?.service
-            let matchedTool = matches.first?.tool
-            // What the call is classified, confirmed and run with: the arguments as the tool's schema reads them.
-            let callArguments = matchedTool?.decodingJSONText(in: params.arguments ?? [:]) ?? params.arguments ?? [:]
-            let defaultServiceName = matchedService.map(Self.serviceDisplayName) ?? "Unknown"
-            // A Siri call the arguments make a read (a dry run, a workspace preview) is a read
-            // even though the tool can change things, so it needs no Siri-writes allowance and
-            // no signed confirmation: the client's policy is asked about it as a reader.
-            let effectiveIsWrite =
-                matchedTool.map { workspaceCallIsWrite($0, arguments: callArguments) } ?? false
-            // What Activity records and a card shows as a change.
-            let changed = matchedTool.map { callMakesChange($0, arguments: callArguments) } ?? false
-            let effectiveAllowed: (@Sendable (Tool) async -> Bool)?
-            if confirmWrite != nil, !effectiveIsWrite, let allowed = isToolAllowed {
-                effectiveAllowed = { tool in
-                    if await allowed(tool) { return true }
-                    return await allowed(ToolCallApproval.reading(tool))
-                }
-            } else {
-                effectiveAllowed = isToolAllowed
-            }
-
-            func record(
-                _ outcome: MobileActivityEvent.Outcome,
-                serviceName: String = defaultServiceName,
-                detail: String? = nil
-            ) async {
-                let elapsed = ContinuousClock.now - start
-                let ms = max(
-                    0,
-                    Int(elapsed.components.seconds) * 1000
-                        + Int(elapsed.components.attoseconds / 1_000_000_000_000_000)
-                )
-                let event = MobileActivityEvent(
-                    timestamp: Date(),
-                    clientName: resolvedClient,
-                    serviceName: serviceName,
-                    toolName: params.name,
-                    toolTitle: matchedTool?.annotations.title,
-                    isWrite: changed,
-                    outcome: outcome,
-                    detail: detail,
-                    durationMs: ms
-                )
-                await MobileService.shared.recordActivity(event)
-            }
-
-            let toolName = loggableToolNames.label(for: params.name)
-            log.notice(
-                "Tool call received from \(connectionID), client \(clientLabel, privacy: .public) \(clientName, privacy: .private(mask: .hash)): \(toolName, privacy: .public)"
-            )
-            // People read the title; a model may also need the name to call or turn on.
-            let toolTitle = matchedTool?.annotations.title
-            let toolLabel = toolTitle.map { "\"\($0)\" (\(params.name))" } ?? params.name
-
-            guard RunningCalls.shared.begin() else {
-                log.notice("Tool call rejected: iMCP is quitting")
-                await record(.denied, detail: "iMCP+ is quitting")
-                return CallTool.Result(
-                    content: [.text(RunningCalls.refusal)],
-                    isError: true
-                )
-            }
-            defer { RunningCalls.shared.end() }
-
-            guard await self.isEnabledState else {
-                log.notice(
-                    "Tool call rejected: \(toolName, privacy: .public) for client \(clientLabel, privacy: .public) \(clientName, privacy: .private(mask: .hash)), iMCP is disabled"
-                )
-                await record(.denied, detail: "iMCP+ is disabled")
-                return CallTool.Result(
-                    content: [
-                        .text(
-                            "iMCP+ is currently disabled. Please enable it to use tools."
-                        )
-                    ],
-                    isError: true
-                )
-            }
-
-            if let refusal = EngineCatalog.shared.retirementRefusal(for: params.name) {
-                log.notice("Tool call rejected: \(params.name) is retired")
-                await record(.denied, detail: "Retired tool")
-                return CallTool.Result(
-                    content: [.text(refusal)],
-                    isError: true
-                )
-            }
-
-            if await self.disabledTools.contains(params.name) {
-                log.notice(
-                    "Tool call rejected: \(toolName, privacy: .public) for client \(clientLabel, privacy: .public) \(clientName, privacy: .private(mask: .hash)), the tool is disabled"
-                )
-                await record(.denied, detail: "Tool disabled in settings")
-                return CallTool.Result(
-                    content: [
-                        .text(
-                            "\(toolLabel) is turned off in iMCP+ settings."
-                        )
-                    ],
-                    isError: true
-                )
-            }
-
-            if isRemote,
-                let refusal = EngineCatalog.shared.remoteRefusal(of: callArguments, tool: params.name)
-            {
-                log.notice("Tool call rejected: \(params.name) is local only")
-                await record(.denied, detail: "Local-only tool from a remote client")
-                return CallTool.Result(
-                    content: [.text(refusal)],
-                    isError: true
-                )
-            }
-
-            if let effectiveAllowed {
-                guard let matchedTool, await effectiveAllowed(matchedTool) else {
-                    log.notice("Tool call rejected: \(params.name) isn't allowed for this client")
-                    await record(
-                        .denied,
-                        detail: notAllowedMessage == nil ? "Not allowed by access token" : "Not allowed for this client"
-                    )
+            let run: @Sendable () async throws -> CallTool.Result = { [weak self] in
+                guard let self = self else {
                     return CallTool.Result(
-                        content: [
-                            .text(
-                                notAllowedMessage?(toolTitle ?? params.name)
-                                    ?? "The iMCP+ access token for this client doesn't allow \(toolLabel)."
-                            )
-                        ],
+                        content: [.text("Server unavailable")],
                         isError: true
                     )
                 }
-            }
 
-            // A change from Siri runs only with explicit confirmation for this call,
-            // which also stands in for the Mac's own confirmation window.
-            var siriConfirmed = false
-            if let confirmWrite, let tool = matchedTool, effectiveIsWrite {
-                guard await confirmWrite(tool, callArguments, params.meta) else {
-                    log.notice("Tool call rejected: \(params.name) has no valid Siri confirmation")
-                    let detail = client.isPairedPhone ? "No confirmation from the iPhone" : "No confirmation from Siri"
-                    let message =
-                        client.isPairedPhone
-                        ? "The Mac didn't get a confirmation for this change from the iPhone, so it didn't run \(toolTitle ?? params.name). Ask Siri again and confirm it."
-                        : "iMCP+ didn't get a confirmation for this change, so it didn't run \(toolTitle ?? params.name). Ask Siri again and confirm it."
-                    await record(.denied, detail: detail)
+                // The handler needs the main actor, which an open alert can hold for as long as it's on screen,
+                // so the call doesn't wait for it.
+                if !isRemote, let connectionUsedHandler = await self.connectionUsedHandler {
+                    Task { await connectionUsedHandler(connectionID) }
+                }
+
+                let start = ContinuousClock.now
+                let resolvedClient = clientNameProvider?() ?? client.name ?? "Unknown client"
+                let matches = await self.matchingTools(named: params.name)
+                let matchedService = matches.first?.service
+                let matchedTool = matches.first?.tool
+                // What the call is classified, confirmed and run with: the arguments as the tool's schema reads them.
+                let callArguments =
+                    matchedTool?.decodingJSONText(in: params.arguments ?? [:]) ?? params.arguments ?? [:]
+                let defaultServiceName = matchedService.map(Self.serviceDisplayName) ?? "Unknown"
+                // A Siri call the arguments make a read (a dry run, a workspace preview) is a read
+                // even though the tool can change things, so it needs no Siri-writes allowance and
+                // no signed confirmation: the client's policy is asked about it as a reader.
+                let effectiveIsWrite =
+                    matchedTool.map { workspaceCallIsWrite($0, arguments: callArguments) } ?? false
+                // What Activity records and a card shows as a change.
+                let changed = matchedTool.map { callMakesChange($0, arguments: callArguments) } ?? false
+                let effectiveAllowed: (@Sendable (Tool) async -> Bool)?
+                if confirmWrite != nil, !effectiveIsWrite, let allowed = isToolAllowed {
+                    effectiveAllowed = { tool in
+                        if await allowed(tool) { return true }
+                        return await allowed(ToolCallApproval.reading(tool))
+                    }
+                } else {
+                    effectiveAllowed = isToolAllowed
+                }
+
+                func record(
+                    _ outcome: MobileActivityEvent.Outcome,
+                    serviceName: String = defaultServiceName,
+                    detail: String? = nil
+                ) async {
+                    let elapsed = ContinuousClock.now - start
+                    let ms = max(
+                        0,
+                        Int(elapsed.components.seconds) * 1000
+                            + Int(elapsed.components.attoseconds / 1_000_000_000_000_000)
+                    )
+                    let event = MobileActivityEvent(
+                        timestamp: Date(),
+                        clientName: resolvedClient,
+                        serviceName: serviceName,
+                        toolName: params.name,
+                        toolTitle: matchedTool?.annotations.title,
+                        isWrite: changed,
+                        outcome: outcome,
+                        detail: detail,
+                        durationMs: ms
+                    )
+                    await MobileService.shared.recordActivity(event)
+                }
+
+                let toolName = loggableToolNames.label(for: params.name)
+                log.notice(
+                    "Tool call received from \(connectionID), client \(clientLabel, privacy: .public) \(clientName, privacy: .private(mask: .hash)): \(toolName, privacy: .public)"
+                )
+                // People read the title; a model may also need the name to call or turn on.
+                let toolTitle = matchedTool?.annotations.title
+                let toolLabel = toolTitle.map { "\"\($0)\" (\(params.name))" } ?? params.name
+
+                guard RunningCalls.shared.begin() else {
+                    log.notice("Tool call rejected: iMCP is quitting")
+                    await record(.denied, detail: "iMCP+ is quitting")
                     return CallTool.Result(
-                        content: [
-                            .text(
-                                message
-                            )
-                        ],
+                        content: [.text(RunningCalls.refusal)],
                         isError: true
                     )
                 }
-                siriConfirmed = true
-            }
+                defer { RunningCalls.shared.end() }
 
-            // A reference is a file on this Mac, which a remote client can't read,
-            // and nothing removes the files that a remote session leaves behind.
-            if isRemote, matchedService is PhotosService,
-                params.arguments?["output"]?.stringValue == "reference"
-            {
-                log.notice("Tool call rejected: \(params.name) can't return a file reference to a remote client")
-                await record(.denied, detail: "File references are only for clients on this Mac")
-                return CallTool.Result(
-                    content: [
-                        .text(
-                            "A reference is a file on this Mac. Remote clients must set output to image."
-                        )
-                    ],
-                    isError: true
-                )
-            }
-
-            // The workspace dispatcher runs its native tool directly, bypassing this gate, so it
-            // is told the tools this client is offered (asked about as reads, so a preview change
-            // is not refused for the write annotation of its inner tool) and gates on them itself.
-            let dispatcherOffered: Set<String>?
-            if params.name == NotesWorkspaceMutateTools.toolName {
-                let policy = isToolAllowed
-                let offered = await self.offeredTools { tool in
-                    guard let policy else { return true }
-                    return await policy(tool.isWrite ? ToolCallApproval.reading(tool) : tool)
+                guard await self.isEnabledState else {
+                    log.notice(
+                        "Tool call rejected: \(toolName, privacy: .public) for client \(clientLabel, privacy: .public) \(clientName, privacy: .private(mask: .hash)), iMCP is disabled"
+                    )
+                    await record(.denied, detail: "iMCP+ is disabled")
+                    return CallTool.Result(
+                        refusal: .disabled,
+                        text: "iMCP+ is currently disabled. Please enable it to use tools."
+                    )
                 }
-                dispatcherOffered = Set(offered.map(\.name))
-            } else if params.name == "messages_draft" {
-                // Its card's Send button calls another tool, which this client may not have.
-                dispatcherOffered = await self.offeredNativeToolNames(isToolAllowed: isToolAllowed)
-            } else {
-                dispatcherOffered = nil
-            }
 
-            for (service, tool) in matches {
-                let serviceId = String(describing: type(of: service))
-                let serviceName = Self.serviceDisplayName(service)
+                if let refusal = EngineCatalog.shared.retirementRefusal(for: params.name) {
+                    log.notice("Tool call rejected: \(params.name) is retired")
+                    await record(.denied, detail: "Retired tool")
+                    return CallTool.Result(
+                        content: [.text(refusal)],
+                        isError: true
+                    )
+                }
 
-                // Read binding on the actor for consistency.
-                if let isServiceEnabled = await self.serviceBindings[serviceId]?.wrappedValue,
-                    isServiceEnabled
+                if await self.disabledTools.contains(params.name) {
+                    log.notice(
+                        "Tool call rejected: \(toolName, privacy: .public) for client \(clientLabel, privacy: .public) \(clientName, privacy: .private(mask: .hash)), the tool is disabled"
+                    )
+                    await record(.denied, detail: "Tool disabled in settings")
+                    return CallTool.Result(
+                        refusal: .toolDisabled,
+                        text: "\(toolLabel) is turned off in iMCP+ settings."
+                    )
+                }
+
+                if isRemote,
+                    let refusal = EngineCatalog.shared.remoteRefusal(of: callArguments, tool: params.name)
                 {
-                    // A routed tool runs on the paired phone instead, when the phone serves its domain.
-                    let effectiveTool = await MobileService.shared.routedTool(tool) ?? tool
+                    log.notice("Tool call rejected: \(params.name) is local only")
+                    await record(.denied, detail: "Local-only tool from a remote client")
+                    return CallTool.Result(
+                        content: [.text(refusal)],
+                        isError: true
+                    )
+                }
 
-                    let viewData = ToolViewDataBox()
-                    do {
-                        let value = try await ToolCallContext.$viewData.withValue(viewData) {
-                            try await ToolCallContext.withCall(
-                                connectionID: connectionID,
-                                client: ToolCallClient(
-                                    name: resolvedClient,
-                                    isVerified: clientNameProvider == nil && client.isVerified,
-                                    team: client.team,
-                                    claimedName: client.claimedName
-                                ),
-                                siriConfirmed: siriConfirmed,
-                                isRemote: isRemote,
-                                operation: {
-                                    try await ToolCallContext.$offeredToolNames.withValue(dispatcherOffered) {
-                                        try await ToolCallApproval.execute(
-                                            tool: effectiveTool,
-                                            in: service,
-                                            arguments: callArguments,
-                                            clientName: resolvedClient,
-                                            isToolAllowed: effectiveAllowed,
-                                            effectiveIsWrite: effectiveIsWrite
-                                        )
-                                    }
-                                }
-                            )
-                        }
-                        log.notice(
-                            "Tool \(toolName, privacy: .public) executed successfully for \(connectionID), client \(clientLabel, privacy: .public) \(clientName, privacy: .private(mask: .hash))"
-                        )
-                        await record(.succeeded, serviceName: serviceName)
-                        switch value.binaryValue {
-                        case (let mimeType, let data)? where mimeType.hasPrefix("audio/"):
-                            return CallTool.Result(
-                                content: [
-                                    .audio(
-                                        data,
-                                        mimeType: mimeType
-                                    )
-                                ],
-                                isError: false
-                            )
-                        case (let mimeType, let data)? where mimeType.hasPrefix("image/"):
-                            return CallTool.Result(
-                                content: [
-                                    .image(
-                                        data,
-                                        mimeType: mimeType
-                                    )
-                                ],
-                                isError: false
-                            )
-                        default:
-                            let encoder = JSONEncoder()
-                            encoder.userInfo[Ontology.DateTime.timeZoneOverrideKey] =
-                                TimeZone.current
-                            encoder.userInfo[JSONLD.omitsNestedTypesKey] = true
-                            encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
-
-                            let data = try encoder.encode(value)
-                            let text = String(decoding: data, as: UTF8.self)
-
-                            var content: [MCP.Tool.Content] = [.text(text)]
-                            // After the result, which stays the first text for cards and scripts to read.
-                            if isRemote, !client.isPairedPhone,
-                                let note = await self.answerNote?(effectiveIsWrite && changed, false)
-                            {
-                                content.append(.text(note))
-                            }
-                            return CallTool.Result(
-                                content: content,
-                                isError: false,
-                                meta: AppWidget.resultMeta(
-                                    for: tool,
-                                    viewData: viewData.data,
-                                    changed: changed
-                                )
-                            )
-                        }
-                    } catch {
-                        if error is CancellationError, Task.isCancelled {
-                            log.notice(
-                                "Tool \(toolName, privacy: .public) was cancelled for \(connectionID), client \(clientLabel, privacy: .public) \(clientName, privacy: .private(mask: .hash))"
-                            )
-                            throw error
-                        }
-                        log.error(
-                            "Error executing tool \(toolName, privacy: .public) for \(connectionID), client \(clientLabel, privacy: .public) \(clientName, privacy: .private(mask: .hash)): \(error.localizedDescription, privacy: .private)"
-                        )
-                        let outcome: MobileActivityEvent.Outcome =
-                            (error is WritesDisabledError || error is OutboundConfirmationError
-                                || error is ToolNotAllowedError) ? .denied : .failed
+                if let effectiveAllowed {
+                    guard let matchedTool, await effectiveAllowed(matchedTool) else {
+                        log.notice("Tool call rejected: \(params.name) isn't allowed for this client")
                         await record(
-                            outcome,
-                            serviceName: serviceName,
-                            detail: error.localizedDescription
+                            .denied,
+                            detail: notAllowedMessage == nil
+                                ? "Not allowed by access token" : "Not allowed for this client"
                         )
-                        var message = "Error: \(ToolErrorText.message(for: error))"
-                        if isRemote, !client.isPairedPhone, let note = await self.answerNote?(false, true) {
-                            message += "\n" + note
-                        }
                         return CallTool.Result(
-                            content: [.text(message)],
-                            isError: true,
-                            meta: AppWidget.failureMeta(for: tool)
+                            content: [
+                                .text(
+                                    notAllowedMessage?(toolTitle ?? params.name)
+                                        ?? "The iMCP+ access token for this client doesn't allow \(toolLabel)."
+                                )
+                            ],
+                            isError: true
                         )
                     }
                 }
-            }
 
-            // Say why no service answered, so that an intermittent failure can be traced.
-            if let owner = matchedService {
-                let serviceId = String(describing: type(of: owner))
-                let binding = await self.serviceBindings[serviceId]
-                let state = binding.map { $0.wrappedValue ? "on" : "off" } ?? "missing"
+                // A change from Siri runs only with explicit confirmation for this call,
+                // which also stands in for the Mac's own confirmation window.
+                var siriConfirmed = false
+                if let confirmWrite, let tool = matchedTool, effectiveIsWrite {
+                    guard await confirmWrite(tool, callArguments, params.meta) else {
+                        log.notice("Tool call rejected: \(params.name) has no valid Siri confirmation")
+                        let detail =
+                            client.isPairedPhone ? "No confirmation from the iPhone" : "No confirmation from Siri"
+                        let message =
+                            client.isPairedPhone
+                            ? "The Mac didn't get a confirmation for this change from the iPhone, so it didn't run \(toolTitle ?? params.name). Ask Siri again and confirm it."
+                            : "iMCP+ didn't get a confirmation for this change, so it didn't run \(toolTitle ?? params.name). Ask Siri again and confirm it."
+                        await record(.denied, detail: detail)
+                        return CallTool.Result(
+                            content: [
+                                .text(
+                                    message
+                                )
+                            ],
+                            isError: true
+                        )
+                    }
+                    siriConfirmed = true
+                }
+
+                // A reference is a file on this Mac, which a remote client can't read,
+                // and nothing removes the files that a remote session leaves behind.
+                if isRemote, matchedService is PhotosService,
+                    params.arguments?["output"]?.stringValue == "reference"
+                {
+                    log.notice("Tool call rejected: \(params.name) can't return a file reference to a remote client")
+                    await record(.denied, detail: "File references are only for clients on this Mac")
+                    return CallTool.Result(
+                        content: [
+                            .text(
+                                "A reference is a file on this Mac. Remote clients must set output to image."
+                            )
+                        ],
+                        isError: true
+                    )
+                }
+
+                // The workspace dispatcher runs its native tool directly, bypassing this gate, so it
+                // is told the tools this client is offered (asked about as reads, so a preview change
+                // is not refused for the write annotation of its inner tool) and gates on them itself.
+                let dispatcherOffered: Set<String>?
+                if params.name == NotesWorkspaceMutateTools.toolName {
+                    let policy = isToolAllowed
+                    let offered = await self.offeredTools { tool in
+                        guard let policy else { return true }
+                        return await policy(tool.isWrite ? ToolCallApproval.reading(tool) : tool)
+                    }
+                    dispatcherOffered = Set(offered.map(\.name))
+                } else if params.name == "messages_draft" {
+                    // Its card's Send button calls another tool, which this client may not have.
+                    dispatcherOffered = await self.offeredNativeToolNames(isToolAllowed: isToolAllowed)
+                } else {
+                    dispatcherOffered = nil
+                }
+
+                for (service, tool) in matches {
+                    let serviceId = String(describing: type(of: service))
+                    let serviceName = Self.serviceDisplayName(service)
+
+                    // Read binding on the actor for consistency.
+                    if let isServiceEnabled = await self.serviceBindings[serviceId]?.wrappedValue,
+                        isServiceEnabled
+                    {
+                        // A routed tool runs on the paired phone instead, when the phone serves its domain.
+                        let effectiveTool = await MobileService.shared.routedTool(tool) ?? tool
+
+                        let viewData = ToolViewDataBox()
+                        do {
+                            try Task.checkCancellation()
+                            let value = try await ToolCallContext.$viewData.withValue(viewData) {
+                                try await ToolCallContext.withCall(
+                                    connectionID: connectionID,
+                                    client: ToolCallClient(
+                                        name: resolvedClient,
+                                        isVerified: clientNameProvider == nil && client.isVerified,
+                                        team: client.team,
+                                        claimedName: client.claimedName
+                                    ),
+                                    siriConfirmed: siriConfirmed,
+                                    isRemote: isRemote,
+                                    operation: {
+                                        try await ToolCallContext.$offeredToolNames.withValue(dispatcherOffered) {
+                                            try await ToolCallApproval.execute(
+                                                tool: effectiveTool,
+                                                in: service,
+                                                arguments: callArguments,
+                                                clientName: resolvedClient,
+                                                isToolAllowed: effectiveAllowed,
+                                                effectiveIsWrite: effectiveIsWrite
+                                            )
+                                        }
+                                    }
+                                )
+                            }
+                            log.notice(
+                                "Tool \(toolName, privacy: .public) executed successfully for \(connectionID), client \(clientLabel, privacy: .public) \(clientName, privacy: .private(mask: .hash))"
+                            )
+                            await record(.succeeded, serviceName: serviceName)
+                            switch value.binaryValue {
+                            case (let mimeType, let data)? where mimeType.hasPrefix("audio/"):
+                                return CallTool.Result(
+                                    content: [
+                                        .audio(
+                                            data,
+                                            mimeType: mimeType
+                                        )
+                                    ],
+                                    isError: false
+                                )
+                            case (let mimeType, let data)? where mimeType.hasPrefix("image/"):
+                                return CallTool.Result(
+                                    content: [
+                                        .image(
+                                            data,
+                                            mimeType: mimeType
+                                        )
+                                    ],
+                                    isError: false
+                                )
+                            default:
+                                let encoder = JSONEncoder()
+                                encoder.userInfo[Ontology.DateTime.timeZoneOverrideKey] =
+                                    TimeZone.current
+                                encoder.userInfo[JSONLD.omitsNestedTypesKey] = true
+                                encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+
+                                let data = try encoder.encode(value)
+                                let text = String(decoding: data, as: UTF8.self)
+
+                                var content: [MCP.Tool.Content] = [.text(text)]
+                                // After the result, which stays the first text for cards and scripts to read.
+                                if isRemote, !client.isPairedPhone,
+                                    let note = await self.answerNote?(effectiveIsWrite && changed, false)
+                                {
+                                    content.append(.text(note))
+                                }
+                                return CallTool.Result(
+                                    content: content,
+                                    isError: false,
+                                    meta: AppWidget.resultMeta(
+                                        for: tool,
+                                        viewData: viewData.data,
+                                        changed: changed
+                                    )
+                                )
+                            }
+                        } catch {
+                            if error is CancellationError, Task.isCancelled {
+                                log.notice(
+                                    "Tool \(toolName, privacy: .public) was cancelled for \(connectionID), client \(clientLabel, privacy: .public) \(clientName, privacy: .private(mask: .hash))"
+                                )
+                                throw error
+                            }
+                            log.error(
+                                "Error executing tool \(toolName, privacy: .public) for \(connectionID), client \(clientLabel, privacy: .public) \(clientName, privacy: .private(mask: .hash)): \(error.localizedDescription, privacy: .private)"
+                            )
+                            let refusal = (error as? any ToolRefusalError)?.refusal
+                            let outcome: MobileActivityEvent.Outcome =
+                                (error is WritesDisabledError || error is OutboundConfirmationError
+                                    || error is ToolNotAllowedError || refusal == .writesDisabled
+                                    || refusal == .toolDisabled) ? .denied : .failed
+                            await record(
+                                outcome,
+                                serviceName: serviceName,
+                                detail: error.localizedDescription
+                            )
+                            var message = "Error: \(ToolErrorText.message(for: error))"
+                            if isRemote, !client.isPairedPhone, let note = await self.answerNote?(false, true) {
+                                message += "\n" + note
+                            }
+                            let failureMeta = AppWidget.failureMeta(for: tool)
+                            if let refusal = (error as? any ToolRefusalError)?.refusal {
+                                var fields = failureMeta?.fields ?? [:]
+                                fields[ToolRefusal.metadataKey] = .string(refusal.rawValue)
+                                return CallTool.Result(
+                                    content: [.text(message)],
+                                    isError: true,
+                                    meta: Metadata(fields: fields)
+                                )
+                            }
+                            return CallTool.Result(
+                                content: [.text(message)],
+                                isError: true,
+                                meta: failureMeta
+                            )
+                        }
+                    }
+                }
+
+                // Say why no service answered, so that an intermittent failure can be traced.
+                if let owner = matchedService {
+                    let serviceId = String(describing: type(of: owner))
+                    let binding = await self.serviceBindings[serviceId]
+                    let state = binding.map { $0.wrappedValue ? "on" : "off" } ?? "missing"
+                    log.error(
+                        "Tool \(params.name, privacy: .public) belongs to \(serviceId, privacy: .public), whose binding is \(state, privacy: .public)"
+                    )
+                    await record(.denied, detail: "Service \(defaultServiceName) is disabled")
+                } else {
+                    await record(.failed, detail: "Tool not found")
+                }
                 log.error(
-                    "Tool \(params.name, privacy: .public) belongs to \(serviceId, privacy: .public), whose binding is \(state, privacy: .public)"
+                    "Tool not found or service not enabled: \(toolName, privacy: .public) for client \(clientLabel, privacy: .public) \(clientName, privacy: .private(mask: .hash))"
                 )
-                await record(.denied, detail: "Service \(defaultServiceName) is disabled")
-            } else {
-                await record(.failed, detail: "Tool not found")
+                return CallTool.Result(
+                    refusal: matchedService == nil ? .notFound : .serviceOff,
+                    text: "Tool not found or service not enabled: \(params.name)"
+                )
             }
-            log.error(
-                "Tool not found or service not enabled: \(toolName, privacy: .public) for client \(clientLabel, privacy: .public) \(clientName, privacy: .private(mask: .hash))"
-            )
-            return CallTool.Result(
-                content: [
-                    .text("Tool not found or service not enabled: \(params.name)")
-                ],
-                isError: true
-            )
+            if let calls {
+                return try await calls.run(run)
+            }
+            return try await run()
         }
     }
 
@@ -3075,6 +3435,53 @@ actor ServerNetworkManager {
         let offered = await offeredTools(isToolAllowed)
         guard let tools = try? offered.map({ try AppWidget.listing(of: $0) }) else { return nil }
         return AppWidget.digest(of: tools)
+    }
+
+    private func cachedTools(for service: any Service) -> [Tool] {
+        if service.hasDynamicTools { return service.tools }
+        let key = StaticToolCacheKey(
+            serviceID: String(describing: type(of: service)),
+            writesEnabled: service.areWritesEnabled()
+        )
+        if let cached = cachedStaticServiceTools[key] { return cached }
+        let built = service.tools
+        cachedStaticServiceTools[key] = built
+        return built
+    }
+
+    private func staticToolsByName() -> [String: [(service: any Service, tool: Tool)]] {
+        var states: [String: Bool] = [:]
+        for service in services where !service.hasDynamicTools {
+            states[String(describing: type(of: service))] = service.areWritesEnabled()
+        }
+        if let cached = cachedStaticToolsByName, cached.writesStates == states {
+            return cached.byName
+        }
+        var byName: [String: [(service: any Service, tool: Tool)]] = [:]
+        for service in services where !service.hasDynamicTools {
+            for tool in cachedTools(for: service) {
+                byName[tool.name, default: []].append((service: service, tool: tool))
+            }
+        }
+        cachedStaticToolsByName = (writesStates: states, byName: byName)
+        return byName
+    }
+
+    /// Returns every service offering a tool named `name`, in registry order, using the cached static tool map
+    /// so normal MCP calls never rebuild ~200+ `Tool` and `JSONSchema` trees.
+    private func matchingTools(named name: String) -> [(service: any Service, tool: Tool)] {
+        let staticMatches = staticToolsByName()[name] ?? []
+        let dynamicMatches = services.filter(\.hasDynamicTools).compactMap { service in
+            service.tools.first { $0.name == name }.map { (service: service, tool: $0) }
+        }
+        if dynamicMatches.isEmpty { return staticMatches }
+        if staticMatches.isEmpty { return dynamicMatches }
+        // Preserve registry order if a tool name ever appears in both static and dynamic services.
+        let byServiceID = Dictionary(
+            (staticMatches + dynamicMatches).map { (String(describing: type(of: $0.service)), $0) },
+            uniquingKeysWith: { first, _ in first }
+        )
+        return services.compactMap { byServiceID[String(describing: type(of: $0))] }
     }
 
     /// The tools that a client is offered now, each once.
@@ -3088,7 +3495,9 @@ actor ServerNetworkManager {
         for service in services {
             let serviceId = String(describing: type(of: service))
             guard serviceBindings[serviceId]?.wrappedValue == true else { continue }
-            for tool in service.listedTools() {
+            let writesAllowed = service.areWritesEnabled()
+            for tool in cachedTools(for: service) {
+                if !writesAllowed, tool.isWrite { continue }
                 if disabledTools.contains(tool.name) {
                     log.debug("Skipping disabled tool: \(tool.name)")
                     continue
@@ -3218,6 +3627,11 @@ actor ServerNetworkManager {
 
         isEnabledState = enabled
         log.info("iMCP enabled state changed to: \(enabled)")
+
+        // Close the dialog of an open login, which can't be allowed now.
+        if !enabled, let loginConnection {
+            await connectionClosedHandler?(loginConnection)
+        }
 
         // Notify all connected clients that the tool list has changed.
         for (_, connectionManager) in connections {

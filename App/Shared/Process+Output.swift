@@ -32,6 +32,8 @@ extension Process {
 
     /// Runs the process until it exits, and returns what it wrote to standard output and standard error.
     ///
+    /// Cancelling the task terminates the process.
+    ///
     /// The output is read while the process runs.
     /// A pipe holds about 64 KB, and a process that fills one stops until someone reads it,
     /// so waiting for the exit first would never end.
@@ -62,6 +64,7 @@ extension Process {
     /// Runs the process until it exits, discards its standard output, and returns what it wrote to standard error.
     ///
     /// The timeout covers only the process. It stops counting at the exit, before the last of the output is read.
+    /// Cancelling the task terminates the process.
     ///
     /// - Throws: `ProcessTimeoutError` if the process is still running after `timeout`, once it has been terminated,
     ///   and `CancellationError` if the caller is cancelled, which terminates the process too.
@@ -80,6 +83,9 @@ extension Process {
         return await errorReader.output(within: Self.drainTime)
     }
 
+    /// Runs the process until it exits. Cancelling the task terminates the process.
+    ///
+    /// - Throws: `CancellationError` if the task was cancelled, once the process has exited or without starting it.
     private func runUntilExit(timeout: Duration?) async throws {
         try Task.checkCancellation()
         let (exits, continuation) = AsyncStream.makeStream(of: Void.self)
@@ -89,26 +95,31 @@ extension Process {
         // A task of its own, because a cancelled caller still waits for the process to exit.
         let exit = Task { for await _ in exits {} }
         try await withTaskCancellationHandler {
+            guard let timeout else { return await exit.value }
             try await wait(for: exit, timeout: timeout)
         } onCancel: {
-            stop()
+            terminateOrKill()
         }
         try Task.checkCancellation()
     }
 
-    private func wait(for exit: Task<Void, Never>, timeout: Duration?) async throws {
-        guard let timeout else {
-            await exit.value
-            return
+    /// Tells the process to terminate, and kills it if it is still running after `terminationTime`.
+    private func terminateOrKill() {
+        terminate()
+        DispatchQueue.global().asyncAfter(deadline: .now() + Self.terminationTime) {
+            guard self.isRunning else { return }
+            kill(self.processIdentifier, SIGKILL)
         }
+    }
 
+    private func wait(for exit: Task<Void, Never>, timeout: Duration) async throws {
         try await withThrowingTaskGroup(of: Void.self) { group in
             group.addTask { await exit.value }
             group.addTask {
                 try await Task.sleep(for: timeout)
                 // The process can exit just as the time runs out.
                 guard self.isRunning else { return }
-                self.stop()
+                self.terminateOrKill()
                 throw ProcessTimeoutError()
             }
             try await group.next()

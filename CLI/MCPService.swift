@@ -5,6 +5,7 @@ import ServiceLifecycle
 
 /// Connects to the menubar app over its Unix domain socket and proxies stdio to it.
 actor MCPService: Service {
+    private var currentProxy: StdioProxy?
     /// Fork-only: the client's session, which a new connection to iMCP carries on.
     private let clientSession = ClientSession()
     /// Fork-only: how long a client's calls wait for iMCP to come back before `imcp-server` exits.
@@ -87,6 +88,7 @@ actor MCPService: Service {
             pendingNotice: notice,
             clientSession: clientSession
         )
+        self.currentProxy = proxy
 
         let sessionError: (any Swift.Error)?
         do {

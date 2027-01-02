@@ -325,6 +325,7 @@ final class TerminalService: Service {
     }
 
     var writesEnabledByDefault: Bool { false }
+    var hasDynamicTools: Bool { true }
 
     var tools: [Tool] {
         // An explicit return keeps the protocol's result builder off this getter.
@@ -374,10 +375,19 @@ final class TerminalService: Service {
             annotations: .init(title: "Read Terminal Run", readOnlyHint: true, openWorldHint: false)
         ) { values -> Value in
             guard let id = try TerminalArguments.text("job_id", in: values) else {
-                let runs = await TerminalJobs.shared.recent(for: ToolCallContext.clientName)
+                let runs = await TerminalJobs.shared.recent(
+                    for: ToolCallContext.clientName,
+                    connectionID: ToolCallContext.connectionID
+                )
                 return ["runs": .array(runs.map { $0.summary() })]
             }
-            guard let job = await TerminalJobs.shared.job(id) else {
+            guard
+                let job = await TerminalJobs.shared.job(
+                    id,
+                    for: ToolCallContext.clientName,
+                    connectionID: ToolCallContext.connectionID
+                )
+            else {
                 throw TerminalError(
                     "No run has the ID \(id). Runs are forgotten when iMCP+ restarts; check what the command left before running it again."
                 )
@@ -865,6 +875,7 @@ actor TerminalJobs {
         let id: String
         let tool: String
         let client: String?
+        let connectionID: UUID?
         let timeoutSeconds: Int
         let startedAt: Date
         var finishedAt: Date?
@@ -906,11 +917,19 @@ actor TerminalJobs {
     func start(
         tool: String,
         client: String?,
+        connectionID: UUID? = ToolCallContext.connectionID,
         timeoutSeconds: Int,
         run: @escaping @Sendable () async throws -> Value
     ) -> Started {
-        let id = String(UUID().uuidString.prefix(8)).lowercased()
-        jobs[id] = Job(id: id, tool: tool, client: client, timeoutSeconds: timeoutSeconds, startedAt: Date())
+        let id = UUID().uuidString.lowercased()
+        jobs[id] = Job(
+            id: id,
+            tool: tool,
+            client: client,
+            connectionID: connectionID,
+            timeoutSeconds: timeoutSeconds,
+            startedAt: Date()
+        )
         order.append(id)
         // A run that is still going is never dropped: only finished ones make room, answered ones first.
         while order.count > Self.limit,
@@ -948,8 +967,10 @@ actor TerminalJobs {
     }
 
     /// A client's runs, newest first. Other clients' runs aren't its business.
-    func recent(for client: String?) -> [Job] {
-        order.reversed().compactMap { jobs[$0] }.filter { $0.client == client }
+    func recent(for client: String?, connectionID: UUID? = nil) -> [Job] {
+        order.reversed().compactMap { jobs[$0] }.filter { job in
+            Self.isOwned(job, by: client, connectionID: connectionID)
+        }
     }
 
     private func finish(_ id: String, result: Value?, error: String?) {
@@ -958,7 +979,24 @@ actor TerminalJobs {
         jobs[id]?.error = error
     }
 
-    func job(_ id: String) -> Job? { jobs[id.lowercased()] }
+    func job(_ id: String, for client: String? = nil, connectionID: UUID? = nil) -> Job? {
+        guard let job = jobs[id.lowercased()], Self.isOwned(job, by: client, connectionID: connectionID) else {
+            return nil
+        }
+        return job
+    }
+
+    private static func isOwned(_ job: Job, by client: String?, connectionID: UUID?) -> Bool {
+        // Named/verified clients own their runs across reconnects and one-shot CLI invocations;
+        // anonymous callers (no client name) are scoped strictly to the originating connection.
+        if job.client != nil || client != nil {
+            return job.client == client
+        }
+        if let jobConn = job.connectionID, let callerConn = connectionID {
+            return jobConn == callerConn
+        }
+        return true
+    }
 }
 
 /// Reads a Terminal tool call's own arguments, checking their types.

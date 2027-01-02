@@ -9,6 +9,9 @@ import UserNotifications
 @main
 enum Main {
     @MainActor static func main() {
+        if ToolManifest.isRequested {
+            ToolManifest.printAndExit()
+        }
         App.main()
     }
 }

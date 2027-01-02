@@ -212,6 +212,71 @@ final class MobileActivityAndTransportTests: XCTestCase {
         XCTAssertEqual(resetPending.map(\.sequence), [1, 2])
     }
 
+    func testActivityStoreResetsPoisonedWatermarkAheadOfNextSequenceAndReconciles() async throws {
+        let url = directory.appendingPathComponent("activity.json")
+        // Simulate a secondary Mac whose ackedByDevice watermark was poisoned by a higher sequence from another Mac (#154).
+        let poisoned = Data(
+            """
+            {"nextSequence":3,"source":"home-server","events":[
+              {"id":"6F9619FF-8B86-D011-B42D-00C04FC96401","sequence":1,"timestamp":1796659200,"clientName":"Claude","serviceName":"Notes","toolName":"notes_read","isWrite":false,"outcome":"succeeded","durationMs":10},
+              {"id":"6F9619FF-8B86-D011-B42D-00C04FC96402","sequence":2,"timestamp":1796659210,"clientName":"Claude","serviceName":"Notes","toolName":"notes_read","isWrite":false,"outcome":"succeeded","durationMs":12}
+            ],"ackedByDevice":{"iphone":20390}}
+            """.utf8
+        )
+        try poisoned.write(to: url)
+
+        let store = try MobileActivityStore(url: url, maxEvents: 10)
+        let ackedAfterLoad = await store.ackedSequence(for: "iphone")
+        XCTAssertEqual(ackedAfterLoad, 0)
+        let pendingAfterLoad = await store.pendingEvents(for: "iphone")
+        XCTAssertEqual(pendingAfterLoad.map(\.sequence), [1, 2])
+
+        // Acknowledge clamps to nextSequence - 1 so future bugs cannot poison it past nextSequence.
+        await store.acknowledge(99_999, for: "iphone")
+        let clampedAck = await store.ackedSequence(for: "iphone")
+        XCTAssertEqual(clampedAck, 2)
+
+        // Reconciliation lowers a watermark when the phone reports a lower highest sequence for this Mac's source.
+        await store.reconcileAcknowledgement(1, for: "iphone")
+        let reconciledAck = await store.ackedSequence(for: "iphone")
+        XCTAssertEqual(reconciledAck, 1)
+        let pendingAfterReconcile = await store.pendingEvents(for: "iphone")
+        XCTAssertEqual(pendingAfterReconcile.map(\.sequence), [2])
+
+        // Reconciliation never raises a watermark.
+        await store.reconcileAcknowledgement(2, for: "iphone")
+        let unchangedAck = await store.ackedSequence(for: "iphone")
+        XCTAssertEqual(unchangedAck, 1)
+    }
+
+    func testEncryptedChannelClosesOnSendFailureToPreventNonceDesync() async throws {
+        actor FailingWire: MobileFrameWire {
+            var closeCount = 0
+            func sendFrame(_ data: Data) async throws {
+                throw MobileError("Simulated write failure")
+            }
+            func receiveFrame() async throws -> Data? {
+                throw MobileError("Closed")
+            }
+            func close() async { closeCount += 1 }
+        }
+        let wire = FailingWire()
+        let channel = MobileEncryptedChannel(
+            wire: wire,
+            sendKey: SymmetricKey(size: .bits256),
+            receiveKey: SymmetricKey(size: .bits256),
+            role: .phone
+        )
+        do {
+            try await channel.send(Data("hello".utf8), options: .init())
+            XCTFail("Expected send to throw")
+        } catch {}
+        let closed = await channel.isClosed
+        XCTAssertTrue(closed)
+        let closes = await wire.closeCount
+        XCTAssertGreaterThanOrEqual(closes, 1)
+    }
+
     func testMobileServiceSyncsActivityToConnectedPhone() async throws {
         let activityURL = directory.appendingPathComponent("activity.json")
         let activityStore = try MobileActivityStore(url: activityURL)
