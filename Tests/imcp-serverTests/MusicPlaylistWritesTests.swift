@@ -638,7 +638,10 @@ final class MusicPlaylistWritesTests: XCTestCase {
             )
             // C matches the same dates, but it was never listed, so it neither goes nor stops the others.
             XCTAssertEqual(
-                MusicLibraryRemoval.changed(listed, in: snapshot(library: ["A", "B", "C"], playlist: ["A", "B", "C"])),
+                MusicLibraryRemoval.changed(
+                    listed,
+                    in: snapshot(library: ["A", "B", "C"], playlist: ["A", "B", "C"])
+                ),
                 []
             )
             // C took B's place, so the count is the same and the songs aren't.
