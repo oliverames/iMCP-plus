@@ -1,5 +1,7 @@
 import CryptoKit
 import Foundation
+import Network
+import Security
 
 /// Why a download was refused or stopped, in words that a client can act on.
 enum FilesDownloadError: ClientReadableError, Equatable {
@@ -86,14 +88,13 @@ enum FilesDownloadRules {
         return allowLoopbackHTTP && scheme == "http" && ["127.0.0.1", "localhost", "::1"].contains(host.lowercased())
     }
 
-    /// Throws unless a URL's host is a public name whose every address is public.
-    ///
-    /// A client on another device could otherwise use this Mac to read what only its networks can reach.
-    /// An address that changes after this check gains little, because the certificate must still be valid for the name.
-    static func requirePublicHost(
+    /// Resolves a URL's host once, checks that it is a public name and every resolved address is public,
+    /// and returns the validated host and raw address bytes (4 for IPv4, 16 for IPv6) so the caller can
+    /// connect directly to a validated IP without a second DNS lookup.
+    static func resolvePublicHost(
         _ url: URL,
         resolve: ClientMetadataFetcher.Resolver = { try await ClientMetadataFetcher.resolveAddresses($0) }
-    ) async throws {
+    ) async throws -> (host: String, addresses: [[UInt8]]) {
         guard let host = url.host(), ClientMetadataFetcher.isPublicName(host) else {
             throw FilesDownloadError.privateHost(url.host() ?? "")
         }
@@ -104,6 +105,27 @@ enum FilesDownloadRules {
         guard !addresses.isEmpty, addresses.allSatisfy(ClientMetadataFetcher.isPublic(bytes:)) else {
             throw FilesDownloadError.privateHost(host)
         }
+        return (host, addresses)
+    }
+
+    /// Throws unless a URL's host is a public name whose every address is public.
+    static func requirePublicHost(
+        _ url: URL,
+        resolve: ClientMetadataFetcher.Resolver = { try await ClientMetadataFetcher.resolveAddresses($0) }
+    ) async throws {
+        _ = try await resolvePublicHost(url, resolve: resolve)
+    }
+
+    /// Percent-encoded request target (`path` + optional `?query`), checked against control characters
+    /// so a URL cannot inject HTTP headers into a raw HTTP/1.1 request.
+    static func requestTarget(for url: URL) throws -> String {
+        let path = url.path(percentEncoded: true)
+        var target = path.isEmpty ? "/" : path
+        if let query = url.query(percentEncoded: true) { target += "?" + query }
+        guard target.unicodeScalars.allSatisfy({ $0.value > 0x20 && $0.value < 0x7F }) else {
+            throw FilesDownloadError.invalidURL("the URL contains invalid characters")
+        }
+        return target
     }
 
     /// How many bytes a file has when the server sends the rest of it from `start`, or nil if it doesn't say.
@@ -235,8 +257,13 @@ final class FilesDownloadTransfer: NSObject, URLSessionDataDelegate, @unchecked 
         var maximumBytes: Int64 = FilesDownloadRules.maximumBytes
         var allowLoopbackHTTP = false
         /// Refuses hosts on this Mac and private networks, for a client on another device.
+        /// Connects directly to the validated IP over NWConnection + TLS SNI so DNS cannot rebind between checks.
         var publicHostsOnly = false
         var idleTimeout: TimeInterval = 60
+        /// Optional resolver override for unit tests; production uses `ClientMetadataFetcher.resolveAddresses`.
+        var resolver: ClientMetadataFetcher.Resolver? = nil
+        /// Lets unit tests exercise the pinned-IP NWConnection transport against a local plaintext TCP listener.
+        var pinnedPlaintextForTests = false
     }
 
     struct Outcome: Sendable {
@@ -285,7 +312,9 @@ final class FilesDownloadTransfer: NSObject, URLSessionDataDelegate, @unchecked 
     }
 
     func run() async throws -> Outcome {
-        if request.publicHostsOnly { try await FilesDownloadRules.requirePublicHost(request.url) }
+        if request.publicHostsOnly || request.pinnedPlaintextForTests {
+            return try await runPinned()
+        }
         let queue = OperationQueue()
         queue.maxConcurrentOperationCount = 1
         queue.name = "iMCP files_download"
@@ -331,6 +360,295 @@ final class FilesDownloadTransfer: NSObject, URLSessionDataDelegate, @unchecked 
         task.cancel()
     }
 
+    /// Shared HTTP response validation and file state reset used by both `URLSession` and pinned-IP transfers.
+    /// Returns `true` when body bytes should be streamed, or `false` when HTTP 416 proves the file is already complete.
+    private func applyResponse(
+        statusCode: Int,
+        expectedContentLength: Int64?,
+        header: (String) -> String?
+    ) throws -> Bool {
+        var total: Int64?
+        switch statusCode {
+        case 206 where request.offset > 0:
+            guard let rangeHeader = header("Content-Range"),
+                let range = FilesDownloadRules.parseContentRange(rangeHeader), let start = range.start
+            else { throw FilesDownloadError.unexpectedRange("no usable Content-Range") }
+            guard start == request.offset else {
+                throw FilesDownloadError.unexpectedRange("it starts at byte \(start), not \(request.offset)")
+            }
+            total = try FilesDownloadRules.total(rangeTotal: range.total, start: start, length: expectedContentLength)
+            resumedTotal = total
+        case 200:
+            if position > 0 {
+                // The server sent the whole file: start it over.
+                guard ftruncate(descriptor, 0) == 0 else {
+                    throw FilesDownloadError.disk(String(cString: strerror(errno)))
+                }
+                position = 0
+                resumedFrom = 0
+                hasher = SHA256()
+                progress?.set(received: 0, resumedFrom: 0)
+            }
+            total = expectedContentLength
+        case 416 where request.offset > 0:
+            // Asked for bytes past the end: the file may already be complete.
+            let range = header("Content-Range").flatMap(FilesDownloadRules.parseContentRange)
+            guard range?.total == request.offset else { throw FilesDownloadError.rangeNotSatisfiable }
+            total = request.offset
+        default:
+            throw FilesDownloadError.httpStatus(statusCode)
+        }
+        if let total {
+            try FilesDownloadRules.checkTotal(
+                total,
+                expectedSize: request.expectedSize,
+                maximum: request.maximumBytes
+            )
+            progress?.set(total: .some(total))
+        }
+        validator =
+            FilesDownloadRules.validator(etag: header("ETag"), lastModified: header("Last-Modified"))
+            ?? (statusCode == 206 ? request.validator : nil)
+        if statusCode == 416 { return false }
+        try willWrite(total.map { $0 - position }, validator)
+        return true
+    }
+
+    private func writeBodyChunk(_ data: Data) throws {
+        guard !data.isEmpty else { return }
+        let limit = request.expectedSize.map { min($0, request.maximumBytes) } ?? request.maximumBytes
+        guard position + Int64(data.count) <= limit else {
+            let error: FilesDownloadError =
+                position + Int64(data.count) > request.maximumBytes
+                ? .tooLarge(position + Int64(data.count))
+                : .sizeMismatch(expected: limit, actual: position + Int64(data.count))
+            throw error
+        }
+        try data.withUnsafeBytes { buffer in
+            var written = 0
+            while written < buffer.count {
+                let count = pwrite(
+                    descriptor,
+                    buffer.baseAddress! + written,
+                    buffer.count - written,
+                    off_t(position) + off_t(written)
+                )
+                if count < 0 {
+                    if errno == EINTR { continue }
+                    throw FilesDownloadError.disk(String(cString: strerror(errno)))
+                }
+                written += count
+            }
+        }
+        hasher.update(data: data)
+        position += Int64(data.count)
+        received += Int64(data.count)
+        progress?.set(received: position)
+    }
+
+    private func finalizeOutcome() throws -> Outcome {
+        if let resumedTotal, position != resumedTotal {
+            throw FilesDownloadError.network("the server sent \(position) of \(resumedTotal) bytes")
+        }
+        fsync(descriptor)
+        return Outcome(
+            size: position,
+            sha256: hasher.finalize().map { String(format: "%02x", $0) }.joined(),
+            resumedFrom: resumedFrom,
+            received: received,
+            validator: validator
+        )
+    }
+
+    // MARK: - Pinned-IP NWConnection transport (closes DNS-rebinding window)
+
+    private static let maximumPinnedRedirects = 10
+    private static let maximumPinnedHeaderBytes = 64 * 1024
+
+    private func runPinned() async throws -> Outcome {
+        progress?.set(received: request.offset, resumedFrom: request.offset)
+        let resolver = request.resolver ?? { try await ClientMetadataFetcher.resolveAddresses($0) }
+        var currentURL = request.url
+
+        for _ in 0 ... Self.maximumPinnedRedirects {
+            try Task.checkCancellation()
+            guard
+                FilesDownloadRules.isAllowed(currentURL, allowLoopbackHTTP: request.allowLoopbackHTTP)
+                    || (request.pinnedPlaintextForTests && currentURL.scheme?.lowercased() == "http")
+            else {
+                throw FilesDownloadError.insecureRedirect(currentURL.absoluteString)
+            }
+            let useTLS = currentURL.scheme?.lowercased() == "https"
+            let host: String
+            let addresses: [[UInt8]]
+            if request.publicHostsOnly {
+                (host, addresses) = try await FilesDownloadRules.resolvePublicHost(currentURL, resolve: resolver)
+            } else {
+                guard let resolvedHost = currentURL.host(), !resolvedHost.isEmpty else {
+                    throw FilesDownloadError.invalidURL("\"\(currentURL.absoluteString)\" has no host")
+                }
+                host = resolvedHost
+                do { addresses = try await resolver(host) } catch {
+                    throw FilesDownloadError.network("\(host) couldn't be found")
+                }
+                guard !addresses.isEmpty else { throw FilesDownloadError.network("\(host) couldn't be found") }
+            }
+
+            let defaultPort = useTLS ? 443 : 80
+            let portNumber = currentURL.port ?? defaultPort
+            guard portNumber > 0, portNumber <= 65535, let nwPort = NWEndpoint.Port(rawValue: UInt16(portNumber)) else {
+                throw FilesDownloadError.invalidURL("invalid port in \"\(currentURL.absoluteString)\"")
+            }
+            let target = try FilesDownloadRules.requestTarget(for: currentURL)
+            let hostHeader: String = {
+                let bracketed = host.contains(":") ? "[\(host)]" : host
+                return portNumber == defaultPort ? bracketed : "\(bracketed):\(portNumber)"
+            }()
+            var headerLines = [
+                "GET \(target) HTTP/1.1",
+                "Host: \(hostHeader)",
+                "Accept-Encoding: identity",
+                "Connection: close",
+            ]
+            if let range = FilesDownloadRules.rangeHeader(resumingFrom: request.offset) {
+                headerLines.append("Range: \(range)")
+                if let ifRange = FilesDownloadRules.ifRangeHeader(validator: request.validator) {
+                    headerLines.append("If-Range: \(ifRange)")
+                }
+            }
+            let requestBytes = Data((headerLines.joined(separator: "\r\n") + "\r\n\r\n").utf8)
+
+            let stream = try await FilesDownloadPinnedStream.connect(
+                host: host,
+                addresses: addresses,
+                port: nwPort,
+                useTLS: useTLS,
+                idleTimeout: request.idleTimeout
+            )
+            defer { stream.close() }
+
+            try await stream.send(requestBytes)
+            let (statusCode, headers, initialBody) = try await readPinnedResponseHead(from: stream)
+
+            if [301, 302, 303, 307, 308].contains(statusCode), let location = headers["location"], !location.isEmpty {
+                guard let nextURL = URL(string: location, relativeTo: currentURL)?.absoluteURL else {
+                    throw FilesDownloadError.insecureRedirect(location)
+                }
+                guard
+                    FilesDownloadRules.isAllowed(nextURL, allowLoopbackHTTP: request.allowLoopbackHTTP)
+                        || (request.pinnedPlaintextForTests && nextURL.scheme?.lowercased() == "http")
+                else {
+                    throw FilesDownloadError.insecureRedirect(nextURL.absoluteString)
+                }
+                currentURL = nextURL
+                continue
+            }
+
+            let contentLength: Int64? = headers["content-length"].flatMap {
+                Int64($0.trimmingCharacters(in: .whitespaces))
+            }
+            let isChunked =
+                headers["transfer-encoding"]?.lowercased()
+                .split(separator: ",")
+                .map { $0.trimmingCharacters(in: .whitespaces) }
+                .contains("chunked") ?? false
+            let shouldReadBody = try applyResponse(
+                statusCode: statusCode,
+                expectedContentLength: isChunked ? nil : contentLength,
+                header: { headers[$0.lowercased()] }
+            )
+            if !shouldReadBody {
+                return try finalizeOutcome()
+            }
+
+            if isChunked {
+                var decoder = FilesDownloadChunkedDecoder()
+                if !initialBody.isEmpty {
+                    try decoder.feed(initialBody) { try writeBodyChunk($0) }
+                }
+                while !decoder.isDone {
+                    guard let chunk = try await stream.receive() else {
+                        throw FilesDownloadError.network("the server closed the connection before the file finished")
+                    }
+                    try decoder.feed(chunk) { try writeBodyChunk($0) }
+                }
+            } else if let contentLength {
+                var remaining = contentLength
+                if !initialBody.isEmpty {
+                    let take = min(Int64(initialBody.count), remaining)
+                    if take > 0 {
+                        try writeBodyChunk(Data(initialBody.prefix(Int(take))))
+                        remaining -= take
+                    }
+                }
+                while remaining > 0 {
+                    guard let chunk = try await stream.receive() else {
+                        throw FilesDownloadError.network("the server closed the connection before the file finished")
+                    }
+                    let take = min(Int64(chunk.count), remaining)
+                    if take > 0 {
+                        try writeBodyChunk(Data(chunk.prefix(Int(take))))
+                        remaining -= take
+                    }
+                }
+            } else {
+                if !initialBody.isEmpty { try writeBodyChunk(initialBody) }
+                while let chunk = try await stream.receive() {
+                    try writeBodyChunk(chunk)
+                }
+            }
+
+            return try finalizeOutcome()
+        }
+        throw FilesDownloadError.network("too many redirects")
+    }
+
+    private func readPinnedResponseHead(
+        from stream: FilesDownloadPinnedStream
+    ) async throws -> (statusCode: Int, headers: [String: String], remainder: Data) {
+        let separator = Data("\r\n\r\n".utf8)
+        var buffer = Data()
+        var scanFrom = 0
+        while true {
+            let searchStart = max(0, scanFrom - 3)
+            if let range = buffer.range(of: separator, in: searchStart ..< buffer.count) {
+                let headData = buffer[..<range.lowerBound]
+                let remainder = Data(buffer[range.upperBound...])
+                guard let headText = String(data: headData, encoding: .utf8) else {
+                    throw FilesDownloadError.network("the server's answer isn't HTTP")
+                }
+                let lines = headText.components(separatedBy: "\r\n")
+                guard let statusLine = lines.first else {
+                    throw FilesDownloadError.network("the server's answer isn't HTTP")
+                }
+                let parts = statusLine.split(separator: " ")
+                guard parts.count >= 2, parts[0].hasPrefix("HTTP/1."), let statusCode = Int(parts[1]) else {
+                    throw FilesDownloadError.network("the server's answer isn't HTTP")
+                }
+                var headers: [String: String] = [:]
+                for line in lines.dropFirst() {
+                    guard let colon = line.firstIndex(of: ":") else { continue }
+                    let key = line[..<colon].trimmingCharacters(in: .whitespaces).lowercased()
+                    let value = line[line.index(after: colon)...].trimmingCharacters(in: .whitespaces)
+                    if let existing = headers[key] {
+                        headers[key] = existing + ", " + value
+                    } else {
+                        headers[key] = value
+                    }
+                }
+                return (statusCode, headers, remainder)
+            }
+            if buffer.count >= Self.maximumPinnedHeaderBytes {
+                throw FilesDownloadError.network("the server's response headers were too large")
+            }
+            scanFrom = buffer.count
+            guard let chunk = try await stream.receive() else {
+                throw FilesDownloadError.network("the server closed the connection before sending a response")
+            }
+            buffer.append(chunk)
+        }
+    }
+
     // MARK: - URLSessionDataDelegate
 
     func urlSession(
@@ -347,20 +665,7 @@ final class FilesDownloadTransfer: NSObject, URLSessionDataDelegate, @unchecked 
         }
         var next = newRequest
         applyHeaders(to: &next)
-        guard request.publicHostsOnly, let url = next.url else { return completionHandler(next) }
-        let allowed = next
-        Task {
-            do {
-                try await FilesDownloadRules.requirePublicHost(url)
-                completionHandler(allowed)
-            } catch {
-                // The transfer's state is only touched on its queue.
-                session.delegateQueue.addOperation {
-                    self.fail(error, task)
-                    completionHandler(nil)
-                }
-            }
-        }
+        completionHandler(next)
     }
 
     func urlSession(
@@ -374,58 +679,16 @@ final class FilesDownloadTransfer: NSObject, URLSessionDataDelegate, @unchecked 
                 throw FilesDownloadError.network("the server's answer isn't HTTP")
             }
             let length = http.expectedContentLength >= 0 ? http.expectedContentLength : nil
-            var total: Int64?
-            switch http.statusCode {
-            case 206 where request.offset > 0:
-                guard let header = http.value(forHTTPHeaderField: "Content-Range"),
-                    let range = FilesDownloadRules.parseContentRange(header), let start = range.start
-                else { throw FilesDownloadError.unexpectedRange("no usable Content-Range") }
-                guard start == request.offset else {
-                    throw FilesDownloadError.unexpectedRange("it starts at byte \(start), not \(request.offset)")
-                }
-                total = try FilesDownloadRules.total(rangeTotal: range.total, start: start, length: length)
-                resumedTotal = total
-            case 200:
-                if position > 0 {
-                    // The server sent the whole file: start it over.
-                    guard ftruncate(descriptor, 0) == 0 else {
-                        throw FilesDownloadError.disk(String(cString: strerror(errno)))
-                    }
-                    position = 0
-                    resumedFrom = 0
-                    hasher = SHA256()
-                    progress?.set(received: 0, resumedFrom: 0)
-                }
-                total = length
-            case 416 where request.offset > 0:
-                // Asked for bytes past the end: the file may already be complete.
-                let range = http.value(forHTTPHeaderField: "Content-Range").flatMap(
-                    FilesDownloadRules.parseContentRange
-                )
-                guard range?.total == request.offset else { throw FilesDownloadError.rangeNotSatisfiable }
-                total = request.offset
-            default:
-                throw FilesDownloadError.httpStatus(http.statusCode)
-            }
-            if let total {
-                try FilesDownloadRules.checkTotal(
-                    total,
-                    expectedSize: request.expectedSize,
-                    maximum: request.maximumBytes
-                )
-                progress?.set(total: .some(total))
-            }
-            validator =
-                FilesDownloadRules.validator(
-                    etag: http.value(forHTTPHeaderField: "ETag"),
-                    lastModified: http.value(forHTTPHeaderField: "Last-Modified")
-                ) ?? (http.statusCode == 206 ? request.validator : nil)
-            if http.statusCode == 416 {
+            let shouldReadBody = try applyResponse(
+                statusCode: http.statusCode,
+                expectedContentLength: length,
+                header: { http.value(forHTTPHeaderField: $0) }
+            )
+            if !shouldReadBody {
                 completionHandler(.cancel)
                 finish(task: dataTask, error: nil)
                 return
             }
-            try willWrite(total.map { $0 - position }, validator)
             completionHandler(.allow)
         } catch {
             if failure == nil { failure = error }
@@ -435,40 +698,11 @@ final class FilesDownloadTransfer: NSObject, URLSessionDataDelegate, @unchecked 
 
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
         guard failure == nil else { return }
-        let limit = request.expectedSize.map { min($0, request.maximumBytes) } ?? request.maximumBytes
-        guard position + Int64(data.count) <= limit else {
-            let error: FilesDownloadError =
-                position + Int64(data.count) > request.maximumBytes
-                ? .tooLarge(position + Int64(data.count))
-                : .sizeMismatch(expected: limit, actual: position + Int64(data.count))
-            fail(error, dataTask)
-            return
-        }
         do {
-            try data.withUnsafeBytes { buffer in
-                var written = 0
-                while written < buffer.count {
-                    let count = pwrite(
-                        descriptor,
-                        buffer.baseAddress! + written,
-                        buffer.count - written,
-                        off_t(position) + off_t(written)
-                    )
-                    if count < 0 {
-                        if errno == EINTR { continue }
-                        throw FilesDownloadError.disk(String(cString: strerror(errno)))
-                    }
-                    written += count
-                }
-            }
+            try writeBodyChunk(data)
         } catch {
             fail(error, dataTask)
-            return
         }
-        hasher.update(data: data)
-        position += Int64(data.count)
-        received += Int64(data.count)
-        progress?.set(received: position)
     }
 
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
@@ -490,23 +724,11 @@ final class FilesDownloadTransfer: NSObject, URLSessionDataDelegate, @unchecked 
             }
             return
         }
-        // A server can send less of the file than was asked for, and say so only in Content-Range.
-        if let resumedTotal, position != resumedTotal {
-            continuation.resume(
-                throwing: FilesDownloadError.network("the server sent \(position) of \(resumedTotal) bytes")
-            )
-            return
+        do {
+            continuation.resume(returning: try finalizeOutcome())
+        } catch {
+            continuation.resume(throwing: error)
         }
-        fsync(descriptor)
-        continuation.resume(
-            returning: Outcome(
-                size: position,
-                sha256: hasher.finalize().map { String(format: "%02x", $0) }.joined(),
-                resumedFrom: resumedFrom,
-                received: received,
-                validator: validator
-            )
-        )
     }
 
     // MARK: - Partial files
@@ -543,5 +765,298 @@ final class FilesDownloadTransfer: NSObject, URLSessionDataDelegate, @unchecked 
         }
         let bytes = Array(validator.utf8.prefix(1024))
         fsetxattr(descriptor, FilesDownloadRules.validatorAttribute, bytes, bytes.count, 0, 0)
+    }
+}
+
+/// One TCP/TLS connection pinned directly to a validated IP address (never re-resolving DNS),
+/// with TLS SNI and system certificate verification bound to the original hostname.
+final class FilesDownloadPinnedStream: @unchecked Sendable {
+    private let connection: NWConnection
+    private let queue: DispatchQueue
+    private let idleTimeout: TimeInterval
+
+    private init(connection: NWConnection, queue: DispatchQueue, idleTimeout: TimeInterval) {
+        self.connection = connection
+        self.queue = queue
+        self.idleTimeout = idleTimeout
+    }
+
+    static func connect(
+        host: String,
+        addresses: [[UInt8]],
+        port: NWEndpoint.Port,
+        useTLS: Bool,
+        idleTimeout: TimeInterval
+    ) async throws -> FilesDownloadPinnedStream {
+        var lastError: Error = FilesDownloadError.network("\(host) couldn't be reached")
+        for address in addresses {
+            try Task.checkCancellation()
+            guard let endpointHost = Self.endpointHost(for: address) else { continue }
+            do {
+                return try await connectOne(
+                    host: host,
+                    endpointHost: endpointHost,
+                    port: port,
+                    useTLS: useTLS,
+                    idleTimeout: idleTimeout
+                )
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                lastError = error
+            }
+        }
+        throw lastError
+    }
+
+    private static func endpointHost(for address: [UInt8]) -> NWEndpoint.Host? {
+        switch address.count {
+        case 4: IPv4Address(Data(address)).map { .ipv4($0) }
+        case 16: IPv6Address(Data(address)).map { .ipv6($0) }
+        default: nil
+        }
+    }
+
+    private static func connectOne(
+        host: String,
+        endpointHost: NWEndpoint.Host,
+        port: NWEndpoint.Port,
+        useTLS: Bool,
+        idleTimeout: TimeInterval
+    ) async throws -> FilesDownloadPinnedStream {
+        let parameters: NWParameters
+        if useTLS {
+            let tls = NWProtocolTLS.Options()
+            // Bind TLS SNI and certificate hostname verification to the original hostname, not the pinned IP.
+            sec_protocol_options_set_tls_server_name(tls.securityProtocolOptions, host)
+            sec_protocol_options_add_tls_application_protocol(tls.securityProtocolOptions, "http/1.1")
+            parameters = NWParameters(tls: tls)
+        } else {
+            parameters = NWParameters.tcp
+        }
+        let connection = NWConnection(host: endpointHost, port: port, using: parameters)
+        let queue = DispatchQueue(label: "iMCP.files_download.pinned")
+
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+                let once = OnceContinuation(continuation)
+                let timer = DispatchSource.makeTimerSource(queue: queue)
+                timer.schedule(deadline: .now() + max(idleTimeout, 1))
+                timer.setEventHandler {
+                    if once.finish(.failure(FilesDownloadError.network("timed out connecting to \(host)"))) {
+                        connection.cancel()
+                    }
+                }
+                timer.resume()
+                connection.stateUpdateHandler = { state in
+                    switch state {
+                    case .ready:
+                        timer.cancel()
+                        connection.stateUpdateHandler = nil
+                        once.finish(.success(()))
+                    case .failed(let error):
+                        timer.cancel()
+                        connection.stateUpdateHandler = nil
+                        once.finish(.failure(FilesDownloadError.network(error.localizedDescription)))
+                    case .waiting(let error):
+                        timer.cancel()
+                        connection.stateUpdateHandler = nil
+                        connection.cancel()
+                        once.finish(.failure(FilesDownloadError.network(error.localizedDescription)))
+                    case .cancelled:
+                        timer.cancel()
+                        connection.stateUpdateHandler = nil
+                        once.finish(.failure(CancellationError()))
+                    default:
+                        break
+                    }
+                }
+                connection.start(queue: queue)
+            }
+        } onCancel: {
+            connection.cancel()
+        }
+        return FilesDownloadPinnedStream(connection: connection, queue: queue, idleTimeout: idleTimeout)
+    }
+
+    func send(_ data: Data) async throws {
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+                let once = OnceContinuation(continuation)
+                let timer = DispatchSource.makeTimerSource(queue: queue)
+                timer.schedule(deadline: .now() + max(idleTimeout, 1))
+                timer.setEventHandler {
+                    if once.finish(.failure(FilesDownloadError.network("timed out sending request"))) {
+                        self.connection.cancel()
+                    }
+                }
+                timer.resume()
+                connection.send(
+                    content: data,
+                    completion: .contentProcessed { error in
+                        timer.cancel()
+                        if let error {
+                            once.finish(.failure(FilesDownloadError.network(error.localizedDescription)))
+                        } else {
+                            once.finish(.success(()))
+                        }
+                    }
+                )
+            }
+        } onCancel: {
+            connection.cancel()
+        }
+    }
+
+    func receive(maximumLength: Int = 65_536) async throws -> Data? {
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Data?, Error>) in
+                let once = OnceContinuation(continuation)
+                let timer = DispatchSource.makeTimerSource(queue: queue)
+                timer.schedule(deadline: .now() + max(idleTimeout, 1))
+                timer.setEventHandler {
+                    if once.finish(.failure(FilesDownloadError.network("timed out waiting for data"))) {
+                        self.connection.cancel()
+                    }
+                }
+                timer.resume()
+                connection.receive(minimumIncompleteLength: 1, maximumLength: maximumLength) {
+                    content,
+                    _,
+                    isComplete,
+                    error in
+                    timer.cancel()
+                    if let content, !content.isEmpty {
+                        once.finish(.success(content))
+                        return
+                    }
+                    if isComplete {
+                        once.finish(.success(nil))
+                        return
+                    }
+                    if let error {
+                        if case .posix(.ECANCELED) = error {
+                            once.finish(.failure(CancellationError()))
+                        } else {
+                            once.finish(.failure(FilesDownloadError.network(error.localizedDescription)))
+                        }
+                        return
+                    }
+                    once.finish(.success(nil))
+                }
+            }
+        } onCancel: {
+            connection.cancel()
+        }
+    }
+
+    func close() {
+        connection.cancel()
+    }
+
+    private final class OnceContinuation<T: Sendable>: @unchecked Sendable {
+        private let lock = NSLock()
+        private var continuation: CheckedContinuation<T, Error>?
+
+        init(_ continuation: CheckedContinuation<T, Error>) { self.continuation = continuation }
+
+        @discardableResult
+        func finish(_ result: Result<T, Error>) -> Bool {
+            let pending = lock.withLock { () -> CheckedContinuation<T, Error>? in
+                defer { continuation = nil }
+                return continuation
+            }
+            pending?.resume(with: result)
+            return pending != nil
+        }
+    }
+}
+
+/// Incremental HTTP/1.1 `Transfer-Encoding: chunked` decoder that streams slices without buffering the full body.
+struct FilesDownloadChunkedDecoder {
+    private enum State {
+        case sizeLine
+        case chunkData(remaining: Int)
+        case chunkCRLF
+        case trailers
+        case done
+    }
+
+    private static let maxSizeLineBytes = 4096
+    private static let maxTrailerBytes = 16 * 1024
+
+    private var state: State = .sizeLine
+    private var buffer = Data()
+    private var consumedTrailers = 0
+
+    var isDone: Bool {
+        if case .done = state { return true }
+        return false
+    }
+
+    mutating func feed(_ input: Data, emit: (Data) throws -> Void) throws {
+        if !input.isEmpty { buffer.append(input) }
+        let crlf = Data("\r\n".utf8)
+        while true {
+            switch state {
+            case .done:
+                return
+            case .sizeLine:
+                guard let end = buffer.range(of: crlf) else {
+                    if buffer.count > Self.maxSizeLineBytes {
+                        throw FilesDownloadError.network("the server sent an invalid chunk header")
+                    }
+                    return
+                }
+                let lineData = buffer[..<end.lowerBound]
+                buffer = Data(buffer[end.upperBound...])
+                guard let line = String(data: lineData, encoding: .utf8) else {
+                    throw FilesDownloadError.network("the server sent an invalid chunk header")
+                }
+                let hexPart = line.split(separator: ";", maxSplits: 1).first?.trimmingCharacters(in: .whitespaces) ?? ""
+                guard !hexPart.isEmpty, let chunkSize = Int(hexPart, radix: 16), chunkSize >= 0 else {
+                    throw FilesDownloadError.network("the server sent an invalid chunk size")
+                }
+                state = chunkSize == 0 ? .trailers : .chunkData(remaining: chunkSize)
+            case .chunkData(let remaining):
+                guard !buffer.isEmpty else { return }
+                let take = min(remaining, buffer.count)
+                let slice = Data(buffer.prefix(take))
+                buffer = Data(buffer.dropFirst(take))
+                try emit(slice)
+                if take == remaining {
+                    state = .chunkCRLF
+                } else {
+                    state = .chunkData(remaining: remaining - take)
+                    return
+                }
+            case .chunkCRLF:
+                guard buffer.count >= 2 else { return }
+                guard buffer[buffer.startIndex] == 0x0D,
+                    buffer[buffer.index(after: buffer.startIndex)] == 0x0A
+                else {
+                    throw FilesDownloadError.network("the server sent malformed chunk framing")
+                }
+                buffer = Data(buffer.dropFirst(2))
+                state = .sizeLine
+            case .trailers:
+                guard let end = buffer.range(of: crlf) else {
+                    if consumedTrailers + buffer.count > Self.maxTrailerBytes {
+                        throw FilesDownloadError.network("the server's chunk trailers were too large")
+                    }
+                    return
+                }
+                let lineLength = buffer.distance(from: buffer.startIndex, to: end.lowerBound)
+                consumedTrailers += lineLength + 2
+                if consumedTrailers > Self.maxTrailerBytes {
+                    throw FilesDownloadError.network("the server's chunk trailers were too large")
+                }
+                buffer = Data(buffer[end.upperBound...])
+                if lineLength == 0 {
+                    state = .done
+                    return
+                }
+            }
+        }
     }
 }
