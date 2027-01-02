@@ -255,17 +255,18 @@ final class MobileActivityAndTransportTests: XCTestCase {
             func sendFrame(_ data: Data) async throws {
                 throw MobileError("Simulated write failure")
             }
-            func receiveFrame() async throws -> Data {
+            func receiveFrame() async throws -> Data? {
                 throw MobileError("Closed")
             }
             func close() async { closeCount += 1 }
         }
         let wire = FailingWire()
-        let keys = MobileSessionKeys(
-            phoneToMac: SymmetricKey(size: .bits256),
-            macToPhone: SymmetricKey(size: .bits256)
+        let channel = MobileEncryptedChannel(
+            wire: wire,
+            sendKey: SymmetricKey(size: .bits256),
+            receiveKey: SymmetricKey(size: .bits256),
+            role: .phone
         )
-        let channel = MobileEncryptedChannel(wire: wire, keys: keys, role: .phone)
         do {
             try await channel.send(Data("hello".utf8), options: .init())
             XCTFail("Expected send to throw")

@@ -641,9 +641,12 @@ final class MobilePairingReviewTests: XCTestCase {
 
     func testWelcomeMacDisplayNamePrefersConfigurationAndStripsBonjourPrefix() {
         var withConfig = MobileWelcome(ok: true, mac: "iMCP on Fallback")
-        var cfg = MobileConfigurationBuilder.build(state(), revision: 1)
-        cfg.macName = "Home Server"
-        withConfig.configuration = cfg
+        withConfig.configuration = MobileConfiguration(
+            revision: 1,
+            macName: "Home Server",
+            service: "iMCP on Home Server",
+            routes: []
+        )
         XCTAssertEqual(withConfig.macDisplayName, "Home Server")
 
         let legacyBonjour = MobileWelcome(ok: true, mac: "iMCP on Home Server")
