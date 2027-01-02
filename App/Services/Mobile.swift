@@ -1953,7 +1953,7 @@ actor MobileService: MobileBackend {
         guard let definition = MobileTools.all(backend: self).first(where: { $0.name == tool }) else {
             throw MobileError("Unknown mobile tool: \(tool)")
         }
-        try ToolInput.validate(input, schema: definition.inputSchema)
+        try ToolInputValidator.validate(input, schema: definition.inputSchema)
         if tool == "alarms_create" { try MobileTools.checkAlarmSchedule(input) }
         if listener == nil, advertise { try? await start() }
         if tool == MobileTools.statusTool { return try await status() }
@@ -2179,7 +2179,7 @@ actor MobileService: MobileBackend {
     /// to the same device if it reconnects in time; any other write is reported as possibly
     /// completed, because the phone may have made the change before the connection went.
     private func sendRouted(_ matched: Tool, _ input: [String: Value]) async throws -> Value {
-        try ToolInput.validate(input, schema: matched.inputSchema)
+        try ToolInputValidator.validate(input, schema: matched.inputSchema)
         guard let domain = MobileTools.domain(of: matched.name) else {
             throw MobileError("Unknown mobile tool: \(matched.name)")
         }

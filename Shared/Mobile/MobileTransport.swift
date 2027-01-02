@@ -494,7 +494,7 @@ enum MobilePeer {
                 guard let tool = tools.first(where: { $0.name == params.name }) else {
                     throw MobileError("Unknown tool: \(params.name)")
                 }
-                try ToolInput.validate(params.arguments ?? [:], schema: tool.inputSchema)
+                try ToolInputValidator.validate(params.arguments ?? [:], schema: tool.inputSchema)
                 let value = try await tool.callAsFunction(params.arguments ?? [:])
                 let encoder = JSONEncoder()
                 encoder.userInfo[Ontology.DateTime.timeZoneOverrideKey] = TimeZone.current

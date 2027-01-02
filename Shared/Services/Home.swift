@@ -305,7 +305,7 @@ actor HomeService: Service, HomeBackend {
         }
         guard definition.isWrite else { return try await perform(tool, input) }
         try HomeConfirmation.checkItemCount(of: input)
-        try ToolInput.validate(input, schema: definition.inputSchema)
+        try ToolInputValidator.validate(input, schema: definition.inputSchema)
         try await activate()
         let names = try await HomeConfirmation.names(for: input) { try await perform($0, $1) }
         return try await HomeConfirmation.approve(
