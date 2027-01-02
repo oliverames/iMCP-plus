@@ -1713,7 +1713,6 @@ final class ServerController: ObservableObject {
             with: Set(MobileDomain.allCases.map(\.preferenceKey))
                 .union(MobileDomain.allCases.map(\.preferenceTimeKey))
         )
-        let cardModeChanged = keys.contains(AppWidget.cardModeKey)
         if activityChanged { refreshRemoteMobileConfiguration() }
         disabledToolsGeneration += 1
         let generation = disabledToolsGeneration
