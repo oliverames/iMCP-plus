@@ -88,6 +88,7 @@ iMCP+ is built with these packages, and carries cloudflared for remote access. E
 - TSRP: <https://github.com/mattt/TSRP> (MIT)
 - Yams: <https://github.com/jpsim/Yams> (MIT)
 - cloudflared: <https://github.com/cloudflare/cloudflared> (Apache-2.0)
+- Swift Argument Parser: <https://github.com/apple/swift-argument-parser> (Apache-2.0)
 - Swift ASN.1: <https://github.com/apple/swift-asn1> (Apache-2.0)
 - Swift Async Algorithms: <https://github.com/apple/swift-async-algorithms> (Apache-2.0)
 - Swift Atomics: <https://github.com/apple/swift-atomics> (Apache-2.0)
