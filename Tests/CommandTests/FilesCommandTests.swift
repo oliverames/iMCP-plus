@@ -16,7 +16,7 @@ func assertCommands(
     let uses = CommandTable.entries(in: service).flatMap { $0.command.uses }
     XCTAssertEqual(Set(uses.map(\.tool)), Set(tools.map(\.name)), file: file, line: line)
     for tool in tools {
-        let schema = try Value(tool.inputSchema).objectValue
+        let schema = try Value(encoding: tool.inputSchema).objectValue
         let properties = Set((schema?["properties"]?.objectValue ?? [:]).keys)
         let used = uses.filter { $0.tool == tool.name }.flatMap { Array($0.properties.values) + $0.constants.keys }
         XCTAssertEqual(Set(used), properties.subtracting(unused[tool.name] ?? []), tool.name, file: file, line: line)
@@ -26,7 +26,7 @@ func assertCommands(
 /// Returns the values that a tool's schema allows for a property, or for the elements of an array.
 func schemaChoices(_ property: String, of name: String, in tools: [Tool]) throws -> [String] {
     let tool = try XCTUnwrap(tools.first { $0.name == name })
-    let schema = try Value(tool.inputSchema).objectValue?["properties"]?.objectValue?[property]?.objectValue
+    let schema = try Value(encoding: tool.inputSchema).objectValue?["properties"]?.objectValue?[property]?.objectValue
     let choices = schema?["enum"] ?? schema?["items"]?.objectValue?["enum"]
     return try XCTUnwrap(choices?.arrayValue).compactMap(\.stringValue)
 }

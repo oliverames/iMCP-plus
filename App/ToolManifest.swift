@@ -39,7 +39,7 @@ enum ToolManifest {
                     Entry(
                         service: service.serviceID,
                         name: tool.name,
-                        inputSchema: try Value(tool.inputSchema),
+                        inputSchema: try Value(encoding: tool.inputSchema),
                         readOnly: tool.annotations.readOnlyHint,
                         destructive: tool.annotations.destructiveHint
                     )
