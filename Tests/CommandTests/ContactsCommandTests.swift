@@ -142,9 +142,10 @@ final class ContactsCommandTests: OrganizerCommandTestCase {
             XCTAssertEqual(outcome.text, streets + "\n", input)
         }
 
+        // In iMCP+, {} removes a label; all-null fields still fail with "at least one of".
         let refused = [
             #"{"home":"1 Main St"}"#: "postalAddresses.home must be an object",
-            #"{"home":{}}"#: "at least one of",
+            #"{"home":{"street":null}}"#: "at least one of",
             #"{"home":{"street":5}}"#: "postalAddresses.home.street must be a string",
             #"{"home":{"zip":"97201"}}"#: "unknown field \"zip\"",
             #"{"home":{"street":""}}"#: "postalAddresses.home is empty",
