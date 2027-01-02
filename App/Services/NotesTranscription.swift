@@ -329,6 +329,7 @@ enum NotesTranscription {
     static func withTimeout<T: Sendable>(
         seconds: Double,
         sleep: @escaping @Sendable (Duration) async throws -> Void,
+        timeoutError: (any Error)? = nil,
         operation: @escaping @Sendable () async throws -> T
     ) async throws -> T {
         let gate = TimeoutGate()
@@ -376,10 +377,11 @@ enum NotesTranscription {
                     if !Task.isCancelled, gate.claim() {
                         work.cancel()
                         contBox.resume(
-                            throwing: Failure(
-                                code: "transcription_timeout",
-                                message: "transcription timed out after \(Int(seconds)) seconds"
-                            )
+                            throwing: timeoutError
+                                ?? Failure(
+                                    code: "transcription_timeout",
+                                    message: "transcription timed out after \(Int(seconds)) seconds"
+                                )
                         )
                     }
                 }

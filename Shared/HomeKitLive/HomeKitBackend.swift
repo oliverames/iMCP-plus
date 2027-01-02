@@ -1,13 +1,24 @@
 import Foundation
 import HomeKit
+import OSLog
 
 @MainActor
 final class HomeKitBackend: HomeBackend {
     let store = HomeKitStore()
+    private let log = Logger.service("homekit")
 
     func call(_ tool: String, _ input: [String: Value]) async throws -> Value {
+        let start = ContinuousClock.now
+        var loaded: ContinuousClock.Instant?
+        defer {
+            let end = ContinuousClock.now
+            let loading = start.duration(to: loaded ?? end).loggedMilliseconds
+            let running = (loaded ?? end).duration(to: end).loggedMilliseconds
+            log.notice("\(tool, privacy: .public): HomeKit loaded in \(loading) ms, the tool ran for \(running) ms")
+        }
         do {
             try await store.ensureLoaded()
+            loaded = .now
             return try await dispatch(tool, HomeArguments(input))
         } catch {
             throw HomeError.toolCallError(for: error, message: homeErrorMessage)

@@ -19,3 +19,10 @@ extension Logger {
         Logger(subsystem: subsystem, category: "integrations.\(name)")
     }
 }
+
+extension Duration {
+    /// The duration in milliseconds, for a log message.
+    var loggedMilliseconds: Int {
+        Int(components.seconds) * 1000 + Int(components.attoseconds / 1_000_000_000_000_000)
+    }
+}
