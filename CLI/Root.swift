@@ -42,15 +42,15 @@ struct Root: AsyncParsableCommand {
     static var configuration: CommandConfiguration {
         CommandConfiguration(
             commandName: "imcp",
-            abstract: "Use the apps and data on your Mac that iMCP offers, from the command line.",
+            abstract: "Use the apps and data on your Mac that iMCP+ offers, from the command line.",
             discussion: """
                 Examples:
-                  imcp auth login                 Let commands connect to iMCP
+                  imcp auth login                 Let commands connect to iMCP+
                   imcp status                     See which services are on
                   imcp utilities beep             Play a sound
                   imcp api calendars_list         Call any tool by its name
 
-                iMCP must be open, with its server turned on.
+                iMCP+ must be open, with its server turned on.
                 """,
             version: ToolVersion.description(
                 appVersion: ToolVersion.appVersion(executable: Bundle.main.executableURL)
@@ -63,10 +63,13 @@ struct Root: AsyncParsableCommand {
                 CompletionCommand.self,
                 CheckToolsCommand.self,
                 // The services, in alphabetical order.
+                AlarmsCommand.self,
                 CalendarCommand.self,
                 CaptureCommand.self,
                 ContactsCommand.self,
+                DeviceCommand.self,
                 FilesCommand.self,
+                HealthCommand.self,
                 HomeCommand.self,
                 LocationCommand.self,
                 MailCommand.self,
@@ -77,7 +80,9 @@ struct Root: AsyncParsableCommand {
                 PhoneCommand.self,
                 PhotosCommand.self,
                 RemindersCommand.self,
+                SafariCommand.self,
                 ShortcutsCommand.self,
+                TerminalServiceCommand.self,
                 UtilitiesCommand.self,
                 VoiceMemosCommand.self,
                 VoicemailCommand.self,

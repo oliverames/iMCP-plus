@@ -1,7 +1,9 @@
 import CryptoKit
 import Foundation
 import MCP
+import Network
 import XCTest
+import os
 
 final class FilesDownloadTests: XCTestCase {
     func testOnlyHTTPSURLsAreTaken() throws {
@@ -192,6 +194,87 @@ final class FilesDownloadTests: XCTestCase {
         } catch {
             XCTAssertEqual(error as? WritesDisabledError, WritesDisabledError(tool: "files_download"))
         }
+    }
+
+    func testChunkedDecoderHandlesSplitFramesExtensionsAndTrailers() throws {
+        var decoder = FilesDownloadChunkedDecoder()
+        var out = Data()
+        let wire = Data("5;ext=1\r\nHello\r\n6\r\n world\r\n0\r\nX-Trailer: ok\r\n\r\n".utf8)
+        for index in wire.indices {
+            try decoder.feed(Data([wire[index]])) { out.append($0) }
+        }
+        XCTAssertTrue(decoder.isDone)
+        XCTAssertEqual(String(decoding: out, as: UTF8.self), "Hello world")
+
+        for malformed in ["zz\r\n", ";5\r\n", "+5\r\n", "-1\r\n"] {
+            var bad = FilesDownloadChunkedDecoder()
+            XCTAssertThrowsError(try bad.feed(Data(malformed.utf8)) { _ in }, malformed)
+        }
+        XCTAssertNil(FilesDownloadRules.ifRangeHeader(validator: "\"ok\"\r\nX-Injected: 1"))
+        XCTAssertNil(FilesDownloadRules.validator(etag: "\"bad\nval\"", lastModified: nil))
+    }
+
+    func testPinnedTransportDialsValidatedIPWithoutSecondDNSLookupAndRePinsRedirects() async throws {
+        let listener = try NWListener(using: .tcp, on: .any)
+        let queue = DispatchQueue(label: "FilesDownloadTests.pinned")
+        let portReady = expectation(description: "listener ready")
+        let portBox = OSAllocatedUnfairLock(initialState: UInt16(0))
+        listener.stateUpdateHandler = { state in
+            if case .ready = state, let port = listener.port?.rawValue {
+                portBox.withLock { $0 = port }
+                portReady.fulfill()
+            }
+        }
+        listener.newConnectionHandler = { connection in
+            connection.start(queue: queue)
+            connection.receive(minimumIncompleteLength: 1, maximumLength: 8192) { data, _, _, _ in
+                let text = data.map { String(decoding: $0, as: UTF8.self) } ?? ""
+                let port = portBox.withLock { $0 }
+                let response: String
+                if text.hasPrefix("GET /start HTTP/1.1") {
+                    response =
+                        "HTTP/1.1 302 Found\r\n"
+                        + "Location: http://hop2.rebind.invalid:\(port)/file.bin\r\n"
+                        + "Content-Length: 0\r\nConnection: close\r\n\r\n"
+                } else {
+                    response =
+                        "HTTP/1.1 200 OK\r\n"
+                        + "Transfer-Encoding: chunked\r\n"
+                        + "ETag: \"v1\"\r\nConnection: close\r\n\r\n"
+                        + "6\r\npinned\r\n4\r\n-ok!\r\n0\r\n\r\n"
+                }
+                connection.send(
+                    content: Data(response.utf8),
+                    completion: .contentProcessed { _ in connection.cancel() }
+                )
+            }
+        }
+        listener.start(queue: queue)
+        defer { listener.cancel() }
+        await fulfillment(of: [portReady], timeout: 5)
+        let boundPort = portBox.withLock { $0 }
+
+        let fileURL = FileManager.default.temporaryDirectory.appendingPathComponent("pinned-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: fileURL) }
+        let descriptor = open(fileURL.path, O_RDWR | O_CREAT | O_TRUNC, 0o600)
+        XCTAssertGreaterThanOrEqual(descriptor, 0)
+        defer { close(descriptor) }
+
+        let resolvedHosts = OSAllocatedUnfairLock(initialState: [String]())
+        let startURL = try XCTUnwrap(URL(string: "http://hop1.rebind.invalid:\(boundPort)/start"))
+        var request = FilesDownloadTransfer.Request(url: startURL, allowLoopbackHTTP: true)
+        request.pinnedPlaintextForTests = true
+        request.resolver = { host in
+            resolvedHosts.withLock { $0.append(host) }
+            return [[127, 0, 0, 1]]
+        }
+
+        let transfer = FilesDownloadTransfer(request, descriptor: descriptor, hasher: SHA256())
+        let outcome = try await transfer.run()
+        XCTAssertEqual(outcome.size, 10)
+        XCTAssertEqual(outcome.validator, "\"v1\"")
+        XCTAssertEqual(try String(contentsOf: fileURL, encoding: .utf8), "pinned-ok!")
+        XCTAssertEqual(resolvedHosts.withLock { $0 }, ["hop1.rebind.invalid", "hop2.rebind.invalid"])
     }
 
     private struct NoFolders: FilesRootProviding {

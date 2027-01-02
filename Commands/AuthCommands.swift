@@ -18,18 +18,24 @@ struct AuthCommand: ParsableCommand {
 
     struct Login: ParsableCommand {
         static let configuration = CommandConfiguration(
-            abstract: "Ask iMCP to approve the command-line client.",
+            abstract: "Ask iMCP+ to approve the command-line client.",
             discussion: """
                 Examples:
                   imcp auth login
+                  imcp auth login --read-only
 
-                This command prints a short code, and iMCP shows a dialog with a code.
+                This command prints a short code, and iMCP+ shows a dialog with a code.
                 Allow it only if both codes are the same. Then imcp keeps a credential in your Keychain,
                 and later commands connect without a dialog.
 
                 The code isn't a password. It goes to standard error, and this command has no --json.
+                With --read-only, iMCP+ refuses every command that changes something,
+                for any app or script that runs imcp. A new login replaces the earlier one.
                 """
         )
+
+        @Flag(help: "Let commands read, but not change anything.")
+        var readOnly = false
 
         /// How long to wait for the app's answer. The app's dialog expires first.
         static let timeout: Duration = .seconds(600)
@@ -38,17 +44,22 @@ struct AuthCommand: ParsableCommand {
             try reportingFailures { environment in
                 try environment.requireNoEnvironmentCredential()
                 let reply = try ToolSession.login(
+                    readOnly: readOnly,
                     environment: environment,
                     timeout: Self.timeout,
                     showCode: { code in
                         environment.printMessage("Login code: \(code.text)")
-                        environment.printMessage("Click Allow in the iMCP window only if it shows the same code.")
+                        environment.printMessage("Click Allow in the iMCP+ window only if it shows the same code.")
                     },
                     save: { try store($0, environment: environment) }
                 )
                 switch reply.error {
                 case nil where reply.saved == true:
-                    environment.printMessage("Logged in. Commands can now connect to iMCP.")
+                    environment.printMessage(
+                        readOnly
+                            ? "Logged in to read only. Commands that change something are refused."
+                            : "Logged in. Commands can now connect to iMCP+."
+                    )
                     environment.printMessage("Other apps and scripts that run imcp get the same access.")
                 case _ where reply.saved == true:
                     throw CommandFailure(

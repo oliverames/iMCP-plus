@@ -4,7 +4,7 @@ import ArgumentParser
 struct StatusCommand: ParsableCommand {
     static let configuration = CommandConfiguration(
         commandName: "status",
-        abstract: "Show whether iMCP is running and which services commands can use.",
+        abstract: "Show whether iMCP+ is running and which services commands can use.",
         discussion: """
             Examples:
               imcp status
@@ -57,11 +57,55 @@ struct StatusCommand: ParsableCommand {
         var client: Client
         var services: [Service]
 
+        /// Prefix mapping for fork-only tools offered by services whose extra tools aren't all individual subcommands.
+        private static let extraPrefixes: [String: [String]] = [
+            "alarms": ["alarms_", "timers_"],
+            "calendar": ["calendars_", "events_"],
+            "capture": ["capture_"],
+            "contacts": ["contacts_"],
+            "device": ["device_", "mobile_"],
+            "files": ["files_"],
+            "health": ["health_", "workouts_", "clinical_records_"],
+            "home": [
+                "homes_", "home_", "rooms_", "zones_", "accessories_", "characteristics_", "services_", "scenes_",
+                "automations_",
+            ],
+            "location": ["location_"],
+            "mail": ["mail_"],
+            "maps": ["maps_"],
+            "messages": ["messages_"],
+            "music": ["music_"],
+            "notes": ["notes_"],
+            "phone": ["phone_"],
+            "photos": ["photos_", "photo_"],
+            "reminders": ["reminders_"],
+            "safari": ["safari_"],
+            "shortcuts": ["shortcuts_"],
+            "terminal": ["terminal_"],
+            "utilities": ["utilities_"],
+            "voice-memos": ["voice_memo"],
+            "voicemail": ["voicemail"],
+            "weather": ["weather_"],
+        ]
+
         /// Returns the services in `table`, each with its tools that are in `offered`.
         static func services(in table: [CommandTable.Service], offered: [String]) -> [Service] {
-            table.map { service in
-                let tools = service.tools.filter(offered.contains)
-                return Service(id: service.id, name: service.name, enabled: !tools.isEmpty, tools: tools)
+            let offeredSet = Set(offered)
+            let knownByTable = Set(table.flatMap(\.tools))
+            let extraOffered = offeredSet.subtracting(knownByTable)
+            return table.map { service in
+                var tools = Set(service.tools.filter { offeredSet.contains($0) })
+                if let prefixes = extraPrefixes[service.id] {
+                    for name in extraOffered where prefixes.contains(where: { name.hasPrefix($0) }) {
+                        tools.insert(name)
+                    }
+                }
+                let sorted = tools.sorted()
+                // `mobile_status` is shared by Health, Alarms, and Device; don't mark Device on from it alone.
+                if service.id == "device", !sorted.contains(where: { $0 != "mobile_status" }) {
+                    return Service(id: service.id, name: service.name, enabled: false, tools: [])
+                }
+                return Service(id: service.id, name: service.name, enabled: !sorted.isEmpty, tools: sorted)
             }
         }
     }
@@ -91,7 +135,7 @@ struct StatusCommand: ParsableCommand {
 
     static func text(for report: Report, style: TextStyle) -> String {
         var lines = [
-            "\(style.bold("iMCP:")) \(report.app.running ? "running" : "not available")"
+            "\(style.bold("iMCP+:")) \(report.app.running ? "running" : "not available")"
                 + (report.app.version.map { " (\(TextStyle.singleLine($0)))" } ?? "")
         ]
         if report.app.running {

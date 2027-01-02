@@ -483,7 +483,7 @@ extension MusicCommand {
                       imcp music library add 1440650711 1440650712 --type song
                       imcp music library add --input items.json
 
-                    This changes your library, on every device that syncs it. iMCP can't remove what it adds.
+                    This changes your library, on every device that syncs it.
                     "imcp music search" shows the identifiers. The command adds at most 50 items.
                     The first use can show a window that asks for access to Apple Music.
                     The exit code is 1 if any item failed, wasn't sent, or has an unknown outcome.

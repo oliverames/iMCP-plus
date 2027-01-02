@@ -620,7 +620,7 @@ struct LocalSocketHello: Codable, Equatable {
     /// Whether the connection asks the app to approve the command-line client and issue it a credential,
     /// in place of an MCP session. The app answers with one ``LocalSocketReply`` line.
     ///
-    /// This field and the three after it make the hello one of ``commandVersion``.
+    /// This field and the ones after it make the hello one of ``commandVersion``.
     var login: Bool?
 
     /// Whether `imcp` shows the ``LoginCode`` that the app sends for a ``login``.
@@ -638,6 +638,11 @@ struct LocalSocketHello: Codable, Equatable {
     /// in place of an MCP session. The app answers with one ``LocalSocketReply`` line.
     var logout: Bool?
 
+    /// Whether a login asks for access that only reads.
+    ///
+    /// It has no effect without ``login``: the record for the credential decides what a session can do.
+    var readOnly: Bool?
+
     /// Creates a hello of ``commandVersion`` if it has a field that only `imcp` sends,
     /// or else of ``serverVersion``.
     init(
@@ -648,9 +653,10 @@ struct LocalSocketHello: Codable, Equatable {
         login: Bool? = nil,
         showsCode: Bool? = nil,
         prompt: Bool? = nil,
-        logout: Bool? = nil
+        logout: Bool? = nil,
+        readOnly: Bool? = nil
     ) {
-        let isCommand = [login, showsCode, prompt, logout].contains { $0 != nil }
+        let isCommand = [login, showsCode, prompt, logout, readOnly].contains { $0 != nil }
         version = isCommand ? Self.commandVersion : Self.serverVersion
         self.credential = credential
         self.evidence = evidence
@@ -660,10 +666,11 @@ struct LocalSocketHello: Codable, Equatable {
         self.showsCode = showsCode
         self.prompt = prompt
         self.logout = logout
+        self.readOnly = readOnly
     }
 
     private enum CodingKeys: String, CodingKey {
-        case version, credential, evidence, pairing, unidentifiedReason, login, showsCode, prompt, logout
+        case version, credential, evidence, pairing, unidentifiedReason, login, showsCode, prompt, logout, readOnly
     }
 
     /// What a connection asks the app for.
@@ -703,6 +710,7 @@ struct LocalSocketHello: Codable, Equatable {
         showsCode = try container.decodeIfPresent(Bool.self, forKey: .showsCode)
         prompt = try container.decodeIfPresent(Bool.self, forKey: .prompt)
         logout = try container.decodeIfPresent(Bool.self, forKey: .logout)
+        readOnly = try container.decodeIfPresent(Bool.self, forKey: .readOnly)
     }
 
     /// Returns a hello with the credential from `environment`.
@@ -798,6 +806,11 @@ struct LocalSocketReply: Codable, Equatable {
     var revoked: Bool?
     /// Sent by `imcp`: whether it saved the credential of a login.
     var saved: Bool?
+    /// Sent with ``credential``: whether the credential only reads.
+    ///
+    /// An app that doesn't know read-only logins leaves this out,
+    /// so `imcp` can tell that it would get more access than it asked for.
+    var readOnly: Bool?
 
     /// Returns the reply as a line of JSON.
     func encoded() throws -> Data {
