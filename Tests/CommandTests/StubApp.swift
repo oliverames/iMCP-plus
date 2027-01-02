@@ -186,10 +186,10 @@ final class StubApp: @unchecked Sendable {
                 return true
             },
             registerHandlers: { [tools, handler] _ in
-                await server.setApprovedHandler(for: ListTools.self, gate: gate) { _ in
+                await server.setApprovedHandler(for: ListTools.self, gate: gate) { _, _ in
                     ListTools.Result(tools: tools.map { .init(name: $0, description: "", inputSchema: .object([:])) })
                 }
-                await server.setApprovedHandler(for: CallTool.self, gate: gate) { parameters in
+                await server.setApprovedHandler(for: CallTool.self, gate: gate) { parameters, _ in
                     self.record(parameters)
                     // The app can send a notification before its answer.
                     _ = try? await server.notify(ToolListChangedNotification.message(), ifApprovedBy: gate)
