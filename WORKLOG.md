@@ -1,3 +1,13 @@
+## 2027-01-02 - A send says whether the message went out (#94)
+
+**Changed, not installed**: every send ends as sent, not sent, or unknown with the advice to look with `messages_fetch` first. This covers `messages_send`, `messages_send_draft` and `messages_send_attachment`.
+
+- **Lost calls**: when remote access closed a session while a tool call ran, the SDK ended the reply with no message, which a client shows as an empty error. The call now gets an error with its own ID, whatever the tool, with or without a session. This is one real way to lose the text, but it isn't proven to be what happened on Dec. 14. The idle sweep also leaves a server without sessions alone while it runs a call.
+- **Results**: `outcome` is `sent`, or `notSent` when Messages recorded an error for the message.
+- **Errors**: one from before the send says that nothing was sent, and why. After an unclear error from Messages, chat.db is checked: a message that is there settles it, and otherwise the error says that it may have been sent.
+
+**Not checked live**: no message was sent for this. The live checks belong in #13.
+
 ## 2026-12-26 - Build 130 on both Macs
 
 **Installed**: build 130 (dfa87ca3) has the two entries below and mattt/iMCP #481, which checks number arguments one way in every tool (#152). Home and Notes answered on the MacBook Pro. On home-server, the app, its helper and the tunnel started, but no tool has been called there yet. The live checks are in #13.

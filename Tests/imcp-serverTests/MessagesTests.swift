@@ -437,6 +437,221 @@ final class MessagesTests: XCTestCase {
         }
     }
 
+    // MARK: - Outcomes
+
+    private func found(_ text: String = "Hi", error: Int = 0) -> OutgoingMessage {
+        OutgoingMessage(
+            rowID: 101,
+            id: "found",
+            chatID: "any;-;+15551234567",
+            service: "SMS",
+            text: text,
+            date: Date(timeIntervalSinceReferenceDate: 800_000_000),
+            isFromMe: true,
+            error: error
+        )
+    }
+
+    func testTheResultSaysWhetherTheMessageWentOut() {
+        let request = SendRequest(destination: .recipient("+15551234567", .SMS), text: "Hi")
+        for message in [found(), nil] {
+            let sent = request.result(sentMessage: message, names: nil)
+            XCTAssertEqual(sent["outcome"], "sent")
+            XCTAssertEqual(sent["actionStatus"], "CompletedActionStatus")
+        }
+        let failed = request.result(sentMessage: found(error: 22), names: nil)
+        XCTAssertEqual(failed["outcome"], "notSent")
+        XCTAssertEqual(failed["actionStatus"], "FailedActionStatus")
+        XCTAssertTrue(failed["description"]?.stringValue?.contains("error 22") == true)
+    }
+
+    /// Sends with a stand-in for Messages that reports an error which leaves the outcome open.
+    private func sendWithUnclearError(
+        baseline: Int64?,
+        during: () async throws -> Void = {},
+        inFlight: MessageService.InFlightSends = .init(),
+        locate: (SendRequest, Int64) async -> OutgoingMessage?
+    ) async throws -> [String: Value] {
+        let request = SendRequest(destination: .recipient("+15551234567", .SMS), text: "Hi")
+        return try await MessageService.send(
+            request,
+            identity: identity(request),
+            confirmation: sampleConfirmation,
+            confirmer: Answering(.approved),
+            areWritesEnabled: { true },
+            deliver: { _ in
+                try await during()
+                throw MessageService.UnconfirmedSend(
+                    error: .appleScript(number: Int(errAETimeout), message: "AppleEvent timed out."),
+                    baseline: baseline
+                )
+            },
+            locate: locate,
+            inFlight: inFlight
+        )
+    }
+
+    private func assertUnknown(
+        file: StaticString = #filePath,
+        line: UInt = #line,
+        _ send: () async throws -> [String: Value]
+    ) async {
+        do {
+            _ = try await send()
+            XCTFail("expected an error", file: file, line: line)
+        } catch {
+            XCTAssertEqual((error as? SendError)?.isCertainlyUnsent, false, "\(error)", file: file, line: line)
+            let text = error.localizedDescription
+            XCTAssertTrue(text.contains("may or may not have been sent"), text, file: file, line: line)
+            XCTAssertTrue(text.contains("messages_fetch"), text, file: file, line: line)
+        }
+    }
+
+    func testAnUnclearErrorIsSettledByTheMessageInTheDatabase() async throws {
+        let sent = try await sendWithUnclearError(
+            baseline: 100,
+            locate: { _, baseline in
+                XCTAssertEqual(baseline, 100)
+                return self.found()
+            }
+        )
+        XCTAssertEqual(sent["outcome"], "sent")
+        XCTAssertEqual(sent["object"]?.objectValue?["@id"], "found")
+
+        let failed = try await sendWithUnclearError(baseline: 100, locate: { _, _ in self.found(error: 22) })
+        XCTAssertEqual(failed["outcome"], "notSent")
+    }
+
+    func testAnUnclearErrorWithoutTheMessageStaysUnknown() async {
+        await assertUnknown { try await sendWithUnclearError(baseline: 100, locate: { _, _ in nil }) }
+        // Without a baseline an older message could match, so none is looked for.
+        await assertUnknown {
+            try await sendWithUnclearError(
+                baseline: nil,
+                locate: { _, _ in
+                    XCTFail("looked for a message without a baseline")
+                    return nil
+                }
+            )
+        }
+    }
+
+    /// The message found could be the other send's.
+    func testAnUnclearErrorDuringAnEquivalentSendStaysUnknown() async {
+        let request = SendRequest(destination: .recipient("+15551234567", .SMS), text: "Hi")
+        let inFlight = MessageService.InFlightSends()
+        await assertUnknown {
+            try await sendWithUnclearError(
+                baseline: 100,
+                during: {
+                    let other = try await MessageService.send(
+                        request,
+                        identity: self.identity(request),
+                        confirmation: self.sampleConfirmation,
+                        confirmer: Answering(.approved),
+                        areWritesEnabled: { true },
+                        deliver: { _ in 100 },
+                        locate: { _, _ in self.found() },
+                        inFlight: inFlight
+                    )
+                    XCTAssertEqual(other["outcome"], "sent")
+                },
+                inFlight: inFlight,
+                locate: { _, _ in self.found() }
+            )
+        }
+    }
+
+    func testEverySendErrorSaysWhetherAnythingWentOut() {
+        let unsent: [SendError] = [
+            .invalidArgument("text is required"), .notAuthorized, .unknownChat("any;-;+15551234567"),
+            .chatUnresolved("any;-;+15551234567"), .chatChanged("any;-;+15551234567"),
+            .noAccountOrRecipient("+15551234567", .SMS), .stagingFailed("no space"), .notStarted("busy"),
+        ]
+        for error in unsent {
+            XCTAssertTrue(error.isCertainlyUnsent, "\(error)")
+            XCTAssertTrue(error.localizedDescription.contains("Nothing was sent"), error.localizedDescription)
+        }
+        for message in ["Can't get service.", " \n"] {
+            let error = SendError.appleScript(number: -1700, message: message)
+            let text = error.localizedDescription
+            XCTAssertFalse(error.isCertainlyUnsent)
+            XCTAssertTrue(text.contains("may or may not have been sent"), text)
+            XCTAssertTrue(text.contains("-1700"), text)
+        }
+        XCTAssertTrue(
+            SendError.appleScript(number: nil, message: "").localizedDescription.contains("it gave no reason")
+        )
+    }
+
+    func testAnErrorFromBeforeTheSendSaysThatNothingWasSent() async {
+        struct Readable: ClientReadableError {
+            var errorDescription: String? { "The database is locked." }
+        }
+        @Sendable func outcome(of error: any Error) async -> any Error {
+            do {
+                return try await MessageService.reportingOutcome { throw error }
+            } catch {
+                return error
+            }
+        }
+        let unreadable = await outcome(of: NSError(domain: "SQLite", code: 5))
+        XCTAssertTrue(unreadable.localizedDescription.hasPrefix("Nothing was sent: "), "\(unreadable)")
+        XCTAssertTrue(unreadable.localizedDescription.contains("SQLite 5"), "\(unreadable)")
+        let readable = await outcome(of: Readable())
+        XCTAssertEqual(readable.localizedDescription, "Nothing was sent: The database is locked.")
+        let interrupted = await outcome(of: CancellationError())
+        XCTAssertEqual((interrupted as? SendError)?.isCertainlyUnsent, true)
+
+        // These say so themselves.
+        let unclear = SendError.appleScript(number: -1700, message: "message")
+        let kept = await outcome(of: unclear)
+        XCTAssertEqual(kept as? SendError, unclear)
+        let declined = await outcome(of: OutboundConfirmationError.declined(action: "Send Message"))
+        XCTAssertEqual(declined as? OutboundConfirmationError, .declined(action: "Send Message"))
+        let refused = await outcome(of: WritesDisabledError(tool: "messages_send"))
+        XCTAssertEqual(refused as? WritesDisabledError, WritesDisabledError(tool: "messages_send"))
+
+        // A call that its client cancelled gets no answer.
+        let cancelled = await Task { () async -> any Error in
+            withUnsafeCurrentTask { $0?.cancel() }
+            return await outcome(of: CancellationError())
+        }.value
+        XCTAssertTrue(cancelled is CancellationError, "\(cancelled)")
+    }
+
+    func testADraftStaysUsableOnlyAfterAnErrorThatCertainlySentNothing() async throws {
+        XCTAssertTrue(MessageService.mayHaveSent(after: SendError.appleScript(number: -1700, message: "message")))
+        XCTAssertFalse(MessageService.mayHaveSent(after: OutboundConfirmationError.declined(action: "Send Message")))
+        XCTAssertFalse(MessageService.mayHaveSent(after: CancellationError()))
+
+        let confirmer = Answering(.approved)
+        let drafts = MessageDrafts()
+        let defaults = try writesDefaults(enabled: true)
+        let service = MessageService(
+            confirmer: confirmer,
+            drafts: drafts,
+            defaults: defaults,
+            automationCheck: { throw NSError(domain: "SQLite", code: 5) }
+        )
+        let request = try SendRequest(arguments: ["recipient": "+15551234567", "text": "Hi"])
+        let target = MessageService.SendTarget(recipient: "+15551234567", conversationID: nil, service: "iMessage")
+        let (id, key) = await drafts.add(request, target: target)
+        do {
+            _ = try await service.call(
+                tool: "messages_send_draft",
+                with: ["draft": .string(id), "key": .string(key)],
+                defaults: defaults
+            )
+            XCTFail("expected an error")
+        } catch {
+            XCTAssertTrue(error.localizedDescription.contains("Nothing was sent"), error.localizedDescription)
+        }
+        XCTAssertTrue(confirmer.requests.isEmpty)
+        let again = try await drafts.take(id, key: key)
+        XCTAssertTrue(again.fromCard)
+    }
+
     private func overlappingSends(
         _ first: (SendRequest, MessageService.SendIdentity),
         _ second: (SendRequest, MessageService.SendIdentity),

@@ -1282,7 +1282,9 @@ body {
         card.replaceWith(after);
         spoken.textContent = after.querySelector(".status").textContent;
         if (focused) moveFocus(after);
-        tellModel("The user pressed Send on the draft card, and the message to " + (name || "the recipient") + " was sent. Don't send it again.");
+        tellModel("The user pressed Send on the draft card, and " + (sent.outcome === "notSent"
+          ? "Messages couldn't deliver the message to " + (name || "the recipient") + ". Ask before sending it again."
+          : "the message to " + (name || "the recipient") + " was sent. Don't send it again."));
       } else {
         const reason = ((result && result.content || []).find((c) => c && c.type === "text") || {}).text;
         tell(oneLine(str(reason, 300).replace(/^Error: /, ""), 300) || "Not sent.", true);

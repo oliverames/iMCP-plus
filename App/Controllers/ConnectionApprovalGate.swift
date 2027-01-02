@@ -228,6 +228,9 @@ final class ConnectionToolCalls: Sendable {
 
     private let state = OSAllocatedUnfairLock(initialState: State())
 
+    /// Whether a call is running, whose client still waits for the answer.
+    var isRunningCall: Bool { state.withLock { !$0.tasks.isEmpty } }
+
     /// Runs a call in a task that ``close()`` cancels.
     ///
     /// - Throws: `CancellationError` without running `operation` if the connection is closed already.

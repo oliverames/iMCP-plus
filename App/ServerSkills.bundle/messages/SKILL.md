@@ -36,8 +36,10 @@ If `messages_send` isn't listed, or a draft says `canSend: false`, "Allow tools 
 
 - Give one destination: `recipient`, a phone number or email, or `chatId`, which is the only way to write to a group.
 - Unless **Approve automatically** is on, the user confirms each message in a window on the Mac. It shows the number or email, with the contact's name when iMCP+ can read Contacts. Without an answer, nothing is sent.
-- Success means that Messages accepted the message. Check delivery with `messages_fetch`.
-- After a timeout, look in the conversation before you send again.
+- Every send ends in one of three ways:
+  - **Sent**: `outcome` is `sent`. Messages accepted it, which doesn't mean that it was delivered. Check delivery with `messages_fetch`.
+  - **Not sent**: an error says that nothing was sent or done, and why. Or `outcome` is `notSent`: Messages took it but couldn't deliver it, so ask the user before you send it again.
+  - **Unknown**: an error says that it may or may not have been sent. An error with no text, or no answer at all, means the same. Look in the conversation with `messages_fetch` before you send again.
 - `messages_send_attachment` takes the file's name and its bytes as base64, not a path.
 
 ## Limits

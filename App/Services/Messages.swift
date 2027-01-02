@@ -563,12 +563,57 @@ final class MessageService: NSObject, Service, NSOpenSavePanelDelegate {
         }
     }
 
+    /// Runs a send, so that every error says whether anything went out.
+    ///
+    /// The errors of the send itself, of the confirmation, and of a refusal say so already. Any other comes from
+    /// before Messages got the request, such as a failed read of chat.db, and would leave the client guessing.
+    static func reportingOutcome<T>(_ send: () async throws -> T) async throws -> T {
+        do {
+            return try await send()
+        } catch let error
+            where error is SendError || error is OutboundConfirmationError || error is any ToolRefusalError
+            || error is DraftChanged
+        {
+            throw error
+        } catch is CancellationError {
+            // The client gets no answer to a call that it cancelled itself.
+            if Task.isCancelled { throw CancellationError() }
+            throw SendError.notStarted("the request was cancelled before Messages got it")
+        } catch {
+            throw SendError.notStarted(ToolErrorText.message(for: error))
+        }
+    }
+
+    /// Whether a send that ended with `error` can still have gone out. Only an error that Messages reported
+    /// during the send leaves that open; every other one comes from before it.
+    static func mayHaveSent(after error: any Error) -> Bool {
+        (error as? SendError)?.isCertainlyUnsent == false
+    }
+
     /// Sends `request` once `confirmer` approves it. `shown` is what a draft's card named, when there is one.
     private func sendApproved(
         _ request: SendRequest,
         tool: String,
         shown: SendTarget? = nil,
         serviceReason: String? = nil,
+        confirmer: any OutboundConfirming
+    ) async throws -> [String: Value] {
+        try await Self.reportingOutcome {
+            try await self.sendApprovedRequest(
+                request,
+                tool: tool,
+                shown: shown,
+                serviceReason: serviceReason,
+                confirmer: confirmer
+            )
+        }
+    }
+
+    private func sendApprovedRequest(
+        _ request: SendRequest,
+        tool: String,
+        shown: SendTarget?,
+        serviceReason: String?,
         confirmer: any OutboundConfirming
     ) async throws -> [String: Value] {
         let approvedChat = try self.chatDetails(for: request)
@@ -631,7 +676,9 @@ final class MessageService: NSObject, Service, NSOpenSavePanelDelegate {
                 Unless the user has turned on Approve automatically, they must confirm the recipient, service, and full text in iMCP. \
                 Canceling or leaving the confirmation unanswered for \(Int(OutboundConfirmation.timeout.components.seconds)) seconds sends nothing. \
                 iMCP can't send a tapback, a threaded reply, an edit, or an unsend. \
-                Success means Messages accepted the message, not that it was delivered. \
+                outcome is sent when Messages accepted the message, not that it was delivered, \
+                and notSent when Messages then failed to deliver it. An error says that nothing was sent or that the message may have been sent; \
+                if it may have, look for it with messages_fetch before sending it again. \
                 The result's object has the message's @id, createdAt, and conversation (isPartOf) when iMCP finds it. \
                 The @id is the best match found in the Messages database, not a guarantee: \
                 an identical message sent at the same moment can make it wrong or missing. \
@@ -720,10 +767,7 @@ final class MessageService: NSObject, Service, NSOpenSavePanelDelegate {
                 await self.drafts.finish(id, mayHaveSent: true)
                 return result
             } catch {
-                let unsent =
-                    error is OutboundConfirmationError || error is WritesDisabledError || error is DraftChanged
-                    || (error as? SendError)?.isCertainlyUnsent == true
-                await self.drafts.finish(id, mayHaveSent: !unsent)
+                await self.drafts.finish(id, mayHaveSent: Self.mayHaveSent(after: error))
                 throw error
             }
         }
@@ -737,7 +781,7 @@ final class MessageService: NSObject, Service, NSOpenSavePanelDelegate {
                 Give exactly one destination: recipient, with an optional service, or chatId (including a group chat), without service. \
                 Unless the user has turned on Approve automatically, they must confirm the recipient, service, file name, type, and size in iMCP. \
                 Canceling or leaving the confirmation unanswered for \(Int(OutboundConfirmation.timeout.components.seconds)) seconds sends nothing. \
-                Success means Messages accepted the file, not that it was delivered.
+                outcome and errors mean the same as in messages_send.
                 """,
             inputSchema: .object(
                 properties: [
@@ -770,29 +814,31 @@ final class MessageService: NSObject, Service, NSOpenSavePanelDelegate {
         ) { arguments in
             let (arguments, serviceReason) = self.resolvingAutomaticService(arguments)
             let request = try AttachmentSendRequest(arguments: arguments)
-            let approvedChat = try self.chatDetails(for: request.destinationRequest)
-            let target = try Self.resolvedTarget(for: request.destinationRequest, chat: approvedChat)
-            try await self.automationCheck()
-            var result = try await self.confirmer.approve(
-                Self.explaining(
-                    Self.confirmation(
-                        for: request,
-                        target: target,
-                        chat: approvedChat,
-                        contactName: MessagesContactNames.lookup,
-                        clientName: ToolCallContext.clientName
-                    ),
-                    serviceReason: serviceReason
-                )
-            ) {
-                guard self.areWritesEnabled(defaults: self.defaults) else {
-                    throw WritesDisabledError(tool: "messages_send_attachment")
+            return try await Self.reportingOutcome { () async throws -> [String: Value] in
+                let approvedChat = try self.chatDetails(for: request.destinationRequest)
+                let target = try Self.resolvedTarget(for: request.destinationRequest, chat: approvedChat)
+                try await self.automationCheck()
+                var result = try await self.confirmer.approve(
+                    Self.explaining(
+                        Self.confirmation(
+                            for: request,
+                            target: target,
+                            chat: approvedChat,
+                            contactName: MessagesContactNames.lookup,
+                            clientName: ToolCallContext.clientName
+                        ),
+                        serviceReason: serviceReason
+                    )
+                ) {
+                    guard self.areWritesEnabled(defaults: self.defaults) else {
+                        throw WritesDisabledError(tool: "messages_send_attachment")
+                    }
+                    return try await self.deliverAttachment(request, approvedChat: approvedChat)
                 }
-                return try await self.deliverAttachment(request, approvedChat: approvedChat)
+                Self.addServiceReason(serviceReason, to: &result)
+                Self.addConversationName(of: request.destinationRequest, chat: approvedChat, to: &result)
+                return result
             }
-            Self.addServiceReason(serviceReason, to: &result)
-            Self.addConversationName(of: request.destinationRequest, chat: approvedChat, to: &result)
-            return result
         }
     }
 
@@ -1983,6 +2029,21 @@ extension MessageService {
         result["instrument"] = .object(instrument)
     }
 
+    /// Says in a send's result whether the message went out, from Messages' own error code for it,
+    /// or 0 when it has none or the message wasn't found.
+    static func addOutcome(error: Int, to result: inout [String: Value]) {
+        guard error != 0 else {
+            result["outcome"] = "sent"
+            result["actionStatus"] = "CompletedActionStatus"
+            return
+        }
+        result["outcome"] = "notSent"
+        result["actionStatus"] = "FailedActionStatus"
+        result["description"] = .string(
+            "Messages took this but couldn't deliver it (error \(error)). Tell the user, and ask before sending it again."
+        )
+    }
+
     /// A validated `messages_send` call: where the message goes and what it says.
     struct SendRequest: Equatable, Codable, Sendable {
         enum Destination: Equatable, Codable, Sendable {
@@ -2156,9 +2217,9 @@ extension MessageService {
             var result: [String: Value] = [
                 "@context": "https://schema.org",
                 "@type": "SendAction",
-                "actionStatus": "CompletedActionStatus",
                 "object": .object(object),
             ]
+            MessageService.addOutcome(error: sentMessage?.error ?? 0, to: &result)
             if sentMessage == nil {
                 let seconds = MessageService.sentMessageLookupTimeout.components.seconds
                 result["description"] = .string(
@@ -2256,6 +2317,15 @@ extension MessageService {
         }
     }
 
+    /// Messages reported an error that leaves open whether the message went out.
+    struct UnconfirmedSend: Error {
+        let error: SendError
+        /// The newest message row before the send, or `nil` when chat.db couldn't be read.
+        let baseline: Int64?
+    }
+
+    /// An error from `deliver` that leaves the outcome open is settled by chat.db when it can be:
+    /// a message that is there was sent, and without one the error stands.
     private static func deliverAndLocate(
         _ request: SendRequest,
         identity: SendIdentity,
@@ -2266,8 +2336,16 @@ extension MessageService {
         let token = inFlight.begin(identity)
         // Ends the send when delivery throws; ending it again below returns false.
         defer { _ = inFlight.end(token) }
-        let rowID = try await deliver(request)
-        log.notice("Messages accepted a message for sending")
+        let rowID: Int64?
+        var unconfirmed: SendError?
+        do {
+            rowID = try await deliver(request)
+            log.notice("Messages accepted a message for sending")
+        } catch let error as UnconfirmedSend {
+            rowID = error.baseline
+            unconfirmed = error.error
+            log.notice("Messages reported an error for a send, so its database is checked for the message")
+        }
         var sentMessage: OutgoingMessage?
         if let rowID {
             sentMessage = await locate(request, rowID)
@@ -2280,6 +2358,7 @@ extension MessageService {
         } else if sentMessage == nil {
             log.notice("The sent message wasn't found in the Messages database")
         }
+        if let unconfirmed, sentMessage == nil { throw unconfirmed }
         return request.result(sentMessage: sentMessage)
     }
 
@@ -2765,7 +2844,11 @@ extension MessageService {
                 baseline.withLock { $0 = rowID }
             }
         } catch {
-            throw SendError(scriptError: error, request: request) ?? error
+            guard let sendError = SendError(scriptError: error, request: request) else { throw error }
+            guard sendError.isCertainlyUnsent else {
+                throw UnconfirmedSend(error: sendError, baseline: baseline.withLock { $0 })
+            }
+            throw sendError
         }
         return baseline.withLock { $0 }
     }
@@ -2847,9 +2930,9 @@ extension MessageService {
             switch self {
             case .appleScript where isTimeout:
                 return
-                    "Messages didn't answer in time, so this may or may not have been sent. Look for it with messages_fetch before sending it again."
+                    "Messages didn't answer in time, so this may or may not have been sent. \(Self.checkFirst)"
             case .invalidArgument(let message):
-                return "Invalid argument: \(message)"
+                return "Invalid argument: \(message). Nothing was sent."
             case .notAuthorized:
                 return
                     "Allow iMCP+ to control Messages in System Settings > Privacy & Security > Automation. Nothing was sent."
@@ -2868,12 +2951,17 @@ extension MessageService {
                 return
                     "iMCP+ couldn't put the file in ~/Library/Messages/Attachments/iMCP, where Messages reads files to send: \(reason). The sandboxed iMCP+ app can't write there, so iMCP+ Helper does; it needs to be running with Full Disk Access. Nothing was sent."
             case .notStarted(let reason):
-                return "Nothing was sent: \(reason)."
+                return "Nothing was sent: \(reason)\(reason.hasSuffix(".") ? "" : ".")"
             case .appleScript(let number, let message):
                 let code = number.map { " (error \($0))" } ?? ""
-                return "Messages reported a send error: \(message)\(code)"
+                let reason = message.trimmingCharacters(in: .whitespacesAndNewlines)
+                let reported = reason.isEmpty ? "it gave no reason" : reason
+                return
+                    "Messages reported a send error: \(reported)\(code). This may or may not have been sent. \(Self.checkFirst)"
             }
         }
+
+        private static let checkFirst = "Look for it with messages_fetch before sending it again."
     }
 }
 
@@ -3037,9 +3125,11 @@ extension MessageService {
     /// The message that sent the staged file: mine, newer than the baseline, in the request's
     /// conversation, with an attachment from the staged folder (or, failing that, with the
     /// file's name). More than one candidate is ambiguous, so none is reported.
+    /// With `byFolderOnly`, the name isn't enough: another file can have the same one.
     static func sentAttachmentMessage(
         for request: AttachmentSendRequest,
         staged: URL,
+        byFolderOnly: Bool = false,
         among candidates: [(message: MessagesStore.MessageRow, attachments: [MessagesStore.AttachmentRow])]
     ) -> MessagesStore.MessageRow? {
         let destination = request.destinationRequest
@@ -3049,6 +3139,7 @@ extension MessageService {
             candidate.attachments.contains { $0.filename?.contains(folder) ?? false }
         }
         if byFolder.count == 1 { return byFolder[0].message }
+        if byFolderOnly { return nil }
         let byName = inConversation.filter { candidate in
             candidate.attachments.contains { $0.transferName == request.name }
         }
@@ -3063,6 +3154,7 @@ extension MessageService {
         let destination = request.destinationRequest
         let staged = try await stager.stage(request.name, request.content)
         let baseline = OSAllocatedUnfairLock<Int64?>(initialState: nil)
+        var unconfirmed: SendError?
         do {
             _ = try await NSAppleScript.execute(
                 Self.sendScriptSource,
@@ -3077,13 +3169,17 @@ extension MessageService {
                 )
                 baseline.withLock { $0 = rowID }
             }
+            log.notice("Messages accepted a file for sending")
         } catch {
-            let sendError = SendError(scriptError: error, request: destination)
-            // Messages may still read the file after it stops answering.
-            if sendError?.isTimeout != true { await stager.remove(staged) }
-            throw sendError ?? error
+            let sendError: any Error = SendError(scriptError: error, request: destination) ?? error
+            guard Self.mayHaveSent(after: sendError) else {
+                await stager.remove(staged)
+                throw sendError
+            }
+            // The file may have gone out, and Messages may still read it, so it stays.
+            unconfirmed = sendError as? SendError
+            log.notice("Messages reported an error for a file, so its database is checked for the message")
         }
-        log.notice("Messages accepted a file for sending")
 
         var sent: MessagesStore.MessageRow?
         if let rowID = baseline.withLock({ $0 }) {
@@ -3091,10 +3187,16 @@ extension MessageService {
             let deadline = clock.now + Self.sentMessageLookupTimeout
             while sent == nil, clock.now < deadline, !Task.isCancelled {
                 let candidates = (try? self.withStore { try $0.outgoingAttachments(after: rowID) }) ?? []
-                sent = Self.sentAttachmentMessage(for: request, staged: staged, among: candidates)
+                sent = Self.sentAttachmentMessage(
+                    for: request,
+                    staged: staged,
+                    byFolderOnly: unconfirmed != nil,
+                    among: candidates
+                )
                 if sent == nil { try? await Task.sleep(for: .milliseconds(250)) }
             }
         }
+        if let unconfirmed, sent == nil { throw unconfirmed }
 
         var object: [String: Value] = [
             "@type": "Message",
@@ -3110,13 +3212,14 @@ extension MessageService {
             object["@id"] = .string(sent.guid)
             if let date = sent.date { object["createdAt"] = .string(date.formatted(.iso8601)) }
             if let chatID = sent.chatGUID { object["isPartOf"] = ["@type": "Conversation", "@id": .string(chatID)] }
+            if sent.error != 0 { object["error"] = .int(sent.error) }
         }
         var result: [String: Value] = [
             "@context": "https://schema.org",
             "@type": "SendAction",
-            "actionStatus": "CompletedActionStatus",
             "object": .object(object),
         ]
+        Self.addOutcome(error: sent?.error ?? 0, to: &result)
         if sent == nil {
             result["description"] = .string(
                 "Messages accepted the file, but iMCP+ couldn't find the message in the Messages database within \(Self.sentMessageLookupTimeout.components.seconds) seconds, so it has no @id."
