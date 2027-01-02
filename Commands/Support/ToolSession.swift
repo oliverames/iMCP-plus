@@ -103,8 +103,11 @@ final class ToolSession {
     /// The app removes the earlier login only after `save` returns and it hears about it.
     /// If `save` throws, the app removes the new credential.
     ///
+    /// - Parameter readOnly: Whether to ask for access that only reads.
+    ///   The login fails if the app would give more than that.
     /// - Returns: The app's last line, or its refusal.
     static func login(
+        readOnly: Bool = false,
         environment: CommandEnvironment,
         timeout: Duration,
         codeTimeout: Duration = codeTimeout,
@@ -126,10 +129,13 @@ final class ToolSession {
             }
         }
         // If the app closed the connection already, there is no reply to read.
-        try? writeAll(LocalSocketHello(login: true, showsCode: true).encoded(), to: descriptor)
+        try? writeAll(
+            LocalSocketHello(login: true, showsCode: true, readOnly: readOnly ? true : nil).encoded(),
+            to: descriptor
+        )
         let noCode = """
-            iMCP didn't send a login code. Check that its server is on and that it's up to date. \
-            If you just updated iMCP, quit it and open it again.
+            iMCP+ didn't send a login code. Check that its server is on and that it's up to date. \
+            If you just updated iMCP+, quit it and open it again.
             """
         let first = try readReply(timeout: codeTimeout, or: noCode)
         guard first.error == nil else { return first }
@@ -142,6 +148,13 @@ final class ToolSession {
             or: "iMCP closed the connection without an answer. Check that its server is on and it's up to date."
         )
         guard let credential = reply.credential, reply.error == nil else { return reply }
+        // The app removes a credential that isn't saved.
+        guard !readOnly || reply.readOnly == true else {
+            throw CommandFailure(
+                code: .failure,
+                message: "This version of iMCP can't limit a login to reading. Quit and open iMCP, then try again."
+            )
+        }
         try save(credential)
         try? writeAll(LocalSocketReply(saved: true).encoded(), to: descriptor)
         return try readReply(

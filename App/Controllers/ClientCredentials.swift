@@ -116,6 +116,8 @@ struct ClientRecord: Codable, Equatable, Identifiable, Sendable {
     ///
     /// The name doesn't tell: another client can report the same one.
     var isCommandLine: Bool? = nil
+    /// Whether the client can use only the tools that read, or `nil` for a client without that limit.
+    var isReadOnly: Bool? = nil
 
     /// The name to show for the client: the signing identifier for a signature,
     /// or the stored name for a credential.
@@ -136,7 +138,11 @@ struct ClientRecord: Codable, Equatable, Identifiable, Sendable {
 
     /// How a connection that this record approves without a dialog was admitted.
     var admission: ClientAdmission {
-        ClientAdmission(verifiedSignature: signature, credentialName: signature == nil ? name : nil)
+        ClientAdmission(
+            verifiedSignature: signature,
+            credentialName: signature == nil ? name : nil,
+            isReadOnly: isReadOnly == true
+        )
     }
 }
 
@@ -156,6 +162,8 @@ struct ClientAdmission: Equatable, Sendable {
     /// The name in the record of the credential that the client presented,
     /// if iMCP issued it and no verified signature admitted the connection.
     var credentialName: String?
+    /// Whether the connection can use only the tools that read.
+    var isReadOnly = false
 
     /// The client that windows, alerts, and notifications show during the connection's tool calls.
     ///
@@ -172,7 +180,8 @@ struct ClientAdmission: Equatable, Sendable {
             name: verifiedSignature?.identifier ?? credentialName ?? reportedName,
             isVerified: verifiedSignature != nil,
             team: verifiedSignature?.team,
-            claimedName: claimedName
+            claimedName: claimedName,
+            isReadOnly: isReadOnly
         )
     }
 }
@@ -193,6 +202,8 @@ struct ToolCallClient: Equatable, Sendable {
     var team: String? = nil
     /// The `name` that the client sends in its `initialize` request, not its title.
     var claimedName: String? = nil
+    /// Whether the client can use only the tools that read.
+    var isReadOnly = false
 
     /// The client in the log, for anyone who can read the log.
     ///
@@ -580,7 +591,8 @@ final class ClientCredentialStore {
     func issue(
         name: String,
         trusted: Bool,
-        isCommandLine: Bool = false
+        isCommandLine: Bool = false,
+        isReadOnly: Bool = false
     ) throws -> (credential: String, record: ClientRecord) {
         let credential = ClientCredential.generate()
         guard let id = ClientCredential.identifier(for: credential) else {
@@ -589,6 +601,9 @@ final class ClientCredentialStore {
         var record = ClientRecord(id: id, name: name, issuedAt: now(), isTrusted: trusted)
         if isCommandLine {
             record.isCommandLine = true
+        }
+        if isReadOnly {
+            record.isReadOnly = true
         }
         try storage.save(record)
         records[id] = record
@@ -750,6 +765,8 @@ final class ClientCredentialStore {
         /// Whether the request is a login of the command-line client,
         /// which gets a trusted credential when the person allows it.
         var isLogin: Bool { loginCode != nil }
+        /// Whether a login asks for access that only reads.
+        var isReadOnly = false
 
         /// The client whose signature iMCP verified, if it passes every check.
         var verifiedClient: VerifiedClient? {
@@ -872,7 +889,10 @@ final class ClientCredentialStore {
         /// An unsandboxed process can also hand an app's connection to another process,
         /// so trusting an app's signature trusts such processes too.
         var sharedAccessNote: String? {
-            if isLogin { return "Other apps and scripts that run imcp get the same access." }
+            if isLogin {
+                let shared = "Other apps and scripts that run imcp get the same access."
+                return isReadOnly ? "It can read, but not change anything. \(shared)" : shared
+            }
             guard let verifiedClient else { return nil }
             guard verifiedClient.isApplication else {
                 return "Other apps that run it get the same access."

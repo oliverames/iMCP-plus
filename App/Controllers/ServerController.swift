@@ -1318,17 +1318,19 @@ final class ServerController: ObservableObject {
     /// - Parameters:
     ///   - connectionID: The connection that sent the login.
     ///   - sendCode: Sends the code that the dialog shows to `imcp`, and returns whether it could.
+    ///   - isReadOnly: Whether the login asks for access that only reads.
     ///   - isPeerWaiting: Whether `imcp` still waits for the answer.
     private func loginCommandLineClient(
         connectionID: UUID,
         sendCode: (LoginCode) -> Bool,
+        isReadOnly: Bool,
         isPeerWaiting: @escaping () -> Bool,
         finish: @escaping (CommandLineClient.LoginOutcome) -> Void
     ) {
         // `imcp` can quit before the request is in the queue, where closing the connection would find it.
         guard isPeerWaiting() else { return finish(.denied) }
         let code = LoginCode.generate()
-        let request = credentials.loginRequest(code: code)
+        let request = credentials.loginRequest(code: code, isReadOnly: isReadOnly)
         log.notice("Login requested for client: \(request.claimedName)")
         let waiter = ApprovalWaiter(
             approve: { [weak self] _ in
@@ -1336,7 +1338,7 @@ final class ServerController: ObservableObject {
                 guard isPeerWaiting() else { return finish(.denied) }
                 self.objectWillChange.send()
                 do {
-                    finish(.approved(credential: try self.credentials.login().credential))
+                    finish(.approved(credential: try self.credentials.login(isReadOnly: isReadOnly).credential))
                     self.requestNotificationPermission()
                 } catch {
                     log.error(
@@ -1529,7 +1531,7 @@ final class ServerController: ObservableObject {
                 await self?.recordTrustedClientUse(for: connectionID)
             }
             await networkManager.setCommandLineClientHandlers(
-                login: { [weak self] connectionID, sendCode, isPeerWaiting in
+                login: { [weak self] connectionID, sendCode, isReadOnly, isPeerWaiting in
                     guard let self else { return .failed }
                     return await withCheckedContinuation { continuation in
                         let resumeGate = ResumeGate()
@@ -1537,6 +1539,7 @@ final class ServerController: ObservableObject {
                             self.loginCommandLineClient(
                                 connectionID: connectionID,
                                 sendCode: sendCode,
+                                isReadOnly: isReadOnly,
                                 isPeerWaiting: isPeerWaiting
                             ) { outcome in
                                 Task {
@@ -2261,11 +2264,13 @@ actor ServerNetworkManager {
     private var connectionApprovalHandler: ConnectionApprovalHandler?
 
     /// Asks the person to approve the command-line client for a connection that sent a login.
-    /// The second argument tells whether `imcp` still waits for the answer.
+    /// The second argument sends the code to `imcp`, the third is whether the login asks for access that only reads,
+    /// and the fourth tells whether `imcp` still waits for the answer.
     typealias LoginHandler =
         @Sendable (
             UUID,
             _ sendCode: @escaping @Sendable (LoginCode) -> Bool,
+            _ isReadOnly: Bool,
             _ isPeerWaiting: @escaping @Sendable () -> Bool
         ) async -> CommandLineClient.LoginOutcome
     private var loginHandler: LoginHandler?
@@ -2602,7 +2607,7 @@ actor ServerNetworkManager {
         case .session(let sessionPrompts):
             prompts = sessionPrompts
         case .login(showsCode: true):
-            await login(connectionID, descriptor: descriptor)
+            await login(connectionID, isReadOnly: hello.readOnly == true, descriptor: descriptor)
             return
         case .login(showsCode: false):
             // The end of the connection makes such an `imcp` say to check that iMCP is up to date.
@@ -2680,8 +2685,8 @@ actor ServerNetworkManager {
     ///
     /// The new credential counts only when `imcp` says that it saved it.
     /// Until then the earlier login stays, and after a failure the new record is removed.
-    private func login(_ connectionID: UUID, descriptor: Int32) async {
-        let outcome = await loginOutcome(connectionID, descriptor: descriptor)
+    private func login(_ connectionID: UUID, isReadOnly: Bool, descriptor: Int32) async {
+        let outcome = await loginOutcome(connectionID, isReadOnly: isReadOnly, descriptor: descriptor)
         guard case .approved(let credential) = outcome else {
             log.notice("Login on connection \(connectionID) ended: \(outcome.reply.error ?? "", privacy: .public)")
             unapprovedConnections.remove(connectionID)
@@ -2691,7 +2696,9 @@ actor ServerNetworkManager {
 
         let isSaved = await withCheckedContinuation { continuation in
             DispatchQueue.global(qos: .userInitiated).async {
-                continuation.resume(returning: CommandLineClient.deliver(credential, to: descriptor))
+                continuation.resume(
+                    returning: CommandLineClient.deliver(credential, isReadOnly: isReadOnly, to: descriptor)
+                )
             }
         }
         loginConnection = nil
@@ -2707,7 +2714,11 @@ actor ServerNetworkManager {
     }
 
     /// Asks the person about a login. After an approval, ``loginConnection`` stays set.
-    private func loginOutcome(_ connectionID: UUID, descriptor: Int32) async -> CommandLineClient.LoginOutcome {
+    private func loginOutcome(
+        _ connectionID: UUID,
+        isReadOnly: Bool,
+        descriptor: Int32
+    ) async -> CommandLineClient.LoginOutcome {
         // iMCP can be turned off while the hello is read.
         guard isEnabledState, let loginHandler else { return .disabled }
         guard loginConnection == nil else { return .busy }
@@ -2722,6 +2733,7 @@ actor ServerNetworkManager {
         var outcome = await loginHandler(
             connectionID,
             { LocalSocketReply(code: $0.digits).write(to: descriptor) },
+            isReadOnly,
             { LocalSocket.isPeerWaiting(on: descriptor) }
         )
         await monitor.stop()
@@ -3044,7 +3056,11 @@ actor ServerNetworkManager {
 
             log.debug("Handling ListTools request for \(connectionID)")
 
-            let offered = await self.offeredTools(isToolAllowed)
+            let offered = await self.offeredTools { tool in
+                if client.isReadOnly, tool.isWrite { return false }
+                if let isToolAllowed { return await isToolAllowed(tool) }
+                return true
+            }
             let tools = try offered.map { try AppWidget.listing(of: $0) }
 
             log.info("Returning \(tools.count) available tools for \(connectionID)")
@@ -3189,6 +3205,17 @@ actor ServerNetworkManager {
                     )
                 }
 
+                if client.isReadOnly,
+                    let tool = matchedTool,
+                    let refusal = CommandLineClient.refusal(of: tool, for: client)
+                {
+                    log.notice(
+                        "Tool call rejected: \(toolName, privacy: .public) for client \(clientLabel, privacy: .public) \(clientName, privacy: .private(mask: .hash)), the client only reads"
+                    )
+                    await record(.denied, detail: "Read-only client")
+                    return refusal
+                }
+
                 if let effectiveAllowed {
                     guard let matchedTool, await effectiveAllowed(matchedTool) else {
                         log.notice("Tool call rejected: \(params.name) isn't allowed for this client")
@@ -3258,13 +3285,19 @@ actor ServerNetworkManager {
                 if params.name == NotesWorkspaceMutateTools.toolName {
                     let policy = isToolAllowed
                     let offered = await self.offeredTools { tool in
+                        if client.isReadOnly, tool.isWrite { return false }
                         guard let policy else { return true }
                         return await policy(tool.isWrite ? ToolCallApproval.reading(tool) : tool)
                     }
                     dispatcherOffered = Set(offered.map(\.name))
                 } else if params.name == "messages_draft" {
                     // Its card's Send button calls another tool, which this client may not have.
-                    dispatcherOffered = await self.offeredNativeToolNames(isToolAllowed: isToolAllowed)
+                    let policy = isToolAllowed
+                    dispatcherOffered = await self.offeredNativeToolNames { tool in
+                        if client.isReadOnly, tool.isWrite { return false }
+                        guard let policy else { return true }
+                        return await policy(tool)
+                    }
                 } else {
                     dispatcherOffered = nil
                 }
@@ -3290,7 +3323,8 @@ actor ServerNetworkManager {
                                         name: resolvedClient,
                                         isVerified: clientNameProvider == nil && client.isVerified,
                                         team: client.team,
-                                        claimedName: client.claimedName
+                                        claimedName: client.claimedName,
+                                        isReadOnly: client.isReadOnly
                                     ),
                                     siriConfirmed: siriConfirmed,
                                     isRemote: isRemote,
