@@ -1800,7 +1800,10 @@ actor RemoteAccessServer {
             if case .stream(let stream) = response.body {
                 sessions[sessionID]?.openStreams += 1
                 if rpcMethod != nil {
-                    response = .stream(tracking(stream, sessionID: sessionID), headers: response.headers)
+                    response = .stream(
+                        tracking(stream, of: message.body, sessionID: sessionID, transport: session.transport),
+                        headers: response.headers
+                    )
                 }
             } else if rpcMethod != nil {
                 callAnswered(sessionID: sessionID)
@@ -1866,7 +1869,7 @@ actor RemoteAccessServer {
         let listsTools = message.method == "POST" && Self.rpcMethod(of: message.body) == "tools/list"
         let listDigest = listsTools ? await toolListDigest?(caller.id) : nil
         let response = await Self.answering(request, before: lateAnswerDelay) {
-            await running.transport.handleRequest(request)
+            Self.answeringLostCall(message.body, in: await running.transport.handleRequest(request))
         }
         statelessServers[key]?.lastActivity = Date()
         return listsTools ? await notingToolList(response, digest: listDigest, by: caller.id) : response
@@ -2271,16 +2274,80 @@ actor RemoteAccessServer {
         return .error(statusCode: 403, .invalidRequest("Forbidden: This access token is bound to another device."))
     }
 
+    /// The reply to a tool call that was still running when iMCP closed its connection,
+    /// or `nil` for any other request.
+    ///
+    /// The server sends nothing for such a call, so the client would show an empty error, whether or not
+    /// the call had done its work, and could make the same change twice.
+    static func lostCallReply(to body: Data, isStateless: Bool = false) -> Data? {
+        guard rpcMethod(of: body) == "tools/call",
+            let call = try? JSONSerialization.jsonObject(with: body) as? [String: Any], let id = call["id"]
+        else { return nil }
+        let tool = (call["params"] as? [String: Any])?["name"] as? String ?? ""
+        let check =
+            tool.hasPrefix("messages_send")
+            ? "The message may or may not have been sent. Look for it with messages_fetch before sending it again."
+            : "If this tool changes anything, the change may or may not have been made. Check before calling it again."
+        var result: [String: Any] = [
+            "content": [
+                ["type": "text", "text": "Error: iMCP+ closed this connection before the call ended. \(check)"]
+            ],
+            "isError": true,
+        ]
+        if isStateless { result["resultType"] = "complete" }
+        return try? JSONSerialization.data(
+            withJSONObject: ["jsonrpc": "2.0", "id": id, "result": result],
+            options: [.sortedKeys, .withoutEscapingSlashes]
+        )
+    }
+
+    /// `response`, with ``lostCallReply(to:isStateless:)`` in place of the answer that a server without sessions
+    /// gives, or leaves out, when it stops during a tool call.
+    static func answeringLostCall(_ body: Data, in response: MCP.HTTPResponse) -> MCP.HTTPResponse {
+        guard let reply = lostCallReply(to: body, isStateless: true) else { return response }
+        guard case .stream(let stream) = response.body else {
+            guard response.statusCode == 503 else { return response }
+            return .data(reply, headers: [HTTPHeaderName.contentType: "application/json"])
+        }
+        let (result, continuation) = AsyncThrowingStream<Data, any Swift.Error>.makeStream()
+        let task = Task {
+            do {
+                for try await event in stream { continuation.yield(event) }
+                continuation.finish()
+            } catch {
+                // The transport ends a stream with an error only when it stopped before the answer.
+                continuation.yield(serverSentEvent(reply))
+                continuation.finish()
+            }
+        }
+        continuation.onTermination = { _ in task.cancel() }
+        return .stream(result, headers: response.headers)
+    }
+
     /// Passes a reply stream on, and notes when the call it answers is done.
+    /// A call whose session was closed before its answer gets ``lostCallReply(to:isStateless:)``.
     private func tracking(
         _ stream: AsyncThrowingStream<Data, any Error>,
-        sessionID: String
+        of body: Data,
+        sessionID: String,
+        transport: StatefulHTTPServerTransport
     ) -> AsyncThrowingStream<Data, any Error> {
         let (result, continuation) = AsyncThrowingStream<Data, any Error>.makeStream()
         let task = Task {
             defer { self.callAnswered(sessionID: sessionID) }
             do {
-                for try await chunk in stream { continuation.yield(chunk) }
+                var isAnswered = false
+                for try await chunk in stream {
+                    isAnswered = isAnswered || Self.holdsReply(chunk)
+                    continuation.yield(chunk)
+                }
+                // While the session is there, the client cancelled the call or can still fetch the answer.
+                if !isAnswered, self.sessions[sessionID]?.transport !== transport,
+                    let reply = Self.lostCallReply(to: body)
+                {
+                    log.notice("Told a client that its call was lost with its session")
+                    continuation.yield(Self.serverSentEvent(reply))
+                }
                 continuation.finish()
             } catch {
                 continuation.finish(throwing: error)
@@ -2310,7 +2377,7 @@ actor RemoteAccessServer {
         // open; the client starts a new session on its next request.
         let cutoff = Date().addingTimeInterval(-idleSessionTimeout)
         await closeSessions { $0.lastActivity < cutoff && $0.pendingCalls == 0 }
-        await closeStatelessServers { $1.lastActivity < cutoff }
+        await closeStatelessServers { $1.lastActivity < cutoff && !$1.calls.isRunningCall }
     }
 
     /// Closes every session, including the ones that are starting.
@@ -2441,6 +2508,17 @@ actor RemoteAccessServer {
 
     /// Whether a JSON-RPC message, or a server-sent event with one, is a reply that isn't an error.
     private static func holdsResult(_ message: Data) -> Bool {
+        rpcMessage(in: message)?["result"] != nil
+    }
+
+    /// Whether a JSON-RPC message, or a server-sent event with one, answers a request, with a result or an error.
+    private static func holdsReply(_ message: Data) -> Bool {
+        guard let reply = rpcMessage(in: message) else { return false }
+        return reply["result"] != nil || reply["error"] != nil
+    }
+
+    /// The JSON-RPC message in `message`, which is the message itself or a server-sent event with one.
+    private static func rpcMessage(in message: Data) -> [String: Any]? {
         var json = message
         if message.first != UInt8(ascii: "{") {
             json = Data()
@@ -2448,7 +2526,7 @@ actor RemoteAccessServer {
                 json.append(line.dropFirst(5))
             }
         }
-        return (try? JSONSerialization.jsonObject(with: json) as? [String: Any])?["result"] != nil
+        return try? JSONSerialization.jsonObject(with: json) as? [String: Any]
     }
 
     /// Records the tool list that a token or grant has, so its sessions are not told again.
