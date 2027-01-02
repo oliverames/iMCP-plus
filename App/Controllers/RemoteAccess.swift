@@ -1866,10 +1866,12 @@ actor RemoteAccessServer {
         }
         guard let running = statelessServers[key] else { return Self.unavailableResponse }
         statelessServers[key]?.lastActivity = Date()
-        let listsTools = message.method == "POST" && Self.rpcMethod(of: message.body) == "tools/list"
+        let rpcMethod = message.method == "POST" ? Self.rpcMethod(of: message.body) : nil
+        let listsTools = rpcMethod == "tools/list"
         let listDigest = listsTools ? await toolListDigest?(caller.id) : nil
         let response = await Self.answering(request, before: lateAnswerDelay) {
-            Self.answeringLostCall(message.body, in: await running.transport.handleRequest(request))
+            let response = await running.transport.handleRequest(request)
+            return rpcMethod == "tools/call" ? Self.answeringLostCall(message.body, in: response) : response
         }
         statelessServers[key]?.lastActivity = Date()
         return listsTools ? await notingToolList(response, digest: listDigest, by: caller.id) : response
@@ -2301,12 +2303,14 @@ actor RemoteAccessServer {
         )
     }
 
-    /// `response`, with ``lostCallReply(to:isStateless:)`` in place of the answer that a server without sessions
-    /// gives, or leaves out, when it stops during a tool call.
+    /// `response` to the tool call in `body`, with ``lostCallReply(to:isStateless:)`` in place of the answer that
+    /// a server without sessions gives, or leaves out, when it stops during the call.
     static func answeringLostCall(_ body: Data, in response: MCP.HTTPResponse) -> MCP.HTTPResponse {
-        guard let reply = lostCallReply(to: body, isStateless: true) else { return response }
         guard case .stream(let stream) = response.body else {
-            guard response.statusCode == 503 else { return response }
+            // The transport's own 503: the call reached the server, which stopped before it answered.
+            guard response.statusCode == 503, let reply = lostCallReply(to: body, isStateless: true) else {
+                return response
+            }
             return .data(reply, headers: [HTTPHeaderName.contentType: "application/json"])
         }
         let (result, continuation) = AsyncThrowingStream<Data, any Swift.Error>.makeStream()
@@ -2316,6 +2320,9 @@ actor RemoteAccessServer {
                 continuation.finish()
             } catch {
                 // The transport ends a stream with an error only when it stopped before the answer.
+                guard let reply = lostCallReply(to: body, isStateless: true) else {
+                    return continuation.finish(throwing: error)
+                }
                 continuation.yield(serverSentEvent(reply))
                 continuation.finish()
             }
@@ -2336,13 +2343,14 @@ actor RemoteAccessServer {
         let task = Task {
             defer { self.callAnswered(sessionID: sessionID) }
             do {
-                var isAnswered = false
+                // The stream ends right after the answer, so the last chunk tells whether there was one.
+                var last: Data?
                 for try await chunk in stream {
-                    isAnswered = isAnswered || Self.holdsReply(chunk)
+                    last = chunk
                     continuation.yield(chunk)
                 }
                 // While the session is there, the client cancelled the call or can still fetch the answer.
-                if !isAnswered, self.sessions[sessionID]?.transport !== transport,
+                if self.sessions[sessionID]?.transport !== transport, !(last.map(Self.holdsReply) ?? false),
                     let reply = Self.lostCallReply(to: body)
                 {
                     log.notice("Told a client that its call was lost with its session")

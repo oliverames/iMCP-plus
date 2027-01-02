@@ -565,12 +565,15 @@ final class MessageService: NSObject, Service, NSOpenSavePanelDelegate {
 
     /// Runs a send, so that every error says whether anything went out.
     ///
-    /// The errors that iMCP words itself say so already. Any other comes from before Messages got the request,
-    /// such as a failed read of chat.db, and a client would see only its domain and code.
+    /// The errors of the send itself, of the confirmation, and of a refusal say so already. Any other comes from
+    /// before Messages got the request, such as a failed read of chat.db, and would leave the client guessing.
     static func reportingOutcome<T>(_ send: () async throws -> T) async throws -> T {
         do {
             return try await send()
-        } catch let error as any ClientReadableError {
+        } catch let error
+            where error is SendError || error is OutboundConfirmationError || error is any ToolRefusalError
+            || error is DraftChanged
+        {
             throw error
         } catch is CancellationError {
             // The client gets no answer to a call that it cancelled itself.
@@ -579,6 +582,12 @@ final class MessageService: NSObject, Service, NSOpenSavePanelDelegate {
         } catch {
             throw SendError.notStarted(ToolErrorText.message(for: error))
         }
+    }
+
+    /// Whether a send that ended with `error` can still have gone out. Only an error that Messages reported
+    /// during the send leaves that open; every other one comes from before it.
+    static func mayHaveSent(after error: any Error) -> Bool {
+        (error as? SendError)?.isCertainlyUnsent == false
     }
 
     /// Sends `request` once `confirmer` approves it. `shown` is what a draft's card named, when there is one.
@@ -667,9 +676,9 @@ final class MessageService: NSObject, Service, NSOpenSavePanelDelegate {
                 Unless the user has turned on Approve automatically, they must confirm the recipient, service, and full text in iMCP. \
                 Canceling or leaving the confirmation unanswered for \(Int(OutboundConfirmation.timeout.components.seconds)) seconds sends nothing. \
                 iMCP can't send a tapback, a threaded reply, an edit, or an unsend. \
-                outcome is sent when Messages accepted the message, which doesn't mean that it was delivered, \
-                and notSent when Messages then failed to deliver it. An error says either that nothing was sent or that the message may have been sent: \
-                then look for it with messages_fetch before sending it again. \
+                outcome is sent when Messages accepted the message, not that it was delivered, \
+                and notSent when Messages then failed to deliver it. An error says that nothing was sent or that the message may have been sent; \
+                if it may have, look for it with messages_fetch before sending it again. \
                 The result's object has the message's @id, createdAt, and conversation (isPartOf) when iMCP finds it. \
                 The @id is the best match found in the Messages database, not a guarantee: \
                 an identical message sent at the same moment can make it wrong or missing. \
@@ -758,8 +767,7 @@ final class MessageService: NSObject, Service, NSOpenSavePanelDelegate {
                 await self.drafts.finish(id, mayHaveSent: true)
                 return result
             } catch {
-                // Only an error that Messages reported during the send leaves open whether it went out.
-                await self.drafts.finish(id, mayHaveSent: (error as? SendError)?.isCertainlyUnsent == false)
+                await self.drafts.finish(id, mayHaveSent: Self.mayHaveSent(after: error))
                 throw error
             }
         }
@@ -806,7 +814,7 @@ final class MessageService: NSObject, Service, NSOpenSavePanelDelegate {
         ) { arguments in
             let (arguments, serviceReason) = self.resolvingAutomaticService(arguments)
             let request = try AttachmentSendRequest(arguments: arguments)
-            return try await Self.reportingOutcome {
+            return try await Self.reportingOutcome { () async throws -> [String: Value] in
                 let approvedChat = try self.chatDetails(for: request.destinationRequest)
                 let target = try Self.resolvedTarget(for: request.destinationRequest, chat: approvedChat)
                 try await self.automationCheck()
@@ -2946,8 +2954,8 @@ extension MessageService {
                 return "Nothing was sent: \(reason)\(reason.hasSuffix(".") ? "" : ".")"
             case .appleScript(let number, let message):
                 let code = number.map { " (error \($0))" } ?? ""
-                let message = message.trimmingCharacters(in: .whitespacesAndNewlines)
-                let reported = message.isEmpty ? "it gave no reason" : message
+                let reason = message.trimmingCharacters(in: .whitespacesAndNewlines)
+                let reported = reason.isEmpty ? "it gave no reason" : reason
                 return
                     "Messages reported a send error: \(reported)\(code). This may or may not have been sent. \(Self.checkFirst)"
             }
@@ -3163,13 +3171,13 @@ extension MessageService {
             }
             log.notice("Messages accepted a file for sending")
         } catch {
-            let sendError = SendError(scriptError: error, request: destination)
-            guard let sendError, !sendError.isCertainlyUnsent else {
+            let sendError: any Error = SendError(scriptError: error, request: destination) ?? error
+            guard Self.mayHaveSent(after: sendError) else {
                 await stager.remove(staged)
-                throw sendError ?? error
+                throw sendError
             }
             // The file may have gone out, and Messages may still read it, so it stays.
-            unconfirmed = sendError
+            unconfirmed = sendError as? SendError
             log.notice("Messages reported an error for a file, so its database is checked for the message")
         }
 

@@ -771,6 +771,227 @@ final class RemoteAccessBindingTests: XCTestCase {
         await server.closeSessions(forToken: token.id)
     }
 
+    // MARK: Calls that lose their connection
+
+    /// A server whose `quick` tool answers at once, and whose other tools answer once `isReleased` is true.
+    private func serverWithSlowTools(
+        _ store: AccessTokenStore,
+        started: LockedList<String>,
+        isReleased: LockedBox<Bool> = LockedBox(false),
+        idleSessionTimeout: TimeInterval = RemoteAccessServer.sessionIdleTimeout
+    ) -> RemoteAccessServer {
+        RemoteAccessServer(
+            tokenStore: store,
+            stateDirectory: URL(filePath: "/nonexistent/Tailscale"),
+            makeNode: { _ in throw CancellationError() },
+            makeSessionServerWithCalls: { _, calls in
+                let server = MCP.Server(name: "test", version: "1", capabilities: .init(tools: .init()))
+                await server.setHandler(for: CallTool.self) { parameters, _ in
+                    try await calls.run {
+                        started.append(parameters.name)
+                        while parameters.name != "quick", !isReleased.value {
+                            try await Task.sleep(for: .milliseconds(10))
+                        }
+                        return CallTool.Result(content: [.text("done")], isError: false)
+                    }
+                }
+                return server
+            },
+            sessionRecords: nil,
+            idleSessionTimeout: idleSessionTimeout
+        )
+    }
+
+    private func toolCall(_ tool: String, id: String, secret: String, sessionID: String) -> HTTPRequestMessage {
+        var message = request(secret: secret, sessionID: sessionID)
+        message.body = Data(
+            #"{"jsonrpc":"2.0","id":"\#(id)","method":"tools/call","params":{"name":"\#(tool)","arguments":{}}}"#.utf8
+        )
+        return message
+    }
+
+    /// Every JSON-RPC reply in a response, read to its end.
+    private func replies(in response: MCP.HTTPResponse) async throws -> [[String: Any]] {
+        var messages: [Data] = []
+        if case .stream(let stream) = response.body {
+            var sent = Data()
+            for try await chunk in stream { sent.append(chunk) }
+            messages = String(decoding: sent, as: UTF8.self).split(separator: "\n")
+                .filter { $0.hasPrefix("data:") }
+                .map { Data($0.dropFirst(5).utf8) }
+        } else if let body = response.bodyData {
+            messages = [body]
+        }
+        return messages.compactMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
+            .filter { $0["result"] != nil || $0["error"] != nil }
+    }
+
+    private func text(of reply: [String: Any]?) -> String? {
+        let result = reply?["result"] as? [String: Any]
+        return (result?["content"] as? [[String: Any]])?.first?["text"] as? String
+    }
+
+    private func isError(_ reply: [String: Any]?) -> Bool? {
+        (reply?["result"] as? [String: Any])?["isError"] as? Bool
+    }
+
+    /// Without this, the reply stream just ends, and the client shows an error with no text.
+    func testACallLostWithItsSessionGetsAnErrorWithItsOwnID() async throws {
+        let store = try makeStore()
+        let (token, secret) = AccessToken.make(name: "Laptop", permissions: .readOnly)
+        try store.add(token)
+        let started = LockedList<String>()
+        let server = serverWithSlowTools(store, started: started)
+        let opened = await server.respond(to: request(secret: secret), from: first)
+        let session = try XCTUnwrap(opened.headers[HTTPHeaderName.sessionID])
+
+        let send = await server.respond(
+            to: toolCall("messages_send", id: "send-1", secret: secret, sessionID: session),
+            from: first
+        )
+        let other = await server.respond(
+            to: toolCall("notes_edit", id: "edit-1", secret: secret, sessionID: session),
+            from: first
+        )
+        try await waitUntil { started.all.count == 2 }
+        await server.closeSessions(forToken: token.id)
+
+        let sendReplies = try await replies(in: send)
+        XCTAssertEqual(sendReplies.count, 1)
+        XCTAssertEqual(sendReplies.first?["id"] as? String, "send-1")
+        XCTAssertEqual(isError(sendReplies.first), true)
+        let sendText = try XCTUnwrap(text(of: sendReplies.first))
+        XCTAssertTrue(sendText.contains("may or may not have been sent"), sendText)
+        XCTAssertTrue(sendText.contains("messages_fetch"), sendText)
+
+        let otherReplies = try await replies(in: other)
+        XCTAssertEqual(otherReplies.count, 1)
+        XCTAssertEqual(otherReplies.first?["id"] as? String, "edit-1")
+        let otherText = try XCTUnwrap(text(of: otherReplies.first))
+        XCTAssertTrue(otherText.contains("Check before calling it again"), otherText)
+    }
+
+    func testAnsweredAndCancelledCallsGetNoExtraReply() async throws {
+        let store = try makeStore()
+        let (token, secret) = AccessToken.make(name: "Laptop", permissions: .readOnly)
+        try store.add(token)
+        let started = LockedList<String>()
+        let server = serverWithSlowTools(store, started: started)
+        let opened = await server.respond(to: request(secret: secret), from: first)
+        let session = try XCTUnwrap(opened.headers[HTTPHeaderName.sessionID])
+
+        let answered = await server.respond(
+            to: toolCall("quick", id: "quick-1", secret: secret, sessionID: session),
+            from: first
+        )
+        let quickReplies = try await replies(in: answered)
+        XCTAssertEqual(quickReplies.count, 1)
+        XCTAssertEqual(text(of: quickReplies.first), "done")
+
+        let slow = await server.respond(
+            to: toolCall("messages_send", id: "send-1", secret: secret, sessionID: session),
+            from: first
+        )
+        try await waitUntil { started.all.contains("messages_send") }
+        var cancel = request(secret: secret, sessionID: session)
+        cancel.body = Data(
+            #"{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":"send-1"}}"#.utf8
+        )
+        let accepted = await server.respond(to: cancel, from: first)
+        XCTAssertEqual(accepted.statusCode, 202)
+        let cancelledReplies = try await replies(in: slow)
+        XCTAssertEqual(cancelledReplies.count, 0)
+        await server.closeSessions(forToken: token.id)
+    }
+
+    func testACallLostWithoutASessionGetsAnErrorWithItsOwnID() async throws {
+        let store = try makeStore()
+        let (token, secret) = AccessToken.make(name: "Laptop", permissions: .readOnly)
+        try store.add(token)
+        let started = LockedList<String>()
+        let server = serverWithSlowTools(store, started: started)
+        let message = try stateless(
+            "tools/call",
+            params: ["name": "messages_send", "arguments": [String: Any]()],
+            name: "messages_send",
+            secret: secret
+        )
+        let peer = first
+        let call = Task { await server.respond(to: message, from: peer) }
+        try await waitUntil { started.all.count == 1 }
+        await server.closeSessions(forToken: token.id)
+
+        let response = await call.value
+        XCTAssertEqual(response.statusCode, 200)
+        let lost = try await replies(in: response)
+        XCTAssertEqual(lost.count, 1)
+        XCTAssertEqual(lost.first?["id"] as? Int, 1)
+        XCTAssertEqual(isError(lost.first), true)
+        XCTAssertEqual((lost.first?["result"] as? [String: Any])?["resultType"] as? String, "complete")
+        XCTAssertTrue(text(of: lost.first)?.contains("may or may not have been sent") == true)
+    }
+
+    /// Once a call has sent progress, its answer is a stream, which the transport ends with an error when it stops.
+    func testOnlyALostCallWithoutASessionHasItsResponseReplaced() async throws {
+        let call = Data(#"{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"messages_send"}}"#.utf8)
+        func stream(_ events: [String], failing: Bool) -> MCP.HTTPResponse {
+            let (stream, continuation) = AsyncThrowingStream<Data, any Swift.Error>.makeStream()
+            for event in events { continuation.yield(Data("data: \(event)\n\n".utf8)) }
+            continuation.finish(throwing: failing ? MCPError.connectionClosed : nil)
+            return .stream(stream, headers: [:])
+        }
+        let progress = #"{"jsonrpc":"2.0","method":"notifications/progress","params":{}}"#
+        let answer = #"{"jsonrpc":"2.0","id":7,"result":{"content":[{"type":"text","text":"done"}]}}"#
+
+        let lost = try await replies(
+            in: RemoteAccessServer.answeringLostCall(call, in: stream([progress], failing: true))
+        )
+        XCTAssertEqual(lost.count, 1)
+        XCTAssertEqual(lost.first?["id"] as? Int, 7)
+        XCTAssertEqual(isError(lost.first), true)
+
+        let answered = try await replies(
+            in: RemoteAccessServer.answeringLostCall(call, in: stream([progress, answer], failing: false))
+        )
+        XCTAssertEqual(answered.count, 1)
+        XCTAssertEqual(text(of: answered.first), "done")
+        // A cancelled call ends its stream without an error, or gets a 202.
+        let cancelled = try await replies(
+            in: RemoteAccessServer.answeringLostCall(call, in: stream([progress], failing: false))
+        )
+        XCTAssertEqual(cancelled.count, 0)
+        XCTAssertEqual(RemoteAccessServer.answeringLostCall(call, in: .accepted()).statusCode, 202)
+
+        XCTAssertNil(RemoteAccessServer.lostCallReply(to: Data(#"{"jsonrpc":"2.0","id":7,"method":"ping"}"#.utf8)))
+    }
+
+    func testTheIdleSweepLeavesAServerWithARunningCall() async throws {
+        let store = try makeStore()
+        let (token, secret) = AccessToken.make(name: "Laptop", permissions: .readOnly)
+        try store.add(token)
+        let started = LockedList<String>()
+        let isReleased = LockedBox(false)
+        let server = serverWithSlowTools(store, started: started, isReleased: isReleased, idleSessionTimeout: 0.05)
+        let message = try stateless(
+            "tools/call",
+            params: ["name": "messages_send", "arguments": [String: Any]()],
+            name: "messages_send",
+            secret: secret
+        )
+        let peer = first
+        let call = Task { await server.respond(to: message, from: peer) }
+        try await waitUntil { started.all.count == 1 }
+        try await Task.sleep(for: .milliseconds(200))
+        // Starting a session sweeps the idle servers.
+        let opened = await server.respond(to: request(secret: secret), from: first)
+        XCTAssertEqual(opened.statusCode, 200)
+        isReleased.value = true
+
+        let answered = try await replies(in: await call.value)
+        XCTAssertEqual(text(of: answered.first), "done")
+        await server.closeSessions(forToken: token.id)
+    }
+
     func testConcurrentFirstRequestsWithoutASessionAcceptOnlyOneNode() async throws {
         let store = try makeStore()
         let (token, secret) = AccessToken.make(name: "Race", permissions: .readOnly)

@@ -742,6 +742,18 @@ final class MessagesStoreTests: XCTestCase {
             among: [(message, [attachment("/other/a.jpg", "a.jpg")]), (message, [attachment("/x/a.jpg", "a.jpg")])]
         )
         XCTAssertNil(ambiguous)
+
+        // After an unclear error, only the staged copy itself shows that the file went out.
+        func afterError(_ filename: String) -> String? {
+            MessageService.sentAttachmentMessage(
+                for: request,
+                staged: staged,
+                byFolderOnly: true,
+                among: [(message, [attachment(filename, "a.jpg")])]
+            )?.guid
+        }
+        XCTAssertEqual(afterError("~/Library/Messages/Attachments/iMCP/\(folder)/a.jpg"), "M2")
+        XCTAssertNil(afterError("/other/a.jpg"))
     }
 
     // MARK: - Allow tools that make changes and the confirmation
@@ -802,6 +814,27 @@ final class MessagesStoreTests: XCTestCase {
             XCTFail("expected the call to be refused")
         } catch {
             XCTAssertEqual(error as? WritesDisabledError, WritesDisabledError(tool: "messages_send_attachment"))
+        }
+        XCTAssertTrue(confirmer.requests.isEmpty)
+    }
+
+    func testAFileSendThatFailsBeforeMessagesGetsItSaysThatNothingWasSent() async throws {
+        let confirmer = Recording(.approved)
+        let service = MessageService(
+            confirmer: confirmer,
+            automationCheck: { throw NSError(domain: "SQLite", code: 5) }
+        )
+        do {
+            _ = try await service.call(
+                tool: "messages_send_attachment",
+                with: fileArguments,
+                defaults: try writesDefaults(enabled: true)
+            )
+            XCTFail("expected an error")
+        } catch {
+            XCTAssertEqual((error as? SendError)?.isCertainlyUnsent, true, "\(error)")
+            XCTAssertTrue(error.localizedDescription.contains("Nothing was sent"), error.localizedDescription)
+            XCTAssertTrue(error.localizedDescription.contains("SQLite 5"), error.localizedDescription)
         }
         XCTAssertTrue(confirmer.requests.isEmpty)
     }
