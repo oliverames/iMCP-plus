@@ -404,6 +404,7 @@ final class MobileServiceOfflineTests: XCTestCase {
     private func makeRoutedService(
         defaults: UserDefaults,
         statusJSON: String = #"{"services":{"contacts":{"enabled":true},"location":{"enabled":true}}}"#,
+        homeReadLimit: Double = HomeService.readLimit,
         canAnswer: @escaping @Sendable (MobileDomain) async -> Bool = { _ in true }
     ) throws -> (MobileService, URL, RoutedFakeLink) {
         let directory = FileManager.default.temporaryDirectory
@@ -421,6 +422,8 @@ final class MobileServiceOfflineTests: XCTestCase {
             pairings: pairings,
             defaults: defaults,
             reconnectGrace: .milliseconds(50),
+            livenessTimeout: .milliseconds(200),
+            homeReadLimit: homeReadLimit,
             advertise: false,
             pollInterval: .seconds(60),
             canAnswer: canAnswer
@@ -508,6 +511,37 @@ final class MobileServiceOfflineTests: XCTestCase {
         defaults.set(["ios", "test-mac"], forKey: SyncedSettings.serverOrderKey)
         let phoneFirst = await service.routedTool(tool)
         XCTAssertNotNil(phoneFirst)
+        await service.stop()
+    }
+
+    /// A suspended phone keeps its connection and answers nothing. A Home read then ends at its limit,
+    /// and the phone is let go, so that the next call runs on this Mac.
+    func testAHomeReadLeavesAPhoneThatStopsAnswering() async throws {
+        let suiteName = "tests-\(UUID().uuidString)"
+        let defaults = TestDefaults.suite(named: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let (service, directory, link) = try makeRoutedService(
+            defaults: defaults,
+            statusJSON: #"{"services":{"home":{"enabled":true}}}"#,
+            homeReadLimit: 0.1,
+            canAnswer: { _ in false }
+        )
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let attached = await service.attach(link)
+        XCTAssertTrue(attached)
+        _ = try await service.call("mobile_status", [:])
+        let tool = try XCTUnwrap(HomeTools.tools(backend: HomeService.shared).first { $0.name == "accessories_list" })
+        let maybeRouted = await service.routedTool(tool)
+        let routed = try XCTUnwrap(maybeRouted)
+        link.stopAnswering()
+        do {
+            _ = try await routed.callAsFunction([:])
+            XCTFail("The phone can't have answered.")
+        } catch {
+            XCTAssertTrue(error.localizedDescription.contains("had no answer"), "\(error)")
+        }
+        let next = await service.routedTool(tool)
+        XCTAssertNil(next, "A silent phone must not get the next call.")
         await service.stop()
     }
 
@@ -723,6 +757,7 @@ private final class RoutedFakeLink: MobilePeerLink, @unchecked Sendable {
     private let lock = NSLock()
     private var recorded: [Call] = []
     private var status: String
+    private var isSilent = false
 
     init(
         device: MobileDevice,
@@ -736,10 +771,14 @@ private final class RoutedFakeLink: MobilePeerLink, @unchecked Sendable {
         lock.withLock { status = json }
     }
 
+    /// From now on every call waits until it is cancelled.
+    func stopAnswering() { lock.withLock { isSilent = true } }
+
     var calls: [Call] { lock.withLock { recorded } }
 
     func call(_ tool: String, _ input: [String: Value]) async throws -> String {
         lock.withLock { recorded.append(Call(tool: tool, input: input)) }
+        if lock.withLock({ isSilent }) { try await Task.sleep(for: .seconds(60)) }
         switch tool {
         case MobileTools.statusTool:
             return lock.withLock { status }

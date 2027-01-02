@@ -1,5 +1,6 @@
 import Foundation
 import MCP
+import OSLog
 import Ontology
 import Security
 
@@ -410,6 +411,9 @@ enum HomeHelperIdentity {
 /// Runs a `HomeXPCRequest` against the Home tools, as the helper does for each XPC call.
 struct HomeToolDispatcher: Sendable {
     let backend: any HomeBackend
+    private static let log = Logger.service("home.calls")
+
+    init(backend: any HomeBackend) { self.backend = backend }
 
     func perform(_ data: Data) async -> HomeXPCResponse {
         do {
@@ -419,6 +423,13 @@ struct HomeToolDispatcher: Sendable {
                 throw HomeError("Unknown Home tool: \(request.tool)")
             }
             try ToolInputValidator.validate(request.arguments, schema: tool.inputSchema)
+            // Two messages, so that a call that never finishes shows too.
+            let start = ContinuousClock.now
+            Self.log.notice("\(tool.name, privacy: .public) started")
+            defer {
+                let elapsed = start.duration(to: .now).loggedMilliseconds
+                Self.log.notice("\(tool.name, privacy: .public) ended after \(elapsed) ms")
+            }
             let value = try await tool.callAsFunction(request.arguments)
             let encoder = JSONEncoder()
             encoder.userInfo[Ontology.DateTime.timeZoneOverrideKey] = TimeZone.current

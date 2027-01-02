@@ -82,6 +82,12 @@ actor HomeService: Service, HomeBackend {
 
     /// A failure of the XPC connection, not of a tool.
     private struct ConnectionLost: Error {}
+    /// A read took longer than `readLimit`.
+    private struct ReadTimedOut: Error {}
+
+    /// How many seconds a Home read can take in all, connecting and trying again included.
+    /// Each step has its own limit, but together they came to more than three minutes (#149).
+    static let readLimit: Double = 45
 
     private let log = Logger.service("home")
     private let bundleURL: URL
@@ -106,6 +112,9 @@ actor HomeService: Service, HomeBackend {
     private let isHandLoaded = OSAllocatedUnfairLock(initialState: false)
     /// Stands in for asking a launch agent that was loaded by hand, in tests.
     private let loadedAgentAnswers: (@Sendable () async -> Bool)?
+    private let readLimit: Double
+    /// Whether the connection in progress has reached the helper and only waits for HomeKit to load.
+    private let isWaitingForHomeKit = OSAllocatedUnfairLock(initialState: false)
 
     /// Sets what runs when iMCP Helper may have restarted, such as listing the engines' tools again.
     func setHelperRestartHandler(_ handler: @escaping @Sendable () -> Void) {
@@ -119,9 +128,11 @@ actor HomeService: Service, HomeBackend {
         appBundleIdentifier: String = Bundle.main.bundleIdentifier ?? HomeHelperIdentity.defaultAppBundleIdentifier,
         agent: (any HomeAgentControlling)? = nil,
         confirmer: any OutboundConfirming = MacOutboundConfirmer(),
-        loadedAgentAnswers: (@Sendable () async -> Bool)? = nil
+        loadedAgentAnswers: (@Sendable () async -> Bool)? = nil,
+        readLimit: Double = HomeService.readLimit
     ) {
         self.loadedAgentAnswers = loadedAgentAnswers
+        self.readLimit = readLimit
         self.bundleURL = bundleURL
         self.appBundleIdentifier = appBundleIdentifier
         self.confirmer = confirmer
@@ -299,15 +310,20 @@ actor HomeService: Service, HomeBackend {
     /// is refused before anything is looked up.
     /// Then this connects before it asks, so that the person isn't asked about a change
     /// that can't be sent, and so that the window can name what the change refers to.
-    func call(_ tool: String, _ input: [String: Value]) async throws -> Value {
+    nonisolated func call(_ tool: String, _ input: [String: Value]) async throws -> Value {
         guard let definition = tools.first(where: { $0.name == tool }) else {
             throw HomeError("Unknown Home tool: \(tool)")
         }
-        guard definition.isWrite else { return try await perform(tool, input) }
+        guard definition.isWrite else { return try await read(tool, input) }
+        return try await change(definition, input)
+    }
+
+    private func change(_ definition: Tool, _ input: [String: Value]) async throws -> Value {
+        let tool = definition.name
         try HomeConfirmation.checkItemCount(of: input)
         try ToolInputValidator.validate(input, schema: definition.inputSchema)
         try await activate()
-        let names = try await HomeConfirmation.names(for: input) { try await perform($0, $1) }
+        let names = try await HomeConfirmation.names(for: input) { try await read($0, $1) }
         return try await HomeConfirmation.approve(
             try HomeConfirmation.request(
                 tool: tool,
@@ -340,14 +356,39 @@ actor HomeService: Service, HomeBackend {
         )
     }
 
-    private func perform(_ tool: String, _ input: [String: Value]) async throws -> Value {
-        try await activate()
-        return try await send(tool, input)
+    /// Runs a read for at most `readLimit`, and logs how long each step took.
+    /// It stays off the actor, so that a system call that blocks the actor can't hold up the limit.
+    nonisolated private func read(_ tool: String, _ input: [String: Value]) async throws -> Value {
+        let steps = HomeCallSteps()
+        defer { log.notice("\(tool, privacy: .public): \(steps.summary, privacy: .public)") }
+        do {
+            return try await NotesTranscription.withTimeout(
+                seconds: readLimit,
+                sleep: { try await Task.sleep(for: $0) },
+                timeoutError: ReadTimedOut()
+            ) {
+                steps.begin(.connect)
+                try await self.activate()
+                return try await self.send(tool, input, steps: steps)
+            }
+        } catch is ReadTimedOut {
+            let reason =
+                switch steps.current {
+                case .call, .retry: "iMCP+ Helper was still working on the call."
+                case .connect, .reconnect, nil:
+                    isWaitingForHomeKit.withLock { $0 }
+                        ? "HomeKit was still loading in iMCP+ Helper."
+                        : "iMCP+ was still connecting to iMCP+ Helper."
+                }
+            log.error("\(tool, privacy: .public) timed out: \(reason, privacy: .public)")
+            throw HomeError("\(tool) had no answer after \(Int(readLimit)) seconds. \(reason) Try again in a minute.")
+        }
     }
 
     /// Sends a call to the connected helper, and reconnects for a read whose connection was lost.
-    private func send(_ tool: String, _ input: [String: Value]) async throws -> Value {
+    private func send(_ tool: String, _ input: [String: Value], steps: HomeCallSteps? = nil) async throws -> Value {
         guard let active = connection else { throw HomeError("iMCP+ Helper is not connected.") }
+        steps?.begin(.call)
         do { return try await send(tool, input, over: active) } catch is ConnectionLost {
             drop(active)
             // A lost response does not prove that a write failed. Never duplicate a write.
@@ -356,7 +397,9 @@ actor HomeService: Service, HomeBackend {
                     "The iMCP+ Helper connection was lost. The write may have completed. Inspect the home before retrying."
                 )
             }
+            steps?.begin(.reconnect)
             try await activate()
+            steps?.begin(.retry)
             guard let renewed = connection else { throw HomeError("iMCP+ Helper could not reconnect.") }
             do { return try await send(tool, input, over: renewed) } catch is ConnectionLost {
                 drop(renewed)
@@ -474,11 +517,17 @@ actor HomeService: Service, HomeBackend {
     }
 
     private func connect() async throws {
+        isWaitingForHomeKit.withLock { $0 = false }
+        let start = ContinuousClock.now
         let link = try await openLink()
+        isWaitingForHomeKit.withLock { $0 = true }
+        let linked = ContinuousClock.now
         // The connection stays open when HomeKit isn't ready, since the engines work without it.
         try await waitUntilReady(over: link)
         isHomeKitReady = true
-        log.info("Connected to iMCP Helper.")
+        let linking = start.duration(to: linked).loggedMilliseconds
+        let loading = linked.duration(to: .now).loggedMilliseconds
+        log.notice("Connected to iMCP Helper in \(linking) ms, and HomeKit was ready after \(loading) ms more.")
     }
 
     /// The connection to the helper, opened and checked without waiting for HomeKit.
@@ -830,6 +879,31 @@ actor HomeService: Service, HomeBackend {
             isHomeKitReady = false
         }
         dropped.invalidate()
+    }
+}
+
+/// The steps of one Home read and when each began, for the log and for what a timeout says.
+final class HomeCallSteps: Sendable {
+    enum Step: String, Sendable {
+        case connect, call, reconnect, retry
+    }
+
+    private let began = OSAllocatedUnfairLock<[(step: Step, at: ContinuousClock.Instant)]>(initialState: [])
+
+    func begin(_ step: Step) {
+        let now = ContinuousClock.now
+        began.withLock { $0.append((step, now)) }
+    }
+
+    var current: Step? { began.withLock { $0.last?.step } }
+
+    /// Each step with its milliseconds, such as "connect 0 ms, call 82 ms". The last one runs until now.
+    var summary: String {
+        let steps = began.withLock { $0 }
+        let ends = steps.dropFirst().map(\.at) + [.now]
+        return zip(steps, ends)
+            .map { "\($0.step.rawValue) \($0.at.duration(to: $1).loggedMilliseconds) ms" }
+            .joined(separator: ", ")
     }
 }
 

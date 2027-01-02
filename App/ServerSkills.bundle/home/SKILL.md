@@ -34,6 +34,8 @@ These calls act on real things. Ask before you open a lock, a garage door or any
 ## Good to know
 
 - An accessory that is off or out of reach gives an error for itself only. The rest of the answer is good.
+- `isReachable` in `accessories_list` says which accessories HomeKit can't reach. The list itself never waits for a device.
+- A Home read ends after 45 seconds with an error that says what it was waiting for. Try it once more after a minute.
 - `automations_list` can leave out automations made with Shortcuts and some conditions from the Home app.
 - `automations_create` makes the automation active at once.
 - `accessories_remove` means that the user has to pair the accessory again. Confirm it, and any other removal, first.
