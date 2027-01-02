@@ -128,11 +128,12 @@ final class ContactsCommandTests: OrganizerCommandTestCase {
         defer { app.stop() }
         var runner = CommandRunner(app: app, credential: try app.trustedCredential())
 
+        // iMCP+ updates postalAddresses by label so existing labels like work aren't wiped.
         let accepted = [
-            #"{"home":{"street":"1 Main St"}}"#: #"["1 Main St"]"#,
-            #"{"home":{"streetAddress":"1 Main St","addressLocality":"Portland"}}"#: #"["1 Main St"]"#,
-            #"{"home":{"street":"1 Main St","city":null}}"#: #"["1 Main St"]"#,
-            "{}": "[]",
+            #"{"home":{"street":"1 Main St"}}"#: #"["Old","1 Main St"]"#,
+            #"{"home":{"streetAddress":"1 Main St","addressLocality":"Portland"}}"#: #"["Old","1 Main St"]"#,
+            #"{"home":{"street":"1 Main St","city":null}}"#: #"["Old","1 Main St"]"#,
+            "{}": #"["Old"]"#,
         ]
         for (input, streets) in accepted {
             runner.input = Data(input.utf8)

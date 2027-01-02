@@ -852,7 +852,7 @@ final class ClientCredentialStore {
             guard verifiedClient == nil else { return nil }
             if isLogin {
                 return """
-                    iMCP can’t tell which program asked. \
+                    iMCP+ can’t tell which program asked. \
                     Allow this only if you just ran “imcp auth login” and your terminal shows the same code.
                     """
             }

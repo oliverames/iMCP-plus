@@ -15,7 +15,15 @@ final class MessagesCommandTests: XCTestCase {
             "messages_tapback_types",
         ]
         let tools = MessageService.shared.tools.filter { !forkOnlyTools.contains($0.name) }
-        try assertCommands(of: MessagesCommand.self, match: tools)
+        try assertCommands(
+            of: MessagesCommand.self,
+            match: tools,
+            unused: [
+                "messages_chats": ["service", "isGroup", "unreadOnly"],
+                "messages_fetch": ["messageId", "threadRootId", "isFromMe", "attachmentType", "includeEvents"],
+                "messages_attachment_read": ["convert", "maxDimension", "original", "output"],
+            ]
+        )
     }
 
     // MARK: - Parsing

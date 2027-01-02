@@ -61,7 +61,14 @@ final class FilesCommandTests: XCTestCase {
         let forkOnlyTools: Set<String> = ["files_copy", "files_download"]
         let tools = FilesTools.tools(provider: NoFolders(), isEnabled: { true })
             .filter { !forkOnlyTools.contains($0.name) }
-        try assertCommands(of: FilesCommand.self, match: tools)
+        try assertCommands(
+            of: FilesCommand.self,
+            match: tools,
+            unused: [
+                "files_write": ["format"],
+                "files_append": ["format", "expectedSize"],
+            ]
+        )
         XCTAssertEqual(
             FilesCommand.Read.Format.allCases.map(\.rawValue),
             try schemaChoices("format", of: "files_read", in: tools)

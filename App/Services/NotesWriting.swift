@@ -665,9 +665,23 @@ enum NotesMarkdown {
         /// must not become thousands of stack frames.
         static let maximumInlineDepth = 8
 
+        private static func appendEscaped(_ character: Character, to html: inout String) {
+            if character.isASCII {
+                switch character {
+                case "&": html += "&amp;"
+                case "<": html += "&lt;"
+                case ">": html += "&gt;"
+                default: html.append(character)
+                }
+            } else {
+                html += NotesHTML.escape(String(character))
+            }
+        }
+
         private static func inline(_ characters: [Character], depth: Int, linkify: Bool) -> String {
             guard depth < maximumInlineDepth else { return NotesHTML.escape(String(characters)) }
             var html = ""
+            html.reserveCapacity(characters.count)
             var i = 0
             var delimiters = InlineDelimiters(characters)
             // Where each address starts, as an index into `characters`, and where it ends.
@@ -679,7 +693,7 @@ enum NotesMarkdown {
                 if character == "\\", i + 1 < characters.count, characters[i + 1].isASCII,
                     characters[i + 1].isPunctuation || characters[i + 1].isSymbol
                 {
-                    html += NotesHTML.escape(String(characters[i + 1]))
+                    appendEscaped(characters[i + 1], to: &html)
                     i += 2
                     continue
                 }
@@ -727,7 +741,7 @@ enum NotesMarkdown {
                     continue
                 }
 
-                html += NotesHTML.escape(String(character))
+                appendEscaped(character, to: &html)
                 i += 1
             }
             return html
@@ -742,7 +756,7 @@ enum NotesMarkdown {
         /// The emphasis that opens at `i`, if one does.
         private static func emphasisDelimiter(in characters: [Character], at i: Int) -> Delimiter? {
             let character = characters[i]
-            guard "*_~".contains(character) else { return nil }
+            guard character == "*" || character == "_" || character == "~" else { return nil }
             let next = i + 1 < characters.count ? characters[i + 1] : nil
             let previous = i > 0 ? characters[i - 1] : nil
 
@@ -813,8 +827,10 @@ enum NotesMarkdown {
                         closingParentheses[open] = i
                     }
                 }
-                for i in characters.indices.reversed() where "`*_~".contains(characters[i]) {
-                    let continues = i + 1 < characters.count && characters[i + 1] == characters[i]
+                for i in characters.indices.reversed() {
+                    let c = characters[i]
+                    guard c == "`" || c == "*" || c == "_" || c == "~" else { continue }
+                    let continues = i + 1 < characters.count && characters[i + 1] == c
                     runLengths[i] = 1 + (continues ? runLengths[i + 1, default: 0] : 0)
                 }
                 var i = 0
