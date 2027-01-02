@@ -322,9 +322,11 @@ actor MobileOutbox {
             try writeCursors(cursors)
         }
         // Drop cursors for Macs not seen in cursorExpiry so retired Macs don't pin batches forever.
+        let beforeExpiryCount = cursors.count
         cursors = cursors.filter { key, cursor in
             key == macID || now.timeIntervalSince(cursor.lastSeen) < Self.cursorExpiry
         }
+        let droppedStaleCursor = cursors.count != beforeExpiryCount
 
         let prunedThrough = readPrunedThrough()
         let existing = cursors[macID]
@@ -346,9 +348,12 @@ actor MobileOutbox {
         }
 
         var cursor = existing!
-        cursor.lastSeen = now
-        cursors[macID] = cursor
-        try writeCursors(cursors)
+        // Avoid writing SQLite on every idle poll; cursorExpiry is 30 days so hourly lastSeen updates suffice.
+        if droppedStaleCursor || now.timeIntervalSince(cursor.lastSeen) >= 3600 {
+            cursor.lastSeen = now
+            cursors[macID] = cursor
+            try writeCursors(cursors)
+        }
         return try nextBatch(after: cursor.acked)
     }
 
@@ -398,22 +403,31 @@ actor MobileOutbox {
             key == macID || now.timeIntervalSince(cursor.lastSeen) < Self.cursorExpiry
         }
         let minAcked = cursors.values.map(\.acked).min() ?? sequence
+        let maxAcked = cursors.values.map(\.acked).max() ?? sequence
         try database.transaction {
             if !cursors.isEmpty { try writeCursors(cursors) }
             try database.run("DELETE FROM batches WHERE sequence <= ?", [.int(minAcked)])
             var total = 0
             try database.run("SELECT count(*) FROM batches") { row in total = Int(row.int(0) ?? 0) }
             if total > Self.maxRetainedBatches {
-                let excess = total - Self.maxRetainedBatches
-                var cutoff: Int64 = 0
-                try database.run(
-                    "SELECT sequence FROM batches ORDER BY sequence LIMIT 1 OFFSET ?",
-                    [.int(Int64(excess - 1))]
-                ) { row in cutoff = row.int(0) ?? 0 }
-                if cutoff > 0 {
-                    try database.run("DELETE FROM batches WHERE sequence <= ?", [.int(cutoff)])
-                    let pruned = max(readPrunedThrough(), cutoff)
-                    try write("prunedThrough", Data(String(pruned).utf8))
+                // Only prune batches already acknowledged by at least one active Mac so an active
+                // Mac draining a >200-batch initial sync never has its own un-acked backlog deleted.
+                var ackedRetained = 0
+                try database.run("SELECT count(*) FROM batches WHERE sequence <= ?", [.int(maxAcked)]) { row in
+                    ackedRetained = Int(row.int(0) ?? 0)
+                }
+                let toPrune = min(total - Self.maxRetainedBatches, ackedRetained)
+                if toPrune > 0 {
+                    var cutoff: Int64 = 0
+                    try database.run(
+                        "SELECT sequence FROM batches WHERE sequence <= ? ORDER BY sequence LIMIT 1 OFFSET ?",
+                        [.int(maxAcked), .int(Int64(toPrune - 1))]
+                    ) { row in cutoff = row.int(0) ?? 0 }
+                    if cutoff > 0 {
+                        try database.run("DELETE FROM batches WHERE sequence <= ?", [.int(cutoff)])
+                        let pruned = max(readPrunedThrough(), cutoff)
+                        try write("prunedThrough", Data(String(pruned).utf8))
+                    }
                 }
             }
         }

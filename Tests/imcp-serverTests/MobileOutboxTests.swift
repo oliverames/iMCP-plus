@@ -160,6 +160,22 @@ final class MobileOutboxTests: XCTestCase {
         XCTAssertNil(anchorAfterReset)
     }
 
+    func testLargeInitialBacklogOverRetentionCapDoesNotResetActiveMac() async throws {
+        let initPull = try await outbox.pull(cacheID: "cache-a", macID: "mac-a")
+        XCTAssertTrue(initPull.reset)
+        for i in 1 ... (MobileOutbox.maxRetainedBatches + 5) {
+            try await outbox.enqueue([record("r\(i)")], syncedAt: [.health: Date()])
+        }
+        let first = try await outbox.pull(cacheID: "cache-a", macID: "mac-a")
+        XCTAssertFalse(first.reset)
+        XCTAssertEqual(first.batch.sequence, 1)
+        try await outbox.ack(first.batch.sequence, macID: "mac-a")
+
+        let second = try await outbox.pull(cacheID: "cache-a", macID: "mac-a")
+        XCTAssertFalse(second.reset, "Un-acked batches must never be pruned for an active Mac")
+        XCTAssertEqual(second.batch.sequence, 2)
+    }
+
     // MARK: - Suspension safety (0xdead10cc)
 
     /// iOS kills an app that is suspended holding a file lock in a shared container.

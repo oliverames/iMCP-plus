@@ -132,6 +132,10 @@ final class HelperXPCListener: NSObject, NSXPCListenerDelegate, @unchecked Senda
 }
 
 final class HelperXPCService: NSObject, HomeHelperXPC, @unchecked Sendable {
+    private static let voiceMemoQueue = DispatchQueue(
+        label: "co.dododo.iMCP.helper.voiceMemoRename",
+        qos: .userInitiated
+    )
     private let dispatcher: HomeToolDispatcher
     private let status: HelperPublishedStatus
     private let onHomeAccessRequest: @Sendable () async -> Void
@@ -189,7 +193,7 @@ final class HelperXPCService: NSObject, HomeHelperXPC, @unchecked Sendable {
     }
 
     func voiceMemoRename(_ request: Data, reply: @escaping @Sendable (Data) -> Void) {
-        DispatchQueue.global(qos: .userInitiated).async {
+        Self.voiceMemoQueue.async {
             let response: VoiceMemoRenameResponse
             if let decoded = try? JSONDecoder().decode(VoiceMemoRenameRequest.self, from: request) {
                 let home = URL(fileURLWithPath: NSHomeDirectory(), isDirectory: true)

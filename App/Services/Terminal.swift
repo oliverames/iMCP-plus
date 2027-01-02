@@ -987,10 +987,15 @@ actor TerminalJobs {
     }
 
     private static func isOwned(_ job: Job, by client: String?, connectionID: UUID?) -> Bool {
+        // Named/verified clients own their runs across reconnects and one-shot CLI invocations;
+        // anonymous callers (no client name) are scoped strictly to the originating connection.
+        if job.client != nil || client != nil {
+            return job.client == client
+        }
         if let jobConn = job.connectionID, let callerConn = connectionID {
             return jobConn == callerConn
         }
-        return job.client == client
+        return true
     }
 }
 

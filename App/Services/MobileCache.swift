@@ -307,7 +307,12 @@ enum MobileKeychain {
             query[kSecAttrService as String] = legacyService
             var legacyResult: CFTypeRef?
             let legacyStatus = SecItemCopyMatching(query as CFDictionary, &legacyResult)
-            if legacyStatus == errSecItemNotFound { return nil }
+            if legacyStatus == errSecItemNotFound
+                || legacyStatus == errSecAuthFailed
+                || legacyStatus == errSecInteractionNotAllowed
+            {
+                return nil
+            }
             guard legacyStatus == errSecSuccess else { throw keychainError(legacyStatus) }
             guard let legacyData = legacyResult as? Data else { return nil }
             if (try? write(account, legacyData)) != nil {
@@ -316,7 +321,7 @@ enum MobileKeychain {
             return legacyData
         }
 
-        let query: [String: Any] = [
+        var query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
             kSecAttrAccount as String: account,
@@ -324,9 +329,17 @@ enum MobileKeychain {
         ]
         var result: CFTypeRef?
         let status = SecItemCopyMatching(query as CFDictionary, &result)
+        if status == errSecSuccess { return result as? Data }
+        if status == errSecItemNotFound, service != legacyService {
+            query[kSecAttrService as String] = legacyService
+            var legacyResult: CFTypeRef?
+            let legacyStatus = SecItemCopyMatching(query as CFDictionary, &legacyResult)
+            if legacyStatus == errSecItemNotFound { return nil }
+            guard legacyStatus == errSecSuccess else { throw keychainError(legacyStatus) }
+            return legacyResult as? Data
+        }
         if status == errSecItemNotFound { return nil }
-        guard status == errSecSuccess else { throw keychainError(status) }
-        return result as? Data
+        throw keychainError(status)
     }
 
     static func write(_ account: String, _ data: Data) throws {
@@ -362,6 +375,7 @@ enum MobileKeychain {
             deleteLegacy(account)
         } else {
             SecItemDelete(query as CFDictionary)
+            if service != legacyService { deleteLegacy(account) }
         }
     }
 
