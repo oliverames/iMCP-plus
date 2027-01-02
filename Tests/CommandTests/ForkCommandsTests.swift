@@ -31,7 +31,7 @@ final class ForkCommandsTests: XCTestCase {
     func testTerminalCoreCommandsMatchCoreTools() throws {
         let core: Set<String> = ["terminal_discover", "terminal_job"]
         let tools = TerminalService.shared.tools.filter { core.contains($0.name) }
-        try assertCommands(of: TerminalCommand.self, match: tools)
+        try assertCommands(of: TerminalServiceCommand.self, match: tools)
     }
 
     func testStatusIncludesForkServicesAndExtraForkTools() {

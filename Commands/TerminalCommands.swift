@@ -1,7 +1,7 @@
 import ArgumentParser
 
 /// `imcp terminal`
-struct TerminalCommand: ServiceCommand {
+struct TerminalServiceCommand: ServiceCommand {
     static let serviceName = "Terminal"
     static let configuration = CommandConfiguration(
         commandName: "terminal",

@@ -82,7 +82,7 @@ struct Root: AsyncParsableCommand {
                 RemindersCommand.self,
                 SafariCommand.self,
                 ShortcutsCommand.self,
-                TerminalCommand.self,
+                TerminalServiceCommand.self,
                 UtilitiesCommand.self,
                 VoiceMemosCommand.self,
                 VoicemailCommand.self,
