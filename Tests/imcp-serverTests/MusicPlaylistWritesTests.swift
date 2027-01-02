@@ -575,6 +575,92 @@ final class MusicPlaylistWritesTests: XCTestCase {
         )
     }
 
+    /// The songs that a dry run lists are the ones its token removes, whatever else the library gains, and any of
+    /// them that changed stops the removal (#100).
+    func testARemovalIsRefusedWhenAListedSongChanged() async throws {
+        func snapshot(
+            library: Set<String>,
+            playlistOnly: Set<String> = [],
+            playlist: [String]
+        ) -> MusicLibrarySnapshot {
+            var tracks: [String: MusicLibrarySnapshot.Track] = [:]
+            for id in library.union(playlistOnly) {
+                tracks[id] = .init(
+                    id: id,
+                    name: id,
+                    artist: "",
+                    album: "",
+                    genre: "",
+                    dateAdded: Date(timeIntervalSince1970: 86400),
+                    catalogID: nil,
+                    contentRating: nil,
+                    inLibrary: library.contains(id)
+                )
+            }
+            return MusicLibrarySnapshot(
+                tracks: tracks,
+                playlists: [
+                    .init(
+                        id: "P",
+                        name: "Station",
+                        kind: "user",
+                        parentID: nil,
+                        trackIDs: playlist,
+                        dateAdded: nil,
+                        globalID: nil
+                    )
+                ]
+            )
+        }
+        func listed(onlyInPlaylists: Bool) async throws -> MusicLibraryRemoval.Listed {
+            let selection = try MusicLibraryRemoval.Selection(
+                trackIDs: nil,
+                addedAfter: Date(timeIntervalSince1970: 0),
+                addedBefore: nil,
+                onlyInPlaylists: onlyInPlaylists
+            )
+            let plan = MusicLibraryRemoval.plan(selection, in: snapshot(library: ["A", "B"], playlist: ["A", "B"]))
+            let tokens = MusicLibraryRemoval.Tokens()
+            let token = await tokens.issue(
+                .init(trackIDs: plan.remove.map(\.id), onlyInPlaylists: selection.onlyInPlaylists)
+            )
+            let taken = await tokens.take(token)
+            return try XCTUnwrap(taken)
+        }
+        let fromPlaylists = try await listed(onlyInPlaylists: true)
+        let fromAnywhere = try await listed(onlyInPlaylists: false)
+        for listed in [fromPlaylists, fromAnywhere] {
+            XCTAssertEqual(Set(listed.trackIDs), ["A", "B"])
+            // Nothing changed.
+            XCTAssertEqual(
+                MusicLibraryRemoval.changed(listed, in: snapshot(library: ["A", "B"], playlist: ["A", "B"])),
+                []
+            )
+            // C matches the same dates, but it was never listed, so it neither goes nor stops the others.
+            XCTAssertEqual(
+                MusicLibraryRemoval.changed(listed, in: snapshot(library: ["A", "B", "C"], playlist: ["A", "B", "C"])),
+                []
+            )
+            // C took B's place, so the count is the same and the songs aren't.
+            XCTAssertEqual(
+                MusicLibraryRemoval.changed(listed, in: snapshot(library: ["A", "C"], playlist: ["A", "C"])),
+                ["B"]
+            )
+            // B left the library and is only in its playlist now.
+            XCTAssertEqual(
+                MusicLibraryRemoval.changed(
+                    listed,
+                    in: snapshot(library: ["A"], playlistOnly: ["B"], playlist: ["A", "B"])
+                ),
+                ["B"]
+            )
+        }
+        // B left its last playlist, which matters only when the dry run kept songs that are on none.
+        let loose = snapshot(library: ["A", "B"], playlist: ["A"])
+        XCTAssertEqual(MusicLibraryRemoval.changed(fromPlaylists, in: loose), ["B"])
+        XCTAssertEqual(MusicLibraryRemoval.changed(fromAnywhere, in: loose), [])
+    }
+
     func testACloudPlaylistNeedsItsGlobalIDOrItsNameAndACloseDate() throws {
         let json = """
             {"data":[{"id":"p.1","attributes":{"name":"Mix","canEdit":true,"dateAdded":"2026-12-01T10:00:00Z","playParams":{"globalId":"pl.u-x"}}},
