@@ -30,9 +30,6 @@ extension Process {
     /// How many bytes of each stream to keep. The rest is read, so that the process can go on, and dropped.
     static let outputLimit = 1_048_576
 
-    /// How long a process that was told to terminate can go on before it is killed.
-    static let terminationTime: DispatchTimeInterval = .seconds(2)
-
     /// Runs the process until it exits, and returns what it wrote to standard output and standard error.
     ///
     /// Cancelling the task terminates the process.
