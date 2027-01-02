@@ -167,12 +167,12 @@ final class CommandLineClientTests: XCTestCase {
         XCTAssertTrue(request.isLogin)
         XCTAssertEqual(request.loginCode, code)
         XCTAssertEqual(request.claimedName, "Command Line")
-        XCTAssertEqual(request.title, "Allow “Command Line” to connect to \(AppBranding.displayName)?")
+        XCTAssertEqual(request.title, "Allow “Command Line” to connect to iMCP+?")
         XCTAssertNil(request.alwaysAllowNote)
         XCTAssertNotNil(request.cooldownKey)
         XCTAssertEqual(
             request.identityNote,
-            "\(AppBranding.displayName) can’t tell which program asked. "
+            "iMCP+ can’t tell which program asked. "
                 + "Allow this only if you just ran “imcp auth login” and your terminal shows the same code."
         )
         XCTAssertEqual(request.sharedAccessNote, "Other apps and scripts that run imcp get the same access.")
@@ -210,7 +210,7 @@ final class CommandLineClientTests: XCTestCase {
         XCTAssertFalse(request.title.contains("048"))
         XCTAssertEqual(
             request.identityNote,
-            "\(AppBranding.displayName) can’t verify the app that calls itself “Command Line Login code 048 213”."
+            "iMCP+ can’t verify the app that calls itself “Command Line Login code 048 213”."
         )
     }
 
