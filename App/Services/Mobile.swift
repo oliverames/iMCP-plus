@@ -52,15 +52,16 @@ actor MobileActivityStore {
                 if let maxSeq = self.events.map(\.sequence).max(), self.nextSequence <= maxSeq {
                     self.nextSequence = maxSeq + 1
                 }
-                let poisoned = self.ackedByDevice.filter { $0.value >= self.nextSequence }
+                let sequenceCeiling = self.nextSequence
+                let poisoned = self.ackedByDevice.filter { $0.value >= sequenceCeiling }
                 if !poisoned.isEmpty {
                     for deviceID in poisoned.keys { self.ackedByDevice.removeValue(forKey: deviceID) }
                     Self.log.warning(
-                        "Reset \(poisoned.count, privacy: .public) stale activity watermark(s) ahead of sequence \(self.nextSequence, privacy: .public)"
+                        "Reset \(poisoned.count, privacy: .public) stale activity watermark(s) ahead of sequence \(sequenceCeiling, privacy: .public)"
                     )
                     Self.writeSnapshot(
                         Snapshot(
-                            nextSequence: self.nextSequence,
+                            nextSequence: sequenceCeiling,
                             events: self.events,
                             ackedByDevice: self.ackedByDevice,
                             source: self.source
