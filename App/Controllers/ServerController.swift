@@ -2926,7 +2926,7 @@ actor ServerNetworkManager {
         let originalIsToolAllowed = isToolAllowed
         let isToolAllowed: (@Sendable (Tool) async -> Bool)? =
             client.isReadOnly
-            ? { tool in
+            ? { @Sendable tool in
                 guard !tool.isWrite else { return false }
                 if let originalIsToolAllowed { return await originalIsToolAllowed(tool) }
                 return true

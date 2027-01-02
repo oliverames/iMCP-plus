@@ -268,9 +268,12 @@ actor MobileCache {
 /// Secrets that the Mac keeps for paired devices:
 /// the cache key and the key for each paired iPhone or iPad.
 enum MobileKeychain {
-    /// Tests get items of their own. An item that `xctest` wrote makes macOS ask for the keychain password
-    /// when iMCP reads it at launch, and iMCP waits for the answer.
-    static let isTesting = ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
+    /// Tests and tool-manifest builds get items of their own and never seed the dev bootstrap.
+    /// An item that `xctest` wrote, or a legacy login-keychain lookup from an ad-hoc-signed
+    /// build-phase copy, makes macOS ask for the keychain password and block.
+    static let isTesting =
+        ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
+        || ProcessInfo.processInfo.environment["IMCP_PRINT_TOOL_MANIFEST"] == "1"
     private static let legacyService = isTesting ? "co.dododo.iMCP.Mobile.tests" : "co.dododo.iMCP.Mobile"
     private static let service: String = {
         if isTesting { return "co.dododo.iMCP.Mobile.tests" }
