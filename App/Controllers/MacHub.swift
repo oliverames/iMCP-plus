@@ -686,7 +686,8 @@ enum CalendarPortability {
             )
         }
         if store == nil {
-            cachedNamesLock.withLock { $0 = (eventAuth, reminderAuth, result) }
+            let snapshot = result
+            cachedNamesLock.withLock { $0 = (eventAuth, reminderAuth, snapshot) }
         }
         return result
     }

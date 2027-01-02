@@ -1957,7 +1957,7 @@ actor RemoteAccessServer {
         guard epoch == self.epoch(for: peer), let server = await makeSessionServer(caller.id, calls),
             epoch == self.epoch(for: peer)
         else {
-            await calls.close()
+            calls.close()
             return Self.unavailableResponse
         }
         // The origin is checked before each request gets here.
@@ -1971,18 +1971,18 @@ actor RemoteAccessServer {
         do {
             try await server.start(transport: Self.identified(transport, host: key.host))
         } catch {
-            await calls.close()
+            calls.close()
             log.error("Couldn't start a server for remote requests without a session: \(error)")
             return .error(statusCode: 500, .internalError("Internal error: The server couldn't start."))
         }
         // The token could be deleted or its access could end while the server started.
         guard epoch == self.epoch(for: peer), isCurrent(caller) else {
-            await calls.close()
+            calls.close()
             await server.stop()
             return Self.unavailableResponse
         }
         if let rejection = bindToken(of: caller, to: peer) {
-            await calls.close()
+            calls.close()
             await server.stop()
             return rejection
         }
@@ -2172,7 +2172,7 @@ actor RemoteAccessServer {
         guard epoch == self.epoch(for: peer), let server = await makeSessionServer(caller.id, calls),
             epoch == self.epoch(for: peer)
         else {
-            await calls.close()
+            calls.close()
             return Self.unavailableResponse
         }
 
@@ -2193,30 +2193,30 @@ actor RemoteAccessServer {
                 transport: Self.identified(transport, host: peer == nil ? Self.publicHost(of: request) : nil)
             )
         } catch {
-            await calls.close()
+            calls.close()
             log.error("Couldn't start a remote session: \(error)")
             return .error(statusCode: 500, .internalError("Internal error: The session couldn't start."))
         }
         guard epoch == self.epoch(for: peer) else {
-            await calls.close()
+            calls.close()
             await server.stop()
             return Self.unavailableResponse
         }
 
         let response = await transport.handleRequest(request)
         guard epoch == self.epoch(for: peer) else {
-            await calls.close()
+            calls.close()
             await transport.disconnect()
             await server.stop()
             return Self.unavailableResponse
         }
         guard let sessionID = response.headers[HTTPHeaderName.sessionID] else {
-            await calls.close()
+            calls.close()
             await server.stop()
             return response
         }
         if let rejection = bindToken(of: caller, to: peer) {
-            await calls.close()
+            calls.close()
             await server.stop()
             return rejection
         }
@@ -2340,7 +2340,7 @@ actor RemoteAccessServer {
             sessions.removeValue(forKey: id)
         }
         for (_, session) in closing {
-            await session.calls.close()
+            session.calls.close()
             await session.transport.disconnect()
             await session.server.stop()
         }
@@ -2355,7 +2355,7 @@ actor RemoteAccessServer {
             statelessServers.removeValue(forKey: key)
         }
         for running in closing.values {
-            await running.calls.close()
+            running.calls.close()
             await running.transport.disconnect()
             await running.server.stop()
         }

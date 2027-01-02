@@ -1724,7 +1724,6 @@ final class ServerController: ObservableObject {
             if phonePreferencesChanged { await MobileService.shared.pushConfiguration() }
             await networkManager.updateDisabledTools(tools, generation: generation)
             await networkManager.updateServiceBindings(self.currentServiceBindings)
-            if cardModeChanged { await networkManager.notifyToolListChanged() }
         }
     }
 
@@ -1803,7 +1802,17 @@ final class ServerController: ObservableObject {
             approve(record.admission)
             // Only `imcp` turns the dialog off.
             if commandLineNotifications.connect(recordID: record.id) {
-                sendClientConnectionNotification(clientName: record.displayName)
+                let signature = verification.verifiedClient?.signature ?? record.signature
+                announceConnection(
+                    ConnectionNotificationInfo(
+                        clientName: record.displayName,
+                        publisher: signature?.publisher,
+                        isSigned: signature != nil,
+                        route: .thisMac,
+                        trust: record.signature == nil ? .credential : .signature
+                    ),
+                    connectionID: connectionID
+                )
             }
             return
         }
@@ -3056,7 +3065,7 @@ actor ServerNetworkManager {
         }
 
         await server.setApprovedHandler(for: CallTool.self, gate: gate) { [weak self] params, _ in
-            let run: @Sendable () async throws -> CallTool.Result = {
+            let run: @Sendable () async throws -> CallTool.Result = { [weak self] in
                 guard let self = self else {
                     return CallTool.Result(
                         content: [.text("Server unavailable")],
