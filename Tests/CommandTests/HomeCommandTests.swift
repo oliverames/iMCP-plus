@@ -16,7 +16,7 @@ final class HomeCommandTests: XCTestCase {
         let command = try XCTUnwrap(try Root.parseAsRoot(["home"] + arguments) as? any ToolCommand)
         let call = try command.call()
         let tool = try XCTUnwrap(tools.first { $0.name == call.tool })
-        try HomeInput.validate(call.arguments, schema: tool.inputSchema)
+        try ToolInputValidator.validate(call.arguments, schema: tool.inputSchema)
         return call
     }
 
@@ -244,7 +244,7 @@ final class HomeCommandTests: XCTestCase {
                     arguments: ["name": "N", "scenes": ["S", "T"], "trigger": trigger]
                 )
             )
-            try HomeInput.validate(call.arguments, schema: tool.inputSchema)
+            try ToolInputValidator.validate(call.arguments, schema: tool.inputSchema)
         }
         for flags in [
             [], ["--fire-at", date, "--event", "sunset"], ["--event", "sunset", "--recurrence", "daily"],
