@@ -3134,12 +3134,7 @@ actor ServerNetworkManager {
                     serviceName: String = defaultServiceName,
                     detail: String? = nil
                 ) async {
-                    let elapsed = ContinuousClock.now - start
-                    let ms = max(
-                        0,
-                        Int(elapsed.components.seconds) * 1000
-                            + Int(elapsed.components.attoseconds / 1_000_000_000_000_000)
-                    )
+                    let ms = max(0, start.duration(to: .now).loggedMilliseconds)
                     let event = MobileActivityEvent(
                         timestamp: Date(),
                         clientName: resolvedClient,
@@ -3320,7 +3315,15 @@ actor ServerNetworkManager {
                         isServiceEnabled
                     {
                         // A routed tool runs on the paired phone instead, when the phone serves its domain.
-                        let effectiveTool = await MobileService.shared.routedTool(tool) ?? tool
+                        let routingStart = ContinuousClock.now
+                        let routedTool = await MobileService.shared.routedTool(tool)
+                        let effectiveTool = routedTool ?? tool
+                        let routingTime = routingStart.duration(to: .now).loggedMilliseconds
+                        if routedTool != nil || routingTime >= 1000 {
+                            log.notice(
+                                "Tool \(toolName, privacy: .public) runs on \(routedTool == nil ? "this Mac" : "the iPhone or iPad", privacy: .public), chosen in \(routingTime) ms"
+                            )
+                        }
 
                         let viewData = ToolViewDataBox()
                         do {
@@ -3352,7 +3355,7 @@ actor ServerNetworkManager {
                                 )
                             }
                             log.notice(
-                                "Tool \(toolName, privacy: .public) executed successfully for \(connectionID), client \(clientLabel, privacy: .public) \(clientName, privacy: .private(mask: .hash))"
+                                "Tool \(toolName, privacy: .public) executed successfully in \(start.duration(to: .now).loggedMilliseconds) ms for \(connectionID), client \(clientLabel, privacy: .public) \(clientName, privacy: .private(mask: .hash))"
                             )
                             await record(.succeeded, serviceName: serviceName)
                             switch value.binaryValue {
@@ -3411,7 +3414,7 @@ actor ServerNetworkManager {
                                 throw error
                             }
                             log.error(
-                                "Error executing tool \(toolName, privacy: .public) for \(connectionID), client \(clientLabel, privacy: .public) \(clientName, privacy: .private(mask: .hash)): \(error.localizedDescription, privacy: .private)"
+                                "Error executing tool \(toolName, privacy: .public) after \(start.duration(to: .now).loggedMilliseconds) ms for \(connectionID), client \(clientLabel, privacy: .public) \(clientName, privacy: .private(mask: .hash)): \(error.localizedDescription, privacy: .private)"
                             )
                             let refusal = (error as? any ToolRefusalError)?.refusal
                             let outcome: MobileActivityEvent.Outcome =

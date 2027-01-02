@@ -249,6 +249,8 @@ actor MobileService: MobileBackend {
     private let ledger: MobileConfigurationLedger
     private let reconnectGrace: Duration
     private let livenessTimeout: Duration
+    /// How many seconds a Home read on the phone can take in all, trying again included.
+    private let homeReadLimit: Double
     private let activityStoreOpener: @Sendable () throws -> MobileActivityStore
     private let advertise: Bool
     private let pollInterval: Duration
@@ -306,6 +308,7 @@ actor MobileService: MobileBackend {
         defaults: UserDefaults = .standard,
         reconnectGrace: Duration = .seconds(5),
         livenessTimeout: Duration = .seconds(3),
+        homeReadLimit: Double = HomeService.readLimit,
         activityStoreOpener: @escaping @Sendable () throws -> MobileActivityStore = { try .standard() },
         advertise: Bool = true,
         pollInterval: Duration = .seconds(15),
@@ -320,6 +323,7 @@ actor MobileService: MobileBackend {
         ledger = MobileConfigurationLedger(defaults: defaults)
         self.reconnectGrace = reconnectGrace
         self.livenessTimeout = livenessTimeout
+        self.homeReadLimit = homeReadLimit
         self.activityStoreOpener = activityStoreOpener
         self.advertise = advertise
         self.pollInterval = pollInterval
@@ -2090,7 +2094,11 @@ actor MobileService: MobileBackend {
         }
         if let status = await cachedPhoneStatus() { return enabled(status) }
         if let link {
-            _ = await refreshPhoneStatus(link)
+            // This only picks the device for a call, so a silent phone must not hold it for the link's full timeout.
+            _ = try? await NotesTranscription.withTimeout(
+                seconds: 10,
+                sleep: { try await Task.sleep(for: $0) }
+            ) { await self.refreshPhoneStatus(link) }
             return enabled(await cachedPhoneStatus())
         }
         return false
@@ -2199,13 +2207,47 @@ actor MobileService: MobileBackend {
         return nil
     }
 
+    /// A Home read on the phone took longer than `homeReadLimit`.
+    private struct HomeReadTimedOut: Error {}
+
+    /// Sends a routed call to the phone, and ends a Home read that takes longer than `homeReadLimit`.
+    ///
+    /// A phone whose app is suspended can keep its connection open and answer nothing. The link's own timeout
+    /// leaves room for long Health queries and counts again after a reconnection, which is minutes (#149).
+    private func sendRouted(_ matched: Tool, _ input: [String: Value]) async throws -> Value {
+        let start = ContinuousClock.now
+        defer {
+            let elapsed = start.duration(to: .now).loggedMilliseconds
+            log.notice("\(matched.name, privacy: .public) on the iPhone or iPad ended after \(elapsed) ms")
+        }
+        guard MobileTools.domain(of: matched.name) == .home, matched.annotations.readOnlyHint == true,
+            let device = link?.device.id
+        else { return try await forward(matched, input) }
+        do {
+            return try await NotesTranscription.withTimeout(
+                seconds: homeReadLimit,
+                sleep: { try await Task.sleep(for: $0) },
+                timeoutError: HomeReadTimedOut()
+            ) { try await self.forward(matched, input) }
+        } catch is HomeReadTimedOut {
+            // Let go of a phone that is silent altogether, so that the next call can run on this Mac.
+            if let silent = liveLink(to: device), await !silent.answers(within: livenessTimeout) {
+                detach(silent)
+                Task { await silent.close() }
+            }
+            throw MobileError(
+                "\(matched.name): the iPhone or iPad had no answer after \(Int(homeReadLimit)) seconds. Try again."
+            )
+        }
+    }
+
     /// Sends a routed call to the phone and returns its answer as the phone's own tool would.
     ///
     /// A Home write is approved on this Mac first, with names read from the phone.
     /// After a lost connection a read, or a write the phone can repeat safely, is sent once more
     /// to the same device if it reconnects in time; any other write is reported as possibly
     /// completed, because the phone may have made the change before the connection went.
-    private func sendRouted(_ matched: Tool, _ input: [String: Value]) async throws -> Value {
+    private func forward(_ matched: Tool, _ input: [String: Value]) async throws -> Value {
         try ToolInputValidator.validate(input, schema: matched.inputSchema)
         guard let domain = MobileTools.domain(of: matched.name) else {
             throw MobileError("Unknown mobile tool: \(matched.name)")

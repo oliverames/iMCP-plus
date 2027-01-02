@@ -398,6 +398,21 @@ final class HomeServiceRegistrationTests: XCTestCase {
         XCTAssertFalse(activated)
     }
 
+    /// The limit counts from the call, not from a step of it, and holds while a system call blocks the service.
+    func testAReadEndsAtItsLimitAndSaysWhatItWaitedFor() async throws {
+        let fixture = try Fixture(bundled: true)
+        defer { fixture.remove() }
+        let agent = StalledAgent()
+        defer { agent.release() }
+        let service = fixture.service(agent: agent, readLimit: 0.1)
+        do {
+            _ = try await service.call("accessories_list", [:])
+            XCTFail("The helper can't have answered.")
+        } catch {
+            XCTAssertTrue(error.localizedDescription.contains("still connecting to iMCP+ Helper"), "\(error)")
+        }
+    }
+
     /// A change that the helper would refuse stops before iMCP connects to look anything up, or asks.
     /// The bundle has no helper, so a call that gets as far as connecting fails there.
     func testInvalidChangesAreRefusedBeforeConnecting() async throws {
@@ -512,6 +527,19 @@ private final class FakeAgent: HomeAgentControlling, @unchecked Sendable {
     }
 }
 
+/// An agent whose registration doesn't return until it is released.
+private final class StalledAgent: HomeAgentControlling {
+    private let released = DispatchSemaphore(value: 0)
+    var status: SMAppService.Status { .notRegistered }
+    func register() throws {
+        _ = released.wait(timeout: .now() + 20)
+        throw CocoaError(.featureUnsupported)
+    }
+    func unregister() async throws {}
+    func openLoginItemsSettings() {}
+    func release() { released.signal() }
+}
+
 /// A throwaway app bundle that carries, or lacks, the helper and its agent plist.
 private struct Fixture {
     let root: URL
@@ -547,14 +575,16 @@ private struct Fixture {
     func service(
         agent: any HomeAgentControlling,
         confirmer: any OutboundConfirming = MacOutboundConfirmer(),
-        loadedAgentAnswers: (@Sendable () async -> Bool)? = nil
+        loadedAgentAnswers: (@Sendable () async -> Bool)? = nil,
+        readLimit: Double = HomeService.readLimit
     ) -> HomeService {
         HomeService(
             bundleURL: bundle,
             appBundleIdentifier: appIdentifier,
             agent: agent,
             confirmer: confirmer,
-            loadedAgentAnswers: loadedAgentAnswers
+            loadedAgentAnswers: loadedAgentAnswers,
+            readLimit: readLimit
         )
     }
 
