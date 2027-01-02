@@ -101,6 +101,10 @@ struct StatusCommand: ParsableCommand {
                     }
                 }
                 let sorted = tools.sorted()
+                // `mobile_status` is shared by Health, Alarms, and Device; don't mark Device on from it alone.
+                if service.id == "device", !sorted.contains(where: { $0 != "mobile_status" }) {
+                    return Service(id: service.id, name: service.name, enabled: false, tools: [])
+                }
                 return Service(id: service.id, name: service.name, enabled: !sorted.isEmpty, tools: sorted)
             }
         }

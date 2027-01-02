@@ -206,8 +206,12 @@ final class FilesDownloadTests: XCTestCase {
         XCTAssertTrue(decoder.isDone)
         XCTAssertEqual(String(decoding: out, as: UTF8.self), "Hello world")
 
-        var bad = FilesDownloadChunkedDecoder()
-        XCTAssertThrowsError(try bad.feed(Data("zz\r\n".utf8)) { _ in })
+        for malformed in ["zz\r\n", ";5\r\n", "+5\r\n", "-1\r\n"] {
+            var bad = FilesDownloadChunkedDecoder()
+            XCTAssertThrowsError(try bad.feed(Data(malformed.utf8)) { _ in }, malformed)
+        }
+        XCTAssertNil(FilesDownloadRules.ifRangeHeader(validator: "\"ok\"\r\nX-Injected: 1"))
+        XCTAssertNil(FilesDownloadRules.validator(etag: "\"bad\nval\"", lastModified: nil))
     }
 
     func testPinnedTransportDialsValidatedIPWithoutSecondDNSLookupAndRePinsRedirects() async throws {

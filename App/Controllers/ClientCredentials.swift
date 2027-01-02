@@ -780,7 +780,8 @@ final class ClientCredentialStore {
         var admission: ClientAdmission {
             ClientAdmission(
                 verifiedSignature: verifiedClient?.signature,
-                credentialName: verifiedClient == nil ? record?.name : nil
+                credentialName: verifiedClient == nil ? record?.name : nil,
+                isReadOnly: verifiedClient == nil && record?.isReadOnly == true
             )
         }
 

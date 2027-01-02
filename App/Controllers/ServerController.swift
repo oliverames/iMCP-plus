@@ -2923,6 +2923,15 @@ actor ServerNetworkManager {
         let clientLabel = client.logLabel
         let clientName = client.privateLogName
         let loggableToolNames = LoggableToolNames(services: services)
+        let originalIsToolAllowed = isToolAllowed
+        let isToolAllowed: (@Sendable (Tool) async -> Bool)? =
+            client.isReadOnly
+            ? { tool in
+                guard !tool.isWrite else { return false }
+                if let originalIsToolAllowed { return await originalIsToolAllowed(tool) }
+                return true
+            }
+            : originalIsToolAllowed
 
         // The engines' prompts, resources, and completions go to a client
         // only while it may call the engine's tools, under the same settings and token permissions.

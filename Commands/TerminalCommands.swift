@@ -44,8 +44,8 @@ struct TerminalCommand: ServiceCommand {
         )
         static let uses = [ToolUse("terminal_job", ["job-id": "job_id"])]
 
-        @Argument(help: "The run ID returned by a background Terminal tool.")
-        var jobID: String
+        @Argument(help: "The run ID returned by a background Terminal tool. Omit to list recent runs.")
+        var jobID: String?
 
         @OptionGroup var output: OutputOptions
 

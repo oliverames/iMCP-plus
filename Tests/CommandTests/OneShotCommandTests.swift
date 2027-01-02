@@ -166,7 +166,7 @@ final class OneShotCommandTests: XCTestCase {
 
         let login = await runner.run("auth", "login", "--read-only")
         XCTAssertEqual(login.exitCode, 0, login.errors)
-        XCTAssertEqual(app.hellos, [LocalSocketHello(login: true, readOnly: true)])
+        XCTAssertEqual(app.hellos, [LocalSocketHello(login: true, showsCode: true, readOnly: true)])
         XCTAssertTrue(app.limitsToReading(runner.credentials.credential))
 
         // A login without the flag takes the place of the limited one.

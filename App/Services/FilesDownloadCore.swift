@@ -160,16 +160,24 @@ enum FilesDownloadRules {
         offset > 0 ? "bytes=\(offset)-" : nil
     }
 
-    /// The If-Range header for a stored validator. A weak ETag can't be used there, so it gives none.
+    /// Whether `value` is safe to interpolate into an HTTP/1.1 header line (no CR, LF, or control characters).
+    static func isValidHeaderValue(_ value: String) -> Bool {
+        !value.isEmpty
+            && value.unicodeScalars.allSatisfy { scalar in
+                scalar.value == 0x09 || (scalar.value >= 0x20 && scalar.value != 0x7F)
+            }
+    }
+
+    /// The If-Range header for a stored validator. A weak ETag or control-bearing value can't be used there.
     static func ifRangeHeader(validator: String?) -> String? {
-        guard let validator, !validator.isEmpty, !validator.hasPrefix("W/") else { return nil }
+        guard let validator, isValidHeaderValue(validator), !validator.hasPrefix("W/") else { return nil }
         return validator
     }
 
     /// The validator a response offers for a later resume: its strong ETag, else its Last-Modified date.
     static func validator(etag: String?, lastModified: String?) -> String? {
-        if let etag, !etag.isEmpty, !etag.hasPrefix("W/") { return etag }
-        if let lastModified, !lastModified.isEmpty { return lastModified }
+        if let etag, isValidHeaderValue(etag), !etag.hasPrefix("W/") { return etag }
+        if let lastModified, isValidHeaderValue(lastModified) { return lastModified }
         return nil
     }
 
@@ -484,8 +492,10 @@ final class FilesDownloadTransfer: NSObject, URLSessionDataDelegate, @unchecked 
             if request.publicHostsOnly {
                 (host, addresses) = try await FilesDownloadRules.resolvePublicHost(currentURL, resolve: resolver)
             } else {
-                guard let resolvedHost = currentURL.host(), !resolvedHost.isEmpty else {
-                    throw FilesDownloadError.invalidURL("\"\(currentURL.absoluteString)\" has no host")
+                guard let resolvedHost = currentURL.host(), !resolvedHost.isEmpty,
+                    FilesDownloadRules.isValidHeaderValue(resolvedHost)
+                else {
+                    throw FilesDownloadError.invalidURL("\"\(currentURL.absoluteString)\" has no valid host")
                 }
                 host = resolvedHost
                 do { addresses = try await resolver(host) } catch {
@@ -544,17 +554,37 @@ final class FilesDownloadTransfer: NSObject, URLSessionDataDelegate, @unchecked 
                 continue
             }
 
-            let contentLength: Int64? = headers["content-length"].flatMap {
-                Int64($0.trimmingCharacters(in: .whitespaces))
-            }
             let isChunked =
                 headers["transfer-encoding"]?.lowercased()
                 .split(separator: ",")
                 .map { $0.trimmingCharacters(in: .whitespaces) }
                 .contains("chunked") ?? false
+            let contentLength: Int64?
+            if isChunked {
+                contentLength = nil
+            } else if let rawLength = headers["content-length"] {
+                let parts = rawLength.split(separator: ",", omittingEmptySubsequences: false)
+                    .map { $0.trimmingCharacters(in: .whitespaces) }
+                var parsed: Int64?
+                for part in parts {
+                    guard !part.isEmpty,
+                        part.utf8.allSatisfy({ $0 >= UInt8(ascii: "0") && $0 <= UInt8(ascii: "9") }),
+                        let value = Int64(part)
+                    else {
+                        throw FilesDownloadError.network("the server sent an invalid Content-Length")
+                    }
+                    if let existing = parsed, existing != value {
+                        throw FilesDownloadError.network("the server sent conflicting Content-Length headers")
+                    }
+                    parsed = value
+                }
+                contentLength = parsed
+            } else {
+                contentLength = nil
+            }
             let shouldReadBody = try applyResponse(
                 statusCode: statusCode,
-                expectedContentLength: isChunked ? nil : contentLength,
+                expectedContentLength: contentLength,
                 header: { headers[$0.lowercased()] }
             )
             if !shouldReadBody {
@@ -609,6 +639,7 @@ final class FilesDownloadTransfer: NSObject, URLSessionDataDelegate, @unchecked 
         let separator = Data("\r\n\r\n".utf8)
         var buffer = Data()
         var scanFrom = 0
+        var interimCount = 0
         while true {
             let searchStart = max(0, scanFrom - 3)
             if let range = buffer.range(of: separator, in: searchStart ..< buffer.count) {
@@ -624,6 +655,16 @@ final class FilesDownloadTransfer: NSObject, URLSessionDataDelegate, @unchecked 
                 let parts = statusLine.split(separator: " ")
                 guard parts.count >= 2, parts[0].hasPrefix("HTTP/1."), let statusCode = Int(parts[1]) else {
                     throw FilesDownloadError.network("the server's answer isn't HTTP")
+                }
+                // Skip 1xx interim responses (e.g. 100 Continue, 103 Early Hints) per RFC 9110 §15.2.
+                if (100 ... 199).contains(statusCode) {
+                    interimCount += 1
+                    guard interimCount <= 10 else {
+                        throw FilesDownloadError.network("the server sent too many interim responses")
+                    }
+                    buffer = remainder
+                    scanFrom = 0
+                    continue
                 }
                 var headers: [String: String] = [:]
                 for line in lines.dropFirst() {
@@ -857,6 +898,7 @@ final class FilesDownloadPinnedStream: @unchecked Sendable {
                     case .failed(let error):
                         timer.cancel()
                         connection.stateUpdateHandler = nil
+                        connection.cancel()
                         once.finish(.failure(FilesDownloadError.network(error.localizedDescription)))
                     case .waiting(let error):
                         timer.cancel()
@@ -896,7 +938,11 @@ final class FilesDownloadPinnedStream: @unchecked Sendable {
                     completion: .contentProcessed { error in
                         timer.cancel()
                         if let error {
-                            once.finish(.failure(FilesDownloadError.network(error.localizedDescription)))
+                            if case .posix(.ECANCELED) = error {
+                                once.finish(.failure(CancellationError()))
+                            } else {
+                                once.finish(.failure(FilesDownloadError.network(error.localizedDescription)))
+                            }
                         } else {
                             once.finish(.success(()))
                         }
@@ -1009,12 +1055,24 @@ struct FilesDownloadChunkedDecoder {
                     return
                 }
                 let lineData = buffer[..<end.lowerBound]
+                guard lineData.count <= Self.maxSizeLineBytes else {
+                    throw FilesDownloadError.network("the server sent an invalid chunk header")
+                }
                 buffer = Data(buffer[end.upperBound...])
                 guard let line = String(data: lineData, encoding: .utf8) else {
                     throw FilesDownloadError.network("the server sent an invalid chunk header")
                 }
-                let hexPart = line.split(separator: ";", maxSplits: 1).first?.trimmingCharacters(in: .whitespaces) ?? ""
-                guard !hexPart.isEmpty, let chunkSize = Int(hexPart, radix: 16), chunkSize >= 0 else {
+                let hexPart =
+                    line.split(separator: ";", maxSplits: 1, omittingEmptySubsequences: false).first?
+                    .trimmingCharacters(in: .whitespaces) ?? ""
+                guard !hexPart.isEmpty,
+                    hexPart.utf8.allSatisfy({
+                        ($0 >= UInt8(ascii: "0") && $0 <= UInt8(ascii: "9"))
+                            || ($0 >= UInt8(ascii: "a") && $0 <= UInt8(ascii: "f"))
+                            || ($0 >= UInt8(ascii: "A") && $0 <= UInt8(ascii: "F"))
+                    }),
+                    let chunkSize = Int(hexPart, radix: 16), chunkSize >= 0
+                else {
                     throw FilesDownloadError.network("the server sent an invalid chunk size")
                 }
                 state = chunkSize == 0 ? .trailers : .chunkData(remaining: chunkSize)

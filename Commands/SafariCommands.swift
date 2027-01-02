@@ -156,8 +156,8 @@ struct SafariCommand: ServiceCommand {
         @Option(name: .long, help: "Specific tab ID to open (repeatable).")
         var tabId: [String] = []
 
-        @Flag(name: .long, help: "Open in a new Safari window.")
-        var newWindow = false
+        @Flag(inversion: .prefixedNo, help: "Open in a new Safari window.")
+        var newWindow: Bool?
 
         @OptionGroup var output: OutputOptions
 
@@ -165,7 +165,7 @@ struct SafariCommand: ServiceCommand {
             Self.use.call([
                 "device": device,
                 "tab-id": tabId,
-                "new-window": newWindow ? true : nil,
+                "new-window": newWindow,
             ])
         }
     }

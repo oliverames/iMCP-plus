@@ -152,7 +152,7 @@ final class ToolSession {
         guard !readOnly || reply.readOnly == true else {
             throw CommandFailure(
                 code: .failure,
-                message: "This version of iMCP can't limit a login to reading. Quit and open iMCP, then try again."
+                message: "This version of iMCP+ can't limit a login to reading. Quit and open iMCP+, then try again."
             )
         }
         try save(credential)
