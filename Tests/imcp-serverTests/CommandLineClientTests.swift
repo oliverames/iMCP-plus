@@ -33,11 +33,11 @@ final class CommandLineClientTests: XCTestCase {
         let login = LocalSocketHello(login: true, readOnly: true)
         XCTAssertEqual(
             String(decoding: try login.encoded(), as: UTF8.self),
-            #"{"login":true,"readOnly":true,"version":1}"# + "\n"
+            #"{"login":true,"readOnly":true,"version":2}"# + "\n"
         )
         XCTAssertEqual(try LocalSocketHello.decode(try login.encoded().dropLast()), login)
         XCTAssertThrowsError(
-            try LocalSocketHello.decode(Data(#"{"login":true,"readOnly":"yes","version":1}"#.utf8))
+            try LocalSocketHello.decode(Data(#"{"login":true,"readOnly":"yes","version":2}"#.utf8))
         )
     }
 
